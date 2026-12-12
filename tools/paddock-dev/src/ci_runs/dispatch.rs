@@ -498,6 +498,7 @@ pub fn run(
                 req.git_ref,
                 wanted.iter().map(|c| c.name()).collect::<Vec<_>>().join(" and ")
             );
+            after_quiet_window(req, clock, log)?;
             return send(http, target, req, waited, log);
         }
         // A train's workflow does not wait for its own train's other workflows: its identity is the ref's head commit, read
@@ -552,6 +553,7 @@ pub fn run(
             );
         }
     }
+    after_quiet_window(req, clock, log)?;
     send(http, target, req, waited, log)
 }
 
@@ -593,6 +595,15 @@ pub fn yield_to_trains(
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
     }
+}
+
+/// A dispatch that asked for the nightly's quiet window ([`Request::quiet`]) and falls in it waits until it ends (user decision 390), on
+/// the queue's own wait ([`super::dispatch_queue::wait_quiet_window`]): its `--max` counts from the dispatch, not from this wait.
+fn after_quiet_window(req: &Request, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<(), String> {
+    let Some(quiet) = &req.quiet else { return Ok(()) };
+    super::dispatch_queue::wait_quiet_window(quiet, clock, crate::throttle::WAIT_BACKSTOP, req.interval, log)
+        .map(|_| ())
+        .map_err(|e| format!("not dispatching {} on {}: {e}", req.workflow, req.git_ref))
 }
 
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
@@ -1414,6 +1425,53 @@ mod tests {
         let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
         assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
         assert_eq!(http.posts.len(), 1);
+    }
+
+    thread_local! {
+        /// The wall time of the quiet-window test, UTC minute of the day, moved only by its clock's sleeps (decision 358: the real clock is never read).
+        static WALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A clock whose sleeps move its elapsed time and the wall minute.
+    struct WallClock(Duration, u32);
+    impl Clock for WallClock {
+        fn elapsed(&self) -> Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0 += d;
+            let minute = (u64::from(self.1) + self.0.as_secs() / 60) % 1440;
+            WALL.with(|w| w.set(minute as u32));
+        }
+    }
+
+    /// User decision 390: a dispatch that falls in the quiet window queues until it ends and is then sent, not refused; its `--max` (1 min here)
+    /// counts from the dispatch, so a wait of 1 h 45 min before it never ends the dispatch.
+    #[test]
+    fn a_dispatch_in_the_quiet_window_waits_for_its_end_and_its_max_does_not_count_the_wait() {
+        let start = 20 * 60 + 45;
+        WALL.with(|w| w.set(start));
+        let mut clock = WallClock(Duration::ZERO, start);
+        let mut log = Vec::new();
+        let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "1m", Some("15s")).unwrap();
+        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
+            expected: 60,
+            now: || WALL.with(std::cell::Cell::get),
+        });
+        let mut http = Script::new(vec![runs(&[])]);
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        let log = String::from_utf8(log).unwrap();
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}\n{log}");
+        assert_eq!(http.posts.len(), 1, "sent once, after the window");
+        assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
+        assert!(clock.0 >= Duration::from_secs(105 * 60), "it waited the window out: {:?}", clock.0);
+        assert_eq!(WALL.with(std::cell::Cell::get), 22 * 60 + 30);
     }
 
     #[test]

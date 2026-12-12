@@ -36,9 +36,10 @@
 use super::client::{Client, RunInfo};
 use super::dispatch::{Dispatched, Target, goes_first, unfinished_runs};
 use super::reservation::Held;
+use super::rule54::window::{self, Quiet};
 use crate::health::{Health, wait_held};
 use crate::http::Http;
-use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration};
+use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration, wait_for};
 use paddock_proc::{ProcessId, StartTime};
 use std::fs::File;
 use std::io::Write;
@@ -437,6 +438,82 @@ pub fn wait_turn(
         }
         Outcome::Broken { error, .. } => Err(format!("the run list or the queue folder could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
+    }
+}
+
+/// A clock that counts from the moment it was made, so a wait with its own limit does not inherit the time already spent: the
+/// quiet-window wait is not run time of `--max`, and `--max` is not spent on it.
+struct Since<'a> {
+    inner: &'a mut dyn Clock,
+    from: Duration,
+}
+
+impl Clock for Since<'_> {
+    fn elapsed(&self) -> Duration {
+        self.inner.elapsed().saturating_sub(self.from)
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.inner.sleep(d);
+    }
+}
+
+/// Waits while the nightly's quiet window forbids the start ([`Quiet::refusal`]).
+struct QuietProbe<'a> {
+    quiet: &'a Quiet,
+    said: bool,
+    notes: Vec<String>,
+}
+
+impl Probe for QuietProbe<'_> {
+    fn describe(&self) -> String {
+        "the nightly's quiet window to end (no --max counts here; it counts from the dispatch)".into()
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        Ok(match self.quiet.refusal() {
+            None => Poll::Done("outside the quiet window".into()),
+            Some(_) => {
+                let line = format!("waiting: quiet window until {} UTC", window::ends_at());
+                if !self.said {
+                    self.said = true;
+                    self.notes.push(format!("queue: {line}"));
+                }
+                Poll::Pending(line)
+            }
+        })
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+    fn next_step(&self) -> String {
+        "dispatch again after the window ends".into()
+    }
+}
+
+/// Waits until the quiet window lets the start go (user decision 390, 2026-12-12: a dispatch that falls in it queues until it ends and
+/// says so, instead of being refused). `Ok(waited)`: the start may go now (`ZERO` when it could at once, or when the run can never fit
+/// outside the window: the last look before the POST refuses it as before). The wait is not `--max` (that counts from the dispatch):
+/// it is bounded by `limit`, a backstop (ER-32), on a clock of its own.
+pub fn wait_quiet_window(
+    quiet: &Quiet,
+    clock: &mut dyn Clock,
+    limit: Duration,
+    interval: Duration,
+    log: &mut dyn Write,
+) -> Result<Duration, String> {
+    if !window::fits_outside(quiet.expected) {
+        return Ok(Duration::ZERO);
+    }
+    let from = clock.elapsed();
+    let mut own = Since { inner: clock, from };
+    let mut probe = QuietProbe {
+        quiet,
+        said: false,
+        notes: Vec::new(),
+    };
+    match wait_for(&mut probe, &mut own, limit, interval, log) {
+        Outcome::Done { elapsed, .. } => Ok(elapsed),
+        Outcome::TimedOut { last, max } => Err(format!("{last} after {} (the backstop of a wait, not --max)", fmt_duration(max))),
+        Outcome::Broken { error, .. } | Outcome::Failed { detail: error, .. } => Err(error),
     }
 }
 

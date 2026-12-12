@@ -343,3 +343,106 @@ fn the_pure_decision_names_every_reason() {
     }
     assert_eq!(decide(&View::default(), 5), Verdict::Go);
 }
+
+// ---- the nightly's quiet window (user decision 390): a dispatch that falls in it queues until it ends ----
+
+use std::cell::Cell;
+
+thread_local! {
+    /// The wall time of the test, UTC minute of the day: set by the test, moved only by its clock's sleeps (ER-12, decision 358: no test
+    /// reads the real clock).
+    static MINUTE: Cell<u32> = const { Cell::new(0) };
+}
+
+fn wall_now() -> u32 {
+    MINUTE.with(Cell::get)
+}
+
+/// A clock whose sleeps move both its elapsed time and the wall minute.
+struct Wall {
+    spent: Duration,
+    start: u32,
+}
+
+impl Wall {
+    fn at(hour: u32, minute: u32) -> Wall {
+        let start = hour * 60 + minute;
+        MINUTE.with(|m| m.set(start));
+        Wall {
+            spent: Duration::ZERO,
+            start,
+        }
+    }
+}
+
+impl Clock for Wall {
+    fn elapsed(&self) -> Duration {
+        self.spent
+    }
+    fn sleep(&mut self, d: Duration) {
+        self.spent += d;
+        let minute = (self.start as u64 + self.spent.as_secs() / 60) % 1440;
+        MINUTE.with(|m| m.set(minute as u32));
+    }
+}
+
+fn quiet(expected: u32) -> Quiet {
+    Quiet { expected, now: wall_now }
+}
+
+fn quiet_wait(clock: &mut Wall, expected: u32, limit: Duration) -> (Result<Duration, String>, String) {
+    let mut log = Vec::new();
+    let got = wait_quiet_window(&quiet(expected), clock, limit, Duration::from_secs(15), &mut log);
+    (got, String::from_utf8(log).unwrap())
+}
+
+#[test]
+fn a_dispatch_in_the_quiet_window_waits_until_it_ends_and_says_so() {
+    // 20:45 UTC is 04:45 at UTC+8, inside the window (20:30 to 22:30 UTC): it waits for the end, not for --max.
+    let mut clock = Wall::at(20, 45);
+    let (got, log) = quiet_wait(&mut clock, 60, Duration::from_secs(8 * 3600));
+    let waited = got.unwrap();
+    assert!(
+        waited >= Duration::from_secs(105 * 60) && waited < Duration::from_secs(106 * 60),
+        "{waited:?}"
+    );
+    assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
+    assert_eq!(wall_now(), 22 * 60 + 30, "it went on at the end of the window");
+    assert!(quiet(60).refusal().is_none());
+}
+
+#[test]
+fn a_run_that_would_still_be_running_when_the_window_opens_waits_for_it_too() {
+    let mut clock = Wall::at(20, 0);
+    let (got, log) = quiet_wait(&mut clock, 60, Duration::from_secs(8 * 3600));
+    assert!(
+        got.unwrap() >= Duration::from_secs(150 * 60),
+        "waits to 22:30, not only to the opening"
+    );
+    assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
+}
+
+#[test]
+fn outside_the_window_it_goes_at_once_and_says_nothing() {
+    let mut clock = Wall::at(12, 0);
+    let (got, log) = quiet_wait(&mut clock, 60, Duration::from_secs(60));
+    assert_eq!(got, Ok(Duration::ZERO));
+    assert!(!log.contains("waiting: quiet window"), "{log}");
+}
+
+#[test]
+fn a_run_that_can_never_fit_outside_the_window_is_not_waited_for() {
+    let mut clock = Wall::at(21, 0);
+    let (got, _) = quiet_wait(&mut clock, 24 * 60, Duration::from_secs(60));
+    assert_eq!(got, Ok(Duration::ZERO), "left to the last look before the POST, which refuses it");
+    assert!(quiet(24 * 60).refusal().is_some());
+}
+
+#[test]
+fn the_wait_for_the_window_has_a_backstop() {
+    let mut clock = Wall::at(21, 0);
+    let (got, log) = quiet_wait(&mut clock, 60, Duration::from_secs(10 * 60));
+    let why = got.unwrap_err();
+    assert!(why.contains("quiet window until 22:30 UTC") && why.contains("not --max"), "{why}");
+    assert!(log.contains("limit 10m reached"), "{log}");
+}
