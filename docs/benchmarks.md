@@ -179,6 +179,37 @@ uses it, results in
   13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
   to the new base; folders are kept, so only what changed rebuilds).
 
+### 2026-12-12, ready-check lane build folders, cold against warm (`./dev merge ready-check`, user decision 368)
+
+- **Commit:** `fix/ready-check-warm-scratch` (its tip is in the hand-off), base origin/main 161cc4ea6; the tool ran from that worktree's `./dev`,
+  so the cap and the lane hold were live.
+- **Sizes (the cap):** `du -sh` of each lane's folders on the Mac mini, read-only, 2026-12-12, before the run: in-tree `crates/target` 9.3, 20, 9.3
+  and 15 GiB (lanes 0 to 3); `tools/paddock-dev/target` 12, 15, 11 and 11 GiB; `tools/throttle/target` 0.6 to 1.0 GiB; lane 3 also `apps/debrief`
+  2.5, `apps/dyno` 7.3, `apps/pitcrew` 1.2 GiB; lane 3's gen-check folder 23 GiB in all; after the runs below lane 0's gen-check
+  `tools-paddock-dev` folder is 2.8 GiB. 20 GiB per workspace (`scratch::CAP_BYTES`, the push gates' `kept::CAP_GB`) is above every workspace
+  folder but the largest `crates` (20 GiB, at the cap), so it removes runaway growth, incremental caches first.
+- **What ran:** `./dev merge ready-check chore/agents-md-slim --base origin/main` twice in a row; one branch, so one lane (lane 0). Cold: lane 0's
+  in-tree build folders were moved aside first and it had no gen-check folder (none existed for lanes 0 to 2), so every build folder of the lane
+  started empty (sccache's machine-wide cache was on in both runs). Warm: the folders the cold run left. Lane 0's moved-aside folders were put
+  back afterwards.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same throttle queue throughout. 1-minute load:
+  23.4 at the cold start, 32.5 at its end; 10.1 at the warm start, 17.1 at its end.
+- **Result (one run each; the row table, `row-timings.tsv` of each run):**
+
+  | row | cold: queued s | cold: run s | warm: queued s | warm: run s |
+  |---|---|---|---|---|
+  | goldens (builds in the lane's gen-check folder) | 1873.6 | 130.0 | 1044.5 | 60.0 |
+  | conformance | - | 49.4 | - | 0.0 (pass record) |
+  | gates-register | - | 15.2 | - | 0.0 (pass record) |
+  | clippy, clippy-windows tools/paddock-dev | - | 0.0 (pass record) | - | 0.0 (pass record) |
+
+  Wall clock: cold 2093 s, warm 1129 s; both `ok`, exit 0.
+- **Reading it:** the build that ran, goldens, took 2.2 times less in a warm lane (130.0 s against 60.0 s). The wall clock is mostly time queued in
+  throttle behind other agents' steps (89% cold, 93% warm), so it says little about the folders. Not measured: Clippy in a cold against a warm
+  in-tree folder (the branch's tree on this base already had pass records from its author's push, so both runs reused them; a branch with
+  no record would build them), and a warm run after `main` has moved (the lane resets to the new base and only what changed rebuilds). One
+  run each on a busy machine: a guide, not a claim (ER-28).
+
 ### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
 
 - **Verdict: not changed.** Turning incremental compilation off cuts the cold build's file events by 73%, its folder by 42% and its files by 87%,

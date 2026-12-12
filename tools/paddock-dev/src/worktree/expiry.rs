@@ -105,6 +105,12 @@ pub fn held_reason(dir: &std::path::Path, processes: &crate::safe_remove::Proces
     if !dir.exists() {
         return None;
     }
+    // A `merge ready-check` lane a run holds keeps everything, whatever its git lock says (user decision 368): the run builds in it.
+    match crate::kept_folders::lanes::hold(dir) {
+        Ok(crate::kept_folders::lanes::Hold::Held) => return Some("a `merge ready-check` run holds this lane".to_string()),
+        Err(why) => return Some(format!("whether a `merge ready-check` run holds this lane is not known ({why})")),
+        Ok(_) => {}
+    }
     let Ok(repo) = Repo::discover(dir) else {
         return Some("its worktree's repository cannot be read".to_string());
     };
