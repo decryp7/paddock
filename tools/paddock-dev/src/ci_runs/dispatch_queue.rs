@@ -1,4 +1,3 @@
-// ci-runs-reader: ci dispatch queue: lists unfinished runs and this machine's trial tickets; no verdict
 //! The trial queue of `./dev ci dispatch --trial` (user decision 390, 2026-12-12): one shared queue in front of the runners.
 //!
 //! **Why.** Train bk's rule 54 took about 12 h because builder trials took the runners between its apps, and four trials gave up after 2
@@ -178,7 +177,7 @@ impl Queue {
         let path = self.dir.join(seen.file_name());
         std::fs::rename(&made, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Ticket {
-            file: Some(file),
+            _lock: Some(file),
             path,
             seen,
             kept: false,
@@ -225,8 +224,8 @@ impl Queue {
 /// A place in the queue, held while this value lives. Dropping it ends the turn: the file goes, then the lock.
 #[derive(Debug)]
 pub struct Ticket {
-    /// Holds the kernel lock for as long as it is open.
-    file: Option<File>,
+    /// Holds the kernel lock for as long as it is open (never read: closing it is its use).
+    _lock: Option<File>,
     path: PathBuf,
     seen: Seen,
     /// Set by a test that stands in for a killed holder: its file stays.
@@ -254,7 +253,7 @@ impl Ticket {
     #[cfg(test)]
     pub(crate) fn abandon(mut self) -> PathBuf {
         self.kept = true;
-        self.file = None;
+        self._lock = None;
         self.path.clone()
     }
 }
@@ -413,7 +412,7 @@ pub fn wait_turn(
     limit: Duration,
     interval: Duration,
     log: &mut dyn Write,
-    mut health: Option<&mut Health<'_>>,
+    health: Option<&mut Health<'_>>,
 ) -> Result<Result<Duration, Dispatched>, String> {
     let before = clock.elapsed();
     let mut client = Client::new(http, target.server, target.repo, target.token);
@@ -425,7 +424,7 @@ pub fn wait_turn(
         notes: Vec::new(),
         said: String::new(),
     };
-    match wait_held(&mut probe, health.as_deref_mut(), clock, limit, interval, log) {
+    match wait_held(&mut probe, health, clock, limit, interval, log) {
         Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),
         Outcome::TimedOut { last, max } => {
             let _ = writeln!(

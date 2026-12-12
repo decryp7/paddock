@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests of the trial queue, over the fake runs API
 //! The trial queue against a fake runs API and real ticket files in a temporary folder.
 
 use super::*;
