@@ -1,0 +1,47 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C07"
+ ],
+ "findings": [
+  {
+   "check": "C07",
+   "severity": "error",
+   "rule": 25,
+   "file": "app/src-tauri/tauri.conf.json",
+   "line": 1,
+   "message": "the version differs: app/src-tauri/tauri.conf.json=1.2.3, app/package.json=1.2.4, app/src-tauri/Cargo.toml=1.2.5",
+   "fix": "Bump every place together (one release commit)."
+  },
+  {
+   "check": "C07",
+   "severity": "error",
+   "rule": 25,
+   "file": ".gitea/workflows/release.yml",
+   "line": 6,
+   "message": "release job \"publish-site\" does not need: lint, ship, release",
+   "fix": "Add them to `needs:` of publish-site so a tag cannot publish past a red or skipped gate."
+  },
+  {
+   "check": "C07",
+   "severity": "error",
+   "rule": 25,
+   "file": ".gitea/workflows/release.yml",
+   "line": 8,
+   "message": "release job \"ship\" does not need: lint, publish-site, release",
+   "fix": "Add them to `needs:` of ship so a tag cannot publish past a red or skipped gate."
+  },
+  {
+   "check": "C07",
+   "severity": "error",
+   "rule": 25,
+   "file": ".gitea/workflows/release.yml",
+   "line": 12,
+   "message": "release job \"release\" does not need: publish-site, ship",
+   "fix": "Add them to `needs:` of release so a tag cannot publish past a red or skipped gate."
+  }
+ ],
+ "waived": [],
+ "errors": 4,
+ "warnings": 0
+}

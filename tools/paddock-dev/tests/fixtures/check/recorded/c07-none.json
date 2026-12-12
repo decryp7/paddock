@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C07"
+ ],
+ "findings": [
+  {
+   "check": "C07",
+   "severity": "error",
+   "rule": 25,
+   "file": "app/src-tauri",
+   "line": 1,
+   "message": "no version found in tauri.conf.json, package.json, Cargo.toml or CHANGELOG.md",
+   "fix": "Write the version in the places the release reads."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C32"
+ ],
+ "findings": [
+  {
+   "check": "C32",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/paddock-i18n.json",
+   "line": 1,
+   "message": "no paddock-i18n.json: the app does not declare its translation build, so nothing keeps its catalogs current",
+   "fix": "Add paddock-i18n.json (see @decryp7/paddock-ui, paddock-i18n build) and run `paddock-i18n build`."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

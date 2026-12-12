@@ -165,6 +165,10 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         Ok(c) => c,
         Err(m) => return usage_error(err, &m),
     };
+    let config = ["preflight", "artifacts", "version", "paddock"]
+        .into_iter()
+        .filter_map(|k| o.value(k).map(|v| (k, v)))
+        .fold(config, |c, (k, v)| c.with_run_input(k, v));
     let only = o
         .value("only")
         .map(|s| s.split(',').map(|x| x.trim().to_uppercase()).collect::<Vec<_>>());

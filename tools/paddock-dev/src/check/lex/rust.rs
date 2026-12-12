@@ -226,8 +226,8 @@ pub fn implies_test(predicate: &str) -> bool {
     parts.into_iter().any(implies_test)
 }
 
-/// The length in chars of a test-only `#[cfg(..)]` attribute (spaces allowed between its tokens) that starts at `at`, or None.
-fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
+/// The length in chars of a `#[cfg(..)]` attribute whose predicate `marks` accepts (spaces allowed between its tokens) that starts at `at`, or None.
+fn cfg_attr_where(chars: &[char], at: usize, marks: &dyn Fn(&str) -> bool) -> Option<usize> {
     let mut i = at;
     let skip = |i: &mut usize| {
         while chars.get(*i).is_some_and(|c| c.is_whitespace()) {
@@ -262,7 +262,7 @@ fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
     }
     let inner: String = chars[inner_start..i - 1].iter().collect();
     skip(&mut i);
-    if !word(&mut i, "]") || !implies_test(&inner) {
+    if !word(&mut i, "]") || !marks(&inner) {
         return None;
     }
     Some(i - at)
@@ -274,11 +274,17 @@ fn cfg_test_attr(chars: &[char], at: usize) -> Option<usize> {
 /// `conformance/src/util/rust-test-items.mjs`: an audit of production code reads this, never "the text before the first
 /// `#[cfg(test)]`" (a landmark, not an item boundary).
 pub fn without_test_items(masked: &str) -> String {
+    without_items_where(masked, &implies_test)
+}
+
+/// [`without_test_items`] for any `cfg` predicate: every item behind a `#[cfg(..)]` whose inner text `marks` accepts is blanked (an audit of
+/// another cfg, such as C171's `unix`, passes its own; the twin of `withoutTestItems(masked, predicate)`).
+pub fn without_items_where(masked: &str, marks: &dyn Fn(&str) -> bool) -> String {
     let chars: Vec<char> = masked.chars().collect();
     let mut out = chars.clone();
     let mut at = 0;
     while at < chars.len() {
-        let Some(len) = (chars[at] == '#').then(|| cfg_test_attr(&chars, at)).flatten() else {
+        let Some(len) = (chars[at] == '#').then(|| cfg_attr_where(&chars, at, marks)).flatten() else {
             at += 1;
             continue;
         };
@@ -334,6 +340,16 @@ pub fn without_test_items(masked: &str) -> String {
         at = end;
     }
     out.into_iter().collect()
+}
+
+/// `masked` with everything but the test-only items blanked (newlines and offsets kept): what an audit of test code reads.
+pub fn only_test_items(masked: &str) -> String {
+    let production: Vec<char> = without_test_items(masked).chars().collect();
+    masked
+        .chars()
+        .enumerate()
+        .map(|(i, c)| if c != '\n' && production.get(i) == Some(&c) { ' ' } else { c })
+        .collect()
 }
 
 /// The lines of `text` with the lines of `#[cfg(test)]` items emptied (line numbers stay), for an audit of production code.

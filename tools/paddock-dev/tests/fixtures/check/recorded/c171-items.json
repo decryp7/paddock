@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C171"
+ ],
+ "findings": [
+  {
+   "check": "C171",
+   "severity": "error",
+   "rule": 42,
+   "file": "crates/a/src/lib.rs",
+   "line": 4,
+   "message": "passes a Unix-style absolute path literal to a path constructor or validator: it is not absolute on Windows (the 2026-11-25 Windows-only CI failures); this line is new, so it blocks",
+   "fix": "Use paddock-testkit::path (rule 42, share first). Build the path from parts under a temporary folder with `paddock_testkit::path::under` (or `paddock_testkit::path::abs` where no folder is needed) and compare with `paddock_testkit::path::same_path`, never as text. A Unix-only case sits behind `#[cfg(unix)]` or carries `// conformance: abs-path — <why>`."
+  },
+  {
+   "check": "C171",
+   "severity": "error",
+   "rule": 42,
+   "file": "crates/a/src/tests.rs",
+   "line": 1,
+   "message": "passes a Unix-style absolute path literal to a path constructor or validator: it is not absolute on Windows (the 2026-11-25 Windows-only CI failures); this line is new, so it blocks",
+   "fix": "Use paddock-testkit::path (rule 42, share first). Build the path from parts under a temporary folder with `paddock_testkit::path::under` (or `paddock_testkit::path::abs` where no folder is needed) and compare with `paddock_testkit::path::same_path`, never as text. A Unix-only case sits behind `#[cfg(unix)]` or carries `// conformance: abs-path — <why>`."
+  },
+  {
+   "check": "C171",
+   "severity": "error",
+   "rule": 42,
+   "file": "crates/a/src/thing_test.rs",
+   "line": 1,
+   "message": "passes a Unix-style absolute path literal to a path constructor or validator: it is not absolute on Windows (the 2026-11-25 Windows-only CI failures); this line is new, so it blocks",
+   "fix": "Use paddock-testkit::path (rule 42, share first). Build the path from parts under a temporary folder with `paddock_testkit::path::under` (or `paddock_testkit::path::abs` where no folder is needed) and compare with `paddock_testkit::path::same_path`, never as text. A Unix-only case sits behind `#[cfg(unix)]` or carries `// conformance: abs-path — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 3,
+ "warnings": 0
+}

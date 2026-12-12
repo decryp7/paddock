@@ -114,6 +114,42 @@ pub(crate) fn live_tree_sound(id: &str) {
     }
 }
 
+/// The run of check `id` over this working tree for a check CI does not gate (`conformance.skip`, docs/gates.toml `not_gated`): the tree
+/// may well hold findings, so soundness here is that the check ran to the end over what it read and passed its own control; while the
+/// JavaScript module exists, its answer over the tree must be the same.
+pub(crate) fn live_tree_runs(id: &str) {
+    let root = repo_root();
+    let id_owned = id.to_string();
+    let r = paddock_testkit::guarded("a ported check over the live tree", LIVE_STALL, {
+        let root = root.clone();
+        move |progress| {
+            let tree = Tree::open(&root).with_progress(move || progress.tick());
+            let opts = RunOptions {
+                base_ref: Some(live_base(&root)),
+                ..options(&id_owned, &root, "paddock")
+            };
+            run_checks_in(&tree, &opts, &registry()).unwrap()
+        }
+    });
+    let json = r.json();
+    let runs = json["runs"].as_array().unwrap();
+    assert!(!runs.is_empty(), "{id}: the report has no run record");
+    for run in runs {
+        if run["notCheckedOut"].as_array().is_some_and(|a| !a.is_empty()) {
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                &format!("{id}: a path of this commit is not checked out here (a sparse checkout)"),
+                "run it in a full checkout",
+            );
+            return;
+        }
+        assert!(run["ran"] == true && run["completed"] == true && run["control"] == true, "{id}: did not run to the end: {run}");
+    }
+    if js_module_present(id) {
+        assert_eq!(shared_part(&json), js_answer(id, &root, "paddock"), "{id} over this tree: the Rust and JavaScript checks differ");
+    }
+}
+
 /// A scratch tree of `files`.
 pub(crate) fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();

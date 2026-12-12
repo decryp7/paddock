@@ -81,6 +81,22 @@ impl Config {
         Ok(Config { app, values })
     }
 
+    /// The inputs of this run that the command line names (`--preflight`, `--artifacts`, `--version`, `--paddock`), kept under
+    /// `runInputs` so a check reads them through [`Config::run_input`]: they belong to the run, not to `paddock.conformance.json`.
+    #[must_use]
+    pub fn with_run_input(mut self, key: &str, value: &str) -> Config {
+        let inputs = self.values.entry("runInputs").or_insert_with(|| json!({}));
+        if let Some(m) = inputs.as_object_mut() {
+            m.insert(key.to_string(), json!(value));
+        }
+        self
+    }
+
+    /// A command-line input of this run ([`Config::with_run_input`]), or `None` when the run was not given it.
+    pub fn run_input(&self, key: &str) -> Option<&str> {
+        self.values.get("runInputs")?.get(key)?.as_str()
+    }
+
     /// The app name.
     pub fn app(&self) -> &str {
         &self.app

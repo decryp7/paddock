@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C32"
+ ],
+ "findings": [
+  {
+   "check": "C32",
+   "severity": "warn",
+   "rule": 40,
+   "file": "app/paddock-i18n.json",
+   "line": 1,
+   "message": "@decryp7/paddock-ui is not installed, so the catalogs were not checked",
+   "fix": "Run `npm ci` before the conformance step."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}
