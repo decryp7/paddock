@@ -69,7 +69,7 @@ export function repoDaysOption(all: readonly RepoDay[], t: ChartTokens, plotPx =
     xAxis: { type: 'category', show: false, data: days.map((d) => d.start) },
     yAxis: { type: 'value', show: false },
     tooltip: { show: false },
-    // A failure is drawn at its true height (rule NEW-stack-top-true). In bars too narrow or short for the hatch it takes Failed's
+    // A failure is drawn at its true height (rule 120). In bars too narrow or short for the hatch it takes Failed's
     // short shape, a row of wide cuts (pd-chart's stackLayoutPatch, user decision 328): never a plain red, which was colour alone (round 9,
     // P1-1). The row's success rate and the chart's label name the counts (a sparkline has no tooltip).
     series: withStackGap([bars('success', 0, outcomeItemStyle('succeeded', outcomeColors(t))), bars('failure', 1, outcomeItemStyle('failed', outcomeColors(t)))], t.surface),

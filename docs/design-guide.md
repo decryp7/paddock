@@ -285,12 +285,12 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   their boundary. The top segment of a gapped stack draws its surface border above its value, so its fill starts at the value; in a
   stack where some segment has the surface border, a segment without it (edged, or short with its border dropped) is drawn 1 px in on
   each side, so it lines up with the gapped fills (no cap wider than the bar). Screen and export run the same pass (`layOutAndCrisp`). **True heights** (rule
-  NEW-stack-top-true, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
+  120, user decision 276): ECharts draws every segment at its true height, so a stack's top is never more than 1 device
   pixel from its value; a segment below the minimum (3 device pixels of fill inside its border at its top and bottom) is drawn without
   that gap border (a series' own edge kept, no wider than half the segment), and read from the tooltip, as Grafana and Kibana draw small values. A series that draws its own edge
   (Failed, Cancelled, Unknown) keeps it; ECharts draws a bar's border inside the bar, so two plain segments are 2 px apart (1 px of
   each), a plain and an edged one 1 px.
-- **Patterns have edges** (rule NEW-pattern-has-edge): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
+- **Patterns have edges** (rule 119): a mark with a decal is edged in its own colour, 2 px (`withPatternEdge`,
   applied by `outcomeItemStyle` and `withStackGap`); a pattern in the surface colour would otherwise break its outline.
 - **Time buckets** (user decision 272): a time bar chart chooses its buckets so every bar is at least 4 px wide at its actual width
   (`maxBucketsForWidth`, `MIN_BAR_PX`), as Kibana's auto interval does: a bar's share of its slot is `BUCKET_BAR_PX` (6 px), so it is
@@ -301,7 +301,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   widens to the next multiple that fits, and the title names the bucket drawn. Exception: Debrief's timeline histogram (SVG paths
   under the timeline, not a pd-chart) keeps 2 px a bucket: it is a density strip read as a shape, with no gap and no stack to
   read bar by bar; its quiet levels' outline is its cue. It also keeps its minimum heights for Warning, Error and Fatal
-  (`MIN_SEGMENT` in Debrief's `timeline/histogram.ts`, the one make-small-visible mechanism left outside rule NEW-stack-top-true): the strip
+  (`MIN_SEGMENT` in Debrief's `timeline/histogram.ts`, the one make-small-visible mechanism left outside rule 120): the strip
   has no value axis to read a height against, and its point is to show that a single problem happened among thousands of events.
   Approved by the user as an exception: user decision 319.
 - **Outcomes** (`outcomeItemStyle`): Succeeded the neutral bar; Failed the danger colour hatched with surface-coloured diagonal stripes
@@ -310,7 +310,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   only cue (decision 269); Unknown hollow inside a 2 px outline. The legend and the tooltip name each one; each legend key is its
   status's tall look, with its short row (16 by 2 px) between the key and the name (user decision 351), Succeeded's solid; a legend
   that wraps onto a second line moves the plot down (`legendClearancePatch`, at least `LEGEND_CLEARANCE_PX` 4 px clear). **At any
-  size** (user decision 328, rule NEW-status-cue-any-size): a segment too short or narrow for its pattern (its edge and one period) is
+  size** (user decision 328, rule 124): a segment too short or narrow for its pattern (its edge and one period) is
   its status's short shape, its tall look collapsed to one row at least 2 px tall (`SHORT_ROW_MIN_PX`; at 1 px a row averaged 1.4 to
   2.0:1 at a ratio of 1), never a plain fill: Failed wide cuts (3 px on, 2 off), Cancelled sparse cuts (2 on, 4 off), Unknown a 1 px
   outline, or fine cuts (1 on, 1 off) where even that does not fit; Succeeded stays solid (`OUTCOME_SHORT_CUE`, `shortCueStyle`). The
@@ -322,10 +322,10 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
 - **Reference lines**: a target or threshold a reader judges a series against is a dashed 1 px line with its label at the right end
   ("90", "limit 90%"), in a colour at 3:1 on the card, drawn under the bars (a z below the series), as Highcharts' plot lines and
   Grafana's thresholds are: a bar is never covered by it (user decision 277). Dyno's stability score has one at 90. **Every mark line
-  and mark area is beneath the data, with no halo** (user decision 329, rule NEW-marks-beneath-data): pd-chart sets them to `MARK_Z`
+  and mark area is beneath the data, with no halo** (user decision 329, rule 125): pd-chart sets them to `MARK_Z`
   and strips any shadow (`marksBeneath`); a mark is told from a bar of its own hue by its dash and its tooltip. Debrief's lifecycle
   lines had a surface-coloured halo that washed out the bars they crossed.
-- **Fonts** (user decisions 326 and 330, rule NEW-canvas-after-fonts): every chart canvas waits for the fonts it draws with through
+- **Fonts** (user decisions 326 and 330, rule 126): every chart canvas waits for the fonts it draws with through
   `chartFontReady` before its first draw; ECharts keeps the layout of its first measure. Charts draw in the family's bundled fonts
   (user decision 354): the shared theme reads `--pd-font-sans` and `--pd-font-mono` through `readPaddockTokens` (`fontFamily`,
   `fontMono`), and an app's chart options name no font of their own. A stack goes through `chartFontStack` (user decision 345), which
@@ -334,7 +334,7 @@ series beyond 6 fold into one neutral "Other". Known weak pair: light slot 1 and
   views, the flame graph included; since decision 354 every drawn font must start with Inter or JetBrains Mono, both bundled, and the
   page's own text is read too, by the fonts Chromium rendered it with (`CSS.getPlatformFontsForNode`): another font only for glyphs
   the Latin faces lack. Text renders the same face on every OS; the goldens still keep one set per OS for the rasteriser.
-- **How charts are checked** (user decision 318, rules NEW-check-tests-promises and NEW-pixel-promise-from-pixels), the common practice
+- **How charts are checked** (user decision 318, rules 121 and 122), the common practice
   of charting libraries: **what the layout says exactly is asserted from it**, and **what a chart looks like is a reviewed golden**.
   `chartLayoutProblems` in `@decryp7/paddock-e2e` reads every bar from ECharts' layout and the elements it drew (through the instance
   on `.pd-surface`, per series and grid) and asserts: every bar the data holds is laid out; every bar at least `MIN_BAR_PX` wide;

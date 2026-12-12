@@ -11,7 +11,7 @@ import { pinnedInstant, type PinnedClockSetting } from './pinned-clock.ts';
  *   drawing surface (`.pd-surface`'s `pdEcharts`), per series and per grid: every bar the data holds is laid out; every bar is at least
  *   {@link MIN_BAR_PX} wide (user decision 272); every join of a stack is separated (the surface-coloured ring of a gapped segment, or
  *   1 px of space between two edged ones: decisions 267, 269, 279); every stack's top is within a device pixel of its value, the
- *   stack's sum through the axis (`convertToPixel`, rule NEW-stack-top-true); every segment of a stack shows the same sides (decision
+ *   stack's sum through the axis (`convertToPixel`, rule 120); every segment of a stack shows the same sides (decision
  *   294); and every stack's edges are on whole device pixels (`crispStacks`). Colours are the token tests' (`npm run test:tokens`).
  * - **Fail closed**: whatever cannot be read is a failure, unless the user approved leaving it out; then it carries that decision as a
  *   typed {@link Exemption} and is listed, never counted as a pass.
@@ -342,7 +342,7 @@ export function layoutProblems(layout: ChartLayout): LayoutReport {
     // Width (user decision 272).
     const laid = Math.max(...segs.map((b) => b.layoutWidth));
     if (laid < MIN_BAR_PX - EPS) out.problems.push(`${name}: ${label(top)}: it is ${laid.toFixed(1)} px wide (at least ${MIN_BAR_PX})`);
-    // Top true to its value (rule NEW-stack-top-true): the first row it draws (inside a gapped top's surface ring) against the value.
+    // Top true to its value (rule 120): the first row it draws (inside a gapped top's surface ring) against the value.
     if (top.valueY === undefined || !Number.isFinite(top.valueY)) out.problems.push(`${name}: ${label(top)}: its value has no position on the axis (not measured)`);
     else {
       const drawnTop = top.y + (ring(top) ? top.drawnBorder : 0);

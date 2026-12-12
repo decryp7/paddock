@@ -4976,7 +4976,7 @@ a good one passed (the median across bars hid it), a chart of only pale bars pas
 a band, a 2.3:1 top segment of 2 px passed, a missing gap beside a drawn one passed, ten touching bars with four at 2.1:1 passed as one bar, and
 Spotter's Downloads chart was measured on its lower grid only. Fix: the check reads each bar's rectangle from ECharts' layout
 (`getItemLayout`, per series and grid, times the device pixel ratio) and samples the top edge and the joins at the positions it gives; every
-bar is judged alone and counted against the data (rule NEW-drawn-check-uses-layout). The review's cases are fixtures in
+bar is judged alone and counted against the data (rule 118). The review's cases are fixtures in
 `ui/projects/paddock-e2e/src/drawn-marks.test.ts` that must stay red. The gap itself became ECharts' own border (`withStackGap`), not a custom
 series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug. Decision 272
 then made every edge ECharts' own border too (Debrief's quiet levels and Other included) and deleted the outline series, so no
@@ -4994,7 +4994,7 @@ commit lacked it, and left main-only files staged in other worktrees. Fix: captu
 Decision 272 drew every stack segment at least 5 px tall so a small value kept its gap and colour. A 1 px value then pushed its bar's top
 4 px above its value: Debrief's level chart showed a cap on every bar and no longer read true against its axis. The drawn check measured
 contrast and gaps, never where the top was. Grafana and Kibana draw a small value at its true height and leave it to the tooltip. Fix:
-true heights (rule NEW-stack-top-true); a segment below the minimum loses its gap border instead of growing; the drawn check asserts
+true heights (rule 120); a segment below the minimum loses its gap border instead of growing; the drawn check asserts
 every stack's drawn top within one device pixel of its value, with a fixture of the inflated top that stays red. In the same review the
 family theme's `dataZoom: { show: false }` (a look-only theme setting layout) hid two apps' zoom sliders, and three fixes of the round
 before (zero bars hidden, the 2 px pattern edge, square short tops) had no test that failed without them; they were shown red afterwards.
@@ -5238,7 +5238,7 @@ The drawn check skipped the rows under Dyno's reference line once a halo was dra
 near 90, and the skip made that invisible. It took a value's top from the same layout a `barMinHeight` would move, and judged only the
 top segment of each stack. Separately, pd-chart snapped stacks to the pixel grid after each draw through zrender internals and a timer,
 and an export had to repeat that pass. Fix: the check asserts each promise of the chart rules and every skip carries the user's
-approval (rule NEW-check-tests-promises); the reference line is drawn under the bars; pd-chart sets ECharts options only
+approval (rule 121); the reference line is drawn under the bars; pd-chart sets ECharts options only
 (`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
 **Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**
 
@@ -5251,7 +5251,7 @@ test compared two off-screen charts laid out by the same code, so both sides agr
 judged at the 80th percentile of their columns, an allowance meant for top edges. Fix: crispStacks lifts a gapped top's border above the
 value and draws an edged segment 1 px in on each side in a mixed stack; `layOutAndCrisp` is the one pass for screen and export; the check
 reads the top and the sides from the pixels, fills on every column; the export test draws its screen through the real `PdChart` (rule
-NEW-pixel-promise-from-pixels). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
+122). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
 what is drawn.**
 
 Reading the pixels honestly took more than one pass, each found on a real chart: a line across the plot touching a bar (Dyno's 90 line)
@@ -5445,7 +5445,7 @@ never whether that someone still exists, and no cleanup may remove a locked work
 only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
 serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
 
-## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule NEW-checks-land-at-zero)
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule 127)
 
 C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
 the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
@@ -5486,7 +5486,7 @@ read the real clock through `jiff::Timestamp::now()` inside the window code. The
 port. The class is wider: production code in `crates/` and `tools/` holds about 330 reads of the OS clock, five crates keep their own `Clock`
 trait, and a test that depends on any of them depends on the hour it runs in. One port now exists, `paddock_env::clock::Clock` (the real clock in
 `crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (to land at zero after the migration) will list each remaining read; a true use that no test needs
-to set carries `// conformance: clock — <why>`. Rule NEW-clock-port.
+to set carries `// conformance: clock — <why>`. Rule 130.
 
 ## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
 
@@ -5614,7 +5614,7 @@ Cause (confirmed, ER-28): `wait_cached` polled `cached_volumes()` while the list
 
 Class: a test that counts calls into a fake after waiting for the first result of a background job must wait for the job to end (second sighting of the 2026-11-09 lesson). Use `wait_cached` for every volume-cache test.
 
-## A theme switch showed 3.4 to 6.8 s late in WebKit on Linux: the dev server (2026-12-11, trials 10067 to 10102; rule NEW-e2e-wait-on-page-state)
+## A theme switch showed 3.4 to 6.8 s late in WebKit on Linux: the dev server (2026-12-11, trials 10067 to 10102; rule 129)
 `ui/e2e/data.spec.ts` "chart: switching the theme" failed on the nightly with the same canvas picture for the whole 5 s poll. Split into steps, trial
 10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click (refuted: the chart's token re-read, never reached; a lost click, because
 the page's own click listener ran). The page-side timeline of the click (25 runs each, one worker, WebKit on Linux): dev server with a bring-to-front 5.4 to

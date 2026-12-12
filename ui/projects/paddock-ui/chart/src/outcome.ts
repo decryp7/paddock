@@ -21,7 +21,7 @@ export const FAILED_DECAL = { symbol: 'rect', dashArrayX: [1, 0], dashArrayY: [2
  * The pattern on a cancelled series: dots 2 px square, 2 in every 6 px both ways, in the chart surface colour. Cancelled differs from
  * succeeded by its grey (1.3:1) and by this pattern, so a grey shade is never the only cue (user decision 269); it is unlike Failed's
  * dense diagonal stripes. 1 px dots blurred to 1.61:1 at a device pixel ratio of 1 (review 2026-12-05); 2 px dots keep a whole device
- * pixel of surface colour. Its 2 px edge in its own colour keeps the dots off its outline (rule NEW-pattern-has-edge).
+ * pixel of surface colour. Its 2 px edge in its own colour keeps the dots off its outline (rule 119).
  */
 export const CANCELLED_DECAL = { symbol: 'rect', symbolSize: 1, dashArrayX: [2, 4], dashArrayY: [2, 4], rotation: 0 } as const;
 
@@ -62,7 +62,7 @@ export interface PdOutcomeStyle {
 const HATCH_PERIOD_PX = 5;
 /** The dots' period, in CSS pixels: 2 px in every 6 ({@link CANCELLED_DECAL}). */
 const DOTS_PERIOD_PX = 6;
-/** The edge every pattern has (rule NEW-pattern-has-edge) and the outline of Unknown, in CSS pixels. */
+/** The edge every pattern has (rule 119) and the outline of Unknown, in CSS pixels. */
 const OUTCOME_EDGE_PX = 2;
 
 /**

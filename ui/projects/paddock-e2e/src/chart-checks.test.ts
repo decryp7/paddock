@@ -101,7 +101,7 @@ for (const dpr of [1, 2]) {
     for (const e of [...r.exempt]) assert.ok(EXEMPTIONS[e.decision], `decision ${e.decision} is a known exemption`);
   });
 
-  test(`rule NEW-stack-top-true: a top drawn from its value passes; a fill a border below it, or raised above it, fails (ratio ${dpr})`, () => {
+  test(`rule 120: a top drawn from its value passes; a fill a border below it, or raised above it, fails (ratio ${dpr})`, () => {
     // The fill a border low: the ring inside the top (no lift), 1 CSS px = `dpr` device px under the value.
     const low = [bar({ series: 1, x: 5, y: 30, w: 10, h: 20, ring: true }), bar({ series: 2, x: 5, y: 20, w: 10, h: 10, ring: true, valueY: 20 })];
     const lowProblems = problems(chart(low, dpr)).join('\n');
@@ -118,7 +118,7 @@ for (const dpr of [1, 2]) {
     assert.match(problems(chart(goodStack(dpr), dpr, { expected: 3 })).join('\n'), /1 of the 3 bars the data holds were not laid out/);
   });
 
-  test(`rule NEW-check-tests-promises: a bar laid out 3 px wide fails (MIN_BAR_PX), 4 px passes (ratio ${dpr})`, () => {
+  test(`rule 121: a bar laid out 3 px wide fails (MIN_BAR_PX), 4 px passes (ratio ${dpr})`, () => {
     const lone = (w: number) => chart([bar({ stack: null, x: 5, y: 20, w, h: 30, valueY: 20 })], dpr);
     assert.match(problems(lone(3)).join('\n'), /it is 3\.0 px wide \(at least 4\)/);
     assert.deepEqual(problems(lone(4)), []);
@@ -202,7 +202,7 @@ test('decision 344: the cue is read from the drawn pixels: every tall and short 
   assert.equal(pixelCue(['..........', '..........', '..........'], 1), 'blank');
   // Round 10 P2-4: a row anchored to the canvas starts or ends in a cut, and breaks its bar's side.
   assert.equal(pixelCue(['..###..###..###', '..###..###..###'], 1), 'ragged sides');
-  // A tall pattern with no edge on one side (rule NEW-pattern-has-edge).
+  // A tall pattern with no edge on one side (rule 119).
   assert.equal(pixelCue(box(30, 30, 4, HATCH).map((r, i) => (i >= 10 && i < 20 ? `.${r.slice(1)}` : r)), 2), 'broken edge');
   assert.equal(pixelCue([], 1), 'blank');
   // The top of a stack has rounded corners: with their radius given they are its silhouette, not a broken edge.

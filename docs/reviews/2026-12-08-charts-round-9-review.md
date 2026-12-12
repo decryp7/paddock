@@ -40,7 +40,7 @@ Earlier findings:
 - `apps/dyno/app/e2e/chart-marks.spec.ts:8-9` says the history, counters, recorder and top-apps charts are "goldens only". There is no view for them; Dyno has only issues and boot, 8 pictures.
 - `apps/pitwall/app/e2e/chart-marks.e2e.ts:9-10` says the same of the benchmark chart, which has no view.
 - Debrief's timeline histogram (decision 319), monitor charts and field-stats charts have neither a golden nor a layout read. EXEMPTIONS 319 is declared (chart-checks.ts:77) but never emitted, so nothing lists the histogram as left out.
-- Rule NEW-pixel-promise-from-pixels says "every chart has a screenshot golden".
+- Rule 122 says "every chart has a screenshot golden".
 - **Fix:** add views for those pages, or say plainly in the comment and in the rule that they are unchecked. Emit 319 where the histogram is skipped.
 - **If we skip it:** a regression in Dyno's history or Pitwall's benchmark chart passes everything while the spec claims it is covered.
 
@@ -55,14 +55,14 @@ Earlier findings:
 - **If we skip it:** what the goldens alone guard (contrast, gap colour, patterns, legends) is unguarded in practice.
 
 **4. P1. The rule promises a live control for every layout check; only three exist.**
-- Rule NEW-check-tests-promises says "each has a fixture and a live control that goes red". `LAYOUT_CONTROLS` covers only no gap, 3 px bars and inflated tops.
+- Rule 121 says "each has a fixture and a live control that goes red". `LAYOUT_CONTROLS` covers only no gap, 3 px bars and inflated tops.
 - Equal sides, edges on whole device pixels and bar count have fixtures but no live control. Nothing shows that removing `crispStacks`' snapping from pd-chart turns any app spec red. This is exactly the P1-2 bug.
 - **Fix:** add live controls: one that offsets each stacked element's shape x by half a device pixel through `setShape`, one that narrows one segment, and one that hides one bar.
 - **If we skip it:** a reader change can blind the whole-pixel check on live charts, and it passes.
 
 **5. P1. A new pixel heuristic with a share tolerance and no positive control:** `apps/debrief/app/e2e/histogram-hierarchy.e2e.ts` (new, 153 lines).
 - It samples screenshot pixels: a mean colour per level, and a check that "≥ 90% of bar tops" are painted at the colour (`MIN_FULL_COLOUR_SHARE = 0.9`, line 99).
-- This contradicts rule NEW-drawn-check-uses-layout ("judges every laid-out mark alone, never a median") and NEW-pixel-promise-from-pixels ("the pixel heuristics … are gone").
+- This contradicts rule 118 ("judges every laid-out mark alone, never a median") and NEW-pixel-promise-from-pixels ("the pixel heuristics … are gone").
 - Its history shows a76b9a5b3 took it out because it failed in the contrast theme at ratio 1. 79d30e51b then put it back with the 90% share.
 - **Failure scenario:** 4 of 40 bar tops antialiased across two rows pass. The first test computes `scale` and throws it away (`void scale`, line 70), so its boxes are wrong at any ratio but 1. No control hides the outline to show the test going red.
 - **Fix:** judge every top, or move the histogram to a golden plus the layout check with exemption 319. Add a control that sets the outline at a fractional y.
@@ -88,7 +88,7 @@ Earlier findings:
 
 ### Correctness: pictures (P2)
 
-**10. A marker halo washes out data bars.** Debrief's event markLine has `shadowColor: surface, shadowBlur: 4` (`apps/debrief/app/src/app/metrics/chart-option.ts:91`). In all 8 `levels-*-dpr2` goldens, the 10:40 bar's Error and Warning fade to the surface across their right 3 CSS px. The same happens in `threads-*-thin` around both marker lines. A halo hiding bars is the very lesson cited in rule NEW-check-tests-promises. **Fix:** no blur on markers over bars (draw the marker under the bars), or limit the halo to line charts.
+**10. A marker halo washes out data bars.** Debrief's event markLine has `shadowColor: surface, shadowBlur: 4` (`apps/debrief/app/src/app/metrics/chart-option.ts:91`). In all 8 `levels-*-dpr2` goldens, the 10:40 bar's Error and Warning fade to the surface across their right 3 CSS px. The same happens in `threads-*-thin` around both marker lines. A halo hiding bars is the very lesson cited in rule 121. **Fix:** no blur on markers over bars (draw the marker under the bars), or limit the halo to line charts.
 
 **11. Bar width and join width change inside one series.**
 - In `debrief--home-calm-light-dpr2-events-over-time`, the 10:40 bar (a mixed edged and gapped stack) is 10 device px wide; its neighbours are 14. The cause is the `side` inset in `crispStacks`, stack.ts:161.

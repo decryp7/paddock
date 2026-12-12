@@ -298,7 +298,7 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-// The hang detector of the waits for a theme switch (ER-12, rule NEW-e2e-wait-on-page-state): set from the measured worst case, not from a wish.
+// The hang detector of the waits for a theme switch (ER-12, rule 129): set from the measured worst case, not from a wish.
 // Measured on the Linux WebKit leg (one worker; the page's own clock from the click to the state): with the dev server the switch showed on
 // <html> 3.4 to 6.8 s after the click (25 runs each in trials 10090, 10098 and 10099 of fix/webkit-chart-theme-redraw; the 5 s default failed 23, 10
 // and 0 of 25 and the nightly); the production build, which WebKit legs now serve (paddock-e2e `ngServeArgs`), shows it in 0.19 to 0.74 s (median

@@ -27,7 +27,7 @@ citation and sets the rule field of each check that names it (a check with an un
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
-   check starts report-only, with zero findings on the real tree (rule NEW-checks-land-at-zero), and blocks only after its first green run on the real tree, recorded by run id where the
+   check starts report-only, with zero findings on the real tree (rule 127), and blocks only after its first green run on the real tree, recorded by run id where the
    gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
@@ -742,20 +742,20 @@ baseline), and nobody read the warning for a week; C186 went red on nightlies 95
 did this ([lessons.md](lessons.md#mutants-measured-nothing-for-a-week-behind-green-runs-2026-12-06-decision-285)). Status: in force.
 
 ## Drawn checks (user decision 269, 2026-12-05)
-NEW-drawn-check-uses-layout. **A drawn check takes geometry from the chart's layout, never by guessing from pixels; every threshold change lands
+118. **A drawn check takes geometry from the chart's layout, never by guessing from pixels; every threshold change lands
 with a fixture just inside the old blind spot that must stay red** (user decision 269, 2026-12-05, in chat; ER-33, rule 108). The check reads where
 each mark is from the chart library's own layout (ECharts' `getItemLayout` and the drawn elements, through the instance on pd-chart's
 `.pd-surface`); it judges every laid-out mark alone (never a median across marks), per series and per grid, counts the marks it read against the
 data and fails on a difference or on none. Since user decision 318 it asserts the layout only, and how a chart looks is its reviewed golden (rule
-NEW-pixel-promise-from-pixels). Each app's chart spec runs at device pixel ratios 1 and 2 and keeps the layout controls that must fail
-(`LAYOUT_CONTROLS` in `@decryp7/paddock-e2e`, one per check: rule NEW-check-tests-promises). *Why:* the pixel-guessing
+122). Each app's chart spec runs at device pixel ratios 1 and 2 and keeps the layout controls that must fail
+(`LAYOUT_CONTROLS` in `@decryp7/paddock-e2e`, one per check: rule 121). *Why:* the pixel-guessing
 check (a guessed baseline, backdrop, band and edge rows) passed a 1.25:1 bar beside a good one, a chart of only pale bars as "0 bars", a 2.3:1 top
 segment of 2 px, a missing gap beside a drawn one and Spotter's whole upper grid, each patched by another guess (docs/lessons.md, "The drawn check
 guessed geometry from pixels").
 Status: in force.
 
-NEW-pattern-has-edge. **A patterned (decal) mark always has an edge in its own colour** (user decision 272, 2026-12-05, in chat; rule
-NEW-drawn-check-uses-layout, rule 108). A pattern drawn in the surface colour (Failed's hatch, Cancelled's dots, Other's hatch) reaches
+119. **A patterned (decal) mark always has an edge in its own colour** (user decision 272, 2026-12-05, in chat; rule
+118, rule 108). A pattern drawn in the surface colour (Failed's hatch, Cancelled's dots, Other's hatch) reaches
 the mark's outline and breaks its silhouette; a 2 px border in the mark's fill keeps it whole (ECharts draws the pattern over the bar's
 shape, inset by half its border, so one whole row of a 2 px edge lies outside the pattern). `withPatternEdge` in
 `@decryp7/paddock-ui/chart` adds the edge to any style with a decal, and `withStackGap` applies it to every stacked series; a chart drawn
@@ -765,8 +765,8 @@ device pixel ratio of 2 and Debrief's flame Other at 1.10:1, the third and fourt
 drawn check guessed geometry from pixels").
 Status: in force.
 
-NEW-stack-top-true. **A stack's drawn top is never more than 1 device pixel from its value** (user decision 276, 2026-12-05, in chat;
-rule NEW-drawn-check-uses-layout). ECharts draws every segment at its true height; pd-chart only sets ECharts options after the
+120. **A stack's drawn top is never more than 1 device pixel from its value** (user decision 276, 2026-12-05, in chat;
+rule 118). ECharts draws every segment at its true height; pd-chart only sets ECharts options after the
 layout (`stackLayoutPatch` in `@decryp7/paddock-ui/chart`, user decision 278, and `crispStacks`, decision 279, which moves each
 horizontal edge at most half a device pixel onto the grid: a whole-pixel `barWidth`, the gap where it fits, and a
 segment below the stack minimum, 3 device pixels of fill inside its border at its top and bottom, drawn without that border and read
@@ -780,14 +780,14 @@ timeline histogram, which keeps a 2 px minimum segment and 2 px buckets (`MIN_SE
 top up to 4 px above its value (Debrief's level chart: a cap on every bar), so the chart no longer read true against its axis.
 Status: in force.
 
-NEW-check-tests-promises. **A check asserts the promise of the rule it guards, and an exemption or skip in a check needs the user's
+121. **A check asserts the promise of the rule it guards, and an exemption or skip in a check needs the user's
 approval, recorded next to it** (user decision 277, 2026-12-05, in chat; ER-33). Since user decision 318 the chart rules are checked in
 two ways. **By layout** (`chartLayoutProblems` in `@decryp7/paddock-e2e`, unit-tested on fixtures): every bar's laid-out width ≥
 `MIN_BAR_PX`, every join separated (a gapped segment's surface ring, or 1 px between two edged segments), every stack's top true to its
 value, every segment of a stack showing the same sides, every stack edge on a whole device pixel; each has a fixture and a live control
 that goes red (`LAYOUT_CONTROLS`: no gap, 3 px bars, inflated tops, sides off the grid, one segment narrower, one bar hidden; and, on the
 views that draw them, `marks above` and `status cues lost`, round 9 of user decision 318), every status segment drawn with its status's
-cue at any size (rule NEW-status-cue-any-size) and every mark beneath the bars with no halo (rule NEW-marks-beneath-data); a bar
+cue at any size (rule 124) and every mark beneath the bars with no halo (rule 125); a bar
 outside the plot is counted against the data unless its x lies outside the axis range the app set. **By golden**: everything a chart looks like (each mark's contrast,
 the gap's colour, patterns and edges, legends) is its reviewed screenshot, and colours are the token tests' (contrast and colour-vision
 separation). Whatever the layout check cannot read fails, unless it carries a typed exemption naming the approving decision
@@ -798,12 +798,12 @@ bars, so the skip hid a real fault), took a value's top from the same layout a `
 segment of each stack (review of c43c6a90b, 2026-12-05).
 Status: in force.
 
-NEW-pixel-promise-from-pixels. **What a chart draws is checked against reviewed pixels: every chart has a screenshot golden, and a
+122. **What a chart draws is checked against reviewed pixels: every chart has a screenshot golden, and a
 changed picture fails until a reviewer accepts the new golden; any "A matches B" test builds both sides through the real component**
-(user decisions 294 and 318, in chat; extends rule NEW-check-tests-promises; ER-23). Each app's chart spec compares every shown chart
+(user decisions 294 and 318, in chat; extends rule 121; ER-23). Each app's chart spec compares every shown chart
 with Playwright's `toHaveScreenshot` at device pixel ratios 1 and 2, light and dark (and in each of an app's themes), with no tolerance
 (`threshold: 0`, `maxDiffPixels: 0`, `maxDiffPixelRatio: 0`: `GOLDEN_SCREENSHOT_OPTIONS`; pixelmatch's anti-aliasing detection cannot be
-switched off, rule NEW-check-options-stated), each picture drawn and compared twice in one run (`--retries=0 --repeat-each=2`),
+switched off, rule 123), each picture drawn and compared twice in one run (`--retries=0 --repeat-each=2`),
 the goldens stored beside the spec (`<spec>-snapshots/<view>-<look>-dpr<n>-<chart>-<project>-<platform>.png`), and the
 charts shown are exactly the goldens kept for the view (a chart that stops rendering fails). They hold no machine values (ER-46): mock
 data, the pinned clock and zone, animation off, the pointer off the chart, and fonts that are the same on every machine (user
@@ -827,7 +827,7 @@ reporter drops them), and exits 6, NOT MEASURED, when that is 0 (a run whose gol
 check (the layout check, the font check, the wrapper, the lint rule) keeps a list of hand mutants in its own tests, every one red (user
 decision 350). Charts with no golden yet are named in their app's chart spec (Dyno's counters and flight recorder,
 Pitwall's benchmark, Debrief's monitor and field-stats charts: round 9 of decision 318, P1-2). Where the
-layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule NEW-check-tests-promises); the
+layout says it exactly (the top, the joins, the sides, the width), the layout check asserts it instead (rule 121); the
 pixel heuristics that read those from a picture (lines told from bars, halos, coverage of side columns) are gone. An export is compared
 with a chart drawn through the real `PdChart`. *Why:* a top read from the shape passed while the fill started 2 device pixels below the
 value (gallery Tue at ratio 2), and an export test compared two off-screen charts built the same way; then the pixel reads that replaced
@@ -835,9 +835,9 @@ them grew a heuristic per chart (a dashed line, a split line, a halo, a ground a
 ea05e5867), where a reviewed picture and an exact layout check are what charting libraries use.
 Status: in force.
 
-NEW-check-options-stated. **Every check states the options of the tool it runs in full, never a tool's or a config's default, and
+123. **Every check states the options of the tool it runs in full, never a tool's or a config's default, and
 carries a negative control for the smallest change it must catch** (user decision 355, in chat; ER-21, ER-33; extends rules
-NEW-check-tests-promises and NEW-pixel-promise-from-pixels). A check's call names every option the tool's own types offer (a comparator's
+121 and 122). A check's call names every option the tool's own types offer (a comparator's
 threshold and pixel allowances, a runner's retries and repeats, a wait's polling and timeout); an option the tool does not let a caller set
 is named with what it does. The chart checks list theirs in one register, `chart-check-options.json` in @decryp7/paddock-e2e, whose test
 reads the real call sites through the TypeScript parser and the tool's option list from its types, so a call that stops naming its options
@@ -848,8 +848,8 @@ which passed a status recoloured to a near grey while the rule said "no toleranc
 first control recoloured by a whole grey step and still passed at a threshold of 0.1 (review of 28bdb8929, P2-1).
 Status: in force.
 
-NEW-status-cue-any-size. **A status segment keeps a cue that is not colour at any size** (user decision 328, 2026-12-08, in chat; WCAG
-1.4.1; rule NEW-pattern-has-edge). A status that is not the plain one (Failed, Cancelled, Unknown) is drawn with its pattern (hatch,
+124. **A status segment keeps a cue that is not colour at any size** (user decision 328, 2026-12-08, in chat; WCAG
+1.4.1; rule 119). A status that is not the plain one (Failed, Cancelled, Unknown) is drawn with its pattern (hatch,
 dots, a hollow outline) where the pattern fits (its edge and one period of it, in height and width); a segment too short or narrow for
 it becomes the status's short shape, its tall look collapsed to one row at least 2 px tall, and no two statuses share one. The rows
 are named by their rhythm along the row, as a row is as tall as its segment and draws dashes, blocks or ticks by height (round 11):
@@ -869,7 +869,7 @@ plain red (review of be2b6616c, P1-1); then the check read option values while a
 cut rows lost their sides at the canvas's phase (review of b738c3d7d, P2-3 to P2-6).
 Status: in force.
 
-NEW-marks-beneath-data. **Reference lines and areas are drawn beneath the data, with no halo over it** (user decision 329, 2026-12-08,
+125. **Reference lines and areas are drawn beneath the data, with no halo over it** (user decision 329, 2026-12-08,
 in chat). pd-chart sets every series' `markLine` and `markArea` to z 1 (`MARK_Z`, under ECharts' bars at 2) and strips a shadow from them
 (`marksBeneath` in `@decryp7/paddock-ui/chart`, also applied to an export); a mark is told from a bar of its own hue by its dash and its
 tooltip, never by a halo. The layout check reads each chart's marks and fails one above the bars or with a shadow, and the `marks above`
@@ -877,7 +877,7 @@ control goes red. *Why:* a surface-coloured halo on Debrief's lifecycle lines wa
 3 CSS px (review of be2b6616c, P2-10), and earlier a halo on Dyno's reference line hid the tops of healthy bars.
 Status: in force.
 
-NEW-canvas-after-fonts. **A canvas is drawn only after the fonts it draws with have loaded** (user decision 326, 2026-12-08, in chat).
+126. **A canvas is drawn only after the fonts it draws with have loaded** (user decision 326, 2026-12-08, in chat).
 Every chart canvas waits through the one helper `chartFontReady` in `@decryp7/paddock-ui/chart` (over `document.fonts.ready`, then each
 font the chart's option names, once); pd-chart draws again when a font arrives. The ESLint rule `paddock/canvas-after-fonts` flags a
 `getContext('2d')` or an ECharts `init` in a file that never calls it; a canvas that measures no text of its own carries
@@ -903,7 +903,7 @@ move when they are next touched.
 114. **A new tool path whose output another check judges is tested end to end through that real check, never a
 stand-in** (user decision 309, 2026-12-07). The test builds the output with the tool's own code and feeds it to the real judge (the merge
 check, the planner, the conformance check), and a positive control shows the judge still refuses the near misses. It extends
-NEW-pixel-promise-from-pixels from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
+rule 122 from charts to the tools. *Why:* the activated trial of decision 306 passed its unit test against an `ok`
 closure and was refused by the real merge check on first use ([lessons.md](lessons.md)). Status: in force.
 
 ## A unit test reads its own fixture (user decision 316, 2026-12-07)
@@ -923,7 +923,7 @@ tree-sitter-bash and Rust with syn; a status read in another function and a `set
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
 
-NEW-checks-land-at-zero. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
+127. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
 for what the check finds go in the same branch as the check, or land before it (user decision 375, 2026-12-11; ER-41, ER-44, ER-46).
 Report-only stays allowed for the first green run on the real tree (rule 5), but only at zero. C100 (`./dev gates check`) enforces it: a
 `[[report_only]]` entry that the register at the merge base lacks is refused when its check reports any finding over the whole tree, and when
@@ -933,7 +933,7 @@ C174/C175 each reached the end of their report-only phase with the findings they
 and no fixes. Status: in force.
 
 ## Every attempt is its own record; imports the planner can read (user decision 365)
-NEW-check-records-per-attempt. **A check that reads a test runner's results keeps each attempt and repeat as its own record, and any red
+128. **A check that reads a test runner's results keeps each attempt and repeat as its own record, and any red
 record makes the check red; an import the repository planner cannot read fails the file's lint** (user decision 365, in chat; ER-21, ER-33,
 ER-42). (a) Every Playwright reporter records through the one helper `AttemptRecords` of @decryp7/paddock-e2e (`attempt-records.ts`),
 keyed by project, test, `--repeat-each` copy and retry and never replacing a record; a check judges `red` over all of them, and a flaky list
@@ -947,7 +947,7 @@ and a test that loaded Playwright's comparator by a computed `require(join(...))
 four of paddock-dev's graph tests red on a train (charts round 12).
 Status: in force.
 
-NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
+129. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
 animation-frame count, no fixed number of ticks; the wait ends at a hang detector set from the leg's measured worst case, written next to it with its
 runs, workers and engine (ER-12); and a WebKit leg serves the production build, without hot reload** (user decision 366, 2026-12-11; ER-12, ER-28, ER-44;
 C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): a run whose every selected project is a WebKit
@@ -958,9 +958,9 @@ Playwright's reads wait, so the spec's wait is a measured 30 s detector, not the
 dialog size e2e (2026-11-04, ADR 0043) and the Pitwall axe theme switch (2026-11-15, docs/lessons.md). Status: in force.
 
 ## Production code reads the time through the clock port (user decision 358, 2026-12-10)
-NEW-clock-port. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
+130. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
 one file, `crates/paddock-env/src/clock.rs`, and a test passes `ManualClock`** (user decision 358, 2026-12-10; ER-21, ER-12, ER-22). A true use
 that no test needs to set (a hang detector, a log's elapsed time, a unique name) says why at its line with `// conformance: clock — <why>`.
 A check for it (user decisions 358 and 363; not built yet) follows once the remaining reads are migrated, in area branches, and lands as a blocking check with zero findings
-(rule NEW-checks-land-at-zero, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
+(rule 127, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
 21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.

@@ -8,7 +8,7 @@
 # `Gates-date: <id> <old> -> <new>; approved: user` trailer (user decision 335, 2026-12-08). On that date it is flipped to
 # blocking (remove the entry), switched over (the old side deleted) or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
 # (`./dev gates ratchet --release-tag`) and a change that touches the entry (ER-41's time rule).
-# Rule NEW-checks-land-at-zero (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
+# Rule 127 (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
 # ER-41 checklist for a new check with a list (an allow list, a baseline, ESLint bulk suppressions): the list lands on main while the check is still report-only,
 # because a list that does not exist at the merge base is an empty base and every entry of a list created on a branch is growth (ER-46).
 

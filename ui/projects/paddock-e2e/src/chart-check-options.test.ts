@@ -161,7 +161,7 @@ for (const scheme of ['light', 'dark'] as const)
   test(`decision 355 smallest-change control, goldens: one status moved by one RGB level fails only at threshold 0 (${scheme}, round 13 P2-1)`, () => {
     // The smallest change a threshold-0 comparison must see: every Cancelled pixel one level redder. Any tolerance above 0 lets it
     // through, so this control fails the moment the stated threshold is loosened, register and code together.
-    assert.equal(checks.GOLDEN_SCREENSHOT_OPTIONS.threshold, 0, 'decision 355 and rule NEW-check-options-stated: goldens compare at threshold 0');
+    assert.equal(checks.GOLDEN_SCREENSHOT_OPTIONS.threshold, 0, 'decision 355 and rule 123: goldens compare at threshold 0');
     const { cancelled } = greys(scheme);
     for (const f of goldens(scheme)) {
       const buf = readFileSync(f);

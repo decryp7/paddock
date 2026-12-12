@@ -8,7 +8,7 @@ import { axeViolations, type Page } from '@decryp7/paddock-e2e';
 const html = (page: Page) => page.locator('html');
 const token = (page: Page, name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim(), name);
 
-// A duration token in milliseconds, whatever its spelling: the production build (WebKit legs serve it, rule NEW-e2e-wait-on-page-state)
+// A duration token in milliseconds, whatever its spelling: the production build (WebKit legs serve it, rule 129)
 // minifies `100ms` to `.1s` in the custom property's text, the dev server keeps `100ms`.
 const durationMs = async (page: Page, name: string) => {
   const raw = await token(page, name);

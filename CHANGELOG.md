@@ -150,7 +150,7 @@ Conventional Commits; one semver tag for the whole repo.
   (undefined until laid out), for an app that chooses its buckets itself (Pitwall's request charts). `plotArea` reads it.
 - `stackLayoutPatch` (user decision 278) replaces the post-draw pixel snap: right after ECharts lays a chart out, pd-chart sets ECharts
   options only, a whole-pixel `barWidth` from the slot (at least 1 px under it), the gap where that width fits, and a segment below
-  `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule NEW-stack-top-true, true heights, as ECharts draws them). No setTimeout
+  `stackMinSegmentPx` drawn without its gap border, an own edge kept (rule 120, true heights, as ECharts draws them). No setTimeout
   after `finished`, no zrender internals; edges stay soft at a device pixel ratio of 2. `crispStacks` (user decision 279, partly
   reversing 278): after each draw every horizontal edge of a stack lands on a whole device pixel, so a 1 px gap is one row and two
   edged segments keep 1 px apart; a gapped top's fill starts at its value, and in a gapped stack a segment without the surface border
@@ -159,7 +159,7 @@ Conventional Commits; one semver tag for the whole repo.
 - `stackGapFits` counts the gap on both sides of the fill (`(w − 2 · STACK_GAP_PX) · dpr ≥ 3`); it was off by one.
 - The family ECharts theme no longer hides the dataZoom slider (`dataZoom: { show: false }` hid Pitwall's and Pitcrew's zoom sliders).
 - `CANCELLED_DECAL`: dots 2 px square, 2 in 6 (1 px dots blurred to 1.61:1 at a device pixel ratio of 1).
-- `withPatternEdge` and `PATTERN_EDGE_PX` (rule NEW-pattern-has-edge): a style with a decal gets a 2 px edge in its own colour; `outcomeItemStyle` (Failed,
+- `withPatternEdge` and `PATTERN_EDGE_PX` (rule 119): a style with a decal gets a 2 px edge in its own colour; `outcomeItemStyle` (Failed,
   Cancelled) and `withStackGap` apply it.
 - `stackTops` and `stackCorners` (and `PD_BAR_RADIUS`) in `@decryp7/paddock-ui/chart`: the one rule for stacked bars in every app. Only
   the top segment of each stack has rounded top corners; a corner on every segment notched the joins (Spotter), one on the last

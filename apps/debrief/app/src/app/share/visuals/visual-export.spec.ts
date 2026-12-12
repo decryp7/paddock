@@ -33,7 +33,7 @@ describe('VisualExportService', () => {
     expect(charts.map((c) => c.pixelRatio)).toEqual([2, 2, 3]);
   });
 
-  it('exports a stack as the screen draws it through the real PdChart, and keeps the gap at a Debug/Information join (rule NEW-pixel-promise-from-pixels)', async () => {
+  it('exports a stack as the screen draws it through the real PdChart, and keeps the gap at a Debug/Information join (rule 122)', async () => {
     const [core, charts, components, renderers, pd] = await Promise.all([import('echarts/core'), import('echarts/charts'), import('echarts/components'), import('echarts/renderers'), import('@decryp7/paddock-ui/chart')]);
     core.use([charts.BarChart, components.GridComponent, renderers.SVGRenderer]);
     const size = { width: 301, height: 197 };

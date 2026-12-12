@@ -68,7 +68,7 @@ describe('sumJobDays', () => {
 describe('the stack gap (user decisions 267 and 269)', () => {
   it('the jobs chart draws a 1 px border in the card colour on every plain segment, ECharts\' own, with no custom series', () => {
     const o = jobsPerDayOption([day(0, { success: 2, failure: 1, cancelled: 1, unknown: 1 })], t, false) as Opt;
-    // Patterned Failed and Cancelled are edged in their own colour (rule NEW-pattern-has-edge), Outcome unknown keeps its outline; the
+    // Patterned Failed and Cancelled are edged in their own colour (rule 119), Outcome unknown keeps its outline; the
     // others carry the gap.
     const own: Record<string, string> = { Failed: t.danger, Cancelled: t.neutralBarAlt, 'Outcome unknown': t.neutralBar };
     for (const s of o['series'].filter((x: Opt) => x.type === 'bar')) expect(s.itemStyle.borderColor, s.name).toBe(own[s.name] ?? t.surface);

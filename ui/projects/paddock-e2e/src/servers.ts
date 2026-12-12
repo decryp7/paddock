@@ -50,7 +50,7 @@ function selectServers(servers: readonly ServerSpec[], wanted: string | undefine
 }
 
 /**
- * What `ng serve` gets on a WebKit leg: the production build, without hot reload or live reload (rule NEW-e2e-wait-on-page-state).
+ * What `ng serve` gets on a WebKit leg: the production build, without hot reload or live reload (rule 129).
  * Measured on the Linux WebKit leg (trials 10090, 10098, 10099 and 10102 of fix/webkit-chart-theme-redraw, 25 runs each, one worker): the
  * dev server applied a theme switch 3.4 to 6.8 s after its click (median 4.1 to 6.1 s); the production build applied it in 0.19 to 0.74 s
  * (median 0.47 s). macOS applies it in 0.08 s either way.

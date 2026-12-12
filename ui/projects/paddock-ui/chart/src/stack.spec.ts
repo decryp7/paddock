@@ -96,7 +96,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     expect(stackLayoutPatch(laid([{ border: 0, xs: [100, 105, 110], w: 4, hs: [40, 30, 20], barWidth: 4 }]), 2)).toEqual({ series: [{ itemStyle: { borderWidth: 1 } }] });
   });
 
-  it('stackLayoutPatch draws a short segment and a zero at their true height without the gap, keeps an own edge, and restores them (rule NEW-stack-top-true)', () => {
+  it('stackLayoutPatch draws a short segment and a zero at their true height without the gap, keeps an own edge, and restores them (rule 120)', () => {
     const xs = [100, 110, 120, 130];
     const data = [40, { value: 2, itemStyle: { borderRadius: [4, 4, 0, 0] } }, 0, null];
     const p = stackLayoutPatch(laid([{ xs, w: 8, hs: [40, 2.4, 0, Number.NaN], barWidth: 8, data }]), 1)!;
@@ -486,7 +486,7 @@ describe('the stack gap (user decisions 267 and 269)', () => {
     for (const w of [137, 480, 1100]) expect(stackGapFits(Math.floor((w / maxBucketsForWidth(w)) * 0.8), 1)).toBe(true);
   });
 
-  it('withPatternEdge edges a patterned style in its own colour, and leaves others alone (rule NEW-pattern-has-edge)', () => {
+  it('withPatternEdge edges a patterned style in its own colour, and leaves others alone (rule 119)', () => {
     expect(withPatternEdge({ color: '#c00', decal: { symbol: 'rect' } })).toEqual({ color: '#c00', decal: { symbol: 'rect' }, borderColor: '#c00', borderWidth: PATTERN_EDGE_PX });
     expect(PATTERN_EDGE_PX).toBe(2);
     expect(withPatternEdge({ color: '#c00' })).toEqual({ color: '#c00' });

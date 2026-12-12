@@ -405,7 +405,7 @@ describe('flame drawing', () => {
   });
 
   it('edges a hatched frame in its own fill, on whole pixels, so its stripes never break its top edge (decision 269)', () => {
-    // The drawn check (rule NEW-drawn-check-uses-layout) found a hatched Other frame's top edge at 1.10:1: the surface-coloured stripes
+    // The drawn check (rule 118) found a hatched Other frame's top edge at 1.10:1: the surface-coloured stripes
     // reached its outline. Metrics' Other and Failed bars are edged in their own colour for the same reason.
     const { ctx, calls, raw } = fakeCtx();
     const strokeStyles: string[] = [];

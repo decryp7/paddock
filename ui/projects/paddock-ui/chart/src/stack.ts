@@ -63,7 +63,7 @@ export function withStackGap<T extends object>(series: readonly T[], surface: st
   return series.map((s) => {
     const o = s as { type?: unknown; stack?: unknown; itemStyle?: { color?: unknown; decal?: unknown; borderColor?: unknown; borderWidth?: unknown } };
     if (o.type !== 'bar' || !o.stack) return s;
-    // A patterned series is edged in its own colour (rule NEW-pattern-has-edge), and an edged series keeps its edge.
+    // A patterned series is edged in its own colour (rule 119), and an edged series keeps its edge.
     const style = o.itemStyle ? withPatternEdge(o.itemStyle) : undefined;
     if (style?.borderColor !== undefined) return (style === o.itemStyle ? s : { ...s, itemStyle: style }) as T;
     return { ...s, pdStackGap: true, itemStyle: { ...stackGap(surface), ...o.itemStyle } } as T;
@@ -198,7 +198,7 @@ export function cutRowRuns(width: number, fill: number, cut: number): number[] {
  * reverses 278; the sides since the review of ea05e5867): a segment boundary laid out between two rows blended the 1 px gap (or an edge)
  * over both at half its colour, a side between two columns split a 1 px outline over both, and
  * two edged segments (Failed on Cancelled, Debug on Information) touched: of two edged segments the upper one is drawn from 1 px higher. Every other
- * edge moves at most half a device pixel, so a stack's top stays within that of its value (rule NEW-stack-top-true); the bar width is
+ * edge moves at most half a device pixel, so a stack's top stays within that of its value (rule 120); the bar width is
  * still the whole-pixel `barWidth` of {@link stackLayoutPatch}, its left edge rounded.
  * It relies on two facts of ECharts' BarView, pinned by a spec against the real library: the drawn rectangle is the layout less
  * `min(borderWidth, |width|, |height|) / 2` on each side, and `setShape` on it draws until the next render. pd-chart calls it after each
@@ -316,7 +316,7 @@ export function layOutAndCrisp(chart: StackLayoutChart & LegendLayoutChart & { s
 /**
  * The shortest a stack segment may be laid out with its border, in CSS pixels, at `dpr`: 3 device pixels of fill inside a border of
  * `lineWidth` at its top and its bottom ({@link STACK_GAP_MIN_FILL_DEVICE_PX}). A shorter one is drawn at its true height without its
- * border (rule NEW-stack-top-true).
+ * border (rule 120).
  */
 export function stackMinSegmentPx(lineWidth: number, dpr: number): number {
   return 2 * lineWidth + STACK_GAP_MIN_FILL_DEVICE_PX / dpr;
@@ -345,7 +345,7 @@ function barShare(gap: unknown): number {
  * - a gap-marked series ({@link withStackGap}) keeps its 1 px border in the surface colour where that width fits it
  *   ({@link stackGapFits}), and drops it where the bars are too thin, as Highcharts does;
  * - an item laid out shorter than {@link stackMinSegmentPx} (a zero too) is drawn at its true height without its gap border (an own
- *   edge kept, no wider than half the segment; rule NEW-stack-top-true), with square corners, and gets its own style back once it is
+ *   edge kept, no wider than half the segment; rule 120), with square corners, and gets its own style back once it is
  *   tall enough;
  * - an item of a status series (`pdShort`, decision 328) too small for its look in height or width takes its short shape
  *   ({@link shortCueStyle}): a row cut by the surface or a 1 px outline, never a plain fill;
@@ -518,7 +518,7 @@ export function maxBucketsForWidth(plotPx: number, share = 0.8, barPx = BUCKET_B
 }
 
 /**
- * An item style with a pattern (an ECharts `decal`) and the edge rule NEW-pattern-has-edge: a border in the mark's own colour, so
+ * An item style with a pattern (an ECharts `decal`) and the edge rule 119: a border in the mark's own colour, so
  * the pattern's surface-coloured stripes or dots never break its silhouette (Failed's hatch drew its top edge at 1.1 to 2.8:1 without
  * it, Debrief's flame Other at 1.10:1). A style without a decal, or with its own border already, is returned as it is. Pure.
  */

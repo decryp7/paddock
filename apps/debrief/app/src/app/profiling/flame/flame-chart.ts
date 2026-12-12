@@ -298,7 +298,7 @@ export class FlameChart {
     untracked(() =>
       drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: this.font() }),
     );
-    // The frames as drawn, for the drawn check (rule NEW-drawn-check-uses-layout): it samples where they are, never guesses.
+    // The frames as drawn, for the drawn check (rule 118): it samples where they are, never guesses.
     const bars = flameLayout(model, width, this.orientation());
     Object.defineProperty(canvas, 'pdLayout', { value: { name: 'Flame graph', dpr, bars, expected: bars.length, barSeries: 1, horizontal: 0, ground: palette.surface }, configurable: true });
   }
