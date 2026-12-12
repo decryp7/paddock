@@ -93,3 +93,91 @@ fn a_sparse_checkout_without_conformance_says_so_in_one_line_too() {
         "{err}"
     );
 }
+
+// ---- Ported checks in a sparse checkout (the recurring class: a check judging files the checkout profile leaves out). ----
+
+use paddock_dev::check::{RunOptions, registry, run_checks};
+
+fn check_options(root: &Path, only: &str) -> RunOptions {
+    RunOptions {
+        root: root.to_path_buf(),
+        config: paddock_dev::check::config::Config::bare("paddock"),
+        scope: None,
+        only: Some(vec![only.into()]),
+        files: None,
+        today: "2026-12-12".into(),
+        base_ref: Some("origin/main".into()),
+        ci: Some(false),
+    }
+}
+
+/// A repository whose commit has every file of `files`; with `sparse` the folders of `left_out` are then removed from the disk the way a
+/// sparse checkout does (`core.sparseCheckout`), without it they are just deleted.
+fn commit_then_remove(files: &[(&str, &str)], left_out: &[&str], sparse: bool) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    for (rel, text) in files {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    }
+    git(d.path(), &["init", "-q", "-b", "main"]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-q", "-m", "all"]);
+    if sparse {
+        git(d.path(), &["config", "core.sparseCheckout", "true"]);
+    }
+    for f in left_out {
+        let p = d.path().join(f);
+        if p.is_dir() {
+            std::fs::remove_dir_all(p).unwrap()
+        } else {
+            std::fs::remove_file(p).unwrap()
+        }
+    }
+    d
+}
+
+/// The one `not measured: ... not checked out` error each check meets when a path it looks up is in the commit and not on the disk.
+fn not_checked_out(check: &str, files: &[(&str, &str)], left_out: &[&str]) -> (bool, bool) {
+    let measure = |sparse: bool| {
+        let d = commit_then_remove(files, left_out, sparse);
+        let r = run_checks(&check_options(d.path(), check), &registry()).unwrap();
+        r.findings
+            .iter()
+            .any(|f| f.message.contains("is in this commit but not checked out here"))
+    };
+    (measure(true), measure(false))
+}
+
+#[test]
+fn a_check_that_looks_up_a_path_a_sparse_checkout_left_out_is_not_measured_in_every_ported_check_that_does() {
+    // (check, tracked files, the paths the sparse checkout leaves out)
+    type Case<'a> = (&'a str, Vec<(&'a str, &'a str)>, Vec<&'a str>);
+    let cases: [Case; 3] = [
+        // C104 looks up a link target outside the docs.
+        (
+            "C104",
+            vec![("docs/rules.md", "[far](../apps/a/doc.md)\n"), ("apps/a/doc.md", "x")],
+            vec!["apps"],
+        ),
+        // C145 reads the lessons file the run's listing lacks.
+        (
+            "C145",
+            vec![("docs/lessons.md", "# Paddock lessons\n\n## One\n- a\n"), ("README.md", "x")],
+            vec!["docs"],
+        ),
+        // C31 looks up the rules file.
+        ("C31", vec![("docs/rules.md", "1. **A.** x\n"), ("README.md", "x")], vec!["docs"]),
+    ];
+    for (check, files, left_out) in &cases {
+        let (sparse, full) = not_checked_out(check, files, left_out);
+        assert!(
+            sparse,
+            "{check}: a sparse checkout that leaves {left_out:?} out must make the run not measured (not checked out)"
+        );
+        assert!(
+            !full,
+            "{check}: in a full checkout a deleted path is deleted, not 'not checked out'"
+        );
+    }
+}

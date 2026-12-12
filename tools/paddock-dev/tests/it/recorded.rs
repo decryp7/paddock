@@ -85,6 +85,20 @@ pub(crate) fn live_tree_problems(report: &Value) -> Vec<String> {
     let mut out = Vec::new();
     if report["errors"] != 0 {
         out.push(format!("{} errors", report["errors"]));
+        // Name them (ER-27): a count alone cannot be read from a CI log.
+        for f in report["findings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["severity"] == "error")
+        {
+            out.push(format!(
+                "error at {}:{}: {}",
+                f["file"].as_str().unwrap_or("?"),
+                f["line"],
+                f["message"].as_str().unwrap_or("?")
+            ));
+        }
     }
     let runs = report["runs"].as_array().map_or(&[][..], Vec::as_slice);
     if runs.is_empty() {
@@ -108,10 +122,28 @@ pub(crate) fn live_tree_problems(report: &Value) -> Vec<String> {
     out
 }
 
-/// [`live_tree_problems`] as an assertion naming `what`.
-pub(crate) fn assert_live_tree_sound(what: &str, report: &Value) {
+/// [`live_tree_problems`] as an assertion naming `what`. A run that looked up a path a sparse checkout left out
+/// (`notCheckedOut` in its record, ER-33) is recorded as NOT MEASURED, never a pass and never a failure: `false` is returned and the
+/// caller stops, because what the same check says about the full tree is the full checkout's to judge.
+pub(crate) fn assert_live_tree_sound(what: &str, report: &Value) -> bool {
+    let gaps: Vec<String> = report["runs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["notCheckedOut"].as_array().into_iter().flatten())
+        .filter_map(|p| p.as_str().map(str::to_string))
+        .collect();
+    if !gaps.is_empty() {
+        paddock_testkit::not_measured::record(
+            env!("CARGO_PKG_NAME"),
+            &format!("{what}: not checked out here (a sparse checkout): {}", gaps.join(", ")),
+            "run it in a full checkout (CI's Linux job and `./dev check --pre-push` have one)",
+        );
+        return false;
+    }
     let p = live_tree_problems(report);
     assert!(p.is_empty(), "{what}: the run over this tree is not sound: {p:?}");
+    true
 }
 
 /// The tests' own frozen tree: `tests/fixtures/check/real-tree.json`, the files of this repository that carry findings of the 12 checks

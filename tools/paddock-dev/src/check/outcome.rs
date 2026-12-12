@@ -27,6 +27,55 @@ impl Outcome {
     }
 }
 
+/// A check could not look at an input it needs (ER-33): the typed outcome of a failed read, with the cause and what to do next. It is
+/// never a pass and never a crash of the run: the host turns every one a check meets into a `not measured` error no waiver covers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotMeasured {
+    /// Why it was not looked at, typed (the cause's words are for people).
+    pub kind: NotMeasuredKind,
+    /// What could not be read, and why.
+    pub cause: String,
+    /// What to do about it.
+    pub next_step: String,
+}
+
+/// Why an input was not looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotMeasuredKind {
+    /// The file is missing or cannot be read.
+    Unreadable,
+    /// The commit has it and this sparse checkout left it out: the same run in a full checkout measures it.
+    NotCheckedOut,
+}
+
+impl NotMeasured {
+    /// A file the check needs that could not be read.
+    pub fn unreadable(rel: &str) -> NotMeasured {
+        NotMeasured {
+            kind: NotMeasuredKind::Unreadable,
+            cause: format!("{rel} could not be read (it is missing, not a file, or not readable)"),
+            next_step: format!("restore {rel} or fix its permissions, then run the check again"),
+        }
+    }
+
+    /// A path the commit has and the sparse checkout left out: the one wording of "not measured: not checked out" (ER-22).
+    pub fn not_checked_out(rel: &str) -> NotMeasured {
+        NotMeasured {
+            kind: NotMeasuredKind::NotCheckedOut,
+            cause: format!("{rel} is in this commit but not checked out here (a sparse checkout)"),
+            next_step: "run the check in a full checkout (CI's Linux job and `./dev check --pre-push` have one)".to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for NotMeasured {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (next step: {})", self.cause, self.next_step)
+    }
+}
+
+impl std::error::Error for NotMeasured {}
+
 /// Exit status 0: clean.
 pub const CLEAN: i32 = 0;
 /// Exit status 1: an error finding is left (or a warning of a check named in `--strict`).

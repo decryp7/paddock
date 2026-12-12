@@ -1,0 +1,22 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C111"
+ ],
+ "findings": [
+  {
+   "check": "C111",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea",
+   "line": 1,
+   "message": "check broken: no workflow or action file was found to parse",
+   "fix": "Run it with --root at the repository root; a tree without .gitea/ should not select C111.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
