@@ -202,6 +202,30 @@ fn hash(root: &Path, nodes: Option<&str>) -> Result<Report, CliError> {
     Ok(Report::new(serde_json::Value::Object(data), lines.join("\n")))
 }
 
+/// The apps a train's landing run switches on: the ones its plan reaches (every app when the plan is everything), when the run is a
+/// full dispatch of a `train/*` ref with a landing base. Anything else (a topic ref, a member run, no landing base) switches none on.
+fn landing_reached_apps(
+    reference: &str,
+    landing_base: &str,
+    planned: &serde_json::Value,
+    apps: &std::collections::BTreeSet<String>,
+) -> Vec<String> {
+    if !reference.starts_with("refs/heads/train/") || landing_base.trim().is_empty() {
+        return Vec::new();
+    }
+    if planned["all"] == serde_json::Value::Bool(true) {
+        return apps.iter().cloned().collect();
+    }
+    planned["apps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| a.as_str())
+        .filter(|a| apps.contains(*a))
+        .map(str::to_string)
+        .collect()
+}
+
 /// CI: the plan for this event. Without `app`, the ci.yml job outputs and summary; with `app` (an app's own workflow),
 /// `true` or `false` on stdout for whether the change reaches that app.
 fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> Result<Report, CliError> {
@@ -283,6 +307,19 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     if reference.starts_with("refs/tags/") {
         asked.extend(app);
     }
+    // A train's landing run tests the inactive apps the train reaches (user decision 382, rule 54 (a3)): the counting run is on the exact
+    // commit that lands, so rule 54 builds only their installers. Any other run leaves the set alone.
+    let landing_apps = if plan_app.is_none() && !every {
+        landing_reached_apps(&reference, &env("PLAN_LANDING_BASE").unwrap_or_default(), &planned, &graph.apps)
+    } else {
+        Vec::new()
+    };
+    for a in landing_apps.iter().filter(|a| !set.active.contains(*a)) {
+        log(&format!(
+            "::notice::landing run: {a} is switched on (the train reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"
+        ));
+    }
+    asked.extend(landing_apps.iter().map(String::as_str));
     let inactive = crate::active_apps::inactive(&set, &graph.apps, every, &asked);
     let mut plan = match &plan_app {
         Some(p) => only_app(&planned, p),

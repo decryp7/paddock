@@ -7,6 +7,7 @@ import { provideDeepLinks } from './core/deep-link';
 import { provideNativeFeel } from './core/native-feel';
 import { applyWindowChrome } from './core/window-chrome';
 import { TauriBackend } from './core/tauri-backend';
+import { providePitcrewEcharts } from './shared/charts/echarts-loader';
 import { provideIcons } from './shared/icons';
 
 const SCENARIOS: MockScenario[] = ['demo', 'empty', 'unavailable', 'notInstalled', 'mismatch'];
@@ -34,6 +35,7 @@ export const appConfig: ApplicationConfig = {
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes, withHashLocation(), withComponentInputBinding()),
     provideIcons(),
+    providePitcrewEcharts(),
     provideNativeFeel(),
     provideDeepLinks(),
     // Inside the app the real Tauri backend; in the browser build (development, UI tests) the mock.

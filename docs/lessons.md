@@ -4948,6 +4948,58 @@ CI's Linux containers keep their own `~/.paddock-dev` (ADR 0111) and host runner
 machines; the rule covers a folder a person shares by mount or network.
 **Class: a state file ended only by its owner's clean exit (ER-51): sweep by the owner's identity.**
 
+## The monitor's tooltip was "dead" after Pause: the paddock theme's `grid.containLabel` moved Debrief's plot box (2026-12-03, fix/monitor-tooltip-after-redraw, ER-21, ER-28, ER-44)
+
+- **Symptom.** In the Process Monitor, the first hover after Pause got no tooltip (ECharts answered `hideTip`) in 12 of 12 runs, and the
+  e2e `tools-monitor-charts` failed about 2 in 20 while following. The chart had all its data and the same canvas.
+- **First hypotheses and what refuted them.** A lost tooltip state after a `notMerge` redraw (`TooltipView._lastDataByCoordSys`): the
+  global listener records (`axisPointer`, `itemTooltip`) were both set and no action was pending at the hover. Brush arming: the zrender
+  target at the pointer was none. A stale model: the axis' series were the model's own, 151 points each.
+- **Root cause.** `axisTrigger` dispatched `hideTip` because the point was outside the grid (`coordSys.containPoint` false). The CPU
+  multiple is 288 px wide; under `pd-chart` the paddock theme sets `grid.containLabel: true`, which makes Debrief's insets (left 56,
+  right 130, meant as the plot box, as on main where Debrief drew without a theme) an outer box that the axis labels must fit in. When
+  the window ends between minute ticks, ECharts 6 adds a label at the axis max (`scale/Time.js`), and the plot shrank from x 85..158 to
+  85..140.6: the hover at x 150 was outside. Measured: following, the plot width was 73 px exactly when the window ended on a minute
+  (tooltip shown, 7 of 10) and 55.6 px when it did not (no tooltip, 3 of 10); paused, the window always ended 2 s past a minute (10 of 10
+  no tooltip). The "dead for 3 to 5 s" was the window moving onto a minute.
+- **Fix.** `plotBoxGrids` in Debrief's chart host gives every grid that does not say otherwise `containLabel: false`: the insets are the
+  plot box again, whatever labels the axes draw (chart-card already placed its overlays by them).
+- **Class: a shared default silently changes an app's own option (third time on the pd-chart port; the second was the theme's bar
+  colour, 445477767).** Redesign proposed to the user: the theme carries look only (no layout or mark defaults), and the spec options
+  state their own layout.
+
+## The drawn check guessed geometry from pixels, and a capture wiped uncommitted work (2026-12-05, refactor/*-pd-chart, user decision 269, ER-21, ER-33)
+The drawn check of the bar charts (decisions 250, 252, 267) found bars by guessing from pixels: a baseline (the lowest row with a run at least
+half the longest), a backdrop, a "band" of low contrast, three edge rows, a "same mark" colour distance and a repeat rule. Each guess had a
+blind spot, and each false positive was fixed by another guess. The independent review (2026-12-05) beat it with fixtures: one 1.25:1 bar beside
+a good one passed (the median across bars hid it), a chart of only pale bars passed as "0 bars", a 1.35:1 top segment over a dark one passed as
+a band, a 2.3:1 top segment of 2 px passed, a missing gap beside a drawn one passed, ten touching bars with four at 2.1:1 passed as one bar, and
+Spotter's Downloads chart was measured on its lower grid only. Fix: the check reads each bar's rectangle from ECharts' layout
+(`getItemLayout`, per series and grid, times the device pixel ratio) and samples the top edge and the joins at the positions it gives; every
+bar is judged alone and counted against the data (rule 118). The review's cases are fixtures in
+`ui/projects/paddock-e2e/src/drawn-marks.test.ts` that must stay red. The gap itself became ECharts' own border (`withStackGap`), not a custom
+series: the custom series kept rows it had computed before a legend toggle, and Debrief's outline series had the same bug. Decision 272
+then made every edge ECharts' own border too (Debrief's quiet levels and Other included) and deleted the outline series, so no
+precomputed rows are left to go stale; pd-chart lays each stack out on whole pixels with a minimum segment height (`stackSegmentRects`)
+and keeps 1 px between two edged segments, and a time chart's buckets keep every bar 4 px wide (`maxBucketsForWidth`).
+
+While making the comparison sheet, a capture script checked `main`'s `ui` and `apps/<app>` out over the branch worktrees
+(`git checkout <main> -- ...`, then `git checkout HEAD -- ...`) to shoot both states. It wiped an uncommitted fix (Debrief's `pointOf`), so a pushed
+commit lacked it, and left main-only files staged in other worktrees. Fix: captures of another commit run in their own detached worktree
+(`./dev worktree add --detach`), never by checking files out over a working tree.
+**Class: a check that infers what it measures (ER-33): read the geometry from its source. A capture that rewrites a working tree (ER-2): its own copy.**
+
+### 2026-12-05: making small values visible moved the bar tops (user decision 276)
+
+Decision 272 drew every stack segment at least 5 px tall so a small value kept its gap and colour. A 1 px value then pushed its bar's top
+4 px above its value: Debrief's level chart showed a cap on every bar and no longer read true against its axis. The drawn check measured
+contrast and gaps, never where the top was. Grafana and Kibana draw a small value at its true height and leave it to the tooltip. Fix:
+true heights (rule 120); a segment below the minimum loses its gap border instead of growing; the drawn check asserts
+every stack's drawn top within one device pixel of its value, with a fixture of the inflated top that stays red. In the same review the
+family theme's `dataZoom: { show: false }` (a look-only theme setting layout) hid two apps' zoom sliders, and three fixes of the round
+before (zero bars hidden, the 2 px pattern edge, square short tops) had no test that failed without them; they were shown red afterwards.
+**Class: a visual fix judged by one property (visible) changed another (true). A check states every property a mark must keep.**
+
 ## The tool offer's "at most once in 30 s" re-read ran twice when the first read was still running (run 9602, 2026-12-02, fix/dyno-agent-disk-reread-race, ER-11, ER-12, ER-28)
 
 - **What happened.** `dyno-agent::agent asking_for_the_tool_offer_reads_the_disks_again_at_once_and_not_more_than_every_30_seconds` failed once and
@@ -5180,6 +5232,54 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A check that passes on inputs and fails on output: instances here are the three cues and the untouched pair list; none earlier
   recorded as one class.
 
+### 2026-12-05: a check that skips what it cannot explain hides the fault (user decisions 277 and 278)
+
+The drawn check skipped the rows under Dyno's reference line once a halo was drawn over the bars: the halo hid the tops of healthy bars
+near 90, and the skip made that invisible. It took a value's top from the same layout a `barMinHeight` would move, and judged only the
+top segment of each stack. Separately, pd-chart snapped stacks to the pixel grid after each draw through zrender internals and a timer,
+and an export had to repeat that pass. Fix: the check asserts each promise of the chart rules and every skip carries the user's
+approval (rule 121); the reference line is drawn under the bars; pd-chart sets ECharts options only
+(`stackLayoutPatch`: whole-pixel `barWidth`, the gap, short segments without a border), so an export at the card's size draws the same.
+**Class: a check or a mechanism that works around what it measures (a skip, a private pass) instead of the rule's own terms.**
+
+### 2026-12-07: a promise read from the shape, and a match test built twice the same way (user decisions 294 and 295)
+
+The drawn check took a stack's top from the element's shape: it passed while a gapped top's fill started a border below its value (2
+device pixels at a ratio of 2, the gallery's Tue), because the surface-coloured border sat inside the segment. Edged segments drew 1 px
+wider on each side than the gapped bar under them, and no check compared a stack's sides. Debrief's export never ran the crisping, and its
+test compared two off-screen charts laid out by the same code, so both sides agreed and the touching quiet levels went unseen. Fills were
+judged at the 80th percentile of their columns, an allowance meant for top edges. Fix: crispStacks lifts a gapped top's border above the
+value and draws an edged segment 1 px in on each side in a mixed stack; `layOutAndCrisp` is the one pass for screen and export; the check
+reads the top and the sides from the pixels, fills on every column; the export test draws its screen through the real `PdChart` (rule
+122). **Class as above, a second time: a promise checked against a stand-in (the shape, a twin build) instead of
+what is drawn.**
+
+Reading the pixels honestly took more than one pass, each found on a real chart: a line across the plot touching a bar (Dyno's 90 line)
+is told from the bar because it is drawn in the gaps between bars too; a quiet fill near the ground and a hatch's light stripe count as
+drawn relative to the column's own colours; anti-aliased sides are measured by coverage, as a median over rows; a bar wholly under
+Debrief's marker lines (decision 280) is listed as not measured, where the earlier checks had passed it silently with no column read
+(ER-33). A check that reads pixels needs a fixture for each of these before it meets the apps.
+
+### 2026-12-08: a heuristic per chart is the sign to use common practice (user decision 318)
+
+Each round of the drawn check added a pixel heuristic for the next chart it met (a dashed line, a split line under a quiet fill, a halo,
+a ground at the image's edge), and the review of ea05e5867 still found readings wrong and a blind pass where the top could not be read.
+Charting libraries do this differently: they assert what the layout states exactly in unit and end-to-end code, and keep how a chart
+looks as reviewed screenshot goldens. Fix: `chart-checks.ts` asserts the layout (count, width, separated joins, top at its value, equal
+sides, whole-pixel edges), fails closed with typed exemptions, and compares every chart with its golden; the pixel heuristics are gone.
+**Class: a home-made measuring tool that grows a special case per input; compare it with common practice (ER-37) at the second special
+case, not the sixth.**
+
+### 2026-12-08: canvas text drawn before its font loaded (two in one round; the goldens found them)
+
+The first golden comparisons failed where nothing had changed: Debrief's flame graph drew its labels in the fallback font on one run
+and the theme's monospace on the other, and Pitwall's request chart had one bar a column off, a .5 px tie flipped because ECharts had
+measured its axis labels in the fallback font and kept those widths. A canvas draws text in whatever font is loaded at that moment and
+does not redraw when the font arrives. Fix, the common practice for web fonts on a canvas: pd-chart loads its chart font before ECharts
+first measures (`chartFontReady`), and the flame graph redraws when the fonts finish loading. **Class: a canvas that measures or draws
+text before its font has loaded; seen twice (flame graph, pd-chart), so every canvas drawing text waits for its font or redraws on
+`document.fonts` `loadingdone`.**
+
 ## d-gtr9's runner stalls in a job's teardown and the job is closed as failed (2026-12-06, fix/ci-teardown-stall-infra, ER-21, ER-22, decision 289)
 - **What happened.** Trial 9837's `ui` job concluded `failure` with all 19 steps `success`. Its log ends at `Cleaning up container for
   job ...`; a job that ends well goes on to `Cleaning up network for job ...` and `Job succeeded`. The server closed it 5.5 minutes after
@@ -5336,6 +5436,24 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
+## Locks nobody released piled up a second time (2026-12-11, decision 380, ER-21)
+
+Decision 235 (2026-12-03) dropped 267 locked worktrees by hand and made only the landing step drop a train's. Eight days later 215 of 235
+worktrees were locked again (1.6 TiB of worktrees, 714 GiB of gen-check folders, the dev disk at 92%): a lock records who a worktree is for,
+never whether that someone still exists, and no cleanup may remove a locked worktree (ER-2). Class: a **hold with no liveness**, seen twice.
+**Rule:** a lock carries its owner's process identity (`session=<pid>@<start>` in the note, `paddock_proc::ProcessId`), and `clean` releases it
+only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
+serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
+
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule 127)
+
+C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
+the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
+failing**. **Rule:** a new check lands with zero findings; the fixes go in its branch or before it. C100 now refuses a new `[[report_only]]`
+entry whose check reports any finding on the real tree (or cannot be counted), reading the count from the same conformance run a person
+uses; report-only remains for the first green run at zero. Test: `a_new_report_only_entry_with_findings_is_refused_...` in
+`tools/paddock-dev/src/gates/register.rs` with its positive controls.
+
 ## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
@@ -5361,6 +5479,54 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
 
+## A test that meets the real clock (2026-12-10; user decision 358)
+Nightly 10023 started `ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only` at 21:08 UTC. The code under test asks the
+clock whether it is inside the nightly's quiet window (20:30 to 22:30 UTC) and refused the rerun, in both tries; the same test passed all day. It
+read the real clock through `jiff::Timestamp::now()` inside the window code. The fix of that test (fix/rule54-test-clock) passes the time in as a
+port. The class is wider: production code in `crates/` and `tools/` holds about 330 reads of the OS clock, five crates keep their own `Clock`
+trait, and a test that depends on any of them depends on the hour it runs in. One port now exists, `paddock_env::clock::Clock` (the real clock in
+`crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (to land at zero after the migration) will list each remaining read; a true use that no test needs
+to set carries `// conformance: clock — <why>`. Rule 130.
+
+## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
+
+On feat/charts-round-10, `./dev gen check` reported `publish-dry-run` and `i18n-debrief` NOT MEASURED without ever starting them:
+`publish-dry-run` waited 1850 s for the heavy slot, then ran in 9 s. Each generator's hang guard (1800 s for a heavy one) was the process
+timeout around `throttle`, so it counted the wait for the slot as run time. The push gate had already split them (`--run-max` and
+`--queue-stall`); gen check had not. **Fix:** gen check gives our `throttle` the guard as `--run-max` (counted from the slot taken) and the
+wait its own bound (`--queue-stall`, `PADDOCK_QUEUE_STALL`), with the process timeout only a backstop of the wait; throttle's run limit
+(exit 80) is a timeout and its stalled queue (exit 79) is a slot wait that names the holder. A wrapper that is not our `throttle` is still
+bounded from its start. **Rule:** a hang guard counts run time only; a caller that queues for a slot bounds the wait apart (ER-43).
+
+## The landing left the train's sync scratch behind (2026-12-10, fix/clean-landed-sync, ER-21, ER-51, decision 357)
+
+`./dev worktree clean --landed` dropped only worktrees in the base, so a pulled member's sync worktree and every sync branch with no
+worktree (`sync/<member>`, `sync/<member>/<sha>`, the integrator's `wip/integrator-<label>-sync-<n>`) stayed after each train. A flat
+`sync/<member>` left that way then made the next train's `sync/<member>/<sha>` fail with git's bare "cannot lock ref", and when it was
+checked out in an old worktree, the delete sync-member named (`git branch -D`) was refused too. **Rule:** what a train makes per train is
+dropped by its landing whether its member landed or not, kept only for work no remote has; a leftover that blocks a later step is named
+with the command that removes it, at the first step that can see it. Tests: `a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_landed_or_not`,
+`a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop`, `a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped`.
+
+## A missing prerequisite read as "the code does not compile" (2026-12-10, fix/gate-rows-prepare-needs, ER-21, ER-22, ER-45, decision 356)
+
+Only `merge sync-member` and `merge ready-check` made a tree ready before their rows; the push gate and the member gate ran rows on whatever the
+worktree held. In a worktree without libduckdb the goldens row ran `ts-debrief-wire`, cargo printed both "library 'duckdb' not found" and
+"could not compile", and the sign list matched the second first, so the row said "the code does not compile". **Rule:** every entry that runs
+rows prepares their needs first through one shared function, and a missing prerequisite is reported by its id and the command that makes it,
+before any row and in any order of the tool's output. Tests: `the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id`,
+`a_missing_prerequisite_is_named_by_its_id_and_the_command_that_makes_it`,
+`a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile`.
+
+## A red nightly did not hold the next train (2026-12-10, feat/red-nightly-holds-trains, ER-33, ER-41, decision 359)
+
+Nightly run 10023 was red in five jobs. The green-main guard reads the nightly only when a train is dispatched (and is still
+report-only), and nothing at the landing asked about it, so a red night could stay red with no fix branch named for it. **Rule (decision 359):**
+`./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
+(`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
+per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
+starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
+
 ## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
 
 On train bi every slow row after the first was NOT MEASURED ("throttle ... is not installed"): two slow rows held throttle at the same
@@ -5380,3 +5546,84 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## Gitea's state disagreed with the job's log, and one such job had been ruled a real failure (2026-12-12, fix/ci-gitea-state-mismatch, ER-33, user decision 388 over 137)
+
+- **What happened.** Run 10149's `crate (ubuntu-latest, 1/3)` was marked failed although its log ran every step and ended `Job succeeded`
+  with no failure line: the server recorded the running step and the three after it as `failure` at 17:26:06, 8.5 minutes after the log's
+  last line. Run 10144's `app dyno (ubuntu-latest, e2e-1)` was marked failed with no log and every step "failed" in the same second:
+  nothing ran. The readers called the first red (the server's records showed failing steps, so no result record was asked) and the
+  second an anonymous "no result record".
+- **The reversal.** Run 9280's `crates` job (the replay shape `failing-step-rerun`) has the same shape: a clean log to `Job succeeded` at
+  15:31:19 and failing steps closed by the server at 15:37:18. Decision 137 had ruled that failure real, and nothing in the records tells
+  the two apart. The user ruled (decision 388, option a) that this shape is Gitea's state disagreeing with the log, 9280 included.
+- **Fix.** One shape in `ci_runs::infra::classify` (`state_mismatch`, "infra: Gitea state disagrees with the log"): a log with no failure
+  line that ends `Job succeeded` beside at least one passed step, or no log and every step zero seconds long. The readers keep decision 172:
+  a result record that shows every step passed is green with no rerun; without one the job is not measured (ER-33) and the next step is
+  one rerun of that job alone. The readers stay read-only (ER-45); rule 54 reruns a sole such job through Gitea's per-job rerun (it starts
+  the next attempt and reruns the jobs that need it: Gitea's `services/actions/rerun.go`), and `read_earlier` accepts an earlier
+  attempt's mismatch once that job passed in the deciding attempt. Triage shows it as one INFRA row, a job that never ran included.
+  Recorded as the replay shapes `gitea-state-log-succeeded` (10149) and `gitea-state-no-log` (10144).
+- **Lesson.** A ruling that a red is real is evidence about one run; when a later run of the same shape is plainly the server's, the
+  earlier ruling is re-read against the records, not kept by default.
+
+## A hang detector ended a stub look on a slow Windows runner, and the test read "no answer" (2026-12-12, fix/health-tests-deterministic, ER-12, ER-27)
+
+- **What happened.** Train bk's full run 10153 marked two paddock-dev tests FLAKY on Windows (job 67771):
+  `health::tests::a_push_of_the_train_tools_is_never_sent_while_gitea_answers_502` (the push hold named "no answer", not HTTP 502) and
+  `a_real_outage_then_recovery_holds_and_goes_on_through_the_stub_server` (`Done` after 45 s, where three looks give 30 s).
+- **Cause.** Each test started real `curl` at a local stub server and assumed every look returns. On the loaded runner one look outlived
+  its 15 s hang detector (`run_bounded`'s limit, above curl's own `--max-time 8`), so its tree was ended: `Outcome::TimedOut`, no exit
+  code, no stderr, which `classify` reads as the anonymous "no answer". The failing try took 19.8 s against 3.0 s for a pass. Ruled out:
+  a reset from the stub (curl would print `curl: (56)`) and a wrong URL or proxy (the first look of the same test read 502). Reproduced on
+  the Mac with a stub that loses one answer: both old bodies failed with the CI symptoms.
+- **Fix.** The push test runs the hold on a scripted look and a fake clock through a seam (`GitTrain::gitea_look`, a fn pointer like
+  `planner`; `real_gitea_look` outside the tests). The outage test counts the looks real curl made and asserts the mechanism (held while
+  down, on at the first answer, elapsed = interval x holds, the inner probe asked once) over stubs that lose an answer in different
+  places. `read_look` names an ended look ("curl did not finish within 15s and was ended ...") instead of "no answer" (ER-27). No limit
+  was raised; the product has no fixed bound against the real Gitea (the hold is the caller's `--max`). Stress: 30 of 30 at load 18
+  (macOS); trial 10162 green on Windows.
+- **Class.** ER-12: a test whose outcome depends on how fast a real process starts on a busy machine, through a wall-time bound (here
+  inside the product's hang detector). User decisions 358 and 363 add the clock and elapsed check that flags such bounds in tests. Assert
+  the mechanism on a fake clock; keep one real-process test per probe, whose only bound is the hang detector.
+
+## Train bk's phase 1 hung 3 h with no output and read three green trials as "not measured" (2026-12-11)
+
+- **What happened.** `./dev merge ready-check` on 9 branches (started 10:57Z) printed nothing until it ended, and was judged hung at 13:52Z.
+  Lane 3 (ci/rule54-not-a-release) had a throttle child (`ci test-cache run --workspace crates`, the overlap-tests row) logged as
+  "queued", `High: false`, never admitted in 34 minutes at 0% CPU, 2 h 52 min into its lane; lane 0 had written nothing since 13:07Z;
+  lanes 1 and 2 had finished but their verdicts were lost because the lines print only when every lane ends. A re-run with
+  `--stall 3600` took 23 minutes. It also read "the trial was not measured (run null)" for port-conformance-1, delete-dead-tooling and
+  rule54-not-a-release, whose apps-on trials 10112, 10122 and 10125 `ci trial-verdict` reads as green, and `sync-member` started trials
+  10139, 10141 and 10144 for nothing.
+- **Why.** The rows ran in throttle's normal lane under a 15-minute load of 27 to 38, and a lane waited with no end but the row's own
+  queue-stall; the command printed per branch only at the end. The "run null" lines were the trial reader answering `not-measured`
+  because `GITEA_TOKEN` was not set in that process (the reader says so only in its text, which the JSON caller did not read): the same
+  reader, a different shell from the one that ran `sync-member`.
+- **Fix (user decisions 386 and 387).** `--priority train` for an integrator; a second run waits for a free lane (`--max`) and names the
+  holder; a result line per branch as its lane ends and a heartbeat for branches in their rows; the reader's `why` travels in its JSON;
+  a run with no token says so before it starts; a branch with no trial of its head gets the apps-on trial dispatched once through the
+  function `sync-member` uses, and a running one reads `waiting: trial <id>`. **Rule:** a reader that cannot look says why in the field
+  its caller reads, and a long run says where it is.
+
+## A volume-cache test counted listings while its own polling asked for another one (2026-12-12)
+
+Symptom: `disk::centre::tests::the_cached_volumes_never_list_on_the_request` failed again as FLAKY (ci.yml run 10152, Windows Dyno leg): `a cached read within the freshness window never asks the system again`, left 2, right 1. Earlier sightings: runs 7767, 8495, 8576, and `cached_volumes_refresh_once_they_are_older_than_the_freshness_window` on 2026-11-09.
+
+Cause (confirmed, ER-28): `wait_cached` polled `cached_volumes()` while the list was empty, and each such ask starts a listing or, while one runs, makes it run once more (the single-flight rule: the last change is never missed). The first answer was therefore visible before the second listing began, and the test took its call count between the two. Reproduced on the unchanged code: 1 of 40 iterations of the whole dyno-agent lib at 14 workers; 400 iterations of the test alone never failed (no load, no overlap). A new test holds the lister's calls at gates and fails deterministically on the old helper (`nothing runs when the helper returns`); with the helper waiting for the background listing to end, 100 of 100 iterations of the lib at 14 workers pass. No sleep, no longer timeout, no product change: the product rule is right, the test helper returned too early.
+
+Class: a test that counts calls into a fake after waiting for the first result of a background job must wait for the job to end (second sighting of the 2026-11-09 lesson). Use `wait_cached` for every volume-cache test.
+
+## A theme switch showed 3.4 to 6.8 s late in WebKit on Linux: the dev server (2026-12-11, trials 10067 to 10102; rule 129)
+`ui/e2e/data.spec.ts` "chart: switching the theme" failed on the nightly with the same canvas picture for the whole 5 s poll. Split into steps, trial
+10067 failed at the first: `html[data-theme]` still `dark` 5 s after the click (refuted: the chart's token re-read, never reached; a lost click, because
+the page's own click listener ran). The page-side timeline of the click (25 runs each, one worker, WebKit on Linux): dev server with a bring-to-front 5.4 to
+6.8 s, 23 of 25 failed (trial 10090; bring-to-front refuted); dev server with the failure trace without screenshots 3.8 to 5.7 s, 10 of 25 failed (10098);
+dev server with the page clock unpinned 3.4 to 5.0 s, 0 of 25 failed (10099; refuted as the cause); **production build 0.19 to 0.74 s, median 0.47 s, 1 of 25
+failed (10102)**. macOS WebKit applies it in 0.08 s with either. **Cause:** the dev server (hot reload, modules served on request) made the apply seconds late.
+**Not fixed, not proven:** after the apply the Linux page renders for 4.0 to 4.9 s (timers and frames stand still, the cards and canvas follow 3.4 to 5.1 s
+after the click); the likeliest cause is software rendering of the whole page on the runner. Playwright's reads wait during it, so one run in 25 still failed the
+5 s default at the first step. **Fix:** WebKit legs serve the production build (`ngServeArgs`, paddock-e2e), and the spec's waits on the page's states carry a 30 s
+hang detector set over that worst case, with the measurements beside it. **Lesson:** the slowness of a leg is measured with its server and recording
+switched one at a time (four trials of 25 here) before a limit is chosen; a bring-to-front, a trace change and an unpinned clock each looked plausible and moved
+nothing or little.

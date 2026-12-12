@@ -1477,20 +1477,13 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/md-tables.mjs",
     "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123 and C131 have no JavaScript module any more (C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/checks/C139-e2e-ready-directives.mjs"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C139 is the one check with a module in both hosts (tools/paddock-dev/src/check/c139.rs); tests/it/check_c139.rs runs both on the same trees and on this one. It is the next to retire as the 12 were (record its answers, delete the module)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)
@@ -1602,3 +1595,63 @@ adr = "0123"
   owner = "paddock"
   delete_by = "v0.5.0"
   note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."
+
+[[mechanism]]
+id = "computed-specifier"
+title = "Which import() and require() specifiers the repository planner can read (user decision 365)"
+canonical = "paddock-dev"
+paths = ["tools/paddock-dev/src/repo_model/ts.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["eslint/src/rules/planner-resolvable-import.cjs"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The ESLint rule paddock/planner-resolvable-import copies the planner's fold (ts.rs, Collect and fold) because an ESLint rule runs in JavaScript and the planner in Rust. Both run the one case list tools/paddock-dev/src/repo_model/ts/computed-specifier-cases.json (the Rust test the_shared_computed_specifier_cases_count_as_the_eslint_rule_does and eslint/test/rules-planner-import.test.cjs), so a change on one side fails until the other follows; the rule's message names the planner's reason word for word, which its test reads from ts.rs. It leaves when the planner can be asked per file from the lint (a ./dev subcommand the preset calls)."
+
+[[mechanism]]
+id = "stack-gap-fits"
+title = "Whether a stacked bar is wide enough, and a segment tall enough, for the 1 px gap border, and the narrowest bar (user decisions 267, 269, 272)"
+canonical = "@decryp7/paddock-ui"
+paths = ["ui/projects/paddock-ui/chart/src/stack.ts"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  symbols = ["item:gapFits", "item:gapFitsTall", "item:MIN_BAR_PX", "item:STACK_GAP_PX"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The layout check judges a join by the same rule pd-chart drops the gap by; the published e2e package cannot import paddock-ui's sources. chart-checks.test.ts checks the copies against stackGapFits, stackMinSegmentPx, MIN_BAR_PX and STACK_GAP_PX on every run. It leaves when they move into a small framework-free package both can depend on."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-checks.ts"]
+  symbols = ["item:STATUS_CUES", "item:SHORT_RHYTHM", "item:SHORT_ROWS", "item:DrawnCue"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The layout check reads which cue a status segment is drawn with from its pixels (user decisions 328 and 344, pixelCue); the cue each status must show, the rhythm of each short row and the rows a taller short status stacks (SHORT_ROWS, round 12 P2-3) are copies of outcome.ts, shortCueStyle and stack.ts, which the published e2e package cannot import. chart-checks.test.ts reads every short row cutRowRuns draws and every tall look on every run. It leaves with the copies above."
+
+  [[mechanism.copy]]
+  paths = ["ui/projects/paddock-e2e/src/chart-fonts.ts"]
+  symbols = ["item:GENERIC_FONT_FAMILIES"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The CSS generic font families the font check allows a chart to draw in (user decisions 345 and 350), a copy of GENERIC_FONT_FAMILIES in paddock-ui's echarts/tokens.ts, which the published e2e package cannot import. chart-checks.test.ts compares the two on every run. It leaves with the copies above."
+
+[[mechanism]]
+id = "debrief-nice-bucket"
+title = "A round automatic time bucket that splits a range into at most n buckets (Debrief's charts)"
+canonical = "debrief-core"
+paths = ["apps/debrief/crates/debrief-core/src/chart.rs"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src/app/core/mock/mock-engine.ts"]
+  symbols = ["item:niceBucket"]
+  kind = "copy"
+  owner = "debrief"
+  delete_by = "debrief-v1.3.0"
+  note = "The browser mock mimics the engine's chart::nice_bucket so it never shows a bucket the engine would not ('per 2 min 34 s'); mock-engine.spec.ts checks the engine's own examples (60 s for 3 h in 200, 1 ms, 41 days). It leaves when the mock reads the engine's bucket from a generated table."

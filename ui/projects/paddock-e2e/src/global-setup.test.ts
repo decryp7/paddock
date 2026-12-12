@@ -62,6 +62,7 @@ test('the built package: its global setup file exists next to its config (the bu
   assert.equal(tsc.status, 0, tsc.stdout + tsc.stderr);
   writeFileSync(join(out, 'package.json'), '{"type":"module"}\n');
   assert.ok(!existsSync(join(out, 'global-setup.ts')), 'the build emits no .ts');
+  // planner-import: the config this test just built into a temporary folder
   const built = (await import(pathToFileURL(join(out, 'config.js')).href)) as typeof import('./config.ts');
   const { globalSetup } = built.paddockServers([]);
   assert.equal(globalSetup, join(out, 'global-setup.js'));

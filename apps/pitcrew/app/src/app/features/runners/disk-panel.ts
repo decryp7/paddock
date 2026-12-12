@@ -11,7 +11,7 @@ import { StatusStore } from '../../state/status.store';
 import { DiskStore } from './disk.store';
 
 const GROUP_ORDER = ['Work folders', 'Caches', 'Logs', 'Previous binary', 'Downloads', 'Old binaries'];
-const GROUP_COLOR = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-muted)', 'var(--chart-faint)'];
+const GROUP_COLOR = ['var(--pd-chart-1)', 'var(--pd-chart-5)', 'var(--pd-chart-3)', 'var(--pd-chart-2)', 'var(--chart-muted)', 'var(--chart-faint)'];
 
 /** The Disk tab: what the folder holds, what a cleanup would delete and why, the last cleanup, and the policy. */
 @Component({

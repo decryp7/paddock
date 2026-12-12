@@ -2,7 +2,7 @@
 //! in a doc, in code and in a Rust check's and a JavaScript check's rule field ends consistent and formatted; the numbers continue the
 //! highest numbered rule; an `ADR NEW-<slug>`, a longer slug and a second run are left alone; two placeholders of one slug, a check
 //! naming two new rules and a file that changed under the plan are refused. The C31 side (a hand edit is caught) is in
-//! conformance/test/c31-adr-numbers.test.mjs.
+//! tests/it/check_c31.rs (`c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an_error`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::rules_number::{RULES_FILE, apply, format_rust, plan, read_tree};
 use paddock_testkit::TestCommand;

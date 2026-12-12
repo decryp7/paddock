@@ -1,4 +1,4 @@
-import { type PaddockChartTokens, sequentialRamp, withAlpha } from './tokens';
+import { type PaddockChartTokens, withAlpha } from './tokens';
 
 /** Gradient definition ECharts accepts without importing its classes (top 28% alpha to 0 at the baseline). */
 export interface AreaGradient {
@@ -29,10 +29,12 @@ export const EVENT_SHAPES = ['circle', 'triangle', 'diamond', 'rect'] as const;
 export type EventShape = (typeof EVENT_SHAPES)[number];
 
 /**
- * The ECharts theme (guide section 7) built from tokens: system font, 11 px axis labels in the subtle colour,
- * no axis lines except the baseline, hairline dashed horizontal gridlines, 1.5 px lines without symbols and
- * without connecting gaps, bars from zero with a 4 px top radius, an interactive top-left legend, surface-3
- * crosshair tooltips, 300 ms draw animation on first draw only.
+ * The ECharts theme (guide section 7) built from tokens. It carries look only: the system font, 11 px axis labels in the subtle
+ * colour, no axis lines except the baseline, hairline dashed horizontal gridlines, the legend's icon and text, the tooltip's surface-3
+ * frame and text and the crosshair's ink, 300 ms draw animation on first draw only. It sets no layout (`grid`, where the legend sits,
+ * how the tooltip triggers), no series default, no mark style and no colour: each chart's own option states those (pd-chart's
+ * `chartOption` does; `PD_AXIS_TOOLTIP` and `PD_LEGEND_LAYOUT` are the layouts the theme used to set). A theme default silently overrode an app's own value
+ * three times: a bar colour twice (445477767), then `grid.containLabel`, which turned Debrief's grid insets into an outer box.
  */
 export function createEchartsTheme(t: PaddockChartTokens): Record<string, unknown> {
   const axisLabel = { color: t.textSubtle, fontSize: 11, fontFamily: t.fontFamily };
@@ -48,7 +50,6 @@ export function createEchartsTheme(t: PaddockChartTokens): Record<string, unknow
   };
   return {
     darkMode: t.scheme === 'dark',
-    color: t.palette,
     backgroundColor: 'transparent',
     textStyle: { fontFamily: t.fontFamily, fontSize: 11, color: t.textMuted },
     animation: true,
@@ -57,52 +58,38 @@ export function createEchartsTheme(t: PaddockChartTokens): Record<string, unknow
     // Live updates do not animate between ticks.
     animationDurationUpdate: 0,
     title: { textStyle: { color: t.text, fontFamily: t.fontFamily, fontSize: 13, fontWeight: 600 }, subtextStyle: { color: t.textMuted, fontSize: 12 } },
-    grid: { left: 8, right: 8, top: 32, bottom: 8, containLabel: true },
     categoryAxis: { ...axis, axisLine: baseline, splitLine: { show: false } },
     timeAxis: { ...axis, axisLine: baseline, splitLine: { show: false } },
     valueAxis: { ...axis, splitLine: grid },
     logAxis: { ...axis, splitLine: grid },
-    line: {
-      showSymbol: false,
-      symbol: 'circle',
-      symbolSize: 4,
-      sampling: 'lttb',
-      connectNulls: false,
-      smooth: false,
-      lineStyle: { width: 1.5 },
-      emphasis: { focus: 'series', lineStyle: { width: 2 } },
-    },
-    bar: { barCategoryGap: '25%', itemStyle: { borderRadius: [4, 4, 0, 0], color: t.neutralBar }, emphasis: { itemStyle: { opacity: 0.85 } } },
-    scatter: { symbolSize: 10, itemStyle: { borderColor: t.surface1, borderWidth: 1 } },
     legend: {
-      left: 0,
-      top: 0,
       icon: 'roundRect',
       itemWidth: 10,
       itemHeight: 10,
-      itemGap: 12,
       textStyle: { color: t.textMuted, fontSize: 12, fontFamily: t.fontFamily },
       inactiveColor: t.textSubtle,
     },
     tooltip: {
-      trigger: 'axis',
-      confine: true,
       backgroundColor: t.surface3,
       borderColor: t.hairline,
       borderWidth: 1,
       padding: [8, 12],
       textStyle: { color: t.text, fontSize: 12, fontFamily: t.fontFamily },
       extraCssText: 'border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-variant-numeric:tabular-nums;',
-      axisPointer: { type: 'cross', lineStyle: { color: t.borderStrong, width: 1, type: 'solid' }, crossStyle: { color: t.borderStrong }, label: { show: false } },
+      axisPointer: { lineStyle: { color: t.borderStrong, width: 1, type: 'solid' }, crossStyle: { color: t.borderStrong }, label: { show: false } },
     },
-    markLine: { symbol: 'none', lineStyle: { color: t.textSubtle, width: 1, type: [4, 3] }, label: { color: t.textMuted, fontSize: 11, position: 'insideEndTop' } },
-    visualMap: { color: [...sequentialRamp(t)].reverse(), textStyle: { color: t.textMuted, fontSize: 11 } },
     toolbox: { iconStyle: { borderColor: t.textMuted } },
-    // Brush-to-zoom instead of slider chrome: pair it with a "Reset zoom" chip in the page.
-    brush: { brushStyle: { color: withAlpha(t.accent, 0.12), borderColor: t.accent } },
-    dataZoom: { show: false },
   };
 }
+
+/**
+ * The tooltip layout the paddock theme used to set, for a chart to state in its own option: an axis tooltip kept inside the chart,
+ * with a crosshair. `tooltip: { ...PD_AXIS_TOOLTIP, ...own }` (an own `axisPointer` replaces the pointer: give it a `type`).
+ */
+export const PD_AXIS_TOOLTIP = { trigger: 'axis', confine: true, axisPointer: { type: 'cross' } } as const;
+
+/** The legend layout the paddock theme used to set, for a chart to state in its own option: top-left, 12 px between entries. */
+export const PD_LEGEND_LAYOUT = { left: 0, top: 0, itemGap: 12 } as const;
 
 export interface ChartEvent {
   /** Milliseconds since epoch (a time axis) or a category value. */
@@ -154,16 +141,26 @@ export interface EchartsRegistry {
   registerTheme(name: string, theme: object): void;
 }
 
-/** Theme names registered by {@link registerPaddockTheme}. */
+/** The prefixes of the theme names registered by {@link registerPaddockTheme}, one per scheme. */
 export const PADDOCK_THEME_LIGHT = 'paddock-light';
 export const PADDOCK_THEME_DARK = 'paddock-dark';
 
 /**
- * Registers the paddock theme for the tokens' scheme and returns the name to pass to `echarts.init(el, name)`.
- * Call again on a scheme or accent change (tokens re-read) and `setTheme`/re-init the chart; data need not reload.
+ * Registers the paddock theme for the tokens and returns the name to pass to `echarts.init(el, name)`: the scheme's prefix and a hash
+ * of the theme. ECharts' registry is global, so one fixed name per scheme let a chart that read other tokens (a host not laid out yet:
+ * no colours, the font fallen back to system-ui) replace the theme a chart created after it drew with; the same tokens give the same
+ * name. Call again on a scheme or accent change (tokens re-read) and `setTheme`/re-init the chart; data need not reload.
  */
 export function registerPaddockTheme(echarts: EchartsRegistry, tokens: PaddockChartTokens): string {
-  const name = tokens.scheme === 'light' ? PADDOCK_THEME_LIGHT : PADDOCK_THEME_DARK;
-  echarts.registerTheme(name, createEchartsTheme(tokens));
+  const theme = createEchartsTheme(tokens);
+  const name = `${tokens.scheme === 'light' ? PADDOCK_THEME_LIGHT : PADDOCK_THEME_DARK}-${contentHash(JSON.stringify(theme))}`;
+  echarts.registerTheme(name, theme);
   return name;
+}
+
+/** FNV-1a, 32 bits, as 8 hex digits: a short, stable name for a theme's content. Pure. */
+function contentHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, '0');
 }

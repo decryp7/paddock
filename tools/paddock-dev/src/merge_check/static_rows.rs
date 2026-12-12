@@ -12,6 +12,7 @@
 use super::gates::{GateRun, run_pre_push_with};
 use crate::gate_rows as rows;
 use crate::priority::Priority;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ impl StaticGates for RealIn {
         let since = since
             .as_ref()
             .map_err(|why| format!("the member's fork point from main is unknown ({why}), so the overlap with main cannot be told"))?;
-        let program = program_for_tip(root, std::env::var_os("PADDOCK_MERGE_CHECK_GATES"));
+        let program = program_for_tip(root, std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name));
         let extra = extra_args(since, self.0);
         run_pre_push_with(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>())
     }

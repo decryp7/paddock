@@ -4211,6 +4211,24 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 - A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
+## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
+read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
+- 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two
+  `ready-check-lane-*` folders are 39.3 and 46.6 GiB and are held while a ready-check runs.
+- Cap chosen: 200 GiB for the whole container (`kept_folders::gen_check::CAP_BYTES`): about 36 median folders or the four largest, a third of what
+  had piled up. The cap removes runaway growth; a folder removed is rebuilt by its worktree's next `gen check` (a cold build of the largest
+  workspace set took 40 minutes for a ready-check lane, `merge_check/ready_check/scratch.rs`), which is why the least recently used goes first
+  and a worktree with a live owner or a process inside is never touched.
+- The pass runs only inside `./dev disk clean` (weekly, or when the disk is above 70% used), so its cost is one size walk of each folder.
+- Applied live, dry run (`./dev disk clean --dry-run`, 2026-12-11, load 11 to 15, one run, wall time, not interleaved): 351.7 s in all (47.7 s user,
+  291.4 s system, almost all of it `lsof` for the per-folder process scans `disk clean` already did before this change). The new parts: the lock
+  release listed 76 locked worktrees of this repository once and would release 10 (owner gone or unknown 7+ days, pushed, clean) and keep 66 with their
+  reason (51 with commits on no remote, 15 with uncommitted changes); `./dev worktree clean --dry-run` alone is 70.4 s wall. The cap found
+  453.1 GiB in the container (the weekly clean had already trimmed it from 654 GiB) and would remove 10 folders, 178.0 GiB, least recently used
+  first; the container stays over its 200 GiB cap (275 GiB) because the rest belong to worktrees locked by a live owner or in use, which is said
+  with a `::warning::` and the next step. Nothing was removed (dry run).
+
 ## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
 
 - **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
@@ -4252,3 +4270,40 @@ Added to the gates: one row, planned only for an inactive app's declared audit, 
   | Debrief | 177.2 | 12.7 |
 
 - **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+## Chart theme switch: re-theme the live charts instead of creating them again (2026-12-03, fix/chart-theme-redraw-block)
+
+- **Why measured:** `ui/e2e/data.spec.ts` "chart: switching the theme draws the charts again with the new colours" was red in 5 of 6
+  nightlies (runs 9343, 9523, 9578, 9661): on the Linux runner's WebKit the gallery's main thread was blocked for more than 4.8 s (up to
+  6.1 s) after the switch. `pd-chart` disposed and created every chart again on an appearance change; it now keeps its instance and calls
+  ECharts 6 `setTheme` after a `lazyUpdate` `setOption`.
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, Playwright WebKit (`gallery-webkit`, 1280 x 900, one worker), other agents'
+  gates running (1-minute load 6 to 35). The Linux runner's numbers come from the `chart-theme-costs` line the test prints in every run.
+- **Command:** `./dev throttle -- env PADDOCK_WEBKIT=1 npx --prefix ui playwright test -c ui/playwright.config.ts --project=gallery-webkit
+  data.spec.ts -g "switching the theme" --repeat-each 5`, interleaved A/B: before (origin/main's `chart.ts` and `gallery.ts`), after,
+  before, after; `npm run build -w ui` before each block. Counts are from the switch on (`__pdCostsReset` before the click).
+- **Numbers:** "longest block" is the longest stretch a 10 ms timer did not run; the counts are calls during the switch.
+
+  | Block | Longest block, ms (5 runs) | Median | Canvases created | Canvas `font` sets | `getComputedStyle` | `getBoundingClientRect` | `clientWidth` |
+  |---|---|---|---|---|---|---|---|
+  | before 1 | 131, 130, 145, 136, 148 | 136 | 12 | 209 | 59 | 144 | 24 |
+  | after 1 | 166, 111, 104, 117, 100 | 111 | 0 | 97 | 33 | 111 | 0 |
+  | before 2 | 201, 128, 159, 144, 175 | 159 | 12 | 209 | 59 | 144 | 24 |
+  | after 2 | 110, 118, 122, 120, 107 | 118 | 0 | 97 | 33 | 111 | 0 |
+  | after 3 (the committed code) | 107, 111, 122, 120, 109 | 111 | 0 | 109 | 35 | 133 | 0 |
+
+  "after 1" and "after 2" ran a draft that also held the theme of a hidden (`loading`, `error`) chart until it was shown; the committed
+  code re-themes those two as before (the gallery's "four named charts, a loading and an error one" test counts their canvases), which
+  adds their `font`, `getBoundingClientRect` and computed-style calls. The before blocks fail the test's new guard (12 canvases), the
+  after blocks pass it.
+
+- **What the rest is:** the page's style recalculation after `data-theme` changes. A direct probe (set the attribute, read one computed
+  style, then `offsetHeight`) on the 8,152-element gallery: recalculation 62 to 65 ms, layout 0 to 1 ms, the charts' observers and effects
+  to the next frame 30 to 59 ms (after the fix). Every switch pays the recalculation once (the first `getPropertyValue` after the click
+  took 70 ms, every later read under 1 ms in total), so token reads per chart are not forced recalculations; `measureText` was not called.
+- **The Linux runner (trial run 9681, job 58929, `reference apps in WebKit (Linux)` on d-gtr9, the `chart-theme-costs` line, one run):**
+  longest block 379 ms (before the fix more than 4.8 s and up to 6.1 s in nightly runs 9343, 9523, 9578 and 9661, when the test's 5 s
+  poll ran out), 0 canvases created, 87 canvas `font` sets, 35 `getComputedStyle` calls, `getPropertyValue` 209 ms in total (the style
+  recalculation), the first canvas read after the click 132 ms; the test passed in 14.4 s. On Linux the re-creating was most of the
+  cost (about 4.4 s or more of the block against 20 to 25% on the Mac), so making canvases and contexts there is far dearer than on the Mac.
+  The test's hang detectors after the click are 15 s, about 40 times the 379 ms.

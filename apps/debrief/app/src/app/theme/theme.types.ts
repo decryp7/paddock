@@ -16,10 +16,6 @@ export type Scheme = (typeof SCHEMES)[number];
 export const SCHEME_MODES = ['system', 'light', 'dark'] as const;
 export type SchemeMode = (typeof SCHEME_MODES)[number];
 
-/** The face of the interface text (ADR 0028): the operating system's UI font, or the theme's own. Log text stays mono. */
-export const UI_FONTS = ['system', 'theme'] as const;
-export type UiFont = (typeof UI_FONTS)[number];
-
 /** Row, lane and padding sizes, orthogonal to the theme. */
 export const DENSITIES = ['comfortable', 'compact'] as const;
 export type Density = (typeof DENSITIES)[number];

@@ -31,6 +31,7 @@ import { TimelineInstanceStore } from './timeline-instance.store';
 import { MainTimelineSource, TIMELINE_SOURCE, TimelineSource } from './timeline-source';
 import { LANE_DOTS, SourceColors } from '../sources/source-colors.store';
 import { buildLaneVms, DENSITY_VB, LABEL_W } from './timeline-lane-vm';
+import { QUIET_EDGE_VAR } from '../shared/colors';
 import { HIST_VB, histogramPaths } from './histogram';
 import { LanesEmpty, MarkerHover, MarkerMenu, TimelineLanes } from './timeline-lanes';
 import { TimelineHeader } from './timeline-header';
@@ -87,9 +88,17 @@ function timelineSource(): TimelineSource {
               }
             </div>
             <div class="plot">
-              <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true">
+              <svg class="hist" [attr.viewBox]="histViewBox()" preserveAspectRatio="none" aria-hidden="true" data-drawn-layout="Timeline histogram">
                 @for (p of hist().paths; track p.level) {
                   <path [attr.d]="p.d" [style.fill]="p.color" [attr.data-level]="p.level" />
+                }
+              </svg>
+              <!-- The quiet outlines on the plot's whole pixels, over every fill (an unscaled SVG of the plot's own size). -->
+              <svg class="hist-lines" [attr.width]="histBox().width" [attr.height]="histBox().height" [attr.viewBox]="'0 0 ' + histBox().width + ' ' + histBox().height" aria-hidden="true">
+                @for (p of hist().paths; track p.level) {
+                  @if (p.line) {
+                    <path [attr.d]="p.line" [style.fill]="outlineColor" shape-rendering="crispEdges" [attr.data-line]="p.level" [attr.data-line-kind]="p.lineKind" />
+                  }
                 }
               </svg>
             </div>
@@ -179,6 +188,7 @@ function timelineSource(): TimelineSource {
     .hist-label { display: flex; flex-direction: column; justify-content: flex-end; gap: 1px; padding: 0 var(--s-3) 3px var(--s-4); }
     .scale { font-size: var(--fs-2xs); color: var(--muted); }
     .hist { display: block; width: 100%; height: var(--hist-h); }
+    .hist-lines { position: absolute; left: 0; top: 0; pointer-events: none; }
     .axis { height: 22px; border-bottom: 1px solid var(--border); }
     .tick { position: absolute; top: 5px; transform: translateX(-50%); font-size: var(--fs-2xs); color: var(--muted); white-space: nowrap; pointer-events: none; }
     .tick::before { content: ''; position: absolute; left: 50%; top: -5px; height: 2px; border-left: 1px solid var(--border-3); }
@@ -302,7 +312,11 @@ export class TimelinePanel {
   protected readonly densityViewBox = computed(() => `0 0 ${Math.max(1, this.tl()?.histogram.length ?? 1)} ${DENSITY_VB}`);
 
   /** One path per level, the most severe on the baseline, scaled to the busiest bucket. */
-  protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? []));
+  protected readonly hist = computed(() => histogramPaths(this.tl()?.histogram ?? [], this.histBox().width, this.histBox().height));
+  /** The drawn size of the histogram (px; its height is `--hist-h`): the outline is laid out on its whole pixels. */
+  protected readonly histBox = signal({ width: 800, height: 46 }, { equal: (a, b) => a.width === b.width && a.height === b.height });
+  /** The outline colour of the quiet levels (`--hist-quiet-edge`), laid out on whole pixels by `histogramPaths`. */
+  protected readonly outlineColor = QUIET_EDGE_VAR;
   protected readonly histMax = computed(() => formatCount(this.hist().max));
 
   protected readonly fatalLines = computed(() => this.lanes().flatMap((l) => l.markers.filter((m) => m.cluster.kind === 'fatal').map((m) => m.left)));
@@ -347,6 +361,8 @@ export class TimelinePanel {
     if (axis.width <= 0) return;
     this.plotLeft.set(axis.left - wrap.left);
     this.plotWidth.set(axis.width);
+    const hist = this.wrap().nativeElement.querySelector('svg.hist')?.getBoundingClientRect();
+    if (hist && hist.width > 0 && hist.height > 0) this.histBox.set({ width: hist.width, height: hist.height });
     const buckets = bucketsForWidth(axis.width);
     if (!this.bucketsSet) {
       // The first size is known at once; later ones (a splitter drag) only once they settle.

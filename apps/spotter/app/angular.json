@@ -33,6 +33,7 @@
               }
             ],
             "styles": [
+              "../../../ui/dist/paddock-ui/css/fonts.css",
               "../../../ui/dist/paddock-ui/css/paddock.css",
               "../../../ui/dist/paddock-ui/css/material.css",
               "src/styles.scss"

@@ -20,6 +20,9 @@
 use super::Step;
 use crate::ci_tool::{Output, Ran, ToolCall};
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::{
+    PADDOCK_BROWSER_NO_SANDBOX, PADDOCK_GUARDIAN_BUILD_TIMEOUT, PADDOCK_GUARDIAN_TEST_TIMEOUT, PADDOCK_STAND_IN_BIN, PADDOCK_TEST_UID,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -101,12 +104,12 @@ pub fn child_pass() -> Vec<&'static str> {
         "CHROMIUM_TEST_PATH",
         "RUSTDOCFLAGS",
         "RUSTC_WORKSPACE_WRAPPER",
-        "PADDOCK_BROWSER_NO_SANDBOX",
-        "PADDOCK_TEST_UID",
+        PADDOCK_BROWSER_NO_SANDBOX.name,
+        PADDOCK_TEST_UID.name,
         "PADDOCK_PROC_*",
         "PADDOCK_CI_*",
         // A built stand-in the job names (ER-47: the tests keep it); otherwise the step builds one, see `run_with`.
-        "PADDOCK_STAND_IN_BIN",
+        PADDOCK_STAND_IN_BIN.name,
     ];
     crate::child_env::PASS
         .iter()
@@ -127,7 +130,7 @@ const TESTS: &str = "guardian::";
 /// STAND_IN_ENV}`; the kit is only a dev-dependency here, so a test holds these equal to the kit's).
 pub const STAND_IN_BIN: &str = "paddock-stand-in";
 /// See [`STAND_IN_BIN`].
-pub const STAND_IN_ENV: &str = "PADDOCK_STAND_IN_BIN";
+pub const STAND_IN_ENV: &str = PADDOCK_STAND_IN_BIN.name;
 
 /// The stand-in's path in the output of `cargo build --message-format=json`: the `executable` of the `compiler-artifact` line whose
 /// target is [`STAND_IN_BIN`].
@@ -188,14 +191,14 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         windows: false,
         name: NAME,
     };
-    let mut uid: u32 = match step.var("PADDOCK_TEST_UID").map(str::parse) {
+    let mut uid: u32 = match step.var(PADDOCK_TEST_UID.name).map(str::parse) {
         None => 65534,
         Some(Ok(u)) => u,
         Some(Err(_)) => {
             return step.fail(
                 format!(
                     "PADDOCK_TEST_UID is '{}', not a user id.",
-                    step.var("PADDOCK_TEST_UID").unwrap_or("")
+                    step.var(PADDOCK_TEST_UID.name).unwrap_or("")
                 ),
                 "set it to a number, or leave it unset (65534, nobody).",
             );
@@ -266,7 +269,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         ])
         .args([archive.display().to_string()])
         .pass(child_pass())
-        .timeout(seconds(env, "PADDOCK_GUARDIAN_BUILD_TIMEOUT", 600))
+        .timeout(seconds(env, PADDOCK_GUARDIAN_BUILD_TIMEOUT.name, 600))
         .output(Output::File(build_log.clone()));
     let ran = machine.run(&build, &mut log);
     flush(&mut step, &mut log);
@@ -299,7 +302,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
             let build = ToolCall::new("cargo")
                 .args(["build", "-p", "paddock-testkit", "--bin", STAND_IN_BIN, "--message-format=json"])
                 .pass(child_pass())
-                .timeout(seconds(env, "PADDOCK_GUARDIAN_BUILD_TIMEOUT", 600))
+                .timeout(seconds(env, PADDOCK_GUARDIAN_BUILD_TIMEOUT.name, 600))
                 .output(Output::File(stand_in_log.clone()));
             let mut log = Vec::new();
             let ran = machine.run(&build, &mut log);
@@ -387,7 +390,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
     let call = ToolCall::new(argv[0].clone())
         .args(argv[1..].iter().cloned())
         .pass(child_pass())
-        .timeout(seconds(env, "PADDOCK_GUARDIAN_TEST_TIMEOUT", 300))
+        .timeout(seconds(env, PADDOCK_GUARDIAN_TEST_TIMEOUT.name, 300))
         .output(Output::Stream);
     let mut log = Vec::new();
     let ran = machine.run(&call, &mut log);

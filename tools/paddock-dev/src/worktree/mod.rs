@@ -6,6 +6,7 @@
 //!   exception is the landing step's own `clean --landed`, which also drops the locked worktrees of a landed train, user decision 235);
 //! - [`build_dir`]: `build-dir`, the recorded build folder of the worktree you are in;
 //! - [`owners`]: the owner map `<git-common-dir>/paddock/owners.json`, which the guard hook (RT-7) reuses;
+//! - [`expiry`]: when a lock's owner is proven gone and `clean` may release it (user decision 380);
 //! - [`note`], [`git`], [`procs`]: the lock note and UTC time, git and the repository, and the folders processes are in.
 //!
 //! The engine reads no Paddock path: the base ref is the default of
@@ -15,6 +16,7 @@
 pub const REMOTE_MAIN: &str = "origin/main";
 
 pub mod build_dir;
+pub mod expiry;
 pub mod git;
 pub mod inventory;
 pub mod note;
@@ -112,6 +114,11 @@ pub struct AddArgs {
     /// The tool refuses a path inside the primary checkout or another worktree.
     #[arg(long)]
     root: Option<PathBuf>,
+    /// The pid of the long-lived agent process that owns the worktree; its identity (pid and start time) goes into the lock note, and
+    /// once that process is gone `clean` may release the lock of pushed, clean work. Default: PADDOCK_SESSION_PID (`none` records no
+    /// session), else the nearest `claude` ancestor of this command, else no session (such a lock is released only after 7 days).
+    #[arg(long)]
+    session_pid: Option<u32>,
     #[command(flatten)]
     common: Common,
 }
@@ -208,6 +215,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                 Profile::Gates => {}
             }
             let root = ops::resolve_root(&repo, a.root.as_deref(), &env)?;
+            let session = expiry::resolve_session(a.session_pid, &env)?;
             ops::add(
                 &repo,
                 &caller,
@@ -222,6 +230,7 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
                     base: &a.base,
                     owner: &a.owner,
                     sparse: &a.sparse,
+                    session,
                 },
             )
         }

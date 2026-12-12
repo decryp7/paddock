@@ -10,6 +10,7 @@
 
 use super::finding::Finding;
 use super::jsre::is_js_space;
+use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use paddock_proc::{Limits, run_bounded};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -210,7 +211,7 @@ pub fn target_ref(explicit: Option<&str>) -> String {
     explicit
         .filter(|r| !r.is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var("PADDOCK_BASE_REF").ok().filter(|r| !r.is_empty()))
+        .or_else(|| std::env::var(PADDOCK_BASE_REF.name).ok().filter(|r| !r.is_empty()))
         .unwrap_or_else(|| "origin/main".into())
 }
 

@@ -35,6 +35,10 @@ describe.each([
     for (const c of [t.accent, t.focus, t.ok, t.warn, t.bad, t.info]) expect(contrast(c, t.surface2)).toBeGreaterThanOrEqual(3);
   });
 
+  it('the neutral chart bar reaches 3:1 against the card', () => {
+    expect(contrast(t.chartNeutral, t.surface2)).toBeGreaterThanOrEqual(3);
+  });
+
   it('chart series reach 3:1 against the card', () => {
     for (const c of t.chart) expect(contrast(c, t.surface2)).toBeGreaterThanOrEqual(3);
   });

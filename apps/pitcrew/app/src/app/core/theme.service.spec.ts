@@ -59,7 +59,7 @@ describe('ThemeService', () => {
     const theme = TestBed.inject(ThemeService);
     const light = theme.chartTokens();
     expect(light.theme).toBe('light');
-    expect(light.series).toHaveLength(4);
+    expect(light.series).toHaveLength(8);
     theme.setPreference('dark');
     const dark = theme.chartTokens();
     expect(dark.theme).toBe('dark');
@@ -68,5 +68,10 @@ describe('ThemeService', () => {
     theme.setPreference('light');
     expect(theme.chartTokens().accent).toBe('#123456');
     document.documentElement.style.removeProperty('--accent');
+  });
+
+  it('names no chart font: charts draw in the family font of the shared theme (user decision 354)', () => {
+    mockMedia(false);
+    expect(Object.keys(TestBed.inject(ThemeService).chartTokens())).not.toContain('font');
   });
 });

@@ -1,0 +1,4 @@
+2026-12-09T21:03:51.9046282Z Job: installers-gate
+2026-12-09T21:04:18.0627322Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-09T21:04:18.0628746Z Cleaning up container for job installers gate (main or the toolchain image changed since the last nightly build?)
+2026-12-09T21:04:19.4804118Z Job succeeded
