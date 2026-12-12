@@ -428,7 +428,9 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         attempt: a.attempt,
         status: a.status.clone(),
         steps,
-        ended: jiff::Timestamp::now().to_string(),
+        ended: jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+            .to_string(),
     };
     let file = a.dir.join(RECORD_FILE);
     let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
