@@ -33,6 +33,9 @@ they are used.
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
+8. **A before/after record names the commit it measured.** Before writing "after", check
+   `git merge-base --is-ancestor <change> <run head>` for the run you read: a run on a head that does not contain the change measures
+   something else (ER-33; the WP-C record of 2026-12-12 first read train bk's runs as "after" while they carried none of the change).
 
 ## Results template
 
