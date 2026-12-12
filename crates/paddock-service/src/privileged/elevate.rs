@@ -237,6 +237,7 @@ pub fn run_elevated(
     args: &[&str],
     prompt: &str,
 ) -> Result<(), ElevationError> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let result = match os {
         Os::MacOs => osascript_command(program, args, prompt)

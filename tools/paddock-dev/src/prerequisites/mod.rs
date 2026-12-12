@@ -75,10 +75,12 @@ pub fn lock(dir: &Path, wait: Duration) -> Result<std::fs::File, String> {
         .truncate(false)
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + wait;
     loop {
         match file.try_lock() {
             Ok(()) => return Ok(file),
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(LOCK_POLL.min(wait)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(format!(
@@ -240,6 +242,7 @@ pub fn command(repo: &crate::worktree::git::Repo, a: &ReadyArgs) -> Result<Repor
     let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("Cannot read the current folder: {e}.")))?;
     let root = crate::worktree::build_dir::worktree_of(repo, &cwd)?;
     let log = |l: &str| eprintln!("{l}");
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     // No `--needs`: the eager entries, what `worktree add` makes. With it: exactly what it names (and what those require).
     let Some((reg, lines)) = ready_in(&root, &a.needs, a.needs.is_empty(), &log).map_err(|e| {

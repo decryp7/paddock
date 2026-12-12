@@ -56,6 +56,7 @@ fn tcp_pair(l: &TcpListener) -> (TcpStream, TcpStream) {
 /// Waits until `s` holds `n` unread bytes (a condition, not a pause).
 fn tcp_wait_unread(s: &TcpStream, n: usize) {
     let mut buf = vec![0u8; n];
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = Instant::now() + GUARD;
     while s.peek(&mut buf).unwrap() < n {
         assert!(Instant::now() < end, "the data never arrived");
@@ -203,6 +204,7 @@ mod unix {
         for _ in 0..TIMING_REPS {
             let mut c = UnixStream::connect(&p).unwrap();
             let (mut s, _) = l.accept().unwrap();
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let t = Instant::now();
             s.write_all(b"REASON\n").unwrap();
             s.shutdown(Shutdown::Write).unwrap();
@@ -214,6 +216,7 @@ mod unix {
             times.push(t.elapsed());
         }
         percentiles("unix-close-to-release", times);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         for _ in 0..TIMING_REPS {
             let mut c = UnixStream::connect(&p).unwrap();
@@ -249,6 +252,7 @@ fn tcp_timing() {
     let mut times = Vec::new();
     for _ in 0..TIMING_REPS {
         let (mut s, mut c) = tcp_pair(&l);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         s.write_all(b"REASON\n").unwrap();
         s.shutdown(Shutdown::Write).unwrap();
@@ -260,6 +264,7 @@ fn tcp_timing() {
         times.push(t.elapsed());
     }
     percentiles("tcp-close-to-release", times);
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     for _ in 0..TIMING_REPS {
         let (mut s, mut c) = tcp_pair(&l);
@@ -464,6 +469,7 @@ mod pipes {
         let mut times = Vec::new();
         for _ in 0..TIMING_REPS {
             let (s, c) = connected();
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let t = Instant::now();
             write(s, b"REASON\n");
             let mut buf = [0u8; 16];
@@ -478,6 +484,7 @@ mod pipes {
             times.push(t.elapsed());
         }
         percentiles("pipe-close-to-release", times);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         for _ in 0..TIMING_REPS {
             let (s, c) = connected();

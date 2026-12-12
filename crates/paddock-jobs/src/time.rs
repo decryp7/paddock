@@ -65,7 +65,7 @@ impl Clock for SystemClock {
     }
 
     fn wall(&self) -> SystemTime {
-        SystemTime::now()
+        paddock_env::clock::SystemClock.system_time()
     }
 
     fn wait(&self, d: Duration, cancel: &CancelToken) -> Result<(), Cancelled> {
@@ -76,9 +76,11 @@ impl Clock for SystemClock {
             *s.0.lock().unwrap_or_else(|p| p.into_inner()) = true;
             s.1.notify_all();
         });
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now().checked_add(d);
         loop {
             cancel.check()?;
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let mut left = end.map_or(MAX_OS_WAIT, |e| e.saturating_duration_since(Instant::now()));
             if left.is_zero() {
                 return Ok(());

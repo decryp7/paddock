@@ -349,7 +349,9 @@ fn fill_descriptors() -> Vec<std::fs::File> {
             .filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } == -1)
             .count()
     };
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     while free() > 0 && std::time::Instant::now() < until {
         match std::fs::File::open("/dev/null") {
             Ok(f) => fillers.push(f),

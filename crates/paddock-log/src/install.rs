@@ -121,7 +121,8 @@ impl LogConfig {
 }
 
 fn new_session_id() -> String {
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);

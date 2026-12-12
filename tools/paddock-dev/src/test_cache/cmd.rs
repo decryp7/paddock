@@ -81,6 +81,7 @@ fn fail(m: String) -> CliError {
 }
 
 fn now() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -351,6 +352,7 @@ pub(super) fn run_with(
     trust: &Trust,
     nextest_run: NextestRun<'_>,
 ) -> Result<Report, CliError> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let filter = filter_of(a);
     let mut text: Vec<String> = Vec::new();
@@ -422,6 +424,7 @@ pub(super) fn run_with(
     let mut ran_secs = 0.0;
     if !left.is_empty() {
         let asked: Vec<String> = left.iter().map(|c| c.target.package.clone()).collect();
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t0 = std::time::Instant::now();
         let out = nextest_run(&asked, left.len() == cands.len() && a.only.is_none(), reused > 0)?;
         ran_secs = t0.elapsed().as_secs_f64();

@@ -470,14 +470,18 @@ fn run_steps(actions: &Value, ctx: &Ctx) -> Result<Option<i32>, String> {
             "read_line" => read_stdin_line(ctx)?,
             // Both end at the cap of a sleep (a stand-in that outlives its test is broken, not a leak).
             "burn" => {
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 let until = std::time::Instant::now() + cap();
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 while std::time::Instant::now() < until {
                     std::hint::black_box(0u64);
                 }
                 return Err("burn ran to its cap of two minutes".into());
             }
             "repeat" => {
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 let until = std::time::Instant::now() + cap();
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 while std::time::Instant::now() < until {
                     if let Some(code) = run_steps(arg, ctx)? {
                         return Ok(Some(code));
@@ -604,8 +608,10 @@ fn write_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
 /// Waits until the file exists, for at most `MAX_SLEEP_MS`: a test that never lets it appear gets a broken stand-in, not a hang.
 fn wait_file(arg: &Value, ctx: &Ctx) -> Result<(), String> {
     let path = expand(arg.as_str().ok_or("wait_file needs a path")?, ctx)?;
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let until = std::time::Instant::now() + Duration::from_millis(MAX_SLEEP_MS.unsigned_abs());
     while !Path::new(&path).exists() {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if std::time::Instant::now() >= until {
             return Err(format!("{path} never appeared"));
         }

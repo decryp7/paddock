@@ -204,6 +204,7 @@ impl Connection {
         timeout: Duration,
         pred: impl Fn(&Event) -> bool,
     ) -> Waited {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now() + timeout;
         let mut g = lock(&self.inner.events);
         loop {
@@ -216,6 +217,7 @@ impl Connection {
             if self.is_closed() {
                 return Waited::TimedOut;
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let Some(left) = end.checked_duration_since(Instant::now()) else {
                 return Waited::TimedOut;
             };
@@ -235,6 +237,7 @@ impl Connection {
         timeout: Duration,
         pred: impl Fn(&Event) -> bool,
     ) -> Option<Event> {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now() + timeout;
         let mut g = lock(&self.inner.events);
         loop {
@@ -244,6 +247,7 @@ impl Connection {
             if self.is_closed() {
                 return None;
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let left = end.checked_duration_since(Instant::now())?;
             g = self
                 .inner

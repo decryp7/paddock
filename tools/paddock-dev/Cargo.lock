@@ -2367,6 +2367,7 @@ name = "paddock-net"
 version = "0.1.0"
 dependencies = [
  "paddock-download",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",
@@ -2436,6 +2437,7 @@ dependencies = [
 name = "paddock-testkit-start"
 version = "0.1.0"
 dependencies = [
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",

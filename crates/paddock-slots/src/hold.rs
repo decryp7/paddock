@@ -2,7 +2,7 @@ use crate::{FsLocks, OwnerInfo, SlotError, SlotId, SlotLocks};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Why a hold ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl HoldProbe for FsProbe<'_> {
         (self.alive)()
     }
     fn expired(&mut self) -> bool {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         self.until.is_some_and(|t| Instant::now() >= t)
     }
     fn pause(&mut self) {
@@ -121,11 +122,13 @@ pub fn acquire_within_preferring<L: SlotLocks>(
     grace: Duration,
     pause: Duration,
 ) -> Result<Option<(SlotId, L::Guard)>, SlotError> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + grace;
     loop {
         if let Some(got) = crate::acquire_preferring(locks, max, prefer)? {
             return Ok(Some(got));
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= deadline {
             return Ok(None);
         }
@@ -136,7 +139,8 @@ pub fn acquire_within_preferring<L: SlotLocks>(
 /// A token no other holder has had: process id, clock and a counter, in hex.
 pub fn fresh_token() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
@@ -265,6 +269,7 @@ pub fn hold_while(
         token: &token,
         owner,
         poll,
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         until: max_hold.map(|d| Instant::now() + d),
         guard: &guard,
         alive,
@@ -305,11 +310,13 @@ pub fn wait_free(
     timeout: Duration,
     poll: Duration,
 ) -> Result<bool, SlotError> {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + timeout;
     loop {
         if locks.try_lock(id)?.is_some() {
             return Ok(true);
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= deadline {
             return Ok(false);
         }
@@ -331,6 +338,7 @@ pub fn release(
         return Ok(());
     }
     locks.request_release(id, token)?;
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = Instant::now() + timeout;
     loop {
         if wait_free(locks, id, Duration::ZERO, poll)? {
@@ -342,6 +350,7 @@ pub fn release(
             locks.withdraw_release(id, token);
             return Ok(());
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= deadline {
             return Err(SlotError::ReleaseTimeout(id.to_string()));
         }

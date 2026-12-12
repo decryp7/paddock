@@ -202,8 +202,10 @@ impl From<std::io::Error> for Waited {
 /// there; the look between tries is what ends the wait when the owner is gone.
 fn connect_watching(hint: &Discovery, limit: Duration, alive: &Alive) -> Result<TcpStream, Waited> {
     let addr = ([127, 0, 0, 1], hint.port).into();
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = Instant::now() + limit;
     loop {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let left = end.saturating_duration_since(Instant::now());
         match TcpStream::connect_timeout(&addr, left.min(OWNER_LOOK).max(Duration::from_millis(1)))
         {
@@ -268,6 +270,7 @@ fn wait_for_line(
     limit: Duration,
     alive: &Arc<Alive>,
 ) -> Result<usize, Waited> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let mut poll = mio::Poll::new()?;
     poll.registry()
@@ -353,6 +356,7 @@ fn connect_checked(
     limits: ConnectLimits,
     alive: Arc<Alive>,
 ) -> Result<LoopbackLink, ConnectError> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let hint = Discovery::read(discovery)
         .filter(|d| alive(d))

@@ -3995,6 +3995,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "lzma-rs",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-testkit",
@@ -4165,6 +4166,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "proptest",
  "serde",
@@ -4436,6 +4438,7 @@ name = "paddock-net"
 version = "0.1.0"
 dependencies = [
  "paddock-download",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-net",
@@ -4884,6 +4887,7 @@ name = "paddock-testkit-start"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "paddock-env",
  "paddock-proc",
  "paddock-testkit",
  "paddock-workspace-hack",

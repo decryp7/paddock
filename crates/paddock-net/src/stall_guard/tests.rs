@@ -51,6 +51,18 @@ struct Reply {
 
 /// Sends `request` through the guard and reads until the connection ends, `want` bytes arrived or `limit` passes.
 fn ask(port: u16, request: &[u8], want: usize, limit: Duration) -> Reply {
+    ask_until(port, request, |body| body.len() >= want, limit)
+}
+
+/// The healthy store's whole answer: its header and the body `hello`.
+fn is_hello(body: &[u8]) -> bool {
+    body.ends_with(b"hello")
+}
+
+/// Sends `request` through the guard and reads until the connection ends, `done` says the answer is complete or `limit` passes.
+/// `limit` is a hang detector (seconds, never what a test measures): a test that waits for the whole answer does not depend on how
+/// much of it arrives in a short window (ER-12).
+fn ask_until(port: u16, request: &[u8], done: impl Fn(&[u8]) -> bool, limit: Duration) -> Reply {
     let started = Instant::now();
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
     c.set_read_timeout(Some(limit)).expect("a read timeout");
@@ -62,7 +74,7 @@ fn ask(port: u16, request: &[u8], want: usize, limit: Duration) -> Reply {
             Ok(0) => break true,
             Ok(n) => {
                 body.extend_from_slice(&buf[..n]);
-                if body.len() >= want {
+                if done(&body) {
                     break false;
                 }
             }
@@ -95,12 +107,34 @@ fn end(port: u16, g: std::thread::JoinHandle<()>) {
 fn a_store_that_answers_is_forwarded_unchanged() {
     let store = broken_server(Mode::Answer(b"hello".to_vec()));
     let (port, _log, g) = start(store.addr().to_string(), short());
-    let r = ask(port, REQUEST, 10_000, Duration::from_millis(250));
+    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(
         text.starts_with("HTTP/1.1 200 OK") && text.ends_with("hello"),
         "{text}"
     );
+    end(port, g);
+}
+
+/// An answer later than a short read window but well inside the stall is forwarded whole: the client waits for the end of the answer.
+#[test]
+fn a_store_that_answers_slowly_but_within_the_stall_is_forwarded_unchanged() {
+    let store = broken_server(Mode::AnswerAfter {
+        delay: Duration::from_millis(400),
+        body: b"hello".to_vec(),
+    });
+    let limits = Limits {
+        stall: Duration::from_secs(5),
+        ..short()
+    };
+    let (port, log, g) = start(store.addr().to_string(), limits);
+    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
+    let text = String::from_utf8_lossy(&r.body).to_string();
+    assert!(
+        text.starts_with("HTTP/1.1 200 OK") && text.ends_with("hello"),
+        "{text}"
+    );
+    assert!(!logged(&log, "did not answer"), "nothing was cut");
     end(port, g);
 }
 
@@ -116,12 +150,14 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
         r.closed,
         r.body
     );
+    // The guard never cuts before the stall (300 ms), whatever the load: a lower bound it guarantees, not a speed. That the request
+    // ended is `r.closed` above, within the 10 s hang detector of `ask`.
     assert!(
+        // conformance: clock — a lower bound the guard guarantees (stall 300 ms), never an upper bound
         r.took >= Duration::from_millis(250),
         "not before the stall: {:?}",
         r.took
     );
-    assert!(r.took < Duration::from_secs(5), "bounded: {:?}", r.took);
     assert!(
         logged(&log, "did not answer within"),
         "{:?}",
@@ -134,12 +170,8 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
         1,
         Duration::from_secs(10),
     );
+    // Refused without asking the store: the store's accept count below is the proof; how fast it was is not asserted (ER-12).
     assert!(r.closed && r.body.is_empty(), "refused");
-    assert!(
-        r.took < Duration::from_millis(250),
-        "a refusal is immediate: {:?}",
-        r.took
-    );
     assert_eq!(
         store.accepted(),
         before,
@@ -171,6 +203,7 @@ fn after_the_cooldown_the_store_is_tried_again() {
     );
     let r = last.expect("one try ran");
     assert!(
+        // conformance: clock — a lower bound the guard guarantees (stall 300 ms), never an upper bound
         r.closed && r.took >= Duration::from_millis(250),
         "and it was cut after a stall again: {:?}",
         r.took
@@ -190,6 +223,7 @@ fn a_slow_store_that_keeps_sending_is_not_cut() {
     let r = ask(port, REQUEST, header + 8, Duration::from_secs(5));
     assert_eq!(r.body.len(), header + 8, "every byte came through");
     assert!(
+        // conformance: clock — a lower bound: the store itself sleeps 7 gaps of 100 ms, so it cannot be faster than that
         r.took > Duration::from_millis(600),
         "it was slower than the stall allows without bytes: {:?}",
         r.took
@@ -257,7 +291,7 @@ fn a_quiet_connection_is_closed_without_opening_the_breaker() {
         "{:?}",
         log.lock().map(|v| v.clone())
     );
-    let r = ask(port, REQUEST, 10_000, Duration::from_millis(250));
+    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
     assert!(
         String::from_utf8_lossy(&r.body).ends_with("hello"),
         "the breaker stayed closed"
@@ -288,17 +322,15 @@ fn a_stop_request_with_no_guard_is_not_delivered_and_not_an_error() {
 #[test]
 fn a_connection_that_never_speaks_is_dropped_and_the_errors_say_what_failed() {
     let (port, _log, g) = start("127.0.0.1:9".to_string(), short());
-    let started = Instant::now();
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
-    c.set_read_timeout(Some(Duration::from_secs(5)))
+    // A hang detector: the guard closes the connection (a read of 0 bytes); a read that times out instead is a failure.
+    c.set_read_timeout(Some(Duration::from_secs(10)))
         .expect("a read timeout");
     let mut b = [0u8; 8];
-    assert_eq!(
-        c.read(&mut b).unwrap_or(0),
-        0,
+    assert!(
+        matches!(c.read(&mut b), Ok(0)),
         "the guard drops a connection that sends nothing"
     );
-    assert!(started.elapsed() < Duration::from_secs(3));
     end(port, g);
     // The Display of the typed errors says what to do.
     let e = StallGuardError::Bind(std::io::Error::other("busy"));

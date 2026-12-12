@@ -167,6 +167,7 @@ pub fn command_with(root: Option<PathBuf>, check: bool, ci: bool) -> Result<Repo
                 .with_hint(format!("Run `{REGENERATE}` on your machine and commit the result.")),
         );
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let registry = super::registry();
     let out = generate(&root, &registry).map_err(|e| {

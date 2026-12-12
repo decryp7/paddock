@@ -3430,6 +3430,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
@@ -3594,6 +3595,7 @@ name = "paddock-net"
 version = "0.1.0"
 dependencies = [
  "paddock-download",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",
@@ -3706,6 +3708,7 @@ name = "paddock-setup"
 version = "1.2.0"
 dependencies = [
  "base64 0.22.1",
+ "paddock-env",
  "paddock-proc",
  "paddock-service",
  "paddock-updater",

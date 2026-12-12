@@ -2019,6 +2019,7 @@ name = "paddock-dialogs"
 version = "0.2.0"
 dependencies = [
  "paddock-commands",
+ "paddock-env",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
@@ -2142,6 +2143,7 @@ name = "paddock-net"
 version = "0.1.0"
 dependencies = [
  "paddock-download",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-workspace-hack",

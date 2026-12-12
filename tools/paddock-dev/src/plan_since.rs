@@ -1260,6 +1260,7 @@ pub fn since_run_with(
     let templates = text.as_deref().map(name_templates).unwrap_or_default();
     let failed = jobs.iter().filter(|j| j.reruns()).count();
     log(&format!("run {id} ({path}): {} jobs, {failed} failed", jobs.len()));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
         let text = runs.log(job);

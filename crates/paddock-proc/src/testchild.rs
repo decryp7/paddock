@@ -226,9 +226,11 @@ fn helper_main() {
 /// bound reads as "not gone", a false failure and never an action on another process; macOS and Linux hand out pids in sequence,
 /// so that needs the whole pid space to wrap within ten seconds.
 pub(crate) fn is_gone(pid: u32) -> bool {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end_at = std::time::Instant::now() + std::time::Duration::from_secs(10);
     // conformance: pid-liveness — a test of the raw-pid answer itself or of a child this test owns
     while crate::presence(pid) != crate::Presence::Gone {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if std::time::Instant::now() >= end_at {
             return false;
         }

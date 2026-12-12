@@ -160,6 +160,7 @@ pub fn wait_queued(handle: QueueHandle, more_than: usize, bound: Duration) -> Ev
     } else {
         more_than
     };
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     loop {
         let n = match query(handle) {

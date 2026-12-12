@@ -289,8 +289,10 @@ impl FakePitwall {
             .unwrap_or_else(|p| p.into_inner())
             .take();
         if let Some(acceptor) = acceptor {
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let give_up = std::time::Instant::now() + Duration::from_secs(10);
             let mut woken = false;
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while !woken && !acceptor.is_finished() && std::time::Instant::now() < give_up {
                 woken = TcpStream::connect(("127.0.0.1", self.port)).is_ok();
             }

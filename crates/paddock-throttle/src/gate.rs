@@ -46,7 +46,7 @@ impl Default for SysLoad {
         SysLoad {
             cpu: Mutex::new(Cpu {
                 sys,
-                at: std::time::Instant::now(),
+                at: paddock_env::clock::SystemClock.instant(),
                 idle: None,
             }),
         }
@@ -70,6 +70,7 @@ impl LoadSource for SysLoad {
         if at.elapsed() >= sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
             sys.refresh_cpu_usage();
             *idle = Some((100.0 - f64::from(sys.global_cpu_usage())).clamp(0.0, 100.0));
+            // conformance: clock — monotonic stamp of the last activity, compared with a limit; no test needs to set it
             *at = std::time::Instant::now();
         }
         *idle

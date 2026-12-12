@@ -110,6 +110,7 @@ fn parse_session(text: &str) -> Option<ProcessId> {
 
 /// Seconds since the Unix epoch now.
 pub fn now_secs() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 

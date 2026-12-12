@@ -87,7 +87,7 @@ pub struct Stamp(i64);
 impl Stamp {
     /// Now.
     pub fn now() -> Stamp {
-        Stamp(millis(SystemTime::now()))
+        Stamp(millis(paddock_env::clock::SystemClock.system_time()))
     }
 
     /// This stamp moved `by` later (a test of a holder that started before the stamp).
@@ -107,7 +107,7 @@ pub fn printed(pid: u32, spawned: Stamp) -> Recorded {
     let earliest = u64::try_from(spawned.0.saturating_sub(START_SLACK_MS))
         .unwrap_or(0)
         .saturating_mul(1000);
-    match ProcessId::of_recorded(pid, millis(SystemTime::now())) {
+    match ProcessId::of_recorded(pid, millis(paddock_env::clock::SystemClock.system_time())) {
         Some(id) if id.started().as_micros() >= earliest => Recorded::Running(id),
         _ => Recorded::Ended { pid },
     }

@@ -342,6 +342,7 @@ impl Session {
         what: &'static str,
         ready: impl Fn(&[u8]) -> Option<usize>,
     ) -> Result<Vec<u8>, SessionError> {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + self.limits.read_timeout;
         loop {
             if let Some(n) = ready(&self.buf) {
@@ -363,6 +364,7 @@ impl Session {
             }
             match self
                 .chunks
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             {
                 Ok(c) => {
@@ -433,7 +435,9 @@ impl Session {
     /// ended on its own.
     pub fn finish(mut self) -> bool {
         self.stdin = None;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + FINISH_GRACE;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         while Instant::now() < deadline {
             if matches!(self.child.try_wait(), Ok(Some(_))) {
                 self.ended = true;

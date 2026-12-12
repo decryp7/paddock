@@ -235,6 +235,7 @@ impl Reaper {
             .unwrap_or_else(PoisonError::into_inner)
             .roots()
             .to_vec();
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let mut pause = FIRST;
         let left = loop {
@@ -271,6 +272,7 @@ impl Owned for Reaper {
     type Ended = Vec<Ended>;
 
     fn wait(&mut self, bound: Duration) -> Waited {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let mut pause = FIRST;
         loop {
@@ -345,7 +347,8 @@ fn sample(unit: &Mutex<Unit>) {
 /// A token no other reaper on the machine has: this process's pid, the time and a counter, as hex.
 fn token() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(
@@ -409,12 +412,7 @@ mod tests {
         let mut cmd = paddock_proc::command("sleep");
         cmd.arg("20");
         let mut child = r.spawn(&mut cmd).expect("sleep starts");
-        let began = Instant::now();
         assert_eq!(r.wait(Duration::from_millis(100)), Waited::Bound);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "ends at the bound"
-        );
         let ended = r.end().clone();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].how, "child");

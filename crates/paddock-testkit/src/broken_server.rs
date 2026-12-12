@@ -2,7 +2,7 @@
 //! never depends on a real service, and never reads a port off a listener it dropped).
 //!
 //! Each [`Mode`] is one way a real service fails: it accepts and never answers ([`Mode::BlackHole`]), answers one byte at a time
-//! ([`Mode::Drip`]), cuts the connection in the middle of an answer ([`Mode::CutMidResponse`]) or is not listening at all
+//! ([`Mode::Drip`]), answers late ([`Mode::AnswerAfter`]), cuts the connection in the middle of an answer ([`Mode::CutMidResponse`]) or is not listening at all
 //! ([`Mode::Refuse`]); [`Mode::Answer`] is the healthy control, so a test shows that its check can tell a working server from a
 //! broken one (ER-33).
 //!
@@ -34,6 +34,15 @@ pub enum Mode {
     BlackHole,
     /// The healthy control: answers every request with `200` and this body (at most [`MAX_BODY`] bytes), keeping the connection.
     Answer(Vec<u8>),
+    /// A slow but healthy answer: waits `delay` after the request (looking at the stop flag every [`TICK`]), then answers as
+    /// [`Mode::Answer`] does. A test sets the delay from what it must show (longer than a read window, shorter than a stall) and the
+    /// client waits for the whole answer, so the outcome never depends on how fast the machine is.
+    AnswerAfter {
+        /// The pause before the answer.
+        delay: Duration,
+        /// The body (at most [`MAX_BODY`] bytes).
+        body: Vec<u8>,
+    },
     /// Answers with a header that claims `bytes` of body, then sends the body one byte every `gap`.
     Drip {
         /// The time between two bytes.
@@ -179,6 +188,13 @@ fn respond(conn: &mut TcpStream, mode: &Mode, stop: &AtomicBool) -> bool {
             let body = &body[..body.len().min(MAX_BODY)];
             conn.write_all(&header(body.len())).is_ok() && conn.write_all(body).is_ok()
         }
+        Mode::AnswerAfter { delay, body } => {
+            if !pause(*delay, stop) {
+                return false;
+            }
+            let body = &body[..body.len().min(MAX_BODY)];
+            conn.write_all(&header(body.len())).is_ok() && conn.write_all(body).is_ok()
+        }
         Mode::Drip { gap, bytes } => {
             let bytes = (*bytes).min(MAX_BODY);
             if conn.write_all(&header(bytes)).is_err() {
@@ -188,13 +204,8 @@ fn respond(conn: &mut TcpStream, mode: &Mode, stop: &AtomicBool) -> bool {
                 if conn.write_all(b"x").is_err() {
                     return false;
                 }
-                let mut waited = Duration::ZERO;
-                while waited < *gap {
-                    if stop.load(Ordering::SeqCst) {
-                        return false;
-                    }
-                    std::thread::sleep(TICK.min(*gap - waited));
-                    waited += TICK;
+                if !pause(*gap, stop) {
+                    return false;
                 }
             }
             true
@@ -208,6 +219,19 @@ fn respond(conn: &mut TcpStream, mode: &Mode, stop: &AtomicBool) -> bool {
             false
         }
     }
+}
+
+/// Waits `total`, looking at the stop flag every [`TICK`]; `false` when the server was stopped meanwhile.
+fn pause(total: Duration, stop: &AtomicBool) -> bool {
+    let mut waited = Duration::ZERO;
+    while waited < total {
+        if stop.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(TICK.min(total - waited));
+        waited += TICK;
+    }
+    true
 }
 
 fn header(len: usize) -> Vec<u8> {
@@ -272,6 +296,26 @@ mod tests {
         }
     }
 
+    /// The late answer arrives whole, and only after its delay: the client waits for the end of the answer, not for a window.
+    #[test]
+    fn a_late_answer_arrives_whole_after_its_delay() {
+        let s = broken_server(Mode::AnswerAfter {
+            delay: Duration::from_millis(150),
+            body: b"hello".to_vec(),
+        });
+        let mut c = TcpStream::connect(s.addr()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut b = [0u8; 256];
+        let mut got = Vec::new();
+        while !got.ends_with(b"hello") {
+            let n = c.read(&mut b).unwrap();
+            assert!(n > 0, "ended early: {:?}", String::from_utf8_lossy(&got));
+            got.extend_from_slice(&b[..n]);
+        }
+        assert!(String::from_utf8_lossy(&got).starts_with("HTTP/1.1 200 OK"));
+    }
+
     #[test]
     fn a_drip_sends_one_byte_at_a_time_and_a_cut_ends_in_a_reset() {
         let s = broken_server(Mode::Drip {
@@ -286,6 +330,7 @@ mod tests {
             "{text}"
         );
         assert!(
+            // conformance: clock — a lower bound on the gaps the server sleeps: a busy machine only makes it larger
             started.elapsed() >= Duration::from_millis(100),
             "the three bytes took their gaps"
         );

@@ -302,7 +302,7 @@ impl Connection {
             method: method.to_string(),
             rx,
             shared: self.shared.clone(),
-            started: Instant::now(),
+            started: paddock_env::clock::SystemClock.instant(),
         })
     }
 
@@ -370,6 +370,7 @@ impl Connection {
     /// # Errors
     /// A [`ClientError`]; [`ClientError::Paging`] when the list repeats a cursor or does not end.
     pub fn list_tools(&self) -> Result<Vec<Tool>, ClientError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         let mut tools = Vec::new();
         let mut cursor: Option<String> = None;

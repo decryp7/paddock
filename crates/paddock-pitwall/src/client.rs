@@ -233,6 +233,7 @@ impl Client {
         limit: usize,
         extra: &[(&'static str, String)],
     ) -> Result<Raw, PitwallError> {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = o.deadline.map(|d| Instant::now() + d);
         let t = o.timeouts.unwrap_or(self.quick);
         let bytes = body.map(|b| b.to_string().into_bytes());
@@ -630,6 +631,7 @@ impl Client {
         let o = &req.options;
         let body = req.body(true).to_string().into_bytes();
         let t = o.timeouts.unwrap_or(self.chat);
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = o.deadline.map(|d| Instant::now() + d);
         let had_key = self.key.is_some();
         retry::run(

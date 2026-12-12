@@ -783,7 +783,7 @@ fn command_in(
     // holds is skipped.
     if let Some(targets) = &facts.kept_targets {
         let mut said = Vec::new();
-        kept::prune_all(&env, Path::new(targets), std::time::SystemTime::now(), &mut said);
+        kept::prune_all(&env, Path::new(targets), paddock_env::clock::SystemClock.system_time(), &mut said);
         for line in String::from_utf8_lossy(&said).lines() {
             eprintln!("pre-push: {line}");
         }
@@ -815,6 +815,7 @@ fn command_in(
             .filter(|(_, v)| v.kind() == Kind::Passed)
             .map(|(id, _)| id.clone())
             .collect();
+        // conformance: clock — a stamp written for a log or a record; no test needs to set it
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -1134,6 +1135,7 @@ fn nearest_base(
     old: Option<&str>,
     empty_ok: bool,
 ) -> (String, String) {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let git = |args: &[&str]| git_text(root, args);
     let short = |s: &str| s[..s.len().min(12)].to_string();
@@ -1977,6 +1979,7 @@ fn node_env_problem(windows_throwaway: bool, read: &dyn Fn(&str) -> Option<Strin
 /// evidence decided (ER-27). A failed write is not an error of the push.
 fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[String]) {
     use std::io::Write;
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

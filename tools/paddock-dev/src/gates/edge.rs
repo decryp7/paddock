@@ -386,6 +386,7 @@ impl RustPlanner {
 
 impl super::gating::Planner for RustPlanner {
     fn prefetch(&self, files: &[String]) {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = std::time::Instant::now();
         let history = paddock_repo_graph::GitHistory::new(&self.root, std::time::Duration::from_secs(120));
         let run = crate::plan::read_graph(&self.root, &history)

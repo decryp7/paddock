@@ -799,7 +799,8 @@ pub fn run_checks_in_at(
 
 /// Today as `YYYY-MM-DD` (UTC), from the system clock.
 pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
+    let secs = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     civil_date((secs / 86_400) as i64)

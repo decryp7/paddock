@@ -240,6 +240,7 @@ mod real_table {
         let began = std::time::Instant::now();
         let found = loop {
             let found: Vec<ProcessId> = members(&u.look(), &u).iter().map(|m| m.id).collect();
+            // conformance: clock — hang guard: the wait for the marked child ends at the first sight of it, this 10 s limit only catches a hang; the test ran 0.31 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 32x margin
             if found.contains(&mine_id) || began.elapsed() > Duration::from_secs(10) {
                 break found;
             }

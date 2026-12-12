@@ -40,12 +40,14 @@ pub fn wait_state(id: ProcessId, max: Duration, pred: impl Fn(RunState) -> bool)
 
 /// Polls `done` until it holds or `max` has passed; whether it held.
 fn poll(max: Duration, done: impl Fn() -> bool) -> bool {
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let end = Instant::now() + max;
     let mut pause = FIRST;
     loop {
         if done() {
             return true;
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if Instant::now() >= end {
             return false;
         }
