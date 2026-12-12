@@ -578,7 +578,7 @@ impl Reuse {
 
     /// Drops records older than [`MAX_AGE`] and all but the newest [`KEEP`]; returns how many went.
     pub fn evict(&self) -> usize {
-        evict(&self.store, std::time::SystemTime::now(), MAX_AGE, KEEP)
+        evict(&self.store, paddock_env::clock::SystemClock.system_time(), MAX_AGE, KEEP)
     }
 }
 

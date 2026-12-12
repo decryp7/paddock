@@ -528,6 +528,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
     // Phase 1, the build: its own bound and its own logged duration (ER-27), so a cold build never eats the run's guard (ER-12).
     if !g.build.is_empty() {
         log(&format!("gen {}: building [{}] {}", g.id, g.cost.name(), g.build_line()));
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let start = Instant::now();
         let ran = runner.run(&dir, &g.build, build_limit(), &spec);
         let took = start.elapsed();
@@ -539,6 +540,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         log(&format!("gen {}: built in {:.1}s", g.id, took.as_secs_f64()));
     }
     log(&format!("gen {}: running [{}] {}", g.id, g.cost.name(), g.check_line()));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let start = Instant::now();
     let ran = runner.run(&dir, &g.check, limit(g.cost), &spec);
     let took = start.elapsed();
