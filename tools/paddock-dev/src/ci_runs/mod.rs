@@ -351,6 +351,17 @@ pub struct DispatchArgs {
     audits_anyway: Option<String>,
 }
 
+/// The one URL a rerun posts to (ER-51: this run's own handle on the configured server, never "the newest run"): the job `job` alone
+/// (Gitea's per-job rerun, which also reruns the jobs that need it and starts the next attempt; user decision 388), or every failed job
+/// of the run.
+pub fn rerun_url(server: &str, repo: &str, run: u64, job: Option<u64>) -> String {
+    let base = format!("{}/api/v1/repos/{repo}/actions/runs/{run}", server.trim_end_matches('/'));
+    match job {
+        Some(job) => format!("{base}/jobs/{job}/rerun"),
+        None => format!("{base}/rerun-failed-jobs"),
+    }
+}
+
 /// Arguments of `ci rerun-check`: guard 3 of the failed-only rounds (ER-10, ER-33).
 #[derive(Args)]
 pub struct RerunCheckArgs {

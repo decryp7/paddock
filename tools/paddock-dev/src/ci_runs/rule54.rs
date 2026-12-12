@@ -378,6 +378,8 @@ pub use super::infra::Fault;
 /// A failed job, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
+    /// The job's id (its handle: a rerun of this job alone names it).
+    pub id: u64,
     /// The job's name.
     pub name: String,
     /// Its failed steps.
@@ -467,6 +469,7 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
             fault = Fault::Infra(super::infra::FOLLOW_ON_WHAT);
         }
         failed.push(FailedJob {
+            id: j.id,
             name: j.name.clone(),
             steps: j.failed_steps.clone(),
             tests,
@@ -724,8 +727,9 @@ pub trait Ports {
     /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
     /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
     fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
-    /// Reruns the failed jobs of `run` (after attempt `after_attempt`) and returns once the next attempt has started.
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String>;
+    /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
+    /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
+    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
 }
 
 /// Runs the targets one after the other: dispatch, hold the run id, wait, read, and at most one rerun of an infra fault.
@@ -797,12 +801,19 @@ pub fn execute(
                         Fault::Real => None,
                     })
                     .unwrap_or_default();
+                // Gitea's state disagreeing with one job's log (user decision 388): that job alone is rerun; any other infra fault reruns
+                // the run's failed jobs, all of them infra.
+                let alone = match read.failed.as_slice() {
+                    [j] if j.fault == Fault::Infra(super::infra::STATE_MISMATCH_WHAT) => Some(j.id),
+                    _ => None,
+                };
+                let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
                 let _ = writeln!(
                     log,
-                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning its failed jobs once",
+                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
                     t.app
                 );
-                if let Err(e) = ports.rerun_failed(run, read.attempt) {
+                if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
                     break Verdict::NotMeasured(format!(
                         "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
                     ));

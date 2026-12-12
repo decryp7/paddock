@@ -289,6 +289,32 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
     );
 }
 
+/// User decision 388, as the server answered: run 10149's `crate (ubuntu-latest, 1/3)` (its log ends `Job succeeded`, no failed step)
+/// and run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, every step "failed" in the same second) are Gitea's state disagreeing with
+/// the log: infra, so rule 54's one rerun applies to that job alone. Control: run 9795's Windows job, a failed step with a failure line
+/// in its log, stays a real failure.
+#[test]
+fn a_recorded_gitea_state_mismatch_is_infra_and_a_real_failure_is_not() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    for (shape, run, job) in [
+        ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)"),
+        ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)"),
+    ] {
+        let read = read_recorded(shape, run);
+        assert_eq!(read.failed.len(), 1, "{run}: {:?}", read.failed);
+        assert_eq!(read.failed[0].name, job, "{run}");
+        assert_eq!(read.failed[0].fault, mismatch, "{run}: {:?}", read.failed);
+        assert!(infra_only(&read, "pitcrew", &register()), "{run}");
+    }
+    let read = read_recorded("teardown-stall", 9795);
+    let real = read
+        .failed
+        .iter()
+        .find(|j| j.name == "paddock-dev (windows-latest)")
+        .expect("the Windows job");
+    assert_eq!(real.fault, Fault::Real, "a failed step with a failure line in its log is real");
+}
+
 /// Positive control: a green run in which no bundle job passed built nothing (an inactive app's plan job ends green); it is not green.
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
@@ -575,7 +601,7 @@ pub(super) struct Script {
     pub(super) sent: VecDeque<Sent>,
     pub(super) reads: VecDeque<RunRead>,
     pub(super) waits: VecDeque<Waited>,
-    pub(super) reruns: Vec<(u64, u64)>,
+    pub(super) reruns: Vec<(u64, u64, Option<u64>)>,
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
@@ -598,9 +624,9 @@ impl Ports for Script {
     fn window(&mut self, _expected: u32) -> Result<Option<String>, String> {
         Ok(self.window.clone())
     }
-    fn rerun_failed(&mut self, run: u64, after: u64) -> Result<(), String> {
+    fn rerun_failed(&mut self, run: u64, after: u64, job: Option<u64>) -> Result<(), String> {
         self.calls += 1;
-        self.reruns.push((run, after));
+        self.reruns.push((run, after, job));
         if self.rerun_fails {
             Err("the server refused".into())
         } else {
@@ -627,6 +653,7 @@ fn read_of(run: u64, attempt: u64, conclusion: &str, failed: Vec<FailedJob>, bun
 
 fn failed(name: &str, fault: Fault) -> FailedJob {
     FailedJob {
+        id: 7,
         name: name.into(),
         steps: vec!["Run actions/upload-artifact@v4".into()],
         fault,
@@ -699,9 +726,43 @@ fn an_infra_fault_is_rerun_once_and_the_second_attempt_decides() {
         ..Script::default()
     };
     let rows = go(&mut s, &["pitwall"]);
-    assert_eq!(s.reruns, [(21, 1)], "the failed jobs of that run, after attempt 1");
+    assert_eq!(s.reruns, [(21, 1, None)], "the failed jobs of that run, after attempt 1");
     assert_eq!(rows[0].verdict, Verdict::Green);
     assert!(rows[0].reran.is_some(), "the line says it was rerun: {}", rows[0].line());
+}
+
+/// User decision 388: one job whose Gitea state disagrees with its log is rerun alone (Gitea's per-job endpoint), not every failed job.
+#[test]
+fn a_state_mismatch_reruns_that_job_alone_once() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 21 }]),
+        reads: VecDeque::from([
+            read_of(
+                21,
+                1,
+                "failure",
+                vec![failed("app dyno (ubuntu-latest, e2e-1)", mismatch.clone())],
+                false,
+            ),
+            read_of(21, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(21, 1, Some(7))], "job 7 alone, after attempt 1");
+    assert_eq!(rows[0].verdict, Verdict::Green);
+    // Control: the mismatch beside another infra fault reruns the run's failed jobs, as before.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 22 }]),
+        reads: VecDeque::from([
+            read_of(22, 1, "failure", vec![failed("a", mismatch), failed("bundle", INFRA)], false),
+            read_of(22, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(22, 1, None)]);
 }
 
 #[test]
@@ -841,10 +902,15 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
         now: || 12 * 60,
     };
-    ports.rerun_failed(77, 1).unwrap();
+    ports.rerun_failed(77, 1, None).unwrap();
+    // One job alone: Gitea's per-job rerun of that run (user decision 388).
+    ports.rerun_failed(77, 1, Some(4242)).unwrap();
     assert_eq!(
         fake.posted(),
-        ["POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs"]
+        [
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs",
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/jobs/4242/rerun"
+        ]
     );
 }
 

@@ -151,11 +151,27 @@ fn lost_report_proof(job: &TimedJob, log: &str) -> Result<(), String> {
     }
 }
 
+/// Whether the job `name` passed in the deciding attempt of `run`, the run's own job list (read once into `latest`).
+fn passed_later(client: &mut Client, run: &RunInfo, name: &str, latest: &mut Option<Vec<TimedJob>>) -> Result<bool, String> {
+    if latest.is_none() {
+        // The run's own job list is its last attempt's.
+        let jobs = client
+            .timed_jobs(run.id)?
+            .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
+        *latest = Some(jobs);
+    }
+    Ok(latest
+        .as_ref()
+        .is_some_and(|jobs| jobs.iter().any(|j| j.name == name && j.outcome == JobOutcome::Passed)))
+}
+
 /// The failed jobs of the earlier attempts of a run (1 up to `run_attempt - 1`). A job that failed in an attempt but is a proven lost
 /// report ([`lost_report_proof`], read from that attempt's own log) is not a failure: one `::notice::` line names it. A failed job
 /// whose log cannot be read makes the answer unknown, never clean (ER-33).
 pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
     let mut accepted = Vec::new();
+    // The deciding attempt's jobs, read once and only when a state mismatch asks for them.
+    let mut latest: Option<Vec<TimedJob>> = None;
     for n in 1..run.run_attempt {
         match client.attempt_jobs(run.id, Some(n)) {
             Ok(Some(jobs)) => {
@@ -193,7 +209,19 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                     match job_record::lost_report(client, run, n, j, log) {
                         Some(Lost::Proven(note)) => accepted.push(note),
                         Some(Lost::Failing(why)) => return was(&format!(" ({why})")),
-                        Some(Lost::NotMeasured(why)) => return Earlier::Unknown(format!("attempt {n}: {why}")),
+                        // Gitea's state disagreed with the job's log and no record proves it (user decision 388): the rerun of that job
+                        // decides. It passed in the deciding attempt: accepted, named once.
+                        Some(Lost::NotMeasured(why)) => match passed_later(client, run, &j.name, &mut latest) {
+                            Ok(true) if super::infra::state_mismatch(j, log) => accepted.push(format!(
+                                "run {}: job {:?}, attempt {n}: {}; its rerun in attempt {} passed",
+                                run.id,
+                                j.name,
+                                super::infra::STATE_MISMATCH_WHAT,
+                                run.run_attempt
+                            )),
+                            Ok(_) => return Earlier::Unknown(format!("attempt {n}: {why}")),
+                            Err(e) => return Earlier::Unknown(format!("attempt {n}: {why}; the deciding attempt cannot be read: {e}")),
+                        },
                         None => return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into()))),
                     }
                 }
@@ -1653,6 +1681,65 @@ mod tests {
         }
     }
 
+    /// Run 10144's `app dyno (ubuntu-latest, e2e-1)` as an earlier attempt's job `ui`: marked failed, no log, and every step started and
+    /// completed in the same second (nothing ran).
+    fn never_ran_job(id: u64) -> serde_json::Value {
+        let at = "2026-12-11T16:06:06Z";
+        let steps: Vec<_> = (0..3)
+            .map(|i| json!({"name": format!("step {i}"), "number": i, "conclusion": "failure", "started_at": at, "completed_at": at}))
+            .collect();
+        json!({"id": id, "name": "ui", "conclusion": "failure", "steps": steps})
+    }
+
+    /// Run 5's own job list (its deciding attempt): the plan and conformance jobs [`server`] serves, and `ui` when it is not null.
+    fn deciding(f: &mut Fake, ui: serde_json::Value) {
+        let mut jobs = vec![
+            json!({"id": 5005, "name": "plan (affected projects)", "conclusion": "success"}),
+            json!({"id": 6005, "name": "conformance (checks, release scripts)", "conclusion": "success"}),
+        ];
+        if !ui.is_null() {
+            jobs.push(ui);
+        }
+        f.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": jobs.len(), "jobs": jobs}),
+        );
+    }
+
+    #[test]
+    fn an_earlier_attempts_state_mismatch_is_accepted_once_that_jobs_rerun_passed() {
+        // User decision 388: Gitea marked the job failed against its own log (here: no log, no step that ran) and no result record proves
+        // it, so the first attempt alone proves nothing; the rerun of that job in attempt 2 passed, so the run is green, with one notice.
+        green::take_notices();
+        let mut f = rerun_of_ui(never_ran_job(11), None);
+        deciding(&mut f, json!({"id": 12, "name": "ui", "conclusion": "success", "steps": []}));
+        assert_eq!(ask(&mut f), Verdict::Green { run: 5 });
+        let notes = green::take_notices();
+        assert!(
+            notes.iter().any(|n| n.contains("\"ui\"")
+                && n.contains("attempt 1")
+                && n.contains(super::super::infra::STATE_MISMATCH_WHAT)
+                && n.contains("attempt 2 passed")),
+            "{notes:?}"
+        );
+        // Positive control (ER-33): without that job passing in the later attempt it is not measured, named as the mismatch with the
+        // rerun of that job alone as the next step, never a pass.
+        for later in [json!(null), json!({"id": 12, "name": "ui", "conclusion": "skipped", "steps": []})] {
+            let mut f = rerun_of_ui(never_ran_job(11), None);
+            deciding(&mut f, later.clone());
+            let v = ask(&mut f);
+            assert!(
+                matches!(&v, Verdict::NotMeasured(w) if w.contains(super::super::infra::STATE_MISMATCH_WHAT) && w.contains("rerun that job alone")),
+                "{later}: {v:?}"
+            );
+        }
+        // A real failure in the same attempt stays red, whatever the later attempt shows.
+        let failing_log = "Job: ui\nFailure - Main step 1\nCleaning up container for job ui\n";
+        let mut f = rerun_of_ui(failed_job(11, &["success", "failure"]), Some(Ok(failing_log)));
+        deciding(&mut f, json!({"id": 12, "name": "ui", "conclusion": "success", "steps": []}));
+        assert!(matches!(ask(&mut f), Verdict::Red { run: Some(5), .. }));
+    }
+
     #[test]
     fn a_first_attempt_whose_log_is_lost_is_proven_by_the_jobs_own_record_and_a_record_that_fails_is_red() {
         // Run 9502's `quick checks`: every step failed in one second and the server had no log. With the job's own record it is a lost report.
@@ -1684,7 +1771,9 @@ mod tests {
             "curl exited with 22: error: 500",
         );
         assert!(matches!(ask(&mut f), Verdict::NotMeasured(_)));
-        // The server's step records show a failing step and the log ends clean (run 9280's `crates`): the failure is real, a record is not asked.
+        // The server's step records show a failing step and the log stops at the container clean-up without `Job succeeded`: not Gitea's state
+        // disagreeing with the log (runs 10149 and 9280 end `Job succeeded`; user decision 388 (2026-12-12) over 137), so the failure is red
+        // and a record is not asked.
         let mut f = rerun_of_ui(failed_job(11, &["success", "failure"]), Some(Ok(LOST_LOG)));
         serve_record(&mut f, API, 7, &ui_record("success", &[]));
         let v = ask(&mut f);
