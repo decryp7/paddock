@@ -12,7 +12,7 @@ fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check/harvest/retire.mjs")
 }
 
-const PROFILES: &str = "# header\nexclude lean docs/screenshots reviewed screenshots\nexclude lean apps/*/docs/images diagrams\n\nmention tools/x/old.json an earlier golden\n\nbootstrap tools\n";
+const PROFILES: &str = "# header\nexclude lean art/sheets review sheets\nexclude lean apps/*/art/posters posters\n\nmention tools/x/old.json an earlier golden\n\nbootstrap tools\n";
 
 fn entry(path: &str) -> Value {
     json!({ "path": path, "site": "tooling file", "reason": "baseline" })
@@ -46,8 +46,8 @@ fn repo() -> tempfile::TempDir {
         &format!("{}\n", serde_json::to_string_pretty(&tooling).unwrap()),
     );
     w("conformance/ci/checkout-profiles.txt", PROFILES);
-    w("tools/x/names.json", "{\"files\":[[\"a.ts\",\"see docs/screenshots/x.png\"]]}\n");
-    w("tools/x/plain.json", "{\"files\":[[\"a.ts\",\"see docs/screenshotsx\"]]}\n");
+    w("tools/x/names.json", "{\"files\":[[\"a.ts\",\"see art/sheets/x.png\"]]}\n");
+    w("tools/x/plain.json", "{\"files\":[[\"a.ts\",\"see art/sheetsx\"]]}\n");
     d
 }
 
@@ -100,9 +100,9 @@ fn it_drops_the_retired_twins_entries_and_adds_the_goldens_mention_once() {
     );
     assert!(said.contains("C99: no entry in conformance/tooling-files.json"), "{said}");
 
-    // A mention for the golden that names docs/screenshots, after the last mention; none for the look-alike.
+    // A mention for the golden that names art/sheets, after the last mention; none for the look-alike.
     let profiles = std::fs::read_to_string(d.path().join("conformance/ci/checkout-profiles.txt")).unwrap();
-    let mention = "mention tools/x/names.json a frozen copy of source files whose text names docs/screenshots; the frozen-tree test writes them to a temporary folder and reads no folder of the checkout";
+    let mention = "mention tools/x/names.json a frozen copy of source files whose text names art/sheets; the frozen-tree test writes them to a temporary folder and reads no folder of the checkout";
     assert_eq!(
         profiles,
         PROFILES.replace(
