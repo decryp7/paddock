@@ -128,40 +128,49 @@ fn the_fix_items_are_one_per_red_job_and_filed_once() {
 }
 
 /// The rule's presence is read from the nightly's commit: a commit with the file has it, one without does not, an unknown one is an
-/// error (fetch), never "no rule".
+/// error (fetch), never "no rule". The repository (two commits, the second adds the rule file) is built once per machine and recipe
+/// (`paddock_testkit::git_fixture::template`, rule 102) and copied; the two commit ids are kept in a file of the template, so the test
+/// starts no git of its own.
 #[test]
 fn the_rule_is_read_from_the_nightlys_commit() {
+    let template = paddock_testkit::git_fixture::template("nightly-hold-rule", include_str!("tests.rs"), |build, _ready| {
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(build)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        paddock_testkit::git_fixture::lf_only(build);
+        std::fs::write(build.join("a.txt"), "a").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "before"]);
+        let before = git(&["rev-parse", "HEAD"]);
+        let rule = build.join(RULE_FILE);
+        std::fs::create_dir_all(rule.parent().unwrap()).unwrap();
+        std::fs::write(&rule, "//").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "the rule"]);
+        let after = git(&["rev-parse", "HEAD"]);
+        std::fs::write(build.join("commits.txt"), format!("{before}\n{after}\n")).unwrap();
+    });
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let git = |args: &[&str]| {
-        let out = crate::git_env::git()
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.invalid",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .current_dir(root)
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
-    };
-    git(&["init", "-q"]);
-    std::fs::write(root.join("a.txt"), "a").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "before"]);
-    let before = git(&["rev-parse", "HEAD"]);
-    let rule = root.join(RULE_FILE);
-    std::fs::create_dir_all(rule.parent().unwrap()).unwrap();
-    std::fs::write(&rule, "//").unwrap();
-    git(&["add", "."]);
-    git(&["commit", "-q", "-m", "the rule"]);
-    let after = git(&["rev-parse", "HEAD"]);
-    assert_eq!(has_rule(root, &before), Ok(false));
-    assert_eq!(has_rule(root, &after), Ok(true));
+    paddock_testkit::git_fixture::copy_tree(&template, root);
+    let commits = std::fs::read_to_string(root.join("commits.txt")).unwrap();
+    let (before, after) = commits.split_once('\n').map(|(b, a)| (b, a.trim())).unwrap();
+    assert_eq!(has_rule(root, before), Ok(false));
+    assert_eq!(has_rule(root, after), Ok(true));
     assert!(has_rule(root, &"f".repeat(40)).unwrap_err().contains("git fetch origin"));
 }
