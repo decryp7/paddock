@@ -418,6 +418,7 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
     if os == "Linux" {
         return 0;
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let limit = Duration::from_secs(
         env.get("PADDOCK_KEPT_CLONE_TIMEOUT")

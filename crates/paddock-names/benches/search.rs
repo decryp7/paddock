@@ -98,6 +98,7 @@ fn main() {
     let n = env("PADDOCK_BENCH_ENTRIES", 250_000) as usize;
     let budget = Duration::from_millis(env("PADDOCK_BENCH_BUDGET_MS", 50));
     let data = entries(n);
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     let catalogue = Catalogue::new(data).expect("within the entry limit");
     println!("built {} entries in {:.2?}", catalogue.len(), t.elapsed());
@@ -118,6 +119,7 @@ fn main() {
     for (kind, q) in queries {
         let mut times: Vec<Duration> = (0..9)
             .map(|_| {
+                // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                 let t = Instant::now();
                 std::hint::black_box(catalogue.search(q, 10));
                 t.elapsed()

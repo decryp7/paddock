@@ -4,7 +4,7 @@ use paddock_download::{Header, TransportError, TransportErrorKind, parse_retry_a
 use paddock_jobs::CancelToken;
 use paddock_net::{Egress, NetError, Policy, Reach, Request};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// Longest header value sent (an `Authorization` token is the longest in practice).
 pub const MAX_HEADER_VALUE: usize = 8 * 1024;
@@ -91,7 +91,7 @@ impl HttpPoster for EgressPoster {
             .headers
             .iter()
             .find(|(n, _)| n == "retry-after")
-            .and_then(|(_, v)| parse_retry_after(v, SystemTime::now()));
+            .and_then(|(_, v)| parse_retry_after(v, paddock_env::clock::SystemClock.system_time()));
         Ok(PostResponse {
             status: answer.status,
             retry_after,

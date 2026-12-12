@@ -425,6 +425,7 @@ pub fn command_with(exec: &dyn Exec, root: Option<PathBuf>, reserve: Option<Stri
             PathBuf::from(git(exec, &cwd, &["rev-parse", "--show-toplevel"], None)?.trim())
         }
     };
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let s = scan(exec, &root).map_err(|e| e.with_hint("Run it inside a clone of the repository that has its origin remote fetched."))?;
     let note = format!(

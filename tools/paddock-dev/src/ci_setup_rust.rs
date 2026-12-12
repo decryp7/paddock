@@ -535,6 +535,7 @@ impl Step<'_> {
     }
 
     fn phase(&mut self, name: &str, f: impl FnOnce(&mut Self) -> Phase) -> Phase {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         let r = f(self);
         let took = started.elapsed().as_secs_f64();
@@ -1204,7 +1205,8 @@ pub fn run_with(ctx: Ctx, args: &SetupRustArgs, out: &mut dyn Write, err: &mut d
 }
 
 fn nanos() -> u128 {
-    std::time::SystemTime::now()
+    paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)

@@ -3995,6 +3995,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "lzma-rs",
+ "paddock-env",
  "paddock-jobs",
  "paddock-limits",
  "paddock-testkit",

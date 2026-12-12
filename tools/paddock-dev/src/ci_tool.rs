@@ -259,6 +259,7 @@ impl ToolCall {
             format!(" (sets {})", names.join(" "))
         };
         let _ = writeln!(log, "run: {}{set}", self.display());
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         let cmd = self.build(parent);
         let ran = match &self.output {

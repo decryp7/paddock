@@ -159,7 +159,7 @@ impl PanelsBuilder {
             limiter: Limiter::default(),
             ghost: Mutex::new(State::default()),
             exiting: AtomicBool::new(false),
-            started: Instant::now(),
+            started: paddock_env::clock::SystemClock.instant(),
             pointer: self.pointer,
         }
     }
