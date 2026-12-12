@@ -1043,11 +1043,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c06-key-strip.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c07-release.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -1078,21 +1073,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c114-nextest-hang-bound.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c116-generator-registry.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c117-job-abort-guard.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c128-recorded-pid.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -1118,22 +1098,12 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/test/c167-growth-test-history.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/test/c169-write-atomic.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
       "path": "conformance/test/c171-abs-path-literals.test.mjs",
-      "site": "tooling file",
-      "reason": "JS check landed before C173's baseline; Rust port queued (user 2026-11-26)"
-    },
-    {
-      "path": "conformance/test/c172-no-local-vm.test.mjs",
       "site": "tooling file",
       "reason": "JS check landed before C173's baseline; Rust port queued (user 2026-11-26)"
     },
