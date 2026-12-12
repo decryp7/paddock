@@ -12,6 +12,7 @@ use super::identity::identity_of;
 use super::ledger::{Kind, Mode, append};
 use super::setup::{now_ns, setup};
 use super::verify::{Env, Probe, Verdict, VerifyOptions, verify};
+use paddock_ci_config::settings::PADDOCK_RELEASE_MODE;
 use paddock_proc::{Limits, command, run_bounded};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -766,7 +767,7 @@ impl Fixture {
                 self.opts.allow_unpinned_tauri = true;
                 self.opts.tauri_pins = None;
                 self.env.0.insert("GITHUB_ACTIONS".into(), "true".into());
-                self.env.0.insert("PADDOCK_RELEASE_MODE".into(), "1".into());
+                self.env.0.insert(PADDOCK_RELEASE_MODE.name.into(), "1".into());
             }
             Leak::TauriPinsMissing => self.opts.tauri_pins = None,
             Leak::AllowUnpinnedOnTag => {

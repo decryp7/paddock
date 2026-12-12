@@ -216,6 +216,7 @@ impl Readiness for FakeReady {
             text,
             exit: self.exit,
             data: json!([]),
+            not_ready: Vec::new(),
         }))
     }
 }

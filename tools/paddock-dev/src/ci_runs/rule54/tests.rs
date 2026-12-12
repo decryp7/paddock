@@ -958,6 +958,7 @@ pub(super) fn required(apps: &[&str]) -> BTreeSet<String> {
 pub(super) fn no_history() -> History<'static> {
     History {
         earlier: Vec::new(),
+        tested: BTreeSet::new(),
         between: &|_, _| Err("no earlier tip".into()),
     }
 }
@@ -1069,6 +1070,70 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
         S::Failed(_)
     ));
+}
+
+#[test]
+fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() {
+    use record::Rule54State as S;
+    // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
+    // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let off = |app: &str| {
+        let mut r = row(app, Verdict::Green);
+        r.gates = false;
+        r
+    };
+    record::finish(dir.path(), TIP, &[off("dyno"), off("pitcrew")]).unwrap();
+    let with = |tested: &[&str]| History {
+        tested: required(tested),
+        ..no_history()
+    };
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&[])), S::NotHeld(w) if w.contains("gates off")),
+        "no tested app: gates off is not held"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno"])), S::NotHeld(w) if w.contains("pitcrew") && !w.contains("dyno")),
+        "Pitcrew's tests did not run in the counting run"
+    );
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])),
+        S::Green
+    );
+    // A red or not-measured entry is never turned into a pass by the tested set.
+    record::finish(
+        dir.path(),
+        TIP,
+        &[off("dyno"), {
+            let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
+            r.gates = false;
+            r
+        }],
+    )
+    .unwrap();
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure"))
+    );
+}
+
+#[test]
+fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
+    let targets: Vec<Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true).1).collect();
+    let tested = |apps: &[&str]| required(apps);
+    assert!(gates_on(&targets, &tested(&[]), false, false), "nothing tested: gates on");
+    assert!(gates_on(&targets, &tested(&["dyno"]), false, false), "one of two tested: gates on");
+    assert!(
+        !gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false),
+        "every target tested: installers only"
+    );
+    assert!(
+        gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false),
+        "--gates forces them on"
+    );
+    assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
+    assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
 }
 
 // ---- rule 54 for a member (decision 281) ----
@@ -1335,6 +1400,42 @@ mod on_a_train {
         commit_file(p, "crates/paddock-slots/src/lib.rs");
         let with_crate = git_in(p, &["rev-parse", "HEAD"]);
         assert_eq!(required_of(p, &with_crate, &train), required(&["pitwall"]));
+    }
+
+    /// The real walk under `state_over_chain`: a sync commit that only merged main reaches the member's own head, a sync commit with a
+    /// change of its own does not (so its older trial does not count).
+    #[test]
+    fn the_chain_reaches_the_members_own_head_past_a_merge_of_main_and_stops_at_its_own_change() {
+        use crate::ci_runs::rule54::member::MemberState;
+        use crate::merge_check::member_rule54::state_over_chain;
+        let (d, train) = world();
+        let p = d.path();
+        git_in(p, &["checkout", "-q", "-b", "m3", "origin/main"]);
+        let own = commit_file(p, "crates/paddock-proc/src/mine.rs");
+        git_in(p, &["checkout", "-q", "main"]);
+        commit_file(p, "docs/main-moves-again.md");
+        git_in(p, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_in(p, &["checkout", "-q", "m3"]);
+        git_in(p, &["merge", "-q", "--no-ff", "-m", "Merge main into m3", "origin/main"]);
+        let only_main = git_in(p, &["rev-parse", "HEAD"]);
+        let with_change = commit_file(p, "crates/paddock-proc/src/more.rs");
+        let git = Git::new(p);
+        let bases = ["origin/main".to_string(), train];
+        let req = required(&["pitwall"]);
+        let read = |branch: &str, sha: &str| {
+            if branch == "m3" && sha == own {
+                crate::merge_check::member_rule54::trial_answer_for_test("green", 0, 10062)
+            } else {
+                crate::merge_check::member_rule54::trial_answer_for_test("no-run", 6, 0)
+            }
+        };
+        let none = MemberState::Missing(req.clone());
+        let synced = format!("sync/m3/{}", &only_main[..9]);
+        let held = state_over_chain(&read, &synced, &chain(&git, &only_main, &bases).unwrap(), &req, none.clone());
+        assert!(matches!(held, MemberState::Held { run: Some(10062), .. }), "{held:?}");
+        let synced = format!("sync/m3/{}", &with_change[..9]);
+        let missing = state_over_chain(&read, &synced, &chain(&git, &with_change, &bases).unwrap(), &req, none.clone());
+        assert_eq!(missing, none);
     }
 
     #[test]
