@@ -5451,4 +5451,3 @@ must never share comes from a counter or a create-new, never from a clock readin
   last contact, so a runner that came back reads as an unknown red, ER-33). `./dev ci dispatch` asks the same list up front and ends with
   `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline. Replay shape `runner-lost`
   (run 10237, with `runners.json` as the fake API).
-
