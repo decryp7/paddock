@@ -91,6 +91,7 @@ pub(crate) fn await_answer(
     life: &mut dyn Life,
     patience: Patience,
 ) -> Result<Value> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     let pid = life.pid().map(|p| p.pid());
     let slot: Slot = RefCell::new(None);

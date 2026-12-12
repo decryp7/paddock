@@ -771,6 +771,7 @@ mod scm {
                 "the service was already dispatched in this process".to_string(),
             ));
         }
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         service_dispatcher::start(name, ffi_service_main).map_err(|e| {
             ServiceMainError::NotStartedByManager(format!(
@@ -891,6 +892,7 @@ mod scm {
             );
             return;
         };
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let (stop, tx, events) = crate::service_main::stop_pair();
         let port = Arc::new(ScmPort {
@@ -1064,8 +1066,10 @@ mod scm {
             else {
                 return false;
             };
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let deadline = Instant::now() + STOP_VERB_TIMEOUT;
             while !exited(helper.0) {
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 if Instant::now() >= deadline {
                     // SAFETY: a valid process handle we own; failure (already gone) is ignored.
                     unsafe {

@@ -276,6 +276,7 @@ pub struct Updater {
 }
 
 fn unix_now() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -352,7 +353,7 @@ impl Updater {
             records,
             emit,
             now: Box::new(unix_now),
-            started: Instant::now(),
+            started: paddock_env::clock::SystemClock.instant(),
         }
     }
 
@@ -524,6 +525,7 @@ impl Updater {
     /// The check, as a job body: fetches the channel's release information, validates it and picks this system's package.
     /// A failed check is the job's failure and the status's [`UpdatePhase::Failed`].
     pub fn run_check(&self, ctx: &JobContext, ticket: Ticket) -> Result<(), JobError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = std::time::Instant::now();
         ctx.phase(Phase::items(CHECK_PHASE, "Checking for updates", 1));
         let endpoint = {
@@ -668,6 +670,7 @@ impl Updater {
             return Err(JobError::Failed(e.to_string()));
         };
         let dest = self.package_path(&found);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = std::time::Instant::now();
         log::info!(Version = found.manifest.version.to_string().as_str(), Size = found.platform.size.unwrap_or(0); "update.download started");
         let fail = |e: UpdateError| {
@@ -966,6 +969,7 @@ impl Updater {
         platform: &Platform,
         version: &str,
     ) -> Result<(), UpdateError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = std::time::Instant::now();
         let outcome = match (&self.config.key, semver::Version::parse(version)) {
             (None, _) => Err(UpdateError::SignatureInvalid {

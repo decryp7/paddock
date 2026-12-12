@@ -80,8 +80,10 @@ pub struct ThreadSleeper;
 
 impl Sleeper for ThreadSleeper {
     fn sleep(&self, d: Duration, cancel: &CancelToken) {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now() + d;
         while !cancel.is_cancelled() {
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let left = end.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 return;
@@ -136,6 +138,7 @@ pub fn run<T>(
         }
         n += 1;
         let wait = policy.delay(n, retry_after, jitter());
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if deadline.is_some_and(|d| Instant::now() + wait >= d) {
             return Err(PitwallError::Timeout("the call's deadline"));
         }

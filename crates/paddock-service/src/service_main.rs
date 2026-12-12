@@ -193,6 +193,7 @@ pub fn run_body<E: ServiceExit>(
     context: Context,
     body: impl FnOnce(Context) -> Result<(), E>,
 ) -> Outcome {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = Instant::now();
     os_log.write(Level::Info, &format!("{name} is starting"));
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| body(context)));

@@ -63,10 +63,12 @@ fn run(program: &str, args: &[&str]) -> Option<String> {
         let _ = out.by_ref().take(256 * 1024).read_to_end(&mut buf);
         buf
     });
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let until = Instant::now() + TOOL_TIMEOUT;
     let ok = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
             _ => {
                 let _ = child.kill();

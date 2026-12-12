@@ -441,6 +441,7 @@ impl<'a> Installer<'a> {
     }
 
     fn run_step(&mut self, step: Step, source: Option<&Path>) -> Result<(), InstallError> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = Instant::now();
         let detail = match step {
             Step::StopExisting => self.stop_existing()?,
