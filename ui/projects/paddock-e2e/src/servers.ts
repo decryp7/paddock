@@ -50,8 +50,8 @@ function selectServers(servers: readonly ServerSpec[], wanted: string | undefine
 }
 
 /**
- * What `ng serve` gets on every e2e leg, Chromium and WebKit alike: the production build, without hot reload or live reload (rules
- * NEW-e2e-wait-on-page-state and NEW-e2e-production-build; user decisions 366 and 389). A dev server compiles a module when it is first
+ * What `ng serve` gets on every e2e leg, Chromium and WebKit alike: the production build, without hot reload or live reload (rule
+ * NEW-e2e-wait-on-page-state; user decisions 366 and 389). A dev server compiles a module when it is first
  * asked for, so the first test to reach a route waits for the compile (Dyno's tray test took 8.6 s on its first try in trial 10161 and 0.5 s
  * on the retry); the production build is compiled once before the first request. Measured on the Linux WebKit leg (trials 10090, 10098,
  * 10099 and 10102 of fix/webkit-chart-theme-redraw, 25 runs each, one worker): the dev server applied a theme switch 3.4 to 6.8 s after its

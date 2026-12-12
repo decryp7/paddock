@@ -66,7 +66,7 @@ export default assertChromeForTesting(
         ] as const
       ).map(([app, port]) => ({
         name: app,
-        // Every run serves the production build without hot reload (paddock-e2e `ngServeArgs`, rule NEW-e2e-production-build).
+        // Every run serves the production build without hot reload (paddock-e2e `ngServeArgs`, rule NEW-e2e-wait-on-page-state).
         command: `npm run build:css && npx ng serve ${app} --port ${port}${ngServeArgs()}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),

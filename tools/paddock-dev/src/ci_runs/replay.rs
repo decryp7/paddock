@@ -653,6 +653,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
+        .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -660,6 +661,23 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The
+/// list is Gitea's own shape (copied from `plan-record-artifact`'s recording) with invented names and zips, because no run of the server
+/// has such an artifact in the retention window yet; re-record it from the first real run that has one (docs/testing/ci-replay.md).
+const TRACE_SHAPE: &str = "e2e-trace-artifact";
+
+#[test]
+fn the_trace_reader_finds_the_results_artifacts_in_the_servers_list_shape() {
+    let mut f = serve(TRACE_SHAPE);
+    let list = client(&mut f).all_run_artifacts(9300).unwrap().unwrap();
+    let names: Vec<(&str, bool)> = list.iter().map(|a| (a.name.as_str(), a.expired)).collect();
+    assert!(names.contains(&("dyno-e2e-results-0", false)), "{names:?}");
+    assert!(names.contains(&("dyno-e2e-results-1", true)), "an expired artifact is listed as expired: {names:?}");
+    let out = tempfile::tempdir().unwrap();
+    let done = super::trace::fetch(&mut client(&mut f), 9300, "the tray dropdown renders the chosen widgets", out.path()).unwrap();
+    assert!(matches!(done, super::trace::Outcome::Fetched { .. }), "{done:?}");
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
