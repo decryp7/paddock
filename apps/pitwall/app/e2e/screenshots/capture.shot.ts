@@ -39,7 +39,7 @@ const openModels = async (page: Page, tab: RegExp) => {
 };
 
 const SCREENS: Screen[] = [
-  { name: 'dashboard', path: '/', query: 'mock-updates', prepare: (p) => expect(p.locator('pw-usage-card pw-echart canvas')).toBeVisible() },
+  { name: 'dashboard', path: '/', query: 'mock-updates', prepare: (p) => expect(p.locator('pw-usage-card pd-chart canvas')).toBeVisible() },
   { name: 'models-library', path: '/models', query: 'mock-updates', prepare: (p) => expect(p.locator('pw-library-tab tbody tr').first()).toBeVisible() },
   {
     name: 'models-detail',
@@ -124,7 +124,7 @@ const SCREENS: Screen[] = [
     prepare: async (p) => {
       await p.getByRole('button', { name: /Spotter\s+3\.5k requests/ }).click();
       await expect(p.getByRole('heading', { name: 'Spotter', level: 2 })).toBeVisible();
-      await expect(p.locator('pw-app-usage pw-echart canvas').first()).toBeVisible();
+      await expect(p.locator('pw-app-usage pd-chart canvas').first()).toBeVisible();
     },
   },
   {

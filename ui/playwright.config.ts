@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { assertChromeForTesting, e2ePort, isOn, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
+import { assertChromeForTesting, e2ePort, isOn, ngServeArgs, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
 
 /**
  * Browser checks of the reference apps (`npx playwright test`): the gallery (`ng serve gallery`) and the shell demo
@@ -43,7 +43,7 @@ export default assertChromeForTesting(
       deviceScaleFactor: 1,
     },
     projects: [
-      { name: 'gallery', testMatch: ['gallery.spec.ts', 'data.spec.ts', 'view.spec.ts', 'material.spec.ts', 'widgets.spec.ts', 'widget-grid.spec.ts', 'grid-header.spec.ts', 'table-virtual-blank.spec.ts', 'sunburst.spec.ts'], use: { baseURL: `http://localhost:${PORT}` } },
+      { name: 'gallery', testMatch: ['gallery.spec.ts', 'data.spec.ts', 'chart-marks.spec.ts', 'view.spec.ts', 'material.spec.ts', 'widgets.spec.ts', 'widget-grid.spec.ts', 'grid-header.spec.ts', 'table-virtual-blank.spec.ts', 'sunburst.spec.ts'], use: { baseURL: `http://localhost:${PORT}` } },
       { name: 'review', testMatch: ['contact-sheet.spec.ts', 'contact-sheet-x21.spec.ts', 'contact-sheet-x50.spec.ts', 'contact-sheet-x3x.spec.ts', 'contact-sheet-x51.spec.ts'] },
       // The documentation screenshots (e2e/screenshots.spec.ts, the kit's captureDocScreens): `SCREENSHOTS=1 npx playwright test --project=screenshots`.
       { name: 'screenshots', testMatch: SCREENSHOT_SPECS, use: { deviceScaleFactor: 2 } },
@@ -65,7 +65,9 @@ export default assertChromeForTesting(
           ['workbench-demo', WORKBENCH_DEMO_PORT],
         ] as const
       ).map(([app, port]) => ({
-        command: `npm run build:css && npx ng serve ${app} --port ${port}`,
+        name: app,
+        // A WebKit run serves the production build without hot reload (paddock-e2e `ngServeArgs`, rule NEW-e2e-wait-on-page-state).
+        command: `npm run build:css && npx ng serve ${app} --port ${port}${ngServeArgs()}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),
         // The former Playwright webServer timeout, carried over unchanged (no new limit).

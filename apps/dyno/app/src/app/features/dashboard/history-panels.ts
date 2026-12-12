@@ -2,7 +2,7 @@ import { barValue, showMeasured } from '../../core/measured';
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import type { HistoryRange, TimelineEventKind } from '../../core/api.types';
 import { ThemeService } from '../../core/theme';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { AsyncState } from '../../shared/async-state';
 import { Icon } from '../../shared/icon';
 import { EVENT_LABEL, forecastText } from '../../shared/labels';
@@ -28,7 +28,7 @@ const GLYPH: Record<string, string> = { triangle: '▲', rect: '■', circle: '�
 /** CPU and memory history with the events of the range marked on it, a range switch and a legend that filters the events. */
 @Component({
   selector: 'dy-history-panel',
-  imports: [MatButton, MatCheckbox, MatTooltip, SuSegmentedControl, MatIconButton, Chart, AsyncState, Icon],
+  imports: [MatButton, MatCheckbox, MatTooltip, SuSegmentedControl, MatIconButton, PdChart, AsyncState, Icon],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="tools">
@@ -40,7 +40,7 @@ const GLYPH: Record<string, string> = { triangle: '▲', rect: '■', circle: '�
     </div>
     <dy-async [loaded]="!!store.history()" [error]="store.error()" [empty]="empty()" emptyTitle="No history yet" emptyText="Dyno keeps what it measures; the chart fills in as time passes." what="history" [rows]="0" (retry)="store.load()">
       <div skeleton class="skeleton chart-skeleton"></div>
-      <dy-chart [options]="option()" [label]="chartLabel()" (zoomed)="zoomed.set(true)" style="--chart-h: calc(var(--wv-avail, 320px) - 96px)" />
+      <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" [label]="chartLabel()" (chartZoom)="zoomed.set(true)" style="--chart-h: calc(var(--wv-avail, 320px) - 96px)" />
       <div class="legend" role="group" aria-label="Events on the timeline">
         @for (e of events(); track e.kind) {
           <mat-checkbox [checked]="!hidden().has(e.kind)" (change)="toggle(e.kind)">
@@ -105,7 +105,7 @@ export class HistoryPanel {
 /** Free space of a drive over time with the engine's "full in N days" forecast drawn as a dashed projection. */
 @Component({
   selector: 'dy-disk-trend-panel',
-  imports: [SuSegmentedControl, Chart, AsyncState],
+  imports: [SuSegmentedControl, PdChart, AsyncState],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (trend(); as t) {
@@ -120,7 +120,7 @@ export class HistoryPanel {
     <dy-async [loaded]="!!store.history()" [error]="store.error()" [empty]="trends().length === 0" emptyTitle="No drives measured" emptyText="Free space is recorded once the agent has run for a while." what="disk trend" [rows]="0" (retry)="store.load()">
       <div skeleton class="skeleton chart-skeleton"></div>
       @if (trend(); as t) {
-        <dy-chart [options]="option()" [label]="'Free space on ' + t.disk + ' over time. ' + forecast()" style="--chart-h: calc(var(--wv-avail, 200px) - 70px)" />
+        <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" [label]="'Free space on ' + t.disk + ' over time. ' + forecast()" style="--chart-h: calc(var(--wv-avail, 200px) - 70px)" />
         <p class="foot num">{{ bytes(last()) }} free of {{ bytes(t.total) }}</p>
       }
     </dy-async>
@@ -151,7 +151,7 @@ export class DiskTrendPanel {
 /** The apps that used the most CPU over the range. */
 @Component({
   selector: 'dy-consumers-panel',
-  imports: [SuSegmentedControl, Chart, AsyncState],
+  imports: [SuSegmentedControl, PdChart, AsyncState],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="tools">
@@ -169,7 +169,7 @@ export class DiskTrendPanel {
     } @else {
       <dy-async [loaded]="!!store.history()" [error]="store.error()" [empty]="consumers().length === 0" emptyTitle="Nothing to rank yet" what="top consumers" [rows]="0" (retry)="store.load()">
         <div skeleton class="skeleton chart-skeleton"></div>
-        <dy-chart [options]="option()" label="Apps with the highest average CPU over the range" style="--chart-h: calc(var(--wv-avail, 200px) - 44px)" />
+        <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" label="Apps with the highest average CPU over the range" style="--chart-h: calc(var(--wv-avail, 200px) - 44px)" />
       </dy-async>
     }
   `,

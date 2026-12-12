@@ -22,14 +22,18 @@ import {
   type SuTrayMenuEntry,
   applyPaddockAppearance,
   areaGradient,
+  createEchartsTheme,
   eventLaneFragment,
   readPaddockTokens,
   registerPaddockTheme,
   type SuAccent,
   type SuDensity,
   type SuTheme,
+  PD_AXIS_TOOLTIP,
+  PD_LEGEND_LAYOUT,
 } from '@decryp7/paddock-ui';
 import { PdPathText } from '@decryp7/paddock-ui';
+import { chartFontReady } from '@decryp7/paddock-ui/chart';
 import { PD_ICON_PATHS, PdGlyph, pdIconSvg, type PdIconName, PdStatusGlyph } from '@decryp7/paddock-ui/icons';
 import { PdSelect } from '@decryp7/paddock-ui/select';
 import { GalData } from './data-sections';
@@ -400,15 +404,27 @@ export class Gallery {
       // Appearance changed: draw the chart again with re-read tokens.
       queueMicrotask(() => this.draw());
     });
-    afterNextRender(() => this.draw());
+    // The first draw after the chart's fonts (decision 326): ECharts keeps the label widths it measured.
+    afterNextRender(() =>
+      void chartFontReady(this.chartEl().nativeElement).then(() => {
+        this.fontsReady = true;
+        this.draw();
+      }),
+    );
   }
 
+  /** Whether the chart's fonts are loaded: no draw before (decision 326). */
+  private fontsReady = false;
+
   private draw(): void {
+    if (!this.fontsReady) return;
     const el = this.chartEl().nativeElement;
     const tokens = readPaddockTokens();
-    const name = registerPaddockTheme(echarts, tokens);
-    this.chart?.dispose();
-    const chart = echarts.init(el, name, { renderer: 'canvas' });
+    // Created once; an appearance change re-themes the same instance (ECharts 6 setTheme, after the new option goes in without
+    // drawing), like pd-chart: a new instance per switch makes a new canvas and replays the first-draw animation.
+    const existing = this.chart;
+    // canvas-font: this returns until fontsReady, which chartFontReady's .then sets
+    const chart = existing ?? echarts.init(el, registerPaddockTheme(echarts, tokens), { renderer: 'canvas' });
     this.chart = chart;
     const t0 = Date.UTC(2026, 9, 22, 8, 0, 0);
     const times = CPU.map((_, i) => t0 + i * 15 * 60_000);
@@ -423,23 +439,39 @@ export class Gallery {
       1,
       { shapes: { throttle: 'triangle', cap: 'rect', release: 'circle' } },
     );
-    chart.setOption({
+    const lineDefaults = { type: 'line', showSymbol: false, symbol: 'circle', symbolSize: 4, sampling: 'lttb', connectNulls: false, emphasis: { focus: 'series', lineStyle: { width: 2 } } };
+    const option = {
       grid: [{ left: 8, right: 16, top: 32, bottom: lane.plotBottom, containLabel: true }, lane.grid],
-      legend: { data: ['CPU', 'Memory'] },
+      legend: { ...PD_LEGEND_LAYOUT, data: ['CPU', 'Memory'] },
+      tooltip: { ...PD_AXIS_TOOLTIP },
       xAxis: [{ type: 'time' }, lane.xAxis],
       yAxis: [{ type: 'value', min: 0, max: 100, interval: 50, axisLabel: { formatter: '{value}%' } }, lane.yAxis],
+      // The theme carries look only: every series states its own colour and line defaults, and the threshold its own style.
       series: [
         {
+          ...lineDefaults,
           name: 'CPU',
-          type: 'line',
+          color: tokens.palette[0],
           data: CPU.map((v, i) => [times[i], v]),
           areaStyle: { color: areaGradient(tokens.palette[0] as string) },
           lineStyle: { width: 2 },
-          markLine: { silent: true, data: [{ yAxis: 90, label: { formatter: 'limit 90%' } }] },
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: tokens.textSubtle, width: 1, type: [4, 3] },
+            label: { color: tokens.textMuted, fontSize: 11, position: 'insideEndTop' },
+            data: [{ yAxis: 90, label: { formatter: 'limit 90%' } }],
+          },
         },
-        { name: 'Memory', type: 'line', data: MEM.map((v, i) => [times[i], v]) },
+        { ...lineDefaults, name: 'Memory', color: tokens.palette[1], lineStyle: { width: 1.5 }, data: MEM.map((v, i) => [times[i], v]) },
         lane.series,
       ],
-    });
+    };
+    if (!existing) {
+      chart.setOption(option);
+      return;
+    }
+    chart.setOption(option, { notMerge: true, lazyUpdate: true });
+    chart.setTheme(createEchartsTheme(tokens));
   }
 }

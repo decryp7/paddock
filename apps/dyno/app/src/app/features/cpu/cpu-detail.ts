@@ -4,7 +4,7 @@ import { ChangeDetectionStrategy, Component, OnInit, computed, inject } from '@a
 import { RouterLink } from '@angular/router';
 import { ThemeService } from '../../core/theme';
 import { AsyncState } from '../../shared/async-state';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { formatGhz, formatPercent } from '../../shared/format';
 import { Icon } from '../../shared/icon';
 import { HistoryStore } from '../../state/history.store';
@@ -18,7 +18,7 @@ import { SuSegmentedControl, type SuSegment } from '@decryp7/paddock-ui';
 /** The CPU in detail: every logical core now (load and frequency, grouped by kind), the hottest apps, and a cores x time heatmap. */
 @Component({
   selector: 'dy-cpu-detail',
-  imports: [MatTooltip, SuSegmentedControl, MatIconButton, RouterLink, Icon, Chart, AsyncState],
+  imports: [MatTooltip, SuSegmentedControl, MatIconButton, RouterLink, Icon, PdChart, AsyncState],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="page">
@@ -75,7 +75,7 @@ import { SuSegmentedControl, type SuSegment } from '@decryp7/paddock-ui';
           </div>
           <dy-async [loaded]="!!history.history()" [error]="history.error()" [empty]="noCores()" emptyTitle="No per-core history yet" emptyText="The agent records every core's load; the heatmap fills in as time passes." what="per-core history" [rows]="0" (retry)="history.load()">
             <div skeleton class="skeleton chart-skeleton"></div>
-            <dy-chart [options]="option()" label="Heatmap of each core's load over time" [style.--chart-h]="chartHeight() + 'px'" />
+            <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" label="Heatmap of each core's load over time" [style.--chart-h]="chartHeight() + 'px'" />
           </dy-async>
         </section>
       </div>

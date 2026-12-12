@@ -80,7 +80,7 @@
                   <a routerLink="/settings" [queryParams]="{ section: 'tokens' }">Add a token</a>
                 </div>
               }
-              <pc-chart [option]="jobsOption()" [height]="224" [label]="(hourly() ? 'Jobs per hour by outcome, ' : 'Jobs per day by outcome, ') + jobTotal() + ' jobs in the range'" />
+              <pd-chart [showTitle]="false" [option]="jobsOption()" [height]="224" [label]="(hourly() ? 'Jobs per hour by outcome, ' : 'Jobs per day by outcome, ') + jobTotal() + ' jobs in the range'" />
             </pc-load-state>
           </div>
         </article>
@@ -113,7 +113,7 @@
           <header class="card-header"><h3>Average job duration</h3></header>
           <div class="card-body">
             <pc-load-state what="Durations" [hasValue]="activityState().hasValue" [error]="activityState().error" [skeleton]="[160]" (retry)="store.retry()">
-              <pc-chart [option]="durationOpt()" [height]="168" label="Average job duration per day" />
+              <pd-chart [showTitle]="false" [option]="durationOpt()" [height]="168" label="Average job duration per day" />
             </pc-load-state>
           </div>
         </article>
@@ -123,7 +123,7 @@
           <div class="card-body">
             <pc-load-state what="Queue times" [hasValue]="activityState().hasValue" [error]="activityState().error" [skeleton]="[160]" (retry)="store.retry()">
               @if (hasQueue()) {
-                <pc-chart [option]="queueOpt()" [height]="168" label="Average time jobs waited in the queue per day" />
+                <pd-chart [showTitle]="false" [option]="queueOpt()" [height]="168" label="Average time jobs waited in the queue per day" />
               } @else {
                 <p class="placeholder faint">Queue times come from the Gitea API and need a read token.</p>
               }
@@ -161,7 +161,7 @@
           </header>
           <div class="card-body">
             <pc-load-state what="CPU history" [hasValue]="!!store.machine().value" [error]="store.machine().error" [skeleton]="[168]" (retry)="store.retry()">
-              <pc-chart [option]="cpuOpt()" [height]="176" label="CPU use of the runners and of the rest of the machine over time" />
+              <pd-chart [showTitle]="false" [option]="cpuOpt()" [height]="176" label="CPU use of the runners and of the rest of the machine over time" />
             </pc-load-state>
           </div>
         </article>
@@ -173,7 +173,7 @@
           </header>
           <div class="card-body">
             <pc-load-state what="Memory history" [hasValue]="!!store.machine().value" [error]="store.machine().error" [skeleton]="[168]" (retry)="store.retry()">
-              <pc-chart [option]="memOpt()" [height]="176" label="Memory use of the runners and of the rest of the machine over time" />
+              <pd-chart [showTitle]="false" [option]="memOpt()" [height]="176" label="Memory use of the runners and of the rest of the machine over time" />
             </pc-load-state>
           </div>
         </article>
@@ -185,7 +185,7 @@
           </header>
           <div class="card-body">
             <pc-load-state what="Disk history" [hasValue]="diskState().hasValue" [error]="diskState().error" [skeleton]="[160]" (retry)="store.retry()">
-              <pc-chart [option]="diskOpt()" [height]="180" label="Size of each runner folder over time, with cleanups marked" />
+              <pd-chart [showTitle]="false" [option]="diskOpt()" [height]="180" label="Size of each runner folder over time, with cleanups marked" />
             </pc-load-state>
           </div>
         </article>

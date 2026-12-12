@@ -31,7 +31,7 @@ body {
   border-radius: 8px;
   background: var(--ghost-bg);
   color: var(--ghost-fg);
-  font: 13px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font: 13px/1.2 var(--pd-font-sans, sans-serif);
   overflow: hidden;
 }
 .bar {

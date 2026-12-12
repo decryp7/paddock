@@ -4,6 +4,7 @@ import { forecastText } from '../../shared/labels';
 import { storageAxis } from '../../shared/axis';
 import { formatBytes, formatClock, formatDate, formatPercent, formatStorage } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
+import { BAR, LINE, markerEdge } from '../../shared/chart-marks';
 
 /** How each kind of timeline event is drawn: a colour and a distinct shape (never colour alone). */
 export interface EventStyle {
@@ -17,9 +18,7 @@ export const EVENT_STYLE: Record<TimelineEventKind, EventStyle> = {
   network: { symbol: 'emptyCircle', color: (t) => t.chart[6]! },
 };
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
-const axisText = (t: ThemeTokens) => ({ color: t.text3, fontFamily: FONT, fontSize: 11 });
+const axisText = (t: ThemeTokens) => ({ color: t.text3, fontSize: 11 });
 
 /** The value of a series at the point nearest to `at` (events sit on the line). */
 export function nearestValue(points: readonly HistoryPoint[], at: number, pick: (p: HistoryPoint) => number): number {
@@ -60,18 +59,19 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
   });
   return {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: [
-      { left: 40, right: 16, top: 34, bottom: 58 },
-      { left: 40, right: 16, height: 14, bottom: 14 },
+      // Stated insets, the y labels inside the left one and room for half the last time label on the right: the events lane lines
+      // up with the plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: 40, right: 24, top: 34, bottom: 58, containLabel: false },
+      { left: 40, right: 24, height: 14, bottom: 14, containLabel: false },
     ],
-    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontFamily: FONT, fontSize: 12 }, icon: 'roundRect', selectedMode: true, data: ['CPU', 'Memory'] },
+    legend: { top: 0, left: 0, itemWidth: 14, itemHeight: 3, itemGap: 18, textStyle: { color: t.text2, fontSize: 12 }, icon: 'roundRect', selectedMode: true, data: ['CPU', 'Memory'] },
     tooltip: {
       trigger: 'axis',
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.borderStrong } },
       formatter: (raw: unknown) => {
         const list = (raw as { axisValue: number; marker: string; seriesName: string; seriesType: string; value: [number, number] }[]).filter((p) => p.seriesType === 'line');
@@ -108,6 +108,7 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
     dataZoom: [{ type: 'inside', xAxisIndex: [0, 1], filterMode: 'none' }],
     series: [
       {
+        ...LINE,
         name: 'CPU',
         type: 'line',
         xAxisIndex: 0,
@@ -122,6 +123,7 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
         z: 3,
       },
       {
+        ...LINE,
         name: 'Memory',
         type: 'line',
         xAxisIndex: 0,
@@ -140,7 +142,8 @@ export function historyOption(history: History, t: ThemeTokens, hidden: Readonly
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: lane,
-        tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
+        itemStyle: markerEdge(t),
+        tooltip: { trigger: 'item', confine: true, backgroundColor: t.overlay, borderColor: t.border, textStyle: { color: t.text1, fontSize: 12 }, formatter: (p: { name: string; value: [number] }) => `${formatClock(p.value[0])} · ${p.name}` },
         z: 4,
       },
     ],
@@ -152,7 +155,6 @@ export function consumersOption(consumers: readonly Consumer[], t: ThemeTokens):
   const top = [...consumers].sort((a, b) => b.cpuAvg - a.cpuAvg).slice(0, 6).reverse();
   return {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: { left: 4, right: 48, top: 6, bottom: 6, containLabel: true },
     tooltip: {
       trigger: 'axis',
@@ -160,7 +162,7 @@ export function consumersOption(consumers: readonly Consumer[], t: ThemeTokens):
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (raw: unknown) => {
         const p = (raw as { dataIndex: number }[])[0];
         const c = p ? top[p.dataIndex] : undefined;
@@ -173,15 +175,16 @@ export function consumersOption(consumers: readonly Consumer[], t: ThemeTokens):
       data: top.map((c) => c.app),
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { color: t.text2, fontFamily: FONT, fontSize: 12, width: 130, overflow: 'truncate' },
+      axisLabel: { color: t.text2, fontSize: 12, width: 130, overflow: 'truncate' },
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barWidth: 10,
         data: top.map((c) => c.cpuAvg),
         itemStyle: { color: t.chart[0]!, borderRadius: 3 },
-        label: { show: true, position: 'right', color: t.text2, fontFamily: FONT, fontSize: 11, formatter: (p: { value: number }) => formatPercent(p.value) },
+        label: { show: true, position: 'right', color: t.text2, fontSize: 11, formatter: (p: { value: number }) => formatPercent(p.value) },
       },
     ],
   };
@@ -205,14 +208,13 @@ export function diskTrendOption(trend: DiskTrend, t: ThemeTokens): EChartsCoreOp
   const tick = Math.max(day, Math.round((end - first) / 5 / day) * day);
   return {
     animationDuration: 250,
-    textStyle: { fontFamily: FONT },
     grid: { left: 8, right: 14, top: 12, bottom: 22, containLabel: true },
     tooltip: {
       trigger: 'axis',
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (raw: unknown) => {
         const list = raw as { axisValue: number; seriesName: string; value: [number, number] }[];
         const p = list[0];
@@ -231,6 +233,7 @@ export function diskTrendOption(trend: DiskTrend, t: ThemeTokens): EChartsCoreOp
     },
     series: [
       {
+        ...LINE,
         name: 'Free space',
         type: 'line',
         showSymbol: false,
@@ -242,6 +245,7 @@ export function diskTrendOption(trend: DiskTrend, t: ThemeTokens): EChartsCoreOp
       ...(projection.length
         ? [
             {
+              ...LINE,
               name: `Forecast (${forecastText(trend.forecast)})`,
               type: 'line',
               showSymbol: false,

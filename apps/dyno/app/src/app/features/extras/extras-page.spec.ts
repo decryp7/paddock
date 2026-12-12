@@ -6,7 +6,7 @@ import { mockBoot, mockSoftware, mockUsage } from '../../core/mock/extras';
 import { BACKEND } from '../../core/backend';
 import type { MockBackend } from '../../core/mock-backend';
 import { jobsProviders, mockWithJobs } from '../../../testing/job-test-support';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { provideIcons } from '../../shared/icons';
 import { ExtrasStore } from '../../state/extras.store';
 import { SettingsStore } from '../../state/settings.store';
@@ -16,9 +16,13 @@ import { ExtrasPage, tabFrom } from './extras-page';
 // The real clock back after every test, so a test that times out cannot leave fake timers for the next one (ER-12, C154).
 afterEach(() => vi.useRealTimers());
 
-@Component({ selector: 'dy-chart', template: '' })
+// eslint-disable-next-line @angular-eslint/component-selector -- stands in for pd-chart, whose selector belongs to the shared UI
+@Component({ selector: 'pd-chart', template: '' })
 class StubChart {
-  readonly options = input<unknown>(null);
+  readonly option = input<unknown>(null);
+  readonly showTitle = input(true);
+  readonly animation = input('always');
+  readonly height = input<number | null>(240);
   readonly label = input('');
 }
 
@@ -35,7 +39,7 @@ function render(tab = '', options: ConstructorParameters<typeof MockBackend>[0] 
       { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: new Map(tab ? [['tab', tab]] : []) } } },
     ],
   });
-  TestBed.overrideComponent(ExtrasBoot, { remove: { imports: [Chart] }, add: { imports: [StubChart] } });
+  TestBed.overrideComponent(ExtrasBoot, { remove: { imports: [PdChart] }, add: { imports: [StubChart] } });
   const f = TestBed.createComponent(ExtrasPage);
   f.detectChanges();
   return { f, el: f.nativeElement as HTMLElement, mock, store: TestBed.inject(ExtrasStore) };
@@ -191,7 +195,7 @@ describe('dy-extras-page', () => {
     await settle(f);
     expect(el.querySelector('[aria-label="Last start-up"] .big')?.textContent).toBe('47.2 s');
     expect(el.textContent).toContain('about the same as usual');
-    expect(el.querySelector('dy-chart')).not.toBeNull();
+    expect(el.querySelector('pd-chart')).not.toBeNull();
     expect(rowsOf(el, 'What slowed start-up').length).toBe(5);
     const real = mockBoot(NOW);
     returns(mock, { boot: { ...real, slowest: [], stepsUnavailable: 'Windows has no boot trace here.' } });
@@ -202,7 +206,7 @@ describe('dy-extras-page', () => {
     await store.reload('boot');
     await settle(f);
     expect(el.textContent).toContain('Nothing slowed the last start-up');
-    expect(el.querySelector('dy-chart')).toBeNull();
+    expect(el.querySelector('pd-chart')).toBeNull();
     returns(mock, { boot: { boots: [], slowest: [], lastTotalSecs: null, verdict: null, stepsUnavailable: 'No history.' } });
     await store.reload('boot');
     await settle(f);

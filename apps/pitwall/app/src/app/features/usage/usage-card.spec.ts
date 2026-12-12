@@ -16,8 +16,8 @@ async function mount(backend = new MockBackend()) {
 describe('UsageCard', () => {
   it('draws tokens per app over 24 hours with a legend of totals and peak memory', async () => {
     const { el } = await mount();
-    expect(el.querySelectorAll('pw-echart').length).toBe(1);
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('Tokens per app over the last 24 hours');
+    expect(el.querySelectorAll('pd-chart').length).toBe(1);
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('Tokens per app over the last 24 hours');
     const items = Array.from(el.querySelectorAll('.totals tbody tr'));
     expect(items.length).toBe(5);
     expect(items[0]!.textContent).toContain('Debrief');
@@ -38,13 +38,13 @@ describe('UsageCard', () => {
     expect(spy).toHaveBeenCalledWith('7d', null);
     (Array.from(el.querySelectorAll('[aria-label="Usage metric"] button')).find((b) => b.textContent!.trim() === 'Requests') as HTMLButtonElement).click();
     await settle(fixture);
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('Requests per app over the last 7 days');
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('Requests per app over the last 7 days');
   });
 
   it('invites the user to connect an app when nothing was used', async () => {
     const { el } = await mount(new MockBackend({ empty: true }));
     expect(el.querySelector('pd-empty-state')!.textContent).toContain('No usage yet');
-    expect(el.querySelector('pw-echart')).toBeNull();
+    expect(el.querySelector('pd-chart')).toBeNull();
   });
 
   it('shows an inline error with Retry', async () => {
@@ -54,7 +54,7 @@ describe('UsageCard', () => {
     (backend as unknown as { failing: Set<string> }).failing.delete('usageSeries');
     (Array.from(el.querySelectorAll('button')).find((b) => b.textContent?.includes('Retry')) as HTMLButtonElement).click();
     await settle(fixture);
-    expect(el.querySelector('pw-echart')).not.toBeNull();
+    expect(el.querySelector('pd-chart')).not.toBeNull();
   });
 
   it('adds the cache tiles over the range and a hit rate to the apps that have one', async () => {

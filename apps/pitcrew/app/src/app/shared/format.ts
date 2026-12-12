@@ -28,10 +28,17 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${d}d ${h % 24}h`;
 }
 
-/** A rounded duration for axis ticks: `45s`, `8 min`, `2 h`. */
+/**
+ * A duration for axis ticks: `45s`, `8 min`, `1 min 20s`, `2 h`. A minute count keeps its seconds, so two neighbouring ticks (80 s and
+ * 100 s) never both read "1 min".
+ */
 export function formatAxisDuration(ms: number): string {
   if (ms < 60_000) return `${Math.round(ms / 1000)}s`;
-  if (ms < 3_600_000) return `${Math.round(ms / 60_000)} min`;
+  if (ms < 3_600_000) {
+    const total = Math.round(ms / 1000);
+    const [m, s] = [Math.floor(total / 60), total % 60];
+    return s === 0 ? `${m} min` : `${m} min ${s}s`;
+  }
   return `${(ms / 3_600_000).toFixed(1).replace(/\.0$/, '')} h`;
 }
 

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FlameGraph, FlameRect, FrameDto } from '../../core/api.types';
-import { diffColor, FALLBACK_PALETTE, frameColor, inkFor, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, DrawOptions, drawFlame, fitLabel, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
+import { contrastRatio } from '../../markers/glyph-model';
+import { diffColor, FALLBACK_PALETTE, frameColor, hatchedKey, inkFor, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, mix, modulesByValue, PALETTE_TOKENS, resolvePalette, stickySlots } from './flame-colors';
+import { depthAt, DrawOptions, drawFlame, fitLabel, flameFont, FLAME_ROW_H, FlameCtx, HATCH_STEP_PX, rowY } from './flame-draw';
+import { OTHER_HATCH } from '../../shared/colors';
 import { breadcrumbs, buildFlameModel, chainTo, extendFocus, FlameModel, flameKey, frameNamer, hitTest, topRects } from './flame-model';
 
 const fr = (id: number, patch: Partial<FrameDto> = {}): FrameDto => ({ id, name: `Ns.Type.f${id}`, module: null, file: null, line: null, kind: 'managed', isFramework: false, ...patch });
@@ -253,6 +255,20 @@ describe('flame colours', () => {
     });
   });
 
+  it('hatchedKey: the legend key of Other repeats the frame hatch (the surface stripes over the Other fill)', () => {
+    const key = hatchedKey(FALLBACK_PALETTE);
+    expect(key).toBe(`repeating-linear-gradient(45deg, ${FALLBACK_PALETTE.surface} 0 ${OTHER_HATCH.stripePx}px, ${FALLBACK_PALETTE.other} ${OTHER_HATCH.stripePx}px ${OTHER_HATCH.stripePx + OTHER_HATCH.gapPx}px)`);
+  });
+
+  describe('isOtherFrame', () => {
+    const slots = new Map([['m', 2]]);
+    it('is true exactly where frameColor gives the neutral', () => {
+      for (const [frame, by] of [[undefined, 'kind'], [fr(1, { kind: 'unknown' }), 'kind'], [fr(1, { module: 'x' }), 'module'], [fr(1, { module: null }), 'module'], [fr(1, { kind: 'managed' }), 'kind'], [fr(1, { module: 'm' }), 'module']] as const) {
+        expect(isOtherFrame(frame, by, slots), `${by} ${JSON.stringify(frame)}`).toBe(frameColor(frame, by, slots, p) === p.other);
+      }
+    });
+  });
+
   describe('mix', () => {
     it('interpolates hex colours and clamps t', () => {
       expect(mix('#000000', '#ffffff', 0.5)).toBe('#808080');
@@ -289,6 +305,11 @@ describe('flame colours', () => {
     it('uses dark ink on light fills and light ink on dark fills', () => {
       expect(inkFor('#ffffff', p)).toBe(p.inkDark);
       expect(inkFor('#0b0d12', p)).toBe(p.inkLight);
+      // The fills the old fixed threshold got wrong: neither ink reached 4.5:1 on them.
+      for (const fill of ['#6f7a94', '#7d8592', '#78839e', '#6f747d']) {
+        const ink = inkFor(fill, p);
+        expect(contrastRatio(fill, ink), `${fill} with ${ink}`).toBeGreaterThanOrEqual(4.5);
+      }
       expect(inkFor('#f2545b', p)).toBe(p.inkDark);
     });
     it('exercises both linearisation branches', () => {
@@ -313,10 +334,11 @@ describe('flame drawing', () => {
         calls.push([name, ...args]);
       });
     const ctx = {
-      clearRect: rec('clearRect'), fillRect: rec('fillRect'), strokeRect: rec('strokeRect'), fillText: rec('fillText'),
+      clearRect: rec('clearRect'), fillRect: rec('fillRect'), strokeRect: rec('strokeRect'), fillText: rec('fillText'), strokeText: rec('strokeText'),
       save: rec('save'), restore: rec('restore'), beginPath: rec('beginPath'), rect: rec('rect'), clip: rec('clip'),
+      moveTo: rec('moveTo'), lineTo: rec('lineTo'), stroke: vi.fn(() => calls.push(['stroke', ctx.strokeStyle, ctx.lineWidth])),
       measureText: vi.fn((t: string) => ({ width: t.length * 6 })),
-      fillStyle: '', strokeStyle: '', globalAlpha: 0, lineWidth: 0, font: '', textBaseline: 'alphabetic',
+      fillStyle: '', strokeStyle: '', globalAlpha: 0, lineWidth: 0, lineJoin: 'miter', font: '', textBaseline: 'alphabetic',
     };
     return { ctx: ctx as unknown as FlameCtx, calls, raw: ctx };
   };
@@ -358,6 +380,61 @@ describe('flame drawing', () => {
     expect(calls.filter((c) => c[0] === 'clip')).toHaveLength(2);
     expect(raw.globalAlpha).toBe(1);
     expect(calls.some((c) => c[0] === 'strokeRect')).toBe(false);
+  });
+
+  it('hatches the neutral Other rectangles with surface-coloured stripes, even when they are one pixel wide (a cue that does not rely on hue)', () => {
+    const { ctx, calls } = fakeCtx();
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0, 0.5), rc(2, 1, 0.5, 0.001)], [fr(0, { name: 'Root' }), fr(1, { name: 'A.B.Child' }), fr(2, { name: 'Tiny' })]));
+    drawFlame(ctx, m, opts({ isOther: (i) => i >= 1 }));
+    // One stroke of stripes per Other rectangle, in the surface colour and the hatch's stripe width; the fills are unchanged.
+    const strokes = calls.filter((c) => c[0] === 'stroke');
+    expect(strokes).toEqual([
+      ['stroke', FALLBACK_PALETTE.surface, OTHER_HATCH.stripePx],
+      ['stroke', FALLBACK_PALETTE.surface, OTHER_HATCH.stripePx],
+    ]);
+    expect(calls.filter((c) => c[0] === 'fillRect')).toHaveLength(3);
+    // The stripes run at 45 degrees (as long across as the row is tall), one hatch period apart, anchored to the canvas.
+    const moves = calls.filter((c) => c[0] === 'moveTo').map((c) => c[1] as number);
+    const lines = calls.filter((c) => c[0] === 'lineTo');
+    expect(moves.length).toBeGreaterThan(1);
+    expect((lines[0]![1] as number) - moves[0]!).toBeCloseTo(FLAME_ROW_H - 1);
+    expect(moves[1]! - moves[0]!).toBeCloseTo(HATCH_STEP_PX);
+    expect(moves[0]! % HATCH_STEP_PX).toBeCloseTo(0);
+    // The one-pixel rectangle still gets its hatch, clipped to it.
+    expect(calls.filter((c) => c[0] === 'clip').length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('edges a hatched frame in its own fill, on whole pixels, so its stripes never break its top edge (decision 269)', () => {
+    // The drawn check (rule NEW-drawn-check-uses-layout) found a hatched Other frame's top edge at 1.10:1: the surface-coloured stripes
+    // reached its outline. Metrics' Other and Failed bars are edged in their own colour for the same reason.
+    const { ctx, calls, raw } = fakeCtx();
+    const strokeStyles: string[] = [];
+    Object.defineProperty(raw, 'strokeStyle', { get: () => strokeStyles[strokeStyles.length - 1] ?? '', set: (v: string) => strokeStyles.push(v) });
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0.1004, 0.3), rc(2, 1, 0.5, 0.001)], [fr(0, { name: 'Root' }), fr(1, { name: 'A' }), fr(2, { name: 'Tiny' })]));
+    drawFlame(ctx, m, opts({ isOther: (i) => i >= 1, color: () => '#898e98' }));
+    const edges = calls.filter((c) => c[0] === 'strokeRect');
+    // The 300 px frame at x 100.4 is edged from whole pixel 100 to 399; the 1 px frame is too narrow for an edge.
+    expect(edges).toEqual([['strokeRect', 100.5, FLAME_ROW_H + 0.5, 298, FLAME_ROW_H - 2]]);
+    expect(strokeStyles).toContain('#898e98');
+  });
+
+  it('keeps the label of a hatched frame on its fill: a halo in the fill colour under the text', () => {
+    const { ctx, calls } = fakeCtx();
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1)], [fr(0, { name: 'Root' })]));
+    drawFlame(ctx, m, opts({ isOther: () => true, color: () => '#898e98' }));
+    const halo = calls.findIndex((c) => c[0] === 'strokeText');
+    const text = calls.findIndex((c) => c[0] === 'fillText');
+    expect(halo).toBeGreaterThan(-1);
+    expect(halo).toBeLessThan(text);
+    expect(calls[halo]!.slice(1, 2)).toEqual(['Root']);
+  });
+
+  it('draws no hatch and no halo when nothing is Other', () => {
+    const { ctx, calls } = fakeCtx();
+    const m = buildFlameModel(graph([rc(0, 0, 0, 1)], [fr(0, { name: 'Root' })]));
+    drawFlame(ctx, m, opts({ isOther: () => false }));
+    expect(calls.filter((c) => c[0] === 'fillRect')).toHaveLength(1);
+    expect(calls.filter((c) => c[0] === 'stroke' || c[0] === 'strokeText')).toEqual([]);
   });
 
   it('draws flame orientation with the root at the bottom', () => {
@@ -442,5 +519,14 @@ describe('flame drawing', () => {
     drawFlame(ctx, buildFlameModel(graph([rc(0, 0, 0, 1), rc(1, 1, 0, 1)])), opts({ color }));
     expect(color).toHaveBeenCalledTimes(2);
     expect(raw.fillStyle).toBeDefined();
+  });
+});
+
+describe('flameFont (round 12 P3-3)', () => {
+  it('draws frame names in the family mono font the app resolves (--pd-font-mono, user decision 354), never a name of its own', () => {
+    expect(flameFont("'JetBrains Mono', monospace")).toBe("11px 'JetBrains Mono', monospace");
+    expect(flameFont('  Menlo, monospace ')).toBe('11px Menlo, monospace');
+    // No token (a test DOM, or the stylesheet not applied): the generic face, not a family the app may not bundle.
+    expect(flameFont('')).toBe('11px monospace');
   });
 });

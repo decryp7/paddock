@@ -53,7 +53,7 @@ export function cellText(column: string, value: unknown, tz: 'utc' | 'local'): s
         }
         @case ('chart') {
           @if (d.data.series.length) {
-            <debrief-echart class="chart" [options]="chartOption()!" />
+            <debrief-echart class="chart" [label]="d.data.def.title" [options]="chartOption()!" />
           } @else {
             <div class="msg faint" i18n="@@share.dashboardTile.noData">No data in this range.</div>
           }

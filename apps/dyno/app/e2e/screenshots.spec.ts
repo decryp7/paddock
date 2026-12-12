@@ -101,7 +101,7 @@ const SCREENS: Screen[] = [
     ready: async (page) => {
       await page.getByRole('button', { name: 'Check now' }).click();
       await expect(page.getByText('A Rust build is using most of your CPU')).toBeVisible();
-      await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+      await expect(page.locator('pd-chart canvas').first()).toBeVisible();
       await page.clock.runFor(1_000);
     },
   },
@@ -139,7 +139,7 @@ const SCREENS: Screen[] = [
       await page.getByRole('menuitem', { name: /^Disk and network \d/ }).click();
       await page.getByRole('list', { name: 'Objects' }).getByRole('button', { name: /^Network Interface/ }).click();
       await expect(page.getByRole('grid', { name: 'Charted counters' })).toBeVisible();
-      await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+      await expect(page.locator('pd-chart canvas').first()).toBeVisible();
       await page.clock.runFor(2_500);
     },
   },
@@ -271,7 +271,7 @@ const SCREENS: Screen[] = [
     path: '/#/extras?tab=boot',
     ready: async (page) => {
       await expect(page.getByRole('grid', { name: 'What slowed start-up' })).toBeVisible();
-      await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+      await expect(page.locator('pd-chart canvas').first()).toBeVisible();
       await page.clock.runFor(500);
     },
   },
@@ -341,7 +341,7 @@ const SCREENS: Screen[] = [
     trimTo: 'Issues',
     ready: async (page) => {
       await expect(page.getByRole('region', { name: 'Stability' })).toBeVisible();
-      await expect(page.locator('dy-chart canvas').first()).toBeVisible();
+      await expect(page.locator('pd-chart canvas').first()).toBeVisible();
       await page.getByRole('treegrid', { name: 'Issues', exact: true }).getByRole('row', { name: /Slack/ }).first().click();
       await expect(page.getByRole('complementary', { name: 'Issue details' })).toBeVisible();
     },

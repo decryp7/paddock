@@ -27,6 +27,9 @@ export interface ThemeTokens {
   badTint: string;
   infoTint: string;
   grid: string;
+  /** The neutral bar (a succeeded outcome) and its second tone: 3:1 on the card. */
+  neutralBar: string;
+  neutralBarAlt: string;
   axis: string;
   tooltipBg: string;
   tooltipText: string;
@@ -56,6 +59,8 @@ export const THEME_TOKENS: Record<ResolvedTheme, ThemeTokens> = {
     badTint: '#fce6e6',
     infoTint: '#e4eef9',
     grid: '#e7e8e9',
+    neutralBar: '#7a8391',
+    neutralBarAlt: '#5a6270',
     axis: '#cacbce',
     tooltipBg: '#14171c',
     tooltipText: '#ffffff',
@@ -78,6 +83,8 @@ export const THEME_TOKENS: Record<ResolvedTheme, ThemeTokens> = {
     badTint: '#362326',
     infoTint: '#242d38',
     grid: '#282a2d',
+    neutralBar: '#6b7482',
+    neutralBarAlt: '#8a93a1',
     axis: '#3a3c3f',
     tooltipBg: '#eceef1',
     tooltipText: '#15171b',

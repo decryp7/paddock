@@ -6,6 +6,7 @@ import { MockBackend, type MockScenario } from './core/mock-backend';
 import { provideNativeFeel } from './core/native-feel';
 import { TauriBackend, platformFromUserAgent } from './core/tauri-backend';
 import { applyWindowChrome } from './core/window-chrome';
+import { provideSpotterEcharts } from './shared/charts/echarts';
 import { provideIcons } from './shared/icons';
 
 const SCENARIOS: MockScenario[] = ['demo', 'empty', 'broken', 'products'];
@@ -22,6 +23,7 @@ export const appConfig: ApplicationConfig = {
     provideBrowserGlobalErrorListeners(),
     provideRouter(routes, withHashLocation(), withComponentInputBinding()),
     provideIcons(),
+    provideSpotterEcharts(),
     provideNativeFeel(),
     // Inside the app the real Tauri backend; in the browser build (development, UI tests) the mock.
     { provide: BACKEND, useFactory: () => (isTauri() ? new TauriBackend() : browserBackend()) },

@@ -17,6 +17,7 @@ export async function recordDiagrams(dir, names) {
   const before = process.env.DIAGRAM_RECORD;
   process.env.DIAGRAM_RECORD = '1';
   try {
+    // planner-import: the diagrams named on the command line
     for (const n of names) await import(pathToFileURL(join(dir, `${n}.mjs`)).href);
   } finally {
     if (before === undefined) delete process.env.DIAGRAM_RECORD;
