@@ -383,9 +383,10 @@ fn run_line(
 ) -> (i32, String) {
     let _ = writeln!(out, "::group::{text}");
     let _ = out.flush();
-    let cmd = line_command(text, dir, env, heavy);
+    let (heavy, limit) = crate::throttle::run_time_only(heavy, Duration::from_secs(max_secs));
+    let cmd = line_command(text, dir, env, &heavy);
     let start = Instant::now();
-    let result = run_waited_cancellable(cmd, Duration::from_secs(max_secs), Sink::Inherit, stop);
+    let result = run_waited_cancellable(cmd, limit, Sink::Inherit, stop);
     let secs = start.elapsed().as_secs_f64();
     let (code, how) = match result {
         Ok((Outcome::Exited(s), _)) => (s.code().unwrap_or(1), describe_status(s)),

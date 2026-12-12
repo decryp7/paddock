@@ -155,7 +155,7 @@ const BUSY_PAGES: u32 = 4;
 
 /// The unfinished runs, newest first: pages until a short page, a page whose newest run is older than a day (a run the
 /// server never finished is not taken as busy for longer, as in schedule-skip), or [`BUSY_PAGES`].
-fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
+pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
     let now_ms = super::time::now_secs() as f64 * 1000.0;
     let mut out = Vec::new();
     for page in 1..=BUSY_PAGES {
@@ -188,16 +188,18 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(match runs.iter().find(|r| is_train(r.git_ref()) && r.workflow() == self.workflow) {
-            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
-            Some(r) => Poll::Pending(format!(
-                "train run {} ({}, {}) on {} goes first",
-                r.id,
-                r.workflow(),
-                r.status,
-                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
-            )),
-        })
+        Ok(
+            match runs.iter().find(|r| goes_first(r.git_ref()) && r.workflow() == self.workflow) {
+                None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+                Some(r) => Poll::Pending(format!(
+                    "train run {} ({}, {}) on {} goes first",
+                    r.id,
+                    r.workflow(),
+                    r.status,
+                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+                )),
+            },
+        )
     }
     fn next_step(&self) -> String {
         "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
@@ -450,7 +452,7 @@ pub fn run(
             _ => {}
         }
     }
-    if !is_train(&req.git_ref) {
+    if !goes_first(&req.git_ref) {
         match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
@@ -496,6 +498,7 @@ pub fn run(
                 req.git_ref,
                 wanted.iter().map(|c| c.name()).collect::<Vec<_>>().join(" and ")
             );
+            after_quiet_window(req, clock, log)?;
             return send(http, target, req, waited, log);
         }
         // A train's workflow does not wait for its own train's other workflows: its identity is the ref's head commit, read
@@ -550,6 +553,7 @@ pub fn run(
             );
         }
     }
+    after_quiet_window(req, clock, log)?;
     send(http, target, req, waited, log)
 }
 
@@ -591,6 +595,15 @@ pub fn yield_to_trains(
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
     }
+}
+
+/// A dispatch that asked for the nightly's quiet window ([`Request::quiet`]) and falls in it waits until it ends (user decision 390), on
+/// the queue's own wait ([`super::dispatch_queue::wait_quiet_window`]): its `--max` counts from the dispatch, not from this wait.
+fn after_quiet_window(req: &Request, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<(), String> {
+    let Some(quiet) = &req.quiet else { return Ok(()) };
+    super::dispatch_queue::wait_quiet_window(quiet, clock, crate::throttle::WAIT_BACKSTOP, req.interval, log)
+        .map(|_| ())
+        .map_err(|e| format!("not dispatching {} on {}: {e}", req.workflow, req.git_ref))
 }
 
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
@@ -732,6 +745,15 @@ pub fn train_identity(r: &RunInfo) -> Option<(String, String)> {
 /// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`).
 pub fn is_train(git_ref: &str) -> bool {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("train/")
+}
+
+/// The throwaway ref of `./dev ci rule54` (`throwaway/rule54-<train>-<sha>-<set>`).
+const RULE54_PREFIX: &str = "throwaway/rule54-";
+
+/// Whether a run on this ref goes first (user decision 390): a train's, or the throwaway ref of a rule 54 dispatch (the release gate of
+/// the train's apps, one app after another). Everything else (a builder's trial, a member, a manual run) yields to it.
+pub fn goes_first(git_ref: &str) -> bool {
+    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
 /// Whether `workflow` waits for its runner itself: a job with no `needs` (a first job) has a step that uses [`RUNNER_WAIT_ACTION`].
@@ -1403,6 +1425,53 @@ mod tests {
         let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
         assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
         assert_eq!(http.posts.len(), 1);
+    }
+
+    thread_local! {
+        /// The wall time of the quiet-window test, UTC minute of the day, moved only by its clock's sleeps (decision 358: the real clock is never read).
+        static WALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A clock whose sleeps move its elapsed time and the wall minute.
+    struct WallClock(Duration, u32);
+    impl Clock for WallClock {
+        fn elapsed(&self) -> Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0 += d;
+            let minute = (u64::from(self.1) + self.0.as_secs() / 60) % 1440;
+            WALL.with(|w| w.set(minute as u32));
+        }
+    }
+
+    /// User decision 390: a dispatch that falls in the quiet window queues until it ends and is then sent, not refused; its `--max` (1 min here)
+    /// counts from the dispatch, so a wait of 1 h 45 min before it never ends the dispatch.
+    #[test]
+    fn a_dispatch_in_the_quiet_window_waits_for_its_end_and_its_max_does_not_count_the_wait() {
+        let start = 20 * 60 + 45;
+        WALL.with(|w| w.set(start));
+        let mut clock = WallClock(Duration::ZERO, start);
+        let mut log = Vec::new();
+        let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "1m", Some("15s")).unwrap();
+        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
+            expected: 60,
+            now: || WALL.with(std::cell::Cell::get),
+        });
+        let mut http = Script::new(vec![runs(&[])]);
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        let log = String::from_utf8(log).unwrap();
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}\n{log}");
+        assert_eq!(http.posts.len(), 1, "sent once, after the window");
+        assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
+        assert!(clock.0 >= Duration::from_secs(105 * 60), "it waited the window out: {:?}", clock.0);
+        assert_eq!(WALL.with(std::cell::Cell::get), 22 * 60 + 30);
     }
 
     #[test]

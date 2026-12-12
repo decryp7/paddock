@@ -62,6 +62,7 @@ mod plan_reach;
 mod ported;
 mod pr;
 mod pre_push;
+mod queued_wait_lint;
 mod recorded;
 mod release_isolation;
 mod repo_graph_net;
