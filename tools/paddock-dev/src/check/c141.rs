@@ -36,24 +36,28 @@ use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
 use crate::gates::yaml::{self, Node, Value};
+use paddock_ci_config::settings::{
+    PADDOCK_SCCACHE_S3_ACCESS_KEY_ID, PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY,
+    PADDOCK_TEST_CACHE_KEY_ID, PADDOCK_TEST_CACHE_SECRET,
+};
 use std::collections::BTreeSet;
 
 /// The inputs of the setup-rust action and the repository secrets they carry.
 pub const KEYS: [(&str, &str); 2] = [
-    ("sccache-s3-access-key-id", "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID"),
-    ("sccache-s3-secret-access-key", "PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY"),
+    ("sccache-s3-access-key-id", PADDOCK_SCCACHE_S3_ACCESS_KEY_ID.name),
+    ("sccache-s3-secret-access-key", PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY.name),
 ];
 
 /// The setup-rust inputs that carry the store's address, and the repository variables they come from. A composite action cannot
 /// read `vars` (GitHub's action schema; gitea runner 6.1 refuses an action.yml that does, run 9416), so every
 /// setup-rust use that passes the key passes these too, as `${{ vars.<name> }}`.
 pub const VARS: [(&str, &str); 2] = [
-    ("sccache-s3-endpoint", "PADDOCK_SCCACHE_S3_ENDPOINT"),
-    ("sccache-s3-bucket", "PADDOCK_SCCACHE_S3_BUCKET"),
+    ("sccache-s3-endpoint", PADDOCK_SCCACHE_S3_ENDPOINT.name),
+    ("sccache-s3-bucket", PADDOCK_SCCACHE_S3_BUCKET.name),
 ];
 
 /// The test-result cache's key: two Gitea repository secrets, for the steps that run `./dev ci test-cache` and no other.
-pub const TEST_CACHE_SECRETS: [&str; 2] = ["PADDOCK_TEST_CACHE_KEY_ID", "PADDOCK_TEST_CACHE_SECRET"];
+pub const TEST_CACHE_SECRETS: [&str; 2] = [PADDOCK_TEST_CACHE_KEY_ID.name, PADDOCK_TEST_CACHE_SECRET.name];
 /// What a step that may hold [`TEST_CACHE_SECRETS`] runs.
 const TEST_CACHE_COMMAND: &str = "ci test-cache";
 

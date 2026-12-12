@@ -9,6 +9,7 @@
 
 use crate::ci_tool::ToolCall;
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_BUILD_COMMIT, PADDOCK_BUILD_DATE};
 use std::collections::HashMap;
 use std::io::Write;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -30,7 +31,7 @@ pub fn build_env(env: &HashMap<String, String>, head: &dyn Fn() -> Option<String
         Some(s) if is_sha(&s) => s.to_ascii_lowercase().chars().take(12).collect(),
         _ => "unknown".to_string(),
     };
-    [("PADDOCK_BUILD_COMMIT", commit), ("PADDOCK_BUILD_DATE", utc_date(now))]
+    [(PADDOCK_BUILD_COMMIT.name, commit), (PADDOCK_BUILD_DATE.name, utc_date(now))]
 }
 
 /// `YYYY-MM-DD` of `t` in UTC (days since the epoch to a civil date, Howard Hinnant's algorithm).
