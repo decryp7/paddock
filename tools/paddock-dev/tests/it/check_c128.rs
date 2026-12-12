@@ -16,11 +16,15 @@ fn lines_in(text: &str, file: &str) -> Vec<usize> {
 #[test]
 fn c128_a_pid_parsed_from_a_file_or_output_then_process_id_of() {
     assert_eq!(
-        lines("fn t() {\n    let id = poll_for(\"pid\", || {\n        let pid = std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()?;\n        paddock_proc::ProcessId::of(pid)\n    });\n}\n"),
+        lines(
+            "fn t() {\n    let id = poll_for(\"pid\", || {\n        let pid = std::fs::read_to_string(f).ok()?.trim().parse::<u32>().ok()?;\n        paddock_proc::ProcessId::of(pid)\n    });\n}\n"
+        ),
         [4]
     );
     assert_eq!(
-        lines("fn t() {\n    let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();\n    started.push(ProcessId::of(pid).unwrap());\n}\n"),
+        lines(
+            "fn t() {\n    let pid: u32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();\n    started.push(ProcessId::of(pid).unwrap());\n}\n"
+        ),
         [3]
     );
     assert_eq!(
@@ -55,7 +59,10 @@ fn c128_a_child_the_test_holds_other_functions_production_code_comments_strings_
         "of_recorded is the fix"
     );
     let site = "fn t() {\n    let id = ProcessId::of(s.parse().unwrap());\n}\n";
-    assert!(lines_in(site, "crates/a/src/lib.rs").is_empty(), "production code without a test module");
+    assert!(
+        lines_in(site, "crates/a/src/lib.rs").is_empty(),
+        "production code without a test module"
+    );
     assert_eq!(
         lines_in(
             "fn p() {\n    let id = ProcessId::of(s.parse().unwrap());\n}\n#[cfg(test)]\nmod tests {\n    fn t() {\n        let id = ProcessId::of(s.parse().unwrap());\n    }\n}\n",
@@ -64,19 +71,32 @@ fn c128_a_child_the_test_holds_other_functions_production_code_comments_strings_
         [7],
         "a test module from its start"
     );
-    assert!(lines_in(site, "crates/paddock-testkit-start/src/recorded.rs").is_empty(), "the kit itself");
+    assert!(
+        lines_in(site, "crates/paddock-testkit-start/src/recorded.rs").is_empty(),
+        "the kit itself"
+    );
 }
 
 #[test]
 fn c128_a_test_module_behind_cfg_all_unix_test_or_cfg_any_test_is_read_too() {
     let body = "mod tests {\n    fn t() {\n        let id = ProcessId::of(s.parse().unwrap());\n    }\n}\n";
-    assert_eq!(lines_in(&format!("fn p() {{}}\n#[cfg(all(unix, test))]\n{body}"), "crates/a/src/lib.rs"), [5]);
     assert_eq!(
-        lines_in(&format!("fn p() {{}}\n#[cfg(any(test, feature = \"testing\"))]\n{body}"), "crates/a/src/lib.rs"),
+        lines_in(&format!("fn p() {{}}\n#[cfg(all(unix, test))]\n{body}"), "crates/a/src/lib.rs"),
+        [5]
+    );
+    assert_eq!(
+        lines_in(
+            &format!("fn p() {{}}\n#[cfg(any(test, feature = \"testing\"))]\n{body}"),
+            "crates/a/src/lib.rs"
+        ),
         [5]
     );
     assert!(
-        lines_in(&format!("fn p() {{}}\n#[cfg(all(unix, not(windows)))]\n{body}"), "crates/a/src/lib.rs").is_empty(),
+        lines_in(
+            &format!("fn p() {{}}\n#[cfg(all(unix, not(windows)))]\n{body}"),
+            "crates/a/src/lib.rs"
+        )
+        .is_empty(),
         "a cfg without test is production code"
     );
 }
@@ -127,7 +147,10 @@ fn c128_paddock_procs_own_tests_take_no_cycle_waiver() {
 #[test]
 fn c128_through_the_runner_a_test_file_and_a_test_item_are_read_a_waiver_and_a_child_are_not() {
     let d = tree_of(&[
-        ("crates/a/tests/a.rs", "fn t() {\n    let pid: u32 = s.parse().unwrap();\n    let id = ProcessId::of(pid);\n}\n"),
+        (
+            "crates/a/tests/a.rs",
+            "fn t() {\n    let pid: u32 = s.parse().unwrap();\n    let id = ProcessId::of(pid);\n}\n",
+        ),
         ("crates/a/tests/b.rs", "fn t() {\n    let id = ProcessId::of(child.id());\n}\n"),
         (
             "crates/a/tests/c.rs",
@@ -137,7 +160,10 @@ fn c128_through_the_runner_a_test_file_and_a_test_item_are_read_a_waiver_and_a_c
             "crates/a/src/lib.rs",
             "fn p() { let id = ProcessId::of(s.parse().unwrap()); }\n#[cfg(test)]\nmod t {\n    fn x() { ProcessId::of(s.parse().unwrap()); }\n}\n",
         ),
-        ("crates/paddock-testkit-start/src/recorded.rs", "fn k() { ProcessId::of(s.parse().unwrap()); }\n"),
+        (
+            "crates/paddock-testkit-start/src/recorded.rs",
+            "fn k() { ProcessId::of(s.parse().unwrap()); }\n",
+        ),
         ("notes.md", "ProcessId::of(s.parse())\n"),
     ]);
     hold("c128-runner", "C128", d.path());
@@ -156,7 +182,10 @@ fn c128_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it
     crate::ported::blind(
         "c128-blind-source",
         "C128",
-        &[("crates/a/tests/a.rs", "fn t() {\n    let id = ProcessId::of(s.parse().unwrap());\n}\n")],
+        &[(
+            "crates/a/tests/a.rs",
+            "fn t() {\n    let id = ProcessId::of(s.parse().unwrap());\n}\n",
+        )],
         "crates/a/tests/a.rs",
         "JS: ctx.read is null, the file is skipped, clean",
     );

@@ -20,7 +20,13 @@ fn c135_mode_off_and_skip_in_the_call_are_found_with_their_lines_fail_and_report
     let text = "installLeakDetector({ mode: 'fail' });\ninstallLeakDetector({\n  mode: 'off',\n});\ninstallLeakDetector({ skip: ['timer'] });\ninstallLeakDetector();\n";
     assert_eq!(
         opt_outs(text),
-        [OptOut { line: 2, site: "mode: 'off'" }, OptOut { line: 5, site: "skip:" }]
+        [
+            OptOut {
+                line: 2,
+                site: "mode: 'off'"
+            },
+            OptOut { line: 5, site: "skip:" }
+        ]
     );
     assert!(opt_outs("const x = { mode: 'off' };\n").is_empty());
 }
@@ -38,8 +44,14 @@ fn c135_a_spec_that_fakes_a_testbed_root_with_ng_version_is_flagged() {
 fn c135_listed_opt_outs_pass_others_are_errors_and_a_stale_entry_is_a_warning() {
     let d = tree_of(&[
         (ALLOW, &list(&["apps/a/src/leaky.spec.ts", "apps/a/src/gone.spec.ts"])),
-        ("apps/a/src/leaky.spec.ts", "describe('x', () => {\n  installLeakDetector({ mode: 'off' });\n});\n"),
-        ("apps/a/src/other.spec.ts", "installLeakDetector({ mode: 'off' });\ninstallLeakDetector({ skip: ['timer'] });\n"),
+        (
+            "apps/a/src/leaky.spec.ts",
+            "describe('x', () => {\n  installLeakDetector({ mode: 'off' });\n});\n",
+        ),
+        (
+            "apps/a/src/other.spec.ts",
+            "installLeakDetector({ mode: 'off' });\ninstallLeakDetector({ skip: ['timer'] });\n",
+        ),
         ("apps/a/src/fine.ts", "installLeakDetector({ mode: 'fail' });\n"),
         ("apps/a/src/gone.spec.ts", "nothing\n"),
         ("apps/a/node_modules/x.ts", "installLeakDetector({ mode: 'off' });\n"),
@@ -80,7 +92,10 @@ fn c135_an_unreadable_source_is_not_measured() {
     crate::ported::blind(
         "c135-blind-source",
         "C135",
-        &[(ALLOW, &list(&[])), ("apps/a/src/x.spec.ts", "installLeakDetector({ mode: 'off' });\n")],
+        &[
+            (ALLOW, &list(&[])),
+            ("apps/a/src/x.spec.ts", "installLeakDetector({ mode: 'off' });\n"),
+        ],
         "apps/a/src/x.spec.ts",
         "JS: an error finding at the file (untyped); the port types it not-measured",
     );
@@ -99,7 +114,12 @@ fn hold_without_base_note(case: &str, root: &std::path::Path) {
             .unwrap()
             .iter()
             // message-filter: the one JavaScript-only note named above, which has no typed field on the JS side
-            .filter(|f| !f["message"].as_str().unwrap_or("").starts_with("the list's shrink-only rule is not enforced here"))
+            .filter(|f| {
+                !f["message"]
+                    .as_str()
+                    .unwrap_or("")
+                    .starts_with("the list's shrink-only rule is not enforced here")
+            })
             .cloned()
             .collect();
         let dropped = js["findings"].as_array().unwrap().len() - kept.len();

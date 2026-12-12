@@ -62,7 +62,10 @@ fn c143_not_read_comments_strings_declarations_array_joins_and_files_without_chi
     ] {
         assert!(hits(body).is_empty(), "{body}");
     }
-    assert!(joined_program_calls("spawnSync(join('.', 'dev'));\n").is_empty(), "no child_process in the file");
+    assert!(
+        joined_program_calls("spawnSync(join('.', 'dev'));\n").is_empty(),
+        "no child_process in the file"
+    );
 }
 
 #[test]

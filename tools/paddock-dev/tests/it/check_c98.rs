@@ -21,7 +21,10 @@ fn c98_reads_the_temporary_opt_outs_of_a_file_with_their_dates_and_lines() {
     );
     assert_eq!(
         temporary_opt_outs(&text),
-        [OptOut { line: 7, until: Some("2026-12-31".into()) }]
+        [OptOut {
+            line: 7,
+            until: Some("2026-12-31".into())
+        }]
     );
     assert_eq!(
         temporary_opt_outs(&call("{ retry: false, kind: 'temporary', why: 'later' }")),
@@ -32,7 +35,10 @@ fn c98_reads_the_temporary_opt_outs_of_a_file_with_their_dates_and_lines() {
 #[test]
 fn c98_a_passed_or_missing_date_is_an_error_a_date_to_come_a_permanent_opt_out_and_specs_are_not() {
     let d = tree_of(&[
-        (STORE, &call("{ retry: false, kind: 'temporary', why: 'not adopted yet', until: '2000-01-01' }")),
+        (
+            STORE,
+            &call("{ retry: false, kind: 'temporary', why: 'not adopted yet', until: '2000-01-01' }"),
+        ),
         (
             "ui/projects/paddock-ui/live/src/y.store.ts",
             &call("{ retry: false, kind: 'temporary', why: 'not adopted yet' }"),
@@ -75,7 +81,10 @@ fn c98_an_unreadable_source_is_not_measured_where_the_javascript_passed() {
     crate::ported::blind(
         "c98-blind-source",
         "C98",
-        &[(STORE, &call("{ retry: false, kind: 'temporary', why: 'not adopted yet', until: '2000-01-01' }"))],
+        &[(
+            STORE,
+            &call("{ retry: false, kind: 'temporary', why: 'not adopted yet', until: '2000-01-01' }"),
+        )],
         STORE,
         "JS: ctx.read(file) ?? '' reads it as empty, clean",
     );

@@ -28,10 +28,11 @@ use std::sync::LazyLock;
 
 static WAIVER: LazyLock<Regex> = LazyLock::new(|| rx(r"conformance:\s*recorded-pid\s*([—–-]+)"));
 static SKIP_PATH: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(?:^|/)(?:target|vendor)/|(?:^|/)fixtures?/|^crates/paddock-testkit-start/src/recorded\.rs$|^crates/paddock-proc/src/identity\.rs$")
+    rx(
+        r"(?:^|/)(?:target|vendor)/|(?:^|/)fixtures?/|^crates/paddock-testkit-start/src/recorded\.rs$|^crates/paddock-proc/src/identity\.rs$",
+    )
 });
-static RUST_TEST_FILE: LazyLock<Regex> =
-    LazyLock::new(|| rx(r"(?:^|/)(?:tests|benches)/.+\.rs$|(?:^|/)tests\.rs$|_tests?\.rs$"));
+static RUST_TEST_FILE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)(?:tests|benches)/.+\.rs$|(?:^|/)tests\.rs$|_tests?\.rs$"));
 static SITE: LazyLock<Regex> = LazyLock::new(|| rx(r"\bProcessId::of\b"));
 static ARG: LazyLock<Regex> = LazyLock::new(|| rx(r"^ProcessId::of\s*\(\s*[*&]?\s*([A-Za-z_]\w*)\s*\)"));
 const FIX: &str = "Read it with `paddock_testkit_start::recorded::read_pid_file` / `look_pid_file` (a pid file) or `printed` (a pid a child printed, with a `Stamp` taken before the spawn): they answer `Recorded::Ended` when the writer is gone, never \"not yet\" and never the process that got the pid next. A site that is fine carries `// conformance: recorded-pid — <why>`.";
@@ -81,18 +82,20 @@ pub fn recorded_pid_sites(text: &str, file: &str) -> Vec<usize> {
     // The test code of the file: every test-only item of a production file, nothing hidden and nothing else read; the whole file for
     // a test file.
     let whole = mask(text);
-    let masked = if RUST_TEST_FILE.is_match(file) { whole } else { only_test_items(&whole) };
+    let masked = if RUST_TEST_FILE.is_match(file) {
+        whole
+    } else {
+        only_test_items(&whole)
+    };
     let lines = LineIndex::new(&masked);
     let text_lines: Vec<&str> = text.split('\n').collect();
     let mut out: Vec<usize> = Vec::new();
     for m in SITE.find_iter(&masked) {
         let mut parsed = has_word_parse(statement(&masked, m.start()));
-        if !parsed {
-            if let Some(name) = ARG.captures(&masked[m.start()..]).map(|c| c[1].to_string()) {
-                let fn_start = masked[..m.start()].rfind("fn ").unwrap_or(0);
-                if let Some(p) = bound_by_parse(&masked, fn_start, m.start(), &name) {
-                    parsed = p;
-                }
+        if !parsed && let Some(name) = ARG.captures(&masked[m.start()..]).map(|c| c[1].to_string()) {
+            let fn_start = masked[..m.start()].rfind("fn ").unwrap_or(0);
+            if let Some(p) = bound_by_parse(&masked, fn_start, m.start(), &name) {
+                parsed = p;
             }
         }
         if !parsed {
@@ -141,10 +144,7 @@ impl Check for C128 {
                     "crates/x/tests/a.rs",
                     "fn t() {\n    let pid: u32 = text.trim().parse().unwrap();\n    let id = ProcessId::of(pid);\n}\n",
                 ),
-                (
-                    "crates/x/tests/b.rs",
-                    "fn t() {\n    let id = ProcessId::of(child.id());\n}\n",
-                ),
+                ("crates/x/tests/b.rs", "fn t() {\n    let id = ProcessId::of(child.id());\n}\n"),
                 (
                     "crates/x/src/lib.rs",
                     "fn p() { let pid: u32 = s.parse().unwrap(); ProcessId::of(pid); }\n",

@@ -22,13 +22,11 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static SOURCE: LazyLock<Regex> = LazyLock::new(|| rx(r"\.(?:mjs|cjs|js|mts|cts|ts)$"));
-static CALL: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"(?:(?:child_process|cp|childProcess)\s*\.\s*)?(spawn|spawnSync|execFile|execFileSync|fork)\s*\(")
-});
+static CALL: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"(?:(?:child_process|cp|childProcess)\s*\.\s*)?(spawn|spawnSync|execFile|execFileSync|fork)\s*\("));
 static FUNCTION_BEFORE: LazyLock<Regex> = LazyLock::new(|| rx(r"\bfunction\s*\*?\s*$"));
-static JOIN: LazyLock<Regex> = LazyLock::new(|| {
-    rx(r"^\s*(?:await\s+)?(?:(?:node:)?path\s*\.\s*(?:posix\s*\.\s*|win32\s*\.\s*)?)?join\s*\(")
-});
+static JOIN: LazyLock<Regex> =
+    LazyLock::new(|| rx(r"^\s*(?:await\s+)?(?:(?:node:)?path\s*\.\s*(?:posix\s*\.\s*|win32\s*\.\s*)?)?join\s*\("));
 static SINGLE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?s)^\s*'(.*?)'\s*(?:,|\))"));
 static DOUBLE: LazyLock<Regex> = LazyLock::new(|| rx(r#"(?s)^\s*"(.*?)"\s*(?:,|\))"#));
 static IDENT: LazyLock<Regex> = LazyLock::new(|| rx(r"^\s*([A-Za-z_$][\w$]*)\s*$"));
@@ -94,7 +92,11 @@ struct Offsets {
 impl Offsets {
     fn new(text: &str, masked: &str) -> Offsets {
         if text.len() == masked.len() && text.is_ascii() {
-            return Offsets { same: true, masked_char: Vec::new(), text_byte: Vec::new() };
+            return Offsets {
+                same: true,
+                masked_char: Vec::new(),
+                text_byte: Vec::new(),
+            };
         }
         let mut text_byte: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
         text_byte.push(text.len());
@@ -107,7 +109,11 @@ impl Offsets {
             n += 1;
         }
         masked_char[masked.len()] = n;
-        Offsets { same: false, masked_char, text_byte }
+        Offsets {
+            same: false,
+            masked_char,
+            text_byte,
+        }
     }
 
     /// The byte offset in the original text of the masked byte offset `at`.
@@ -148,7 +154,7 @@ pub fn joined_program_calls(text: &str) -> Vec<Hit> {
         let arg = &text[offsets.text(a)..offsets.text(b)];
         let mut why: Option<String> = None;
         if relative_join(arg) {
-            why = Some(format!("`{}`", arg.trim().split_whitespace().collect::<Vec<_>>().join(" ")));
+            why = Some(format!("`{}`", arg.split_whitespace().collect::<Vec<_>>().join(" ")));
         } else if let Some(ident) = IDENT.captures(&code[a..b]) {
             let name = regex::escape(&ident[1]);
             let assign = rx(&format!(r"(?:const|let|var)\s+{name}\s*=\s*"));

@@ -27,7 +27,8 @@ static SKIP: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|/)(?:node_modules|dist
 /// An opt-out comment: `//` or `/*`, then `per-item:` and the reason up to the end of the line or the comment.
 static OPT_OUT: LazyLock<Regex> = LazyLock::new(|| rx(r"(?m)(?://|/\*)\s*per-item:[ \t]*([^\n]*?)\s*(?:\*/|$)"));
 const FIX: &str = "Add a bulk command that takes every item (PRINCIPLES, Bulk APIs) and remove the opt-out; an opt-out that must stay gets an entry in conformance/c140-allow.json (path, site \"per-item\", reason, count), which needs the user's yes (ER-46).";
-const BROKEN_FIX: &str = "Restore conformance/c140-allow.json: {\"allow\": [{\"path\": \"...\", \"site\": \"per-item\", \"reason\": \"...\", \"count\": 1}]}.";
+const BROKEN_FIX: &str =
+    "Restore conformance/c140-allow.json: {\"allow\": [{\"path\": \"...\", \"site\": \"per-item\", \"reason\": \"...\", \"count\": 1}]}.";
 
 /// One opt-out comment: its 1-based line, its reason, and whether the reason is shorter than [`MIN_WORDS`] words.
 #[derive(Debug, PartialEq, Eq)]

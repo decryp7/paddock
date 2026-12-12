@@ -8,6 +8,14 @@
   "conformance/c131-allow.json"
  ],
  [
+  "C135",
+  "conformance/c135-allow.json"
+ ],
+ [
+  "C140",
+  "conformance/c140-allow.json"
+ ],
+ [
   "C173",
   "conformance/tooling-files.json"
  ],
