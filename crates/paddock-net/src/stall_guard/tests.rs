@@ -298,7 +298,6 @@ fn a_connection_that_never_speaks_is_dropped_and_the_errors_say_what_failed() {
         0,
         "the guard drops a connection that sends nothing"
     );
-    // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
     assert!(started.elapsed() < Duration::from_secs(3));
     end(port, g);
     // The Display of the typed errors says what to do.
