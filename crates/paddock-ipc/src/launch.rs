@@ -200,8 +200,10 @@ impl Child {
     pub fn stop(&self, grace: Duration) {
         self.peer.close();
         self.close_stdin();
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now().checked_add(grace);
         let mut process = lock(&self.process);
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         while process.is_running() && end.is_some_and(|e| Instant::now() < e) {
             std::thread::sleep(Duration::from_millis(10));
         }

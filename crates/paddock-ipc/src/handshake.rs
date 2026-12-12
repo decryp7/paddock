@@ -211,7 +211,7 @@ impl Authenticator {
         self.refuse(&mut stream, codes::BUSY, message, &sent);
         crate::endlog::log_handshake_end(
             &self.name,
-            std::time::Instant::now(),
+            paddock_env::clock::SystemClock.instant(),
             &IpcError::Spawn(message.to_string()),
             sent.get(),
         );
@@ -250,6 +250,7 @@ impl Authenticator {
         peer_uid: Option<u32>,
     ) -> Result<Connection, IpcError> {
         self.at_act_gate(&stream);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let started = std::time::Instant::now();
         let sent = Cell::new(ReasonOutcome::Unsent);
         let result = self.authenticate_inner(stream, os_pid, pid, peer_uid, &sent);

@@ -344,6 +344,7 @@ impl Stream {
 fn open_pipe(name: &str, timeout: Duration) -> io::Result<OwnedHandle> {
     {
         let wname = wide(name);
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + timeout;
         loop {
             // SAFETY: a valid NUL-terminated name. Identification-level impersonation only: whoever serves the pipe
@@ -364,6 +365,7 @@ fn open_pipe(name: &str, timeout: Duration) -> io::Result<OwnedHandle> {
                 return Ok(unsafe { OwnedHandle::from_raw_handle(h) });
             }
             let err = io::Error::last_os_error();
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             if err.raw_os_error() != Some(ERROR_PIPE_BUSY as i32) || Instant::now() >= deadline {
                 return Err(err);
             }

@@ -285,6 +285,25 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
 }
 
+/// The day a register's review date is compared with comes from the clock port, so a test sets it (user decision 358).
+#[test]
+fn today_is_the_utc_day_of_the_clock_it_is_given() {
+    use paddock_env::clock::ManualClock;
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800)),
+        "2025-12-10"
+    );
+    // 23:59:59 UTC is still the same day, one second later is the next.
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800 + 86_399)),
+        "2025-12-10"
+    );
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800 + 86_400)),
+        "2025-12-11"
+    );
+}
+
 /// Nightly 10023 started the rerun test at 21:08 UTC and the window refused it: the clock is a port, so the same call at 21:08 is
 /// refused and posts nothing, and at 22:30 (the end is excluded) with a short run it posts.
 #[test]

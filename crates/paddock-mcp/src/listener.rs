@@ -157,6 +157,7 @@ impl Listener {
         let mut st = self.lock();
         if !want {
             if let Some(active) = st.0.take() {
+                // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                 let began = Instant::now();
                 active.serving.stop();
                 hint::remove_if_same(&self.file, &active.hint, Discovery::read);
@@ -197,6 +198,7 @@ impl Listener {
     }
 
     fn start(&self) -> Result<Active, String> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let listener = TcpListener::bind(("127.0.0.1", 0))
             .map_err(|e| format!("Could not open a local port ({e}). Turn AI access off and on again, or restart the app."))?;
