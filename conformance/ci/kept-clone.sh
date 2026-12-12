@@ -266,4 +266,17 @@ if [ "$RUNNER_OS" != Windows ]; then
     echo "::warning::kept-clone: could not link $ws to $stable ($(last_lines)); steps build from PADDOCK_WORKSPACE."
   fi
 fi
+# ER-27 (C24 on Windows, run 10230: every SVG had CRLF in a clone whose .gitattributes says LF, cause unknown): a checkout whose tracked text
+# files have CRLF in the working tree though the index has LF says so, with the git settings that decide line endings. It only reports;
+# a job that reads the files meets the difference in its own failure, now with this line beside it.
+survey_line_endings() {
+  local crlf n first cfg
+  crlf="$(g -C "$stable" ls-files --eol 2>/dev/null | grep -E '^i/lf +w/crlf' | grep -vE 'eol=crlf' || true)"
+  [ -n "$crlf" ] || return 0
+  n="$(printf '%s\n' "$crlf" | wc -l | tr -d ' ')"
+  first="$(printf '%s\n' "$crlf" | sed -n '1,3p' | cut -f2- | tr '\n' ',' | sed 's/,$//; s/,/, /g')"
+  cfg="$(gq -C "$stable" config --show-origin --get-regexp '^core\.(autocrlf|eol|safecrlf)$' 2>/dev/null | sed -E $'s/^([^\t]*)\t([^ ]+) (.*)$/\\2=\\3 (\\1)/' | tr '\n' ';' | sed 's/;$//' || true)"
+  echo "kept-clone: warning: $n tracked file(s) have CRLF in the working tree though the index has LF ($first); git settings: ${cfg:-none}; .gitattributes of the commit decides the rest" >&2
+}
+survey_line_endings || true
 echo "kept-clone: ready: $sha ($mode, profile $profile, $files files) in $((SECONDS - started)) s"

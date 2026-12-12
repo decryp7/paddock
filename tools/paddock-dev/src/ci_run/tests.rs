@@ -538,7 +538,7 @@ fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let args = contract::conformance_args_at(&root).unwrap();
     assert!(
-        args.contains(&"--strict".to_string()) && args.iter().any(|a| a.starts_with("C06,")),
+        args.contains(&"--strict".to_string()) && args.iter().any(|a| a.starts_with("C23,")),
         "{args:?}"
     );
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();

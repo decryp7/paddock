@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C06"
+ ],
+ "findings": [
+  {
+   "check": "C06",
+   "severity": "error",
+   "rule": 25,
+   "file": ".gitea/workflows/build.yml",
+   "line": 6,
+   "message": "step \"Build installers\" passes TAURI_UPDATER_PUBKEY to the build without stripping whitespace",
+   "fix": "Run `eval \"$(node conformance/release/strip-keys.mjs)\"` (or tr -d ' \\t\\r\\n') before the bundler."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}
