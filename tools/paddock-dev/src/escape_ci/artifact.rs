@@ -100,10 +100,18 @@ fn u32_at(b: &[u8], i: usize) -> Option<usize> {
     Some(u32::from_le_bytes(b.get(i..i + 4)?.try_into().ok()?) as usize)
 }
 
-/// The entry `name` of a zip (what an artifact download is): stored or deflated, read through the central directory (a writer may
-/// leave sizes out of the local header), at most `max` bytes. Zip64 and encryption are refused. Parsers never panic: every offset is
-/// checked.
-pub fn unzip_one(zip: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
+/// One entry of a zip's central directory.
+struct CentralEntry<'z> {
+    name: &'z [u8],
+    method: usize,
+    csize: usize,
+    usize_: usize,
+    local: usize,
+}
+
+/// The entries of a zip, read through its central directory (a writer may leave sizes out of the local header). Parsers never panic:
+/// every offset is checked.
+fn central_entries(zip: &[u8]) -> Result<Vec<CentralEntry<'_>>, String> {
     let bad = |what: &str| format!("the artifact is not a readable zip ({what})");
     // The end-of-central-directory record: the last 22 bytes plus an optional comment of at most 65535.
     let from = zip.len().saturating_sub(22 + 65_535);
@@ -115,6 +123,7 @@ pub fn unzip_one(zip: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
         u16_at(zip, eocd + 10).ok_or_else(|| bad("end record"))?,
         u32_at(zip, eocd + 16).ok_or_else(|| bad("end record"))?,
     );
+    let mut out = Vec::new();
     for _ in 0..count {
         if zip.get(at..at + 4) != Some(&[0x50, 0x4b, 0x01, 0x02]) {
             return Err(bad("central directory"));
@@ -129,14 +138,38 @@ pub fn unzip_one(zip: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
             u16_at(zip, at + 32).ok_or_else(|| bad("central directory"))?,
             field(42)?,
         );
-        let entry = zip.get(at + 46..at + 46 + nlen).ok_or_else(|| bad("entry name"))?;
+        let name = zip.get(at + 46..at + 46 + nlen).ok_or_else(|| bad("entry name"))?;
         at += 46 + nlen + xlen + clen;
-        if entry != name.as_bytes() {
-            continue;
-        }
         if csize == 0xFFFF_FFFF || usize_ == 0xFFFF_FFFF {
             return Err(bad("zip64 is not supported"));
         }
+        out.push(CentralEntry {
+            name,
+            method,
+            csize,
+            usize_,
+            local,
+        });
+    }
+    Ok(out)
+}
+
+/// The names of a zip's entries (directories included, as the writer made them).
+pub fn zip_names(zip: &[u8]) -> Result<Vec<String>, String> {
+    Ok(central_entries(zip)?
+        .iter()
+        .map(|e| String::from_utf8_lossy(e.name).into_owned())
+        .collect())
+}
+
+/// The entry `name` of a zip (what an artifact download is): stored or deflated, at most `max` bytes. Zip64 and encryption are refused.
+pub fn unzip_one(zip: &[u8], name: &str, max: u64) -> Result<Vec<u8>, String> {
+    let bad = |what: &str| format!("the artifact is not a readable zip ({what})");
+    for e in central_entries(zip)? {
+        if e.name != name.as_bytes() {
+            continue;
+        }
+        let (method, csize, usize_, local) = (e.method, e.csize, e.usize_, e.local);
         if usize_ as u64 > max {
             return Err(format!("the entry {name} is larger than {max} bytes"));
         }

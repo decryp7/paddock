@@ -308,7 +308,19 @@ impl<'a> Client<'a> {
 
     /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
     pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
-        let url = format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(name));
+        self.artifact_list(run, Some(name))
+    }
+
+    /// Every artifact of a run (the server's first page); `Ok(None)` when the server has no such run (404).
+    pub fn all_run_artifacts(&mut self, run: u64) -> Result<Option<Vec<ArtifactInfo>>, String> {
+        self.artifact_list(run, None)
+    }
+
+    fn artifact_list(&mut self, run: u64, name: Option<&str>) -> Result<Option<Vec<ArtifactInfo>>, String> {
+        let url = match name {
+            Some(n) => format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(n)),
+            None => format!("{}/runs/{run}/artifacts", self.api()),
+        };
         let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
         Ok(body.map(|b| {
             b["artifacts"]

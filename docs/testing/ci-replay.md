@@ -24,6 +24,7 @@ test feeds them invented runs. A replay feeds them what the server really answer
 - The recorder also keeps a run's artifacts when it has any (2026-11-27, the escape monitor's `plan-record`): `artifacts-<run>.json` (the
   list as the API answers it), `artifact-<id>.redirect.txt` (where the download redirects, signature dropped) and `artifact-<id>.zip.hex`
   (the zip, as hex so a recording stays text). `ARTIFACT_SHAPES` in `replay.rs` replays them through `escape_ci::artifact::ArtifactStore`.
+- `e2e-trace-artifact` (user decision 389, `ci_runs/trace.rs`, `./dev ci trace`) is the artifact list in Gitea's own shape for a run whose browser legs kept their results (`<app>-<leg>-results-<n>`, one expired) with invented zips: no run of the server has such an artifact in the retention window, so it was assembled from `plan-record-artifact`'s recorded list. Re-record it with `record-fixture` from the first run that has one (a failed browser leg) and keep the test titles.
 - `FIRST_ERROR_SHAPES` in `replay.rs` replays a failed run through `rule54::read_run` and asserts the one-line first error of its failed job, which comes from the failed step's own part of the log (`ci_runs/step_log.rs`: the step list's times cut the log; the recorder keeps the line before a runner exit line for it).
 - What a replay cannot hold is git. A shape declares what the change touched (`Touch`) and the first-parent line the reuse reader walks;
   the table says which.

@@ -557,6 +557,10 @@ enum CiCommand {
     /// For each failed test of a finished run: NEW, ALREADY FAILING ON MAIN (the last main run of the same workflow) or FLAKY (its
     /// flake history). UNKNOWN when nothing proves either way. Read-only: it never quarantines or marks anything green (ER-12).
     Triage(ci_runs::TriageArgs),
+    /// Fetches the Playwright trace and error context of a test's failed tries from a run's results artifacts (`<app>-<leg>-results-<n>`, the
+    /// ui job's `e2e-webkit-results`) into `--out`, with the `npx playwright show-trace` line for each (user decision 389). Read-only; the token is
+    /// never printed. Exit 0 files written, 6 not measured (no trace artifact, none holds the test, the server unreadable).
+    Trace(ci_runs::TraceArgs),
     /// Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names
     /// replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one.
     RecordFixture(ci_runs::RecordArgs),
@@ -1078,6 +1082,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::Triage(a),
         } => ci_runs::triage(&a),
+        Command::Ci {
+            command: CiCommand::Trace(a),
+        } => ci_runs::trace_cmd(&a),
         Command::Ci {
             command: CiCommand::TestCost(a),
         } => ci_runs::test_cost(&a),
