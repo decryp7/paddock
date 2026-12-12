@@ -9,11 +9,11 @@
 //!
 //! A `merge ready-check` lane goes as one unit (user decision 368): its folder here is removed only under the lane's own lock, taken
 //! without waiting (a run that holds it keeps everything), and the lane's build folders go with it (`<lane>/<workspace>/target`,
-//! [`crate::merge_check::ready_check::scratch::build_folders`]); the checkout stays, and the next run builds it again.
+//! [`super::lanes::build_folders`]); the checkout stays, and the next run builds it again.
 
+use super::lanes::{self, Hold};
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind};
-use crate::merge_check::ready_check::scratch::{self, Hold};
 use crate::safe_remove::{self, ProcessFolders};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -118,7 +118,7 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
     for i in plan(&folders, cap) {
         let f = &folders[i];
         // A lane is held for the whole removal (`_lane`), so no run starts in it meanwhile; one a run holds is kept whole.
-        let _lane = match scratch::hold(&f.worktree) {
+        let _lane = match lanes::hold(&f.worktree) {
             Ok(Hold::Held) => {
                 out.kept.push((f.path.clone(), "a `merge ready-check` run holds its lane".into()));
                 continue;
@@ -133,7 +133,7 @@ pub fn enforce(roots: &[PathBuf], cap: u64, dry_run: bool, processes: &ProcessFo
             Ok(h) => h,
         };
         let lane_builds = match &_lane {
-            Hold::Taken(_) => scratch::build_folders(&f.worktree),
+            Hold::Taken(_) => lanes::build_folders(&f.worktree),
             _ => Vec::new(),
         };
         if dry_run {

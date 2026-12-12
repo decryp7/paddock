@@ -982,7 +982,7 @@ fn a_lane_build_folder_over_its_cap_loses_its_incremental_caches_when_the_lane_i
     with_workspace(&r);
     let rows = Fake(|root: &Path| {
         put(root, "crates/target/debug/incremental/c-1/s.bin", 64 * 1024);
-        put(root, "crates/target/debug/deps/c.rlib", 64 * 1024);
+        put(root, "crates/target/debug/kept/c.rlib", 64 * 1024);
         compiles(root)
     });
     let target = lane0(&r).join("crates/target/debug");
@@ -998,7 +998,7 @@ fn a_lane_build_folder_over_its_cap_loses_its_incremental_caches_when_the_lane_i
         .join("crates");
     crate::kept_folders::record_owner(gen_ws.parent().unwrap(), "dev:gen-check", &lane0(&r)).unwrap();
     put(&gen_ws, "debug/incremental/g-1/s.bin", 64 * 1024);
-    put(&gen_ws, "debug/deps/g.rlib", 64 * 1024);
+    put(&gen_ws, "debug/kept/g.rlib", 64 * 1024);
     // Positive control: under the cap nothing goes.
     let report = capped(&r, &["clean"], &rows, u64::MAX);
     assert!(target.join("incremental").exists(), "{}", report.text);
@@ -1011,11 +1011,11 @@ fn a_lane_build_folder_over_its_cap_loses_its_incremental_caches_when_the_lane_i
         "the folder over its cap kept its incremental caches"
     );
     assert!(
-        target.join("deps/c.rlib").exists(),
+        target.join("kept/c.rlib").exists(),
         "the cap removed more than the incremental caches"
     );
     assert!(
-        !gen_ws.join("debug/incremental").exists() && gen_ws.join("debug/deps/g.rlib").exists(),
+        !gen_ws.join("debug/incremental").exists() && gen_ws.join("debug/kept/g.rlib").exists(),
         "the lane's gen-check workspace folder was not cut to its cap"
     );
     assert!(lane_is_free(&r, 0), "the lane's lock is held after the run");
@@ -1045,7 +1045,7 @@ fn an_eviction_takes_a_lanes_folders_as_one_unit_and_never_while_a_run_holds_it(
     let r = repo();
     with_workspace(&r);
     let rows = Fake(|root: &Path| {
-        put(root, "crates/target/debug/deps/c.rlib", 1024);
+        put(root, "crates/target/debug/kept/c.rlib", 1024);
         compiles(root)
     });
     check(&r, &["clean"], &rows, 1);

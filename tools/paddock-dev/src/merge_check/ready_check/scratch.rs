@@ -24,6 +24,7 @@
 
 use crate::ci_host::prune;
 use crate::git::Git;
+pub use crate::kept_folders::lanes::{Hold, build_folders, hold, kept_builds, lane_index, lane_name, lock_path};
 use crate::worktree::git::Repo;
 use crate::worktree::ops::{self, Agent, Caller};
 use paddock_proc::{Claim, InstanceLock};
@@ -35,9 +36,6 @@ use std::path::{Path, PathBuf};
 /// the push gates' kept folders (`pre_push::kept::CAP_GB`). The cap removes the incremental caches first, then the folder.
 pub const CAP_BYTES: u64 = 20 * (1 << 30);
 
-/// The prefix of a lane's folder name.
-const LANE_PREFIX: &str = "ready-check-lane-";
-
 /// One held lane: the lock and its checkout.
 pub struct Lane {
     _lock: InstanceLock,
@@ -47,89 +45,6 @@ pub struct Lane {
 /// The first line of a failure, for one verdict line.
 fn first_line(text: &str) -> String {
     text.lines().find(|l| !l.trim().is_empty()).unwrap_or(text).trim().to_string()
-}
-
-/// The folder name of lane `k`.
-pub fn lane_name(k: usize) -> String {
-    format!("{LANE_PREFIX}{k}")
-}
-
-/// The lane index of a worktree folder named [`lane_name`], else `None` (any other worktree).
-pub fn lane_index(dir: &Path) -> Option<usize> {
-    dir.file_name()?.to_str()?.strip_prefix(LANE_PREFIX)?.parse().ok()
-}
-
-/// The Cargo build folders of the lane at `lane`: `<workspace>/target` for each workspace (`crates`, `tools/<name>`, `apps/<name>` with a
-/// `Cargo.toml`) that has one. This is where `check --pre-push` builds on a working tree (`pre_push::gates`, `{ws}/target`). Never through a
-/// link.
-pub fn build_folders(lane: &Path) -> Vec<PathBuf> {
-    let mut workspaces = vec![lane.join("crates")];
-    for group in ["tools", "apps"] {
-        if let Ok(rd) = std::fs::read_dir(lane.join(group)) {
-            workspaces.extend(rd.flatten().map(|e| e.path()));
-        }
-    }
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-    // per-item: two stats per workspace folder of the lane (a few dozen), no process
-    let mut out: Vec<PathBuf> = workspaces
-        .into_iter()
-        .filter(|w| w.join("Cargo.toml").is_file())
-        .map(|w| w.join("target"))
-        .filter(|t| real_dir(t))
-        .collect();
-    out.sort();
-    out
-}
-
-/// The lane's kept build folders outside its checkout, one per workspace: each workspace folder of its gen-check folder
-/// (`<dev-targets>/gen-check/<lane key>/<workspace>`) and each of its `worktree build-dir` folders (`<dev-targets>/<lane key>-<workspace>`),
-/// found by their owner records ([`crate::kept_folders::folders_of`], the reader `worktree drop` uses). Its test-tmp folder is not a build.
-pub fn kept_builds(lane: &Path, dev_targets: &Path) -> Vec<PathBuf> {
-    let gen_check = dev_targets.join(crate::kept_folders::gen_check::CONTAINER);
-    let real_dir = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
-    let mut out = Vec::new();
-    // per-item: one folder read per recorded folder of the lane (a handful), no process
-    for f in crate::kept_folders::folders_of(dev_targets, lane) {
-        if f.parent() == Some(gen_check.as_path()) {
-            if let Ok(rd) = std::fs::read_dir(&f) {
-                out.extend(rd.flatten().map(|e| e.path()).filter(|p| real_dir(p)));
-            }
-        } else if f.parent() == Some(dev_targets) && real_dir(&f) {
-            out.push(f);
-        }
-    }
-    out.sort();
-    out
-}
-
-/// Whether a `merge ready-check` run holds a worktree's lane.
-pub enum Hold {
-    /// The worktree is not a lane (or is gone).
-    NotALane,
-    /// A run holds the lane: nothing of it may go.
-    Held,
-    /// Nobody held it; the caller holds it now, until the value is dropped.
-    Taken(InstanceLock),
-}
-
-/// Takes the lane lock of the worktree at `dir` when it is a lane, without waiting. An error says why it could not be told (a caller
-/// counts that as held, ER-33).
-pub fn hold(dir: &Path) -> Result<Hold, String> {
-    let Some(k) = lane_index(dir).filter(|_| dir.exists()) else {
-        return Ok(Hold::NotALane);
-    };
-    let repo = Repo::discover(dir).map_err(|e| e.to_string())?;
-    match InstanceLock::claim(&lock_path(&repo, k)) {
-        Ok(Claim::Acquired(l)) => Ok(Hold::Taken(l)),
-        Ok(Claim::Held) => Ok(Hold::Held),
-        Ok(Claim::Unsupported) => Err("the lane's lock cannot be taken on this file system".into()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-/// The lock file of lane `k`: under the repository's git folder, which every worktree shares.
-pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
-    repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.lock"))
 }
 
 impl Lane {
