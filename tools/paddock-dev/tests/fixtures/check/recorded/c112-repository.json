@@ -1,0 +1,344 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C112"
+ ],
+ "findings": [
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 118,
+   "message": "docs/bad.md:118: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 119,
+   "message": "docs/bad.md:119: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 120,
+   "message": "docs/bad.md:120: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 121,
+   "message": "docs/bad.md:121: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 122,
+   "message": "docs/bad.md:122: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 123,
+   "message": "docs/bad.md:123: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 124,
+   "message": "docs/bad.md:124: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 125,
+   "message": "docs/bad.md:125: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 126,
+   "message": "docs/bad.md:126: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 127,
+   "message": "docs/bad.md:127: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 128,
+   "message": "docs/bad.md:128: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 129,
+   "message": "docs/bad.md:129: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 130,
+   "message": "docs/bad.md:130: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 131,
+   "message": "docs/bad.md:131: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 132,
+   "message": "docs/bad.md:132: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 133,
+   "message": "docs/bad.md:133: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 134,
+   "message": "docs/bad.md:134: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 135,
+   "message": "docs/bad.md:135: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 136,
+   "message": "docs/bad.md:136: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 137,
+   "message": "docs/bad.md:137: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 138,
+   "message": "docs/bad.md:138: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 139,
+   "message": "docs/bad.md:139: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 140,
+   "message": "docs/bad.md:140: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 141,
+   "message": "docs/bad.md:141: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 142,
+   "message": "docs/bad.md:142: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 143,
+   "message": "docs/bad.md:143: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/bad.md",
+   "line": 144,
+   "message": "docs/bad.md:144: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-03.md",
+   "line": 3,
+   "message": "docs/shape-03.md:3: row has 3 cells, the header has 2 (an unescaped | inside a cell, a missing cell or a row split over two lines)",
+   "fix": "Escape a literal pipe as \\|, join split rows, and give the row exactly the header's cell count."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-04.md",
+   "line": 3,
+   "message": "docs/shape-04.md:3: row has 2 cells, the header has 3 (an unescaped | inside a cell, a missing cell or a row split over two lines)",
+   "fix": "Escape a literal pipe as \\|, join split rows, and give the row exactly the header's cell count."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-05.md",
+   "line": 1,
+   "message": "docs/shape-05.md:1: header has 2 cells but the delimiter row has 3: GFM does not render a table",
+   "fix": "Make the header and delimiter rows the same cell count."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-05.md",
+   "line": 3,
+   "message": "docs/shape-05.md:3: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-06.md",
+   "line": 4,
+   "message": "docs/shape-06.md:4: a plain text line right after a table becomes one more row of it (GFM)",
+   "fix": "Put a blank line between the table and the text."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-07.md",
+   "line": 3,
+   "message": "docs/shape-07.md:3: row does not end with | where the header does",
+   "fix": "Add the closing | (a row that lost it often means a following row was merged into it)."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-08.md",
+   "line": 1,
+   "message": "docs/shape-08.md:1: delimiter row without a header row above it: not rendered as a table",
+   "fix": "Add the header row directly above, with no blank line between."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-08.md",
+   "line": 2,
+   "message": "docs/shape-08.md:2: table row outside a table (a blank line or a broken row above ends the table, so this shows as plain text)",
+   "fix": "Remove the blank line above, or restore the header and delimiter rows."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-10.md",
+   "line": 3,
+   "message": "docs/shape-10.md:3: row has 3 cells, the header has 2 (an unescaped | inside a cell, a missing cell or a row split over two lines)",
+   "fix": "Escape a literal pipe as \\|, join split rows, and give the row exactly the header's cell count."
+  },
+  {
+   "check": "C112",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/shape-11.md",
+   "line": 3,
+   "message": "docs/shape-11.md:3: row has 3 cells, the header has 2 (an unescaped | inside a cell, a missing cell or a row split over two lines)",
+   "fix": "Escape a literal pipe as \\|, join split rows, and give the row exactly the header's cell count."
+  }
+ ],
+ "waived": [],
+ "errors": 37,
+ "warnings": 0
+}
