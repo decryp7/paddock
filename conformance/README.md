@@ -79,7 +79,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | gate | all | born in Rust |
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | gate | all | born in Rust |
 | C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | gate | all | born in Rust |
-| C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | report-only | all | born in Rust |
+| C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | gate | all | born in Rust |
 | C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | report-only | all | born in Rust |
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
