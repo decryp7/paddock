@@ -143,10 +143,17 @@ pub(crate) fn live_tree_runs(id: &str) {
             );
             return;
         }
-        assert!(run["ran"] == true && run["completed"] == true && run["control"] == true, "{id}: did not run to the end: {run}");
+        assert!(
+            run["ran"] == true && run["completed"] == true && run["control"] == true,
+            "{id}: did not run to the end: {run}"
+        );
     }
     if js_module_present(id) {
-        assert_eq!(shared_part(&json), js_answer(id, &root, "paddock"), "{id} over this tree: the Rust and JavaScript checks differ");
+        assert_eq!(
+            shared_part(&json),
+            js_answer(id, &root, "paddock"),
+            "{id} over this tree: the Rust and JavaScript checks differ"
+        );
     }
 }
 

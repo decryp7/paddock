@@ -13,7 +13,7 @@ use super::finding::Finding;
 use super::jsre::rx;
 use super::record::Precondition;
 use super::util::version::app_version;
-use super::{Check, CheckOutput, CheckScope, Control, Ctx, Needs};
+use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode, Needs};
 use regex::Regex;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -49,7 +49,9 @@ fn static_findings(ctx: &Ctx) -> Vec<Finding> {
         {
             let Ok(copy) = ctx.read_needed(f) else { continue };
             if normalized(&copy) != shared {
-                out.push(Finding::error(
+                // Warning, not error: C08 was never gated (docs/gates.toml [[not_gated]], review 2026-12-20); apps/pacenotes and apps/sighter
+                // still carry a different publish.mjs (ER-41: a check starts report-only).
+                out.push(Finding::warn(
                     "C08",
                     RULE,
                     f,
@@ -240,6 +242,11 @@ impl Check for C08 {
 
     fn title(&self) -> &'static str {
         "Shared release scripts used; release artifacts consistent"
+    }
+
+    fn mode(&self) -> Mode {
+        // C08 was never gated (docs/gates.toml [[not_gated]], review 2026-12-20): apps/pacenotes and apps/sighter carry a publish.mjs that differs from the shared one.
+        Mode::ReportOnly
     }
 
     fn scope(&self) -> CheckScope {

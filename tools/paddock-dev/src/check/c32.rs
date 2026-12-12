@@ -17,7 +17,6 @@ use super::{Check, CheckOutput, CheckScope, Control, Ctx, Needs};
 use paddock_proc::{Limits, Outcome, run_bounded};
 use regex::Regex;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -44,7 +43,7 @@ fn run_paddock_i18n(root: &Path, config_file: &Path, app_dir: &str) -> Ran {
     .map(|nm| nm.join("@decryp7").join("paddock-ui").join("bin").join("paddock-i18n.mjs"))
     .find(|f| f.exists());
     let Some(bin) = bin else { return Ran::Missing };
-    let mut cmd = Command::new("node");
+    let mut cmd = paddock_proc::command("node");
     cmd.arg(&bin)
         .args(["build", "--check", "--no-extract", "--config"])
         .arg(config_file)

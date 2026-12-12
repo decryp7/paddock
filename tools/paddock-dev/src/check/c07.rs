@@ -14,7 +14,7 @@ use super::outcome::Outcome;
 use super::record::Precondition;
 use super::util::version::version_sources;
 use super::util::workflows::Job;
-use super::{Check, CheckOutput, CheckScope, Control, Ctx, Needs};
+use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode, Needs};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -96,7 +96,9 @@ fn static_findings(ctx: &Ctx) -> Vec<Finding> {
                 .map(|j| j.id.as_str())
                 .collect();
             if !missing.is_empty() {
-                out.push(Finding::error(
+                // Warning, not error: C07 was never gated (docs/gates.toml [[not_gated]], review 2026-12-20) and nine release jobs of the monorepo
+                // workflows still miss a gate it names; the workflows are a change of their own (ER-41: a check starts report-only).
+                out.push(Finding::warn(
                     "C07",
                     RULE,
                     &w.file,
@@ -222,6 +224,11 @@ impl Check for C07 {
 
     fn title(&self) -> &'static str {
         "Release consistency and tag preflight"
+    }
+
+    fn mode(&self) -> Mode {
+        // C07 was never gated (docs/gates.toml [[not_gated]], review 2026-12-20): nine release jobs of the monorepo workflows do not need every gate it names; fixing the workflows is its own change.
+        Mode::ReportOnly
     }
 
     fn scope(&self) -> CheckScope {
