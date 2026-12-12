@@ -192,7 +192,14 @@ pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: 
         measured,
         "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}"
     );
-    let got = crate::recorded::scrub(shared_part(&report));
+    // git words its own error differently per version and OS ("(or any of the parent directories): .git" against "(or any parent up to
+    // mount point ...)"), so the recorded answer keeps the check's words and masks git's.
+    let masked = crate::recorded::scrub(shared_part(&report)).to_string();
+    let masked = match (masked.find(" failed (fatal:"), masked.find("), so the tracked files")) {
+        (Some(a), Some(b)) if a < b => format!("{} failed (git's own words{}", &masked[..a], &masked[b..]),
+        _ => masked,
+    };
+    let got: serde_json::Value = serde_json::from_str(&masked).unwrap();
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");
 }
@@ -213,7 +220,14 @@ pub(crate) fn unmeasured(case: &str, id: &str, root: &Path, contains: &str) {
         message.contains(contains),
         "{id} on {case}: the cause is named ({contains}): {message}"
     );
-    let got = crate::recorded::scrub(shared_part(&report));
+    // git words its own error differently per version and OS ("(or any of the parent directories): .git" against "(or any parent up to
+    // mount point ...)"), so the recorded answer keeps the check's words and masks git's.
+    let masked = crate::recorded::scrub(shared_part(&report)).to_string();
+    let masked = match (masked.find(" failed (fatal:"), masked.find("), so the tracked files")) {
+        (Some(a), Some(b)) if a < b => format!("{} failed (git's own words{}", &masked[..a], &masked[b..]),
+        _ => masked,
+    };
+    let got: serde_json::Value = serde_json::from_str(&masked).unwrap();
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");
 }
