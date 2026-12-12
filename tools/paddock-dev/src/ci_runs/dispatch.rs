@@ -155,7 +155,7 @@ const BUSY_PAGES: u32 = 4;
 
 /// The unfinished runs, newest first: pages until a short page, a page whose newest run is older than a day (a run the
 /// server never finished is not taken as busy for longer, as in schedule-skip), or [`BUSY_PAGES`].
-fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
+pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
     let now_ms = super::time::now_secs() as f64 * 1000.0;
     let mut out = Vec::new();
     for page in 1..=BUSY_PAGES {
@@ -188,16 +188,18 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(match runs.iter().find(|r| is_train(r.git_ref()) && r.workflow() == self.workflow) {
-            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
-            Some(r) => Poll::Pending(format!(
-                "train run {} ({}, {}) on {} goes first",
-                r.id,
-                r.workflow(),
-                r.status,
-                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
-            )),
-        })
+        Ok(
+            match runs.iter().find(|r| goes_first(r.git_ref()) && r.workflow() == self.workflow) {
+                None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+                Some(r) => Poll::Pending(format!(
+                    "train run {} ({}, {}) on {} goes first",
+                    r.id,
+                    r.workflow(),
+                    r.status,
+                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+                )),
+            },
+        )
     }
     fn next_step(&self) -> String {
         "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
@@ -450,7 +452,7 @@ pub fn run(
             _ => {}
         }
     }
-    if !is_train(&req.git_ref) {
+    if !goes_first(&req.git_ref) {
         match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
@@ -732,6 +734,15 @@ pub fn train_identity(r: &RunInfo) -> Option<(String, String)> {
 /// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`).
 pub fn is_train(git_ref: &str) -> bool {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("train/")
+}
+
+/// The throwaway ref of `./dev ci rule54` (`throwaway/rule54-<train>-<sha>-<set>`).
+const RULE54_PREFIX: &str = "throwaway/rule54-";
+
+/// Whether a run on this ref goes first (user decision 390): a train's, or the throwaway ref of a rule 54 dispatch (the release gate of
+/// the train's apps, one app after another). Everything else (a builder's trial, a member, a manual run) yields to it.
+pub fn goes_first(git_ref: &str) -> bool {
+    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
 /// Whether `workflow` waits for its runner itself: a job with no `needs` (a first job) has a step that uses [`RUNNER_WAIT_ACTION`].

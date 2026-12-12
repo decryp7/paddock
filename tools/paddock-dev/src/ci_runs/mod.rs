@@ -18,6 +18,7 @@ pub mod cancel;
 pub mod client;
 pub mod dispatch;
 pub mod dispatch_guards;
+pub mod dispatch_queue;
 pub mod fix_items;
 pub mod flakes;
 pub mod green;
@@ -322,7 +323,9 @@ pub struct DispatchArgs {
     /// A workflow input, `key=value` (repeat for more).
     #[arg(long = "input", value_name = "KEY=VALUE")]
     inputs: Vec<String>,
-    /// The longest to wait for a busy runner, for example 30m. Required: the wait always ends.
+    /// The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the
+    /// dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the
+    /// shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390).
     #[arg(long, value_name = "DURATION")]
     max: String,
     /// How often to look (default 15s).
@@ -1410,6 +1413,11 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
     let mut inputs = a.inputs.clone();
     let mut git_ref = a.git_ref.clone().unwrap_or_default();
     let mut trial = None;
+    // The turn of a builder's trial in the queue, held (its ticket file and lock) until this command ends: the trial ref is pushed,
+    // the workflow dispatched and its run found while the turn is held, so the next trial counts this one (ER-51).
+    let mut turn: Option<dispatch_queue::Ticket> = None;
+    let mut reach = crate::health::CurlReach;
+    let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "dispatch", false), &mut reach);
     // The train always goes first (2026-11-16): while a train's CI sequence holds its local reservation, a run that is not a train's
     // (a trial, a member, a manual run) waits, at most --max, before anything is pushed. A `train/*` dispatch never waits here.
     // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
@@ -1445,40 +1453,48 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
         dispatch::classes_of(&a.workflow, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
-        // Two waits, two jobs. The local reservation (`wait_for_trains`) covers what the server cannot show: the gaps between the
-        // workflows of a train's CI sequence, when no train run exists yet (run 8166), and two dispatches from this Mac in the
-        // same second. The server wait (`yield_to_trains`) covers what the lock cannot: a train run that was dispatched from
-        // elsewhere, queued or running. Both come before the trial ref is pushed, so a trial that never gets its turn leaves
-        // nothing on origin.
-        wait_for_trains()?;
-        let mut log = std::io::stderr();
-        match dispatch::yield_to_trains(
-            &mut CurlHttp,
-            &dispatch::Target {
-                server: &a.server,
-                repo: &a.repo,
-                token: &token,
-            },
-            &probe_req,
-            &mut dispatch::system_clock(),
-            &mut log,
-            None,
-        ) {
-            Ok(Ok(_)) => {}
-            Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
-                return Err(CliError::failure(format!("not dispatched: {last}."))
-                    .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
-            }
-            Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
-            Err(e) => {
-                eprintln!("::error::dispatch: {e}");
-                return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
+        // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
+        // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
+        // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
+        // (`trial/sync/...`) is train work and keeps them: the local reservation covers what the server cannot show (the gaps between
+        // the workflows of a train's CI sequence, run 8166), the server wait what the lock cannot (a train run dispatched from
+        // elsewhere). All of it comes before the trial ref is pushed, so a trial that never gets its turn leaves nothing on origin.
+        if dispatch_queue::is_builder_trial(&probe_req.git_ref) {
+            turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
+        } else {
+            wait_for_trains()?;
+            let mut log = std::io::stderr();
+            match dispatch::yield_to_trains(
+                &mut CurlHttp,
+                &dispatch::Target {
+                    server: &a.server,
+                    repo: &a.repo,
+                    token: &token,
+                },
+                &probe_req,
+                &mut dispatch::system_clock(),
+                &mut log,
+                None,
+            ) {
+                Ok(Ok(_)) => {}
+                Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
+                    return Err(CliError::failure(format!("not dispatched: {last}."))
+                        .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
+                }
+                Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
+                Err(e) => {
+                    eprintln!("::error::dispatch: {e}");
+                    return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
+                }
             }
         }
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
         inputs.push(format!("base={base}"));
         trial = Some((g, trial_ref));
+    }
+    if let Some(t) = &turn {
+        eprintln!("dispatch: holding the queue turn of {} until this command ends", t.seen().label);
     }
     // A full train dispatch of ci.yml tests the train's diff from main's last complete commit (ADR 0117 WP-8, G1): the base is asked
     // before the request is built. Everything else (a member, a rerun, a tag, another workflow) is left as given.
@@ -1527,8 +1543,6 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
     }
     let mut http = CurlHttp;
     let mut clock = dispatch::system_clock();
-    let mut reach = crate::health::CurlReach;
-    let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "dispatch", false), &mut reach);
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).
     #[expect(
         clippy::disallowed_methods,
@@ -1612,6 +1626,65 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: the runner stayed busy ({last})."))
             .with_hint("Wait for that run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again.")),
+        Err(e) => {
+            eprintln!("::error::dispatch: {e}");
+            Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
+        }
+    }
+}
+
+/// Takes a builder trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
+/// behind), and returns the admitted ticket. The wait is bounded by the queue's backstop, not by `--max`.
+fn wait_for_turn(
+    req: &dispatch::Request,
+    branch: &str,
+    server: &str,
+    repo: &str,
+    token: &str,
+    health: &mut crate::health::Health<'_>,
+) -> Result<dispatch_queue::Ticket, CliError> {
+    let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
+    let root =
+        dispatch_queue::queue_root().ok_or_else(|| CliError::failure("the trial queue folder cannot be derived.").with_hint(hint))?;
+    let reservation_root = reservation::lock_root().ok_or_else(|| {
+        CliError::failure("the train reservation folder cannot be derived.")
+            .with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`.")
+    })?;
+    let me = paddock_proc::ProcessId::of(std::process::id())
+        .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64);
+    let queue = dispatch_queue::Queue::new(root);
+    let mut ticket = queue.join(branch, seq, me).map_err(|e| CliError::failure(e).with_hint(hint))?;
+    let mut log = std::io::stderr();
+    let target = dispatch::Target { server, repo, token };
+    let limit = dispatch_queue::turn_limit(req.max);
+    match dispatch_queue::wait_turn(
+        &mut CurlHttp,
+        &target,
+        &queue,
+        &mut ticket,
+        &mut reservation::LockSlots::new(reservation_root),
+        &mut dispatch::system_clock(),
+        limit,
+        req.interval,
+        &mut log,
+        Some(health),
+    ) {
+        Ok(Ok(waited)) => {
+            eprintln!(
+                "dispatch: {branch} has its turn after {}; --max {} counts from here",
+                crate::wait::fmt_duration(waited),
+                crate::wait::fmt_duration(req.max)
+            );
+            Ok(ticket)
+        }
+        Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
+            Err(CliError::failure(format!("not dispatched: {last}."))
+                .with_hint("The queue moves when a trial or a train run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again."))
+        }
+        Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
