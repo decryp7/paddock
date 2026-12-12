@@ -2459,8 +2459,8 @@ test('no workflow passes every secret on (`secrets: inherit`): a called workflow
 
 // Decision 383: only a tag (or its rehearsal) is a release. A rule-54 run (the throwaway ref's dispatch of each app's release workflow) and
 // a manual run with gates build the same jobs on a branch: they take the prebuilt ./dev and the shared compile cache like any branch run.
-const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}/;
-const TAG_OR_REHEARSAL = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true\) && '0' \|\| '' \}\}/;
+const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ (?:startsWith\(github\.ref, 'refs\/tags\/'\)|\(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\)) && '0' \|\| '' \}\}/;
+const TAG_OR_REHEARSAL = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}/;
 
 test('only a tag run builds ./dev from source: publish jobs say "0", installer and gate jobs the tag rule, never `inputs.release` (decision 383)', () => {
   const dir = join(PADDOCK, '.gitea', 'workflows');
@@ -2504,13 +2504,35 @@ test('only a tag run builds ./dev from source: publish jobs say "0", installer a
   assert.deepEqual(fromRelease, [], 'no workflow or action makes a `release` input (rule 54, a manual gates run) build ./dev from source');
 });
 
+test('a macOS or Windows installer leg of a release workflow keeps the shell path: a branch run never builds ./dev there (decision 383, run 10226)', () => {
+  // Measured on workbench-demo-release.yml, run 10226 against 10219: with the tool no longer forced to source on every leg, the
+  // macOS bundle leg built ./dev in 68 s and the Windows one in 163 s (whole jobs +122 s and +133 s) on the two single-machine runners
+  // rule 54 waits for; before, the shell path made no ./dev there (0 s and 4 s). Only the Linux leg gains (147 s to 9 s), so only it drops "0".
+  const dir = join(PADDOCK, '.gitea', 'workflows');
+  const OFF_LINUX = /matrix\.os != 'ubuntu-latest'/;
+  let legs = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml') || f === 'debrief.yml')) {
+    for (const job of parseJobs(readFileSync(join(dir, file), 'utf8')).filter((j) => j.id === 'bundle')) {
+      if (!/(macos|windows)-latest/.test(job.text)) continue; // no macOS or Windows leg
+      const lines = job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l));
+      assert.equal(lines.length, 1, `${file}:${job.id}: one PADDOCK_DEV_DOWNLOAD line`);
+      assert.ok(
+        /PADDOCK_DEV_DOWNLOAD: "0"/.test(lines[0]) || OFF_LINUX.test(lines[0]),
+        `${file}:${job.id}: the macOS and Windows legs must keep PADDOCK_DEV_DOWNLOAD "0" (\`matrix.os != 'ubuntu-latest'\` in the expression): ${lines[0].trim()}`,
+      );
+      legs += 1;
+    }
+  }
+  assert.ok(legs >= 4, `found the release workflows' bundle jobs with a macOS or Windows leg (${legs}: app-release, debrief, the two demos)`);
+});
+
 test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store is written only by main)', () => {
   const jobs = parseJobs(readFileSync(join(PADDOCK, '.gitea', 'workflows', 'dev-tool.yml'), 'utf8'));
   assert.ok(jobs.length >= 2, 'the publish jobs');
   for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
+const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
  * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:

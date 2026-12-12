@@ -166,7 +166,7 @@ jobs:
     env:
       # Only a tag (or its rehearsal) builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 or nightly run of
       # the installers is a branch run and takes the prebuilt tool (decision 383).
-      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true || matrix.os != 'ubuntu-latest') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the caller's image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && inputs.image || '' }}
