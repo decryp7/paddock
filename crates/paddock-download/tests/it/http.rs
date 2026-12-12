@@ -344,6 +344,7 @@ fn on_fake_clock() -> (
 fn eventually(f: impl Fn() -> bool) {
     let start = Instant::now();
     while !f() {
+        // conformance: clock — hang guard: a condition wait with a 60 s limit; the slowest of the 40 tests of this file ran 1.4 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 42x margin
         assert!(start.elapsed() < Duration::from_secs(60), "never reached");
         std::thread::yield_now();
     }

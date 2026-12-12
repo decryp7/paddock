@@ -499,11 +499,13 @@ pub fn background(updates: Arc<Updates>, poll: Duration) -> Option<std::thread::
                 log::error!("Registering the services for this version failed (retried at the next start): {e}")
             }
         }
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let (mut waited, since) = (Duration::ZERO, std::time::Instant::now());
         while !updates.stopped.load(Ordering::SeqCst) {
             // While another user's installer runs, nothing else starts (ADR 0053 section 4.1 step 4). The wait is bounded
             // per slice, never forever in one call; what a bound that passes means is logged (ER-27).
             if updates.updater.installer_running() {
+                // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                 let slice_began = std::time::Instant::now();
                 if updates.updater.settle_handoff(INSTALLER_WAIT_SLICE) {
                     log::warn!(Ms = u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX); "The installer of a newer version stopped before it finished; shown in the Updates dialog");

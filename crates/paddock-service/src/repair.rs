@@ -609,7 +609,7 @@ pub fn replace(
 
 /// The wall clock as a process start time (microseconds since the Unix epoch).
 pub fn wall_clock() -> StartTime {
-    start_time_of(std::time::SystemTime::now())
+    start_time_of(paddock_env::clock::SystemClock.system_time())
 }
 
 /// A calendar time as a process start time (microseconds since the Unix epoch).

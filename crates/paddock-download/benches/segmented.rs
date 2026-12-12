@@ -53,6 +53,7 @@ fn main() {
         )
         .expect("request");
         let (ctx, _) = job();
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = Instant::now();
         let got = d.download(&ctx, &req).expect("download");
         let secs = t.elapsed().as_secs_f64();

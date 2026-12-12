@@ -434,7 +434,8 @@ fn me() -> Option<ProcessId> {
 fn unique_dir(base: &Path) -> PathBuf {
     static LAUNCHES: AtomicU64 = AtomicU64::new(0);
     let k = LAUNCHES.fetch_add(1, Ordering::Relaxed);
-    let n = std::time::SystemTime::now()
+    let n = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
@@ -953,7 +954,9 @@ impl Chromium {
                 // reason a close was slow or forced.
                 log::debug!("Browser.close was not answered: {e}");
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             let end = Instant::now() + grace;
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             while !exited && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(25));
                 exited = !self.proc().is_running();

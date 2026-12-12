@@ -326,6 +326,7 @@ impl Page {
     /// what it ruled out: what the browser reported about the tab, and whether the network service restarted while it
     /// carried the load (ADR 0030).
     pub fn navigate(&self, url: &str, timeout: Duration) -> Result<()> {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let start = Instant::now();
         self.settle_initial(timeout)?;
         let left = || timeout.saturating_sub(start.elapsed());

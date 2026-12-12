@@ -269,6 +269,7 @@ impl Conn {
 
     /// Reads more bytes into the buffer, waiting at most `limit`; false at the end of the stream.
     fn fill(&mut self, limit: Duration, what: &'static str) -> Result<bool, HttpError> {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + limit;
         let mut tmp = [0u8; 16 * 1024];
         loop {
@@ -287,6 +288,7 @@ impl Conn {
                 }
                 Err(e) => match classify_read_error(&e)? {
                     ReadFailure::Retry => {
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         if Instant::now() >= deadline {
                             return Err(HttpError::Timeout(what));
                         }
@@ -469,6 +471,7 @@ pub fn send_via(
     }
     let _ = conn.stream.flush();
     // The head: wait for the first byte with the first-byte limit, then read the rest of the head.
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     loop {
         if conn.available().windows(4).any(|w| w == b"\r\n\r\n") {

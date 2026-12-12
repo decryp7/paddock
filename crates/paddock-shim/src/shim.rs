@@ -229,6 +229,7 @@ fn supervised(
         }
     }
     let start_us = clock.now_micros();
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t0 = Instant::now();
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -274,6 +275,7 @@ fn supervised(
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             deadline = Some(Instant::now() + Duration::from_secs(10));
         }
         if stopped.is_none()
@@ -303,6 +305,7 @@ fn supervised(
                     if end_on_stall {
                         ended_by_stall = true;
                         let _ = kill_tree(id);
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         deadline = Some(Instant::now() + Duration::from_secs(10));
                     } else {
                         // Reported once per limit, not once per poll.
@@ -311,6 +314,7 @@ fn supervised(
                 }
             }
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if deadline.is_some_and(|d| Instant::now() >= d) {
             let _ = child.kill();
             deadline = None;
