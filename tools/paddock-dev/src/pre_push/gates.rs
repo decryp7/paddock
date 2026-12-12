@@ -7,6 +7,7 @@
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
 use crate::cargo_target;
+use paddock_ci_config::settings::PADDOCK_TEST_CONCURRENCY;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -731,7 +732,7 @@ fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     }
     // The phase also compiles paddock-dev's contracts tests: the executor puts this build folder on that line as cargo configuration
     // (never a CARGO_* variable) and the gate runs through heavy (ER-24), compiling through the local sccache.
-    let mut env: Vec<(String, String)> = vec![("PADDOCK_TEST_CONCURRENCY".into(), CONFORMANCE_TEST_CONCURRENCY.into())];
+    let mut env: Vec<(String, String)> = vec![(PADDOCK_TEST_CONCURRENCY.name.into(), CONFORMANCE_TEST_CONCURRENCY.into())];
     match (&facts.target_dir, &facts.kept_targets) {
         (Some(d), _) => env.push((crate::ci_run::GATE_TARGET_DIR.into(), d.trim_end_matches('/').to_string())),
         (None, Some(k)) => env.push((

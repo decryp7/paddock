@@ -30,6 +30,7 @@ pub mod table;
 pub mod tmpdir;
 
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_TABLES};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -178,7 +179,7 @@ pub fn find_tables(flag: Option<PathBuf>, env: &HashMap<String, String>, cwd: &s
     if let Some(t) = flag {
         return t;
     }
-    if let Some(t) = env.get("PADDOCK_CI_TABLES").filter(|t| !t.is_empty()) {
+    if let Some(t) = env.get(PADDOCK_CI_TABLES.name).filter(|t| !t.is_empty()) {
         return PathBuf::from(t);
     }
     let mut at = Some(cwd);
@@ -245,7 +246,7 @@ pub fn run(a: &IsolationArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let exe = crate::tool_cache::self_exe().unwrap_or_default();
     let mut ctx = Ctx::new(env, tables, exe);
     // A test hook for the integration tests: Git-bash path handling on any OS.
-    ctx.windows |= ctx.get("PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
+    ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     dispatch(&ctx, &a.args, &mut Sinks { out, err })
 }
 

@@ -10,6 +10,7 @@
 use super::Ctx;
 use super::finding::{Finding, Severity as FindingSeverity};
 use paddock_approvals::{Severity, Verdict, judge_growth, parse_gates, severity};
+use paddock_ci_config::settings::{PADDOCK_APPROVAL_STAGE, PADDOCK_APPROVAL_STAGE_FROM_REF};
 
 /// The register of the user's approvals of growth: docs/gates.toml.
 pub const REGISTER: &str = "docs/gates.toml";
@@ -91,11 +92,11 @@ pub fn at_severity(mut finding: Finding, severity: Severity) -> Finding {
 
 /// The variable through which a caller says where the run is ([`paddock_approvals::Stage`]): the push gate and the member gate set it
 /// for their rows; a caller that sets nothing (CI) gets the stage of its ref ([`STAGE_FROM_REF_ENV`]), else the strictest, landing.
-pub const STAGE_ENV: &str = "PADDOCK_APPROVAL_STAGE";
+pub const STAGE_ENV: &str = PADDOCK_APPROVAL_STAGE.name;
 
 /// The variable through which CI says the ref it runs on (ci.yml declares `${{ github.ref }}` once); the ref-to-stage mapping is
 /// [`paddock_approvals::Stage::from_ref`], the one definition.
-pub const STAGE_FROM_REF_ENV: &str = "PADDOCK_APPROVAL_STAGE_FROM_REF";
+pub const STAGE_FROM_REF_ENV: &str = PADDOCK_APPROVAL_STAGE_FROM_REF.name;
 
 /// The stage of this run from the environment `get` reads: an explicit [`STAGE_ENV`] wins (a name that is no stage is an error to
 /// report, never a default), else the stage of the [`STAGE_FROM_REF_ENV`] ref, else landing.
