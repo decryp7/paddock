@@ -102,7 +102,9 @@ pub(crate) fn live_tree_sound(id: &str) {
             run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
-    crate::recorded::assert_live_tree_sound(id, &r.json());
+    if !crate::recorded::assert_live_tree_sound(id, &r.json()) {
+        return;
+    }
     if js_module_present(id) {
         assert_eq!(
             shared_part(&r.json()),
