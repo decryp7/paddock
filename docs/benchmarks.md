@@ -4313,6 +4313,22 @@ because the shell path never made `./dev` there, and now builds it (68 s, 163 s)
 (12.5 h in bk, almost all of it waiting for runners). Whole job +122 s and +133 s. One run each; no repeat, so these are single readings (load not
 controlled; nothing else ran on those runners in 10226).
 
-Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ci/rule54-not-a-release`), the Linux gain on a branch whose
-compiler matches the runner's compile cache, and the macOS and Windows cost over repeats. Next step: keep the shell path (`PADDOCK_DEV_DOWNLOAD: '0'`)
-for the macOS and Windows legs of the bundle matrix in WP-C, or make `./dev` available there some cheaper way, then repeat the dispatch above.
+**After 2: the same workflow on the take-over branch (run 10233, green, 16 min; head 075ebd160, which contains 299d15ea8 and d1d7dc01e: checked with
+`git merge-base --is-ancestor`; base merged with origin/main a9648be8e, so rustc 1.100.0 like the runners' compile cache).** The macOS and Windows
+bundle legs keep `PADDOCK_DEV_DOWNLOAD: '0'` (`matrix.os != 'ubuntu-latest'`; their logs say `kit: shell (PADDOCK_DEV_DOWNLOAD=0 ...)`), only Linux drops it:
+
+| job | step before WP-C (10219) | step, WP-C for all legs (10226) | step, WP-C Linux only (10233) | whole job before / 10226 / 10233 |
+|---|---|---|---|---|
+| gates (Linux) | 179 s | 87 s | 52 s | 450 / 363 / 367 s |
+| bundle (Linux) | 147 s | 9 s | 11 s | 463 / 352 / 332 s |
+| bundle (macOS) | 0 s | 70 s | 59 s | 287 / 409 / 329 s |
+| bundle (Windows) | 4 s | 177 s | 158 s | 485 / 618 / 593 s |
+
+Linux keeps the gain (-95 to -127 s a job in the step) with a matching compiler. **The shell path no longer gives 0 s on macOS and Windows, and this is not
+WP-C.** In 10233 the macOS step's 59 s sit between `build-jobs: this host: ...` and `build-jobs: CARGO_BUILD_JOBS=...` (0.4 s in 10219). That gap is
+`fleet_load` in `conformance/ci/build-jobs.sh`, which runs `bash ./dev ci fleet` with stderr hidden: on a runner without a built tool it builds `./dev`
+from source before the layout is read. `fleet_load` came with main's 529dac3a6 and 3ed9a4716 (the shell build-jobs route), after train bk's runs. So on main
+a release or tag run pays about 60 s (macOS) and 160 s (Windows) too; the old 0 s and 4 s cannot come back by keeping `'0'`. One run each; load not controlled.
+
+Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ...`), and the macOS and Windows cost over repeats. Next step (outside this
+branch): let the shell route read the fleet layout without building the tool (a plain file read of docs/ci-fleet.toml, or the prebuilt tool), or cache the build.
