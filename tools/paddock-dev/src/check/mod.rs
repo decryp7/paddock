@@ -295,7 +295,7 @@ impl CheckOutput {
     /// complete and its precondition is not met, so the host reports "not measured", never a pass. `unread` names the files it could not
     /// read; none leaves the output as it is.
     #[must_use]
-    pub fn unless_unread(mut self, unread: &[String]) -> CheckOutput {
+    pub fn unless_unread(self, unread: &[String]) -> CheckOutput {
         if unread.is_empty() {
             return self;
         }
