@@ -30,6 +30,7 @@
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use crate::safe_remove::remove_under;
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_DEPS_CACHE_MAX_GIB;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,7 +44,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// about a week of changes before the least recently used go.
 pub const DEFAULT_CAP_GIB: u64 = 10;
 /// The variable that overrides [`DEFAULT_CAP_GIB`].
-pub const CAP_ENV: &str = "PADDOCK_DEPS_CACHE_MAX_GIB";
+pub const CAP_ENV: &str = PADDOCK_DEPS_CACHE_MAX_GIB.name;
 
 /// How long `npm ci` may run: a hang detector (ER-12), set from the measurement in docs/benchmarks.md with a wide margin.
 const NPM_CI_TIMEOUT: Duration = Duration::from_secs(20 * 60);
