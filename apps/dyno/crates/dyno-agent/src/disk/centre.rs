@@ -1633,9 +1633,13 @@ mod tests {
         );
     }
 
+    /// The cached list once the first background listing has finished and nothing runs any more. Asking while the list is
+    /// still empty asks for one more listing (a request during a listing makes it run again, so the last change is never
+    /// missed), so the first answer can arrive while that second listing is still to come: a test that counts the lister's
+    /// calls after this returns must not see the count move under it (lessons.md, the volume-cache tests under load).
     fn wait_cached(r: &Rig) -> Vec<Volume> {
         let began = std::time::Instant::now();
-        loop {
+        let listed = loop {
             if let Some(v) = r.centre.cached_volumes() {
                 break v;
             }
@@ -1644,7 +1648,99 @@ mod tests {
                 "the background listing never finished"
             );
             std::thread::yield_now();
+        };
+        while r.centre.is_refreshing() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the background listing never ended"
+            );
+            std::thread::yield_now();
         }
+        listed
+    }
+
+    /// A lister whose n-th call waits at `gates[n]` (a call past the list does not wait), so a test decides when each listing ends.
+    struct Held(Arc<Fixed>, Vec<Arc<Gate>>);
+
+    impl VolumeLister for Held {
+        fn list(&self) -> Vec<ListedVolume> {
+            let n = self.0 .1.load(Ordering::SeqCst);
+            let listed = self.0.list();
+            if let Some(g) = self.1.get(n) {
+                g.pass();
+            }
+            listed
+        }
+
+        fn capacity_now(&self, v: &ListedVolume) -> Option<(u64, u64)> {
+            self.0.capacity_now(v)
+        }
+
+        fn space_now(&self, v: &ListedVolume) -> Option<(u64, u64)> {
+            self.0.space_now(v)
+        }
+    }
+
+    /// Regression for the flaky `the_cached_volumes_never_list_on_the_request`: a second ask while the first listing runs makes it
+    /// list once more, after the first answer is already visible. `wait_cached` returns only when that is over, so the call count
+    /// a test takes next is final. Fails with the helper that returned at the first answer: the second listing is still held.
+    #[test]
+    fn wait_cached_returns_after_the_listing_the_polling_asked_for_has_ended() {
+        let fs = Arc::new(FakeFs::new());
+        let (first, second) = (Gate::new(), Gate::new());
+        let fixed = Arc::new(Fixed(
+            Mutex::new(vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]),
+            AtomicUsize::new(0),
+            Mutex::new(None),
+            AtomicUsize::new(0),
+        ));
+        let held = Arc::new(Held(fixed.clone(), vec![first.clone(), second.clone()]));
+        let (events, clock, access) = (
+            Arc::new(Events::default()),
+            Arc::new(Manual::default()),
+            Arc::new(Access::default()),
+        );
+        let centre = Arc::new(DiskCentre::new(
+            fs.clone(),
+            held,
+            events.clone(),
+            clock.clone(),
+            access.clone(),
+            8,
+            ScanLimits {
+                max_nodes: 10_000,
+                notable_bytes: MB,
+                max_hard_links: 100,
+            },
+        ));
+        let r = Rig {
+            centre: centre.clone(),
+            events,
+            clock,
+            access,
+            lister: fixed,
+        };
+        assert_eq!(centre.cached_volumes(), None, "the first ask starts the listing");
+        first.wait_arrived(1);
+        assert_eq!(centre.cached_volumes(), None, "still listing: this ask makes it list once more");
+        first.open();
+        // The second listing is held at its gate until the helper lets it go, as a loaded machine would hold it.
+        let release = {
+            let second = second.clone();
+            std::thread::spawn(move || {
+                second.wait_arrived(1);
+                second.open();
+            })
+        };
+        let listed = wait_cached(&r);
+        assert_eq!(listed.len(), 1);
+        assert!(!centre.is_refreshing(), "nothing runs when the helper returns");
+        assert_eq!(
+            r.lister.1.load(Ordering::SeqCst),
+            2,
+            "the polling asked for exactly one more listing"
+        );
+        release.join().unwrap();
     }
 
     /// Waits until `reads` space readings have been asked and none is running.

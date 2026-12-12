@@ -5496,3 +5496,11 @@ must never share comes from a counter or a create-new, never from a clock readin
   a run with no token says so before it starts; a branch with no trial of its head gets the apps-on trial dispatched once through the
   function `sync-member` uses, and a running one reads `waiting: trial <id>`. **Rule:** a reader that cannot look says why in the field
   its caller reads, and a long run says where it is.
+
+## A volume-cache test counted listings while its own polling asked for another one (2026-12-12)
+
+Symptom: `disk::centre::tests::the_cached_volumes_never_list_on_the_request` failed again as FLAKY (ci.yml run 10152, Windows Dyno leg): `a cached read within the freshness window never asks the system again`, left 2, right 1. Earlier sightings: runs 7767, 8495, 8576, and `cached_volumes_refresh_once_they_are_older_than_the_freshness_window` on 2026-11-09.
+
+Cause (confirmed, ER-28): `wait_cached` polled `cached_volumes()` while the list was empty, and each such ask starts a listing or, while one runs, makes it run once more (the single-flight rule: the last change is never missed). The first answer was therefore visible before the second listing began, and the test took its call count between the two. Reproduced on the unchanged code: 1 of 40 iterations of the whole dyno-agent lib at 14 workers; 400 iterations of the test alone never failed (no load, no overlap). A new test holds the lister's calls at gates and fails deterministically on the old helper (`nothing runs when the helper returns`); with the helper waiting for the background listing to end, 100 of 100 iterations of the lib at 14 workers pass. No sleep, no longer timeout, no product change: the product rule is right, the test helper returned too early.
+
+Class: a test that counts calls into a fake after waiting for the first result of a background job must wait for the job to end (second sighting of the 2026-11-09 lesson). Use `wait_cached` for every volume-cache test.
