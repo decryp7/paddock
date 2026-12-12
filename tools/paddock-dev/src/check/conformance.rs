@@ -122,6 +122,24 @@ fn paddock_dir(given: Option<&str>) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+/// `conformance.skip` of the root's CI contract (id to reason), read through its JSON parser: `Ok(None)` when the contract is absent or
+/// has none (a checkout that is not Paddock's own), an error naming the file when it is there and cannot be read or parsed (a skip list
+/// that cannot be read must not read as an empty one, ER-33).
+fn contract_skip(root: &Path) -> Result<Option<serde_json::Value>, String> {
+    const CONTRACT: &str = "conformance/paddock.ci.json";
+    let path = root.join(CONTRACT);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{CONTRACT} cannot be read: {e}"))?;
+    let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{CONTRACT} is not JSON: {e}"))?;
+    Ok(json
+        .get("conformance")
+        .and_then(|c| c.get("skip"))
+        .filter(|s| s.is_object())
+        .cloned())
+}
+
 /// Runs the command line `argv` (without the program name), writing to `out` and `err`; returns the exit status.
 pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn Fn(&str) -> Option<String>) -> i32 {
     let usage_error = |err: &mut dyn Write, m: &str| {
@@ -182,6 +200,15 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     // starts in (the folder or the closest parent that holds templates/repo/manifest.json), as the JavaScript host did.
     if let Some(p) = paddock_dir(o.value("paddock")) {
         config = config.with("paddock", json!(p.display().to_string()));
+    }
+    // Paddock's own root run leaves out what its contract skips (`conformance.skip` of conformance/paddock.ci.json, each with its reason):
+    // the engine applies it (`check::excluded`), so a check does not answer "not applicable" for where it runs.
+    if config.app() == "paddock" {
+        match contract_skip(&root) {
+            Ok(Some(skip)) => config = config.with("skip", skip),
+            Ok(None) => {}
+            Err(m) => return usage_error(err, &m),
+        }
     }
     let only = o
         .value("only")

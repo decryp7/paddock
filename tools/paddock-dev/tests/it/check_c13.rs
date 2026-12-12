@@ -324,8 +324,8 @@ fn c13_an_unreadable_member_or_register_is_not_measured_where_the_javascript_pas
     );
 }
 
-/// Paddock's own root is off by configuration (the JavaScript `conformance.skip` kept): not applicable, never an error for having no
-/// workspace manifest at the root.
+/// Paddock's own root: the engine leaves an apps check out of the root run (its scope, `run_checks`), so there is no error for having no
+/// workspace manifest at the root; the JavaScript contract skipped C13 there.
 #[test]
 fn c13_paddocks_own_root_is_not_applicable() {
     let d = tree_of(&[("README.md", "x")]);
@@ -343,4 +343,29 @@ fn c13_a_good_tree_with_crlf_text_is_as_good_as_with_lf() {
     let d = tree(&crlf);
     let got = rust_answer_with("C13", d.path(), "fixture", p.path());
     assert_eq!(got["errors"], 0, "{got}");
+}
+
+/// ER-33: a Paddock checkout with no `docs/gates.toml`. The JavaScript check read the missing register as empty (nothing exempt), so a
+/// run against a checkout that lacked it could not tell; the port reports "not measured".
+#[test]
+fn c13_a_paddock_checkout_without_the_register_is_not_measured_where_the_javascript_read_it_as_empty() {
+    let p = tree_of(&[
+        ("templates/repo/manifest.json", "{}\n"),
+        ("lint/workspace-lints.toml", &preset("workspace-lints.toml")),
+        ("lint/clippy.toml", &preset("clippy.toml")),
+    ]);
+    let root = tree(&files(&[]));
+    let mut opts = crate::ported::options("C13", root.path(), "fixture");
+    opts.config = opts.config.with("paddock", serde_json::json!(p.path().display().to_string()));
+    let report = paddock_dev::check::run_checks(&opts, &paddock_dev::check::registry())
+        .unwrap()
+        .json();
+    assert!(
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["check"] == "C13" && f["outcome"] == "not-measured"),
+        "an absent register must be not measured, got {report}"
+    );
 }

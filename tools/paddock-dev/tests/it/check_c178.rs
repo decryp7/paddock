@@ -182,3 +182,38 @@ fn live_c178_the_real_tree_has_no_back_edge_and_the_table_is_complete() {
         r.findings
     );
 }
+
+/// A new module not yet added to git is read from the work tree: the table is not "missing" it (and not "listing" it as absent), and the
+/// run is not measured until the file is added, with the next step. Once added, the same tree is clean.
+#[test]
+fn c178_an_untracked_new_module_is_not_measured_never_reported_missing() {
+    let d = tree_of(&[
+        (LAYERS, TABLE),
+        ("tools/paddock-dev/src/lib.rs", LIB),
+        ("tools/paddock-dev/src/a.rs", "pub fn f() {}\n"),
+    ]);
+    super::ported::git(d.path(), &["init", "-q"]);
+    super::ported::git(d.path(), &["add", "-A"]);
+    super::ported::git(d.path(), &["commit", "-q", "-m", "base"]);
+    // `b` is in the table but its file is new and untracked.
+    std::fs::write(d.path().join("tools/paddock-dev/src/b.rs"), "pub fn g() {}\n").unwrap();
+    let r = run_checks(&options(d.path(), "fixture"), &registry()).unwrap().json();
+    let findings = r["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().all(|f| !f["message"]
+            .as_str()
+            .unwrap()
+            .contains("which tools/paddock-dev/src/ does not have")),
+        "a module that exists is never reported missing: {r}"
+    );
+    let nm = findings
+        .iter()
+        .find(|f| f["outcome"] == "not-measured")
+        .unwrap_or_else(|| panic!("not measured expected: {r}"));
+    assert!(nm["message"].as_str().unwrap().contains("not tracked by git"), "{nm}");
+    assert!(nm["message"].as_str().unwrap().contains("tools/paddock-dev/src/b.rs"), "{nm}");
+    // Added: measured and clean.
+    super::ported::git(d.path(), &["add", "-A"]);
+    let r = run_checks(&options(d.path(), "fixture"), &registry()).unwrap().json();
+    assert_eq!(r["errors"], 0, "{r}");
+}

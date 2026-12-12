@@ -222,13 +222,6 @@ impl Check for C13 {
     }
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
-        // Paddock's own root is not an app (its Rust workspaces are crates/ and apps/<app>/); the JavaScript contract skipped C13 there
-        // (`conformance.skip`), and a Rust run named "paddock" over a root with no Cargo.toml keeps that: off by configuration, not a check that could not look.
-        if ctx.config().app() == "paddock" && !ctx.exists("Cargo.toml") {
-            return CheckOutput::not_applicable(
-                "Paddock's own root is not an app (conformance.skip kept: its workspaces are crates/ and apps/<app>/)",
-            );
-        }
         let applied = |findings: Vec<Finding>, probes: usize, detail: &str| CheckOutput {
             findings,
             probes: probes.max(1),
@@ -274,16 +267,17 @@ impl Check for C13 {
             )
         };
         let mut unread: Vec<String> = Vec::new();
-        // A register that is absent is empty (nothing is exempt); one that exists and cannot be read is not measured, never read as empty.
+        // The register of a Paddock checkout is there to be read: absent or unreadable it is not measured (ER-33), never an empty register
+        // that exempts nothing. Without a checkout (the seams of a test) there is none to read.
         let register = match ctx.config().get("gatesText").as_str() {
             Some(t) => t.to_string(),
             None => match paddock.as_ref().map(|p| std::fs::read(p.join("docs/gates.toml"))) {
                 Some(Ok(b)) => String::from_utf8_lossy(&b).into_owned(),
-                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                Some(Err(_)) => {
                     unread.push("docs/gates.toml".to_string());
                     String::new()
                 }
-                _ => String::new(),
+                None => String::new(),
             },
         };
         let app = ctx.config().app();

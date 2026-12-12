@@ -79,9 +79,10 @@ export function contractText(text, mods) {
   if (!skip || typeof skip !== 'object' || Array.isArray(skip)) {
     throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` must be an object of check id to the reason Paddock does not run it`);
   }
-  const ids = new Set(mods.map((m) => m.id));
+  // A skipped id may be one the Rust host runs (`conformance.rust`): the Rust engine applies `skip` too, so it needs no JavaScript module.
+  const ids = new Set([...mods.map((m) => m.id), ...(c.rust ?? [])]);
   for (const [id, why] of Object.entries(skip)) {
-    if (!ids.has(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` names ${id}, which has no module in conformance/src/checks: remove the entry`);
+    if (!ids.has(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` names ${id}, which has no module in conformance/src/checks and is not in \`conformance.rust\`: remove the entry`);
     if (typeof why !== 'string' || !why.trim()) throw new Error(`${CONTRACT_PATH}: \`conformance.skip.${id}\` needs the reason Paddock does not run it`);
   }
   const only = mods.map((m) => m.id).filter((id) => !(id in skip));

@@ -67,6 +67,8 @@ test('contract: only is every module less skip; a stale, unreasoned or strict-bu
   assert.deepEqual(JSON.parse(contractText(contract({ C2: 'app-only' }), mods)).conformance.only, ['C1', 'C3']);
   assert.throws(() => contractText(contract({ C9: 'gone' }), mods), /names C9, which has no module/);
   assert.throws(() => contractText(contract({ C2: ' ' }), mods), /skip\.C2` needs the reason/);
+  // A skipped id the Rust host runs has no module here; the Rust engine applies the skip, so the contract accepts it.
+  assert.deepEqual(JSON.parse(contractText(contract({ C13: 'apps only' }, { rust: ['C13'] }), mods)).conformance.only, ['C1', 'C2', 'C3']);
   assert.throws(() => contractText(contract({ C2: 'x' }, { strict: ['C2'] }), mods), /strict` names C2, which does not run/);
   assert.throws(() => contractText(JSON.stringify({ conformance: { only: [] } }), mods), /`conformance\.skip` must be an object/);
   // A strict id the Rust host runs (no module any more) is accepted; one in neither list is not.

@@ -386,3 +386,22 @@ fn c54_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it(
         "JS: tree.read is null, the file is skipped, clean",
     );
 }
+
+/// The check's own source names the starvable levels it reports; the engine leaves findings in it out (`Check::own_source`), so it needs
+/// no waiver at each name, and the same text in another file is still found.
+#[test]
+fn c54_its_own_source_is_not_judged_and_the_same_text_elsewhere_is() {
+    let text = format!("fn lower() {{\n    {BG}\n}}\n");
+    let d = tree_of(&[
+        ("tools/paddock-dev/src/check/c54.rs", &text),
+        ("tools/paddock-dev/src/other.rs", &text),
+    ]);
+    let answer = crate::ported::rust_answer("C54", d.path(), "fixture");
+    let files: Vec<&str> = answer["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files, ["tools/paddock-dev/src/other.rs"], "{answer}");
+}

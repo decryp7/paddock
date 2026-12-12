@@ -89,26 +89,25 @@ fn starvable(name: &str) -> Option<&'static str> {
     STARVABLE.iter().find(|(k, _)| *k == name).map(|(_, v)| *v)
 }
 
-#[rustfmt::skip]
 const OTHER: [(&str, &str); 16] = [
     (
-        "taskpolicy -b", // conformance: background-qos — a name this check reports, never started
-        "macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU)", // conformance: background-qos — a name this check reports, never started
+        "taskpolicy -b",
+        "macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU)",
     ),
     (
-        "taskpolicy -c background", // conformance: background-qos — a name this check reports, never started
-        "macOS taskpolicy -c background (QoS BACKGROUND for the process)", // conformance: background-qos — a name this check reports, never started
+        "taskpolicy -c background",
+        "macOS taskpolicy -c background (QoS BACKGROUND for the process)",
     ),
     (
-        "taskpolicy -c maintenance", // conformance: background-qos — a name this check reports, never started
-        "macOS taskpolicy -c maintenance (QoS MAINTENANCE: at the background level)", // conformance: background-qos — a name this check reports, never started
+        "taskpolicy -c maintenance",
+        "macOS taskpolicy -c maintenance (QoS MAINTENANCE: at the background level)",
     ),
     (
-        "taskpolicy -d throttle", // conformance: background-qos — a name this check reports, never started
-        "macOS taskpolicy -d throttle (disk I/O after all other I/O)", // conformance: background-qos — a name this check reports, never started
+        "taskpolicy -d throttle",
+        "macOS taskpolicy -d throttle (disk I/O after all other I/O)",
     ),
-    ("ionice -c3", "Linux ionice idle class (disk access only when nothing else uses it)"), // conformance: background-qos — a name this check reports, never started
-    ("chrt --idle", "Linux chrt SCHED_IDLE (runs only when nothing else does)"), // conformance: background-qos — a name this check reports, never started
+    ("ionice -c3", "Linux ionice idle class (disk access only when nothing else uses it)"),
+    ("chrt --idle", "Linux chrt SCHED_IDLE (runs only when nothing else does)"),
     (
         "thread-priority NormalThreadSchedulePolicy::Idle",
         "Linux SCHED_IDLE through the thread-priority crate",
@@ -770,7 +769,6 @@ fn is_separator(t: &str) -> bool {
     matches!(t, ";" | "&&" | "||" | "|" | "&")
 }
 
-#[rustfmt::skip]
 fn scan_commands(tokens: &[Token], sink: &mut Sink) {
     static IONICE_IDLE: LazyLock<Regex> = LazyLock::new(|| rx(r"^(?:-c3|-cidle|--class=(?:3|idle))$"));
     for (i, tok) in tokens.iter().enumerate() {
@@ -794,22 +792,22 @@ fn scan_commands(tokens: &[Token], sink: &mut Sink) {
         let name = match prog {
             "taskpolicy" => {
                 if has("-b") {
-                    Some("taskpolicy -b") // conformance: background-qos — a name this check reports, never started
+                    Some("taskpolicy -b")
                 } else if pair("-c", "background") || has("-cbackground") {
-                    Some("taskpolicy -c background") // conformance: background-qos — a name this check reports, never started
+                    Some("taskpolicy -c background")
                 } else if pair("-c", "maintenance") || has("-cmaintenance") {
-                    Some("taskpolicy -c maintenance") // conformance: background-qos — a name this check reports, never started
+                    Some("taskpolicy -c maintenance")
                 } else if pair("-d", "throttle") || has("-dthrottle") {
-                    Some("taskpolicy -d throttle") // conformance: background-qos — a name this check reports, never started
+                    Some("taskpolicy -d throttle")
                 } else {
                     None
                 }
             }
             "ionice" => {
                 let idle = next.iter().any(|t| IONICE_IDLE.is_match(t));
-                (idle || pair("-c", "3") || pair("-c", "idle") || pair("--class", "3") || pair("--class", "idle")).then_some("ionice -c3") // conformance: background-qos — a name this check reports, never started
+                (idle || pair("-c", "3") || pair("-c", "idle") || pair("--class", "3") || pair("--class", "idle")).then_some("ionice -c3")
             }
-            _ => (has("--idle") || has("-i")).then_some("chrt --idle"), // conformance: background-qos — a name this check reports, never started
+            _ => (has("--idle") || has("-i")).then_some("chrt --idle"),
         };
         if let Some(name) = name {
             sink.push(tok.line, name);
@@ -884,7 +882,6 @@ fn plist_tags(kind: Kind, lexed: &Lexed, stats: &mut Stats) -> Vec<Tag> {
 
 /// Each key with the value tag right after it (in Rust, within two lines; a value farther away belongs to code this cannot follow);
 /// `Adaptive` counts only in a plist (from `<plist`) without `MachServices`.
-#[rustfmt::skip]
 fn scan_plist(kind: Kind, tags: &[Tag], sink: &mut Sink) {
     struct Block {
         xpc: bool,
@@ -919,7 +916,7 @@ fn scan_plist(kind: Kind, tags: &[Tag], sink: &mut Sink) {
             }
         } else if let Some(k) = key.filter(|_| !t.close) {
             let near = kind != Kind::Rust || t.line as i64 - k.line as i64 <= 2;
-            if near && k.content == "ProcessType" && t.name == "string" { // conformance: background-qos — a name this check reports, never started
+            if near && k.content == "ProcessType" && t.name == "string" {
                 if t.content == "Background" {
                     sink.push(k.line, "launchd ProcessType Background");
                 } else if t.content == "Adaptive" {
@@ -1136,6 +1133,11 @@ pub struct C54;
 impl Check for C54 {
     fn id(&self) -> &'static str {
         "C54"
+    }
+
+    /// Its source names the levels and commands it reports (the tables and the lexer's tests), so the engine does not judge that file.
+    fn own_source_is_not_judged(&self) -> bool {
+        true
     }
 
     fn rule(&self) -> u32 {
