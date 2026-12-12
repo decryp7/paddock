@@ -259,6 +259,7 @@ fn start(args: &[OsString], me: ProcessId) -> std::io::Result<Running> {
         // The guardian is a process of its own: it acts as the user too.
         cmd.env(ACT_AS_USER_ENV, "1");
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = std::time::Instant::now();
     let mut child = cmd.spawn()?;
     // Our copy of the ready pipe's write end goes with the command, so a guardian that ends gives end of file.
@@ -574,6 +575,7 @@ pub(crate) fn ensure() -> bool {
 /// Reaps `child`, a process of this one that is expected to end by itself, waiting at most `bound` (polled through its
 /// handle); one that is still there is ended through its handle and then reaped. True when it ended by itself.
 pub(crate) fn reap_within(child: &mut Child, bound: Duration, what: &str) -> bool {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let began = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -955,6 +957,7 @@ impl Ends for OsEnds {
         std::thread::sleep(EMPTY_LOOK);
     }
     fn log(&mut self, line: &str) {
+        // conformance: clock — a stamp written for a log or a record; no test needs to set it
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());

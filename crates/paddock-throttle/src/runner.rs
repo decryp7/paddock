@@ -85,6 +85,7 @@ pub fn run_nested(
             ("Command", json!(args.join(" "))),
         ],
     );
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
     let Ended { code, desc, .. } = exec(h, args, opts, stop, None, run_log);
@@ -519,6 +520,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
 
     let t2 = h.now();
     let run_log = open_run_log(h, &name, args);
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t_run = Instant::now();
     let Ended {
         code,
@@ -572,6 +574,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
             ("Exit", json!(desc)),
         ],
     );
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t_rel = Instant::now();
     acq.release();
     h.log.info(
@@ -856,8 +859,10 @@ fn exec(
     );
     let mut stopped: Option<i32> = None;
     let mut deadline: Option<Instant> = None;
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let run_end = opts.run_max.map(|m| Instant::now() + m);
     let mut over_run = false;
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let t_start = Instant::now();
     let since_start = || u64::try_from(t_start.elapsed().as_micros()).unwrap_or(u64::MAX);
     let mut hang = opts.stall.map(|d| HangWatch::new(d, since_start()));
@@ -888,8 +893,10 @@ fn exec(
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             deadline = Some(Instant::now() + Duration::from_secs(10));
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if !over_run && stopped.is_none() && run_end.is_some_and(|e| Instant::now() >= e) {
             over_run = true;
             let msg = format!(
@@ -901,6 +908,7 @@ fn exec(
             if let Some(id) = id {
                 let _ = kill_tree(id);
             }
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             deadline = Some(Instant::now() + Duration::from_secs(10));
         }
         if !hung
@@ -956,11 +964,13 @@ fn exec(
                         }
                         // By the identity throttle holds (pid plus start time, rule 53): its group, then each process of its tree.
                         let _ = kill_tree(id);
+                        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                         deadline = Some(Instant::now() + Duration::from_secs(10));
                     }
                 }
             }
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if deadline.is_some_and(|d| Instant::now() >= d) {
             let _ = child.kill();
             deadline = None;
@@ -978,7 +988,9 @@ fn exec(
                 &[("DrainMs", json!(h.cfg.drain.as_millis() as u64))],
             );
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let end = Instant::now() + h.cfg.drain;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         while !closed() && Instant::now() < end {
             if stopped.is_none()
                 && let Some(code) = stop()

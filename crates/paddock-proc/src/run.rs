@@ -326,6 +326,7 @@ fn run_bounded_inner(
     });
     drop(tx);
 
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let mut status: Option<std::io::Result<ExitStatus>> = None;
     let mut stopped: Option<Outcome> = None;
@@ -345,6 +346,7 @@ fn run_bounded_inner(
                     if let Some(r) = root {
                         kill_tree(r);
                     }
+                    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                     killed_at = Some(Instant::now());
                 }
             }
@@ -357,6 +359,7 @@ fn run_bounded_inner(
                     if let Some(r) = root {
                         kill_tree(r);
                     }
+                    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                     killed_at = Some(Instant::now());
                 } else {
                     break;

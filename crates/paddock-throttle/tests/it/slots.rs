@@ -409,6 +409,7 @@ fn the_first_cpu_reading_is_primed_and_later_ones_are_percentages() {
     }
     let t = std::time::Instant::now();
     let mut got = None;
+    // conformance: clock — hang guard: a condition wait for the first CPU reading with a 10 s limit; the test ran 0.24 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 41x margin
     while got.is_none() && t.elapsed() < std::time::Duration::from_secs(10) {
         got = paddock_throttle::gate::LoadSource::idle_percent(&l);
         std::thread::yield_now();

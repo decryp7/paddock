@@ -436,6 +436,7 @@ impl Machine for WindowsMachine {
 
     fn wait_exit(&mut self, held: &HeldProcess, bound: Duration) -> (bool, Duration) {
         let ms = u32::try_from(bound.as_millis()).unwrap_or(u32::MAX - 1);
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let t = std::time::Instant::now();
         // SAFETY: the handle was opened with SYNCHRONIZE.
         let exited = unsafe { WaitForSingleObject(held.handle, ms) == WAIT_OBJECT_0 };
