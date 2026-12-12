@@ -20,6 +20,7 @@ mod check_lists;
 mod check_renames;
 mod check_scope;
 mod check_test_filters;
+mod check_repo_doc_scans_frozen;
 mod check_ui_scans_frozen;
 mod check_units;
 mod check_util;

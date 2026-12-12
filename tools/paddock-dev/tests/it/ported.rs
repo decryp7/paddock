@@ -97,9 +97,14 @@ pub(crate) fn hold_with(case: &str, id: &str, root: &Path, paddock: &Path) {
 /// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
 /// exists, its live answer must be the same first: that is the parity a port is measured by, and what a bless then records.
 pub(crate) fn hold(case: &str, id: &str, root: &Path) {
-    let got = crate::recorded::scrub(rust_answer(id, root, "fixture"));
+    hold_as(case, id, root, "fixture");
+}
+
+/// [`hold`] with the run's app named (a check that reads only Paddock's own tree runs as `paddock`, as its JavaScript tests ran it).
+pub(crate) fn hold_as(case: &str, id: &str, root: &Path, app: &str) {
+    let got = crate::recorded::scrub(rust_answer(id, root, app));
     if js_module_present(id) {
-        let js = crate::recorded::scrub(js_answer(id, root, "fixture"));
+        let js = crate::recorded::scrub(js_answer(id, root, app));
         assert_eq!(
             got["findings"], js["findings"],
             "{id} on {case}: the Rust and JavaScript checks differ"
@@ -200,9 +205,20 @@ pub(crate) fn blind(case: &str, id: &str, files: &[(&str, &str)], unreadable: &s
     blind_in(case, id, &tree_of(files), unreadable, reason, None);
 }
 
+/// [`blind`] run as `app` (a check that reads only Paddock's own tree).
+#[cfg(unix)]
+pub(crate) fn blind_as(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str, app: &str) {
+    blind_with(case, id, &tree_of(files), unreadable, reason, None, app);
+}
+
 /// [`blind`] over a tree already made, with a Paddock checkout when the check needs one (C13).
 #[cfg(unix)]
 pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
+    blind_with(case, id, d, unreadable, reason, paddock, "fixture");
+}
+
+#[cfg(unix)]
+fn blind_with(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>, app: &str) {
     use std::os::unix::fs::PermissionsExt;
     let path = d.path().join(unreadable);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -210,7 +226,7 @@ pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: 
         eprintln!("{case}: this user reads a mode 000 file, so the blind case cannot be made here");
         return;
     }
-    let mut opts = options(id, d.path(), "fixture");
+    let mut opts = options(id, d.path(), app);
     if let Some(p) = paddock {
         opts.config = opts.config.with("paddock", json!(p.display().to_string()));
     }

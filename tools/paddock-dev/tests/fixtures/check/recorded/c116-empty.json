@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C116"
+ ],
+ "findings": [
+  {
+   "check": "C116",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/generators.toml",
+   "line": 1,
+   "message": "docs/generators.toml names no [[generator]] entry: the check cannot tell what is covered",
+   "fix": "Add the entries (id, check, regenerate, paths, outputs, cost).",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

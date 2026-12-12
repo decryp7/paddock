@@ -1,0 +1,20 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C167"
+ ],
+ "findings": [
+  {
+   "check": "C167",
+   "severity": "error",
+   "rule": 21,
+   "file": ".gitea/workflows/demo.yml",
+   "line": 1,
+   "message": "job `gates` runs scripts/npm-audit.test.mjs's growth test, which needs the git history, but lacks `fetch-depth: 0` on its actions/checkout step (it fetches one commit, so there is no merge base): it fails as \"not measured: no merge base\" (runs 8327, 8807)",
+   "fix": "Give the job `PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}` in its `env` and `fetch-depth: 0` on its actions/checkout step, as ci.yml's ui job does (138f8b879). Re-run: node conformance/bin/paddock-conformance.mjs --app paddock --root . --only C167"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

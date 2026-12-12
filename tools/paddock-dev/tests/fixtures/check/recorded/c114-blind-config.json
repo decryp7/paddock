@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": "",
+   "line": 1,
+   "message": "not measured: C114 it did not complete (a file could not be read); its precondition failed: 1 listed file(s) could not be read (a/.config/nextest.toml); next step: fix their access and run again",
+   "fix": "Fix the check or its input; a run that did not look is not a pass.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

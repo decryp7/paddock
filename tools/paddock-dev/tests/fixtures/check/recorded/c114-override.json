@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": "a/.config/nextest.toml",
+   "line": 4,
+   "message": "a/.config/nextest.toml: the ci override sets a slow-timeout without a \"# waiver: <why>\" comment directly above it",
+   "fix": "Put a `# waiver: <why this test needs longer>` comment directly above the `[[profile.<p>.overrides]]` header and give its slow-timeout a `terminate-after` (period * N at most 3600 s); a benchmark goes in the `bench` profile. Never raise the default."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -1,0 +1,29 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C117"
+ ],
+ "findings": [
+  {
+   "check": "C117",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/workflows/ci.yml",
+   "line": 10,
+   "message": "job a: this step runs after a failed step (!cancelled()) but not after the job's setup failed (no PADDOCK_JOB_ABORTED test)",
+   "fix": "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (conformance/ci/kit.sh job_setup sets it when the job's setup failed)."
+  },
+  {
+   "check": "C117",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/workflows/ci.yml",
+   "line": 16,
+   "message": "job b: this step runs after a failed step (!cancelled()) but not after the job's setup failed (no PADDOCK_JOB_ABORTED test)",
+   "fix": "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (conformance/ci/kit.sh job_setup sets it when the job's setup failed)."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: this folder is not a git checkout, so its Cargo workspaces and nextest configs cannot be listed (ER-33: a check that did not look does not pass)",
+   "fix": "Run the check in a git checkout (clone the repository; an export or a tarball has no file list)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

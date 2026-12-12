@@ -1,0 +1,22 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C117"
+ ],
+ "findings": [
+  {
+   "check": "C117",
+   "severity": "error",
+   "rule": 3,
+   "file": "",
+   "line": 1,
+   "message": "not measured: C117 it did not complete (a file could not be read); its precondition failed: 1 listed file(s) could not be read (.gitea/workflows/ci.yml); next step: fix their access and run again",
+   "fix": "Fix the check or its input; a run that did not look is not a pass.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -24,3 +24,15 @@ checks read (each file once, by repository path: every file with one of a check'
 the files the real run reported or that carry the check's waiver), redacts token-shaped strings (redact.mjs) and masks host names by
 class (C186), runs the host again over the frozen copy and refuses to write unless every run's answer equals the real-tree one.
 tests/it/check_ui_scans_frozen.rs holds the Rust checks to it.
+
+How tests/fixtures/check/repo-doc-tree.json was made (WP-13, 2026-12-12: C06, C114, C116, C117, C167, C172). From a checkout of
+bd9b8950f (the port's base, where the JavaScript modules still exist), running the script from this folder of a newer checkout:
+
+  node freeze-repo-doc-scans.mjs <checkout at bd9b8950f> repo-doc-tree.json
+
+It runs the JavaScript host over the root as `paddock`, keeps the files of HEAD's tree those checks read (the workflows, the scripts a
+workflow that passes a signing key names, the composite actions, the contracts, the Cargo workspaces and nextest configs, the generator registry, the generated files no entry
+covers, one file per `outputs` glob, and the local gate code that names a container or VM tool; a lockfile's text is never read, so it is
+kept empty), redacts token-shaped strings (redact.mjs) and masks host names by class (C186), at the same length. It then
+makes the frozen copy a git checkout (C114 and C116 list the files through git), runs the host again and refuses to write unless the
+answer equals the real-tree one. tests/it/check_repo_doc_scans_frozen.rs holds the Rust checks to it.
