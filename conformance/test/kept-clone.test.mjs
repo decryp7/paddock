@@ -141,6 +141,23 @@ test('kept-clone reuses the clone on the next job: a fetch of the new commit, an
   assert.equal(git(k, fx.root, 'status', '--porcelain', '--ignored'), '');
 });
 
+test('kept-clone says when tracked text files have CRLF in the working tree though the index has LF, with the git settings that could cause it (C24 on Windows, run 10230)', () => {
+  const fx = fixture();
+  // A machine-wide `core.autocrlf=true` (Git for Windows installs it) and no rule in the repository: the checkout writes CRLF.
+  writeFileSync(join(fx.root, 'home', '.gitconfig'), '[core]\n\tautocrlf = true\n');
+  fx.put('docs/a.svg', '<svg>\n<g/>\n</svg>\n');
+  const sha = fx.commit('svg');
+  const r = job(fx, sha);
+  assert.equal(r.status, 0, `the job still runs: ${r.out}`);
+  assert.match(git(r.stable(), fx.root, 'ls-files', '--eol'), /w\/crlf/, 'the fixture really makes a CRLF checkout');
+  assert.match(r.out, /kept-clone: warning: [1-9][0-9]* tracked file\(s\) have CRLF in the working tree though the index has LF \([^)]*docs\/a\.svg/);
+  assert.match(r.out, /core\.autocrlf=true/, 'the setting that did it is named');
+  // And nothing is said when the checkout is LF.
+  const fy = fixture();
+  fy.put('docs/a.svg', '<svg>\n<g/>\n</svg>\n');
+  assert.doesNotMatch(job(fy, fy.commit('svg')).out, /CRLF/);
+});
+
 test('kept-clone leaks nothing between branches: a file only the other branch has is gone, a run of another commit is exact', () => {
   const fx = fixture();
   const base = git(fx.work, fx.root, 'rev-parse', 'HEAD');

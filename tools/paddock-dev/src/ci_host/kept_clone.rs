@@ -713,6 +713,26 @@ fn run_inner(
             ));
         }
     }
+    // ER-27 (C24 on Windows, run 10230): a checkout with CRLF where the index has LF says so, with the settings that decide it. It only
+    // reports; the shell twin (`survey_line_endings`) says the same.
+    let listing = flow.kc.git(false, &["-C", &stable_text, "ls-files", "--eol"]).unwrap_or_default();
+    let config = flow
+        .kc
+        .git(
+            false,
+            &[
+                "-C",
+                &stable_text,
+                "config",
+                "--show-origin",
+                "--get-regexp",
+                r"^core\.(autocrlf|eol|safecrlf)$",
+            ],
+        )
+        .unwrap_or_default();
+    if let Some(note) = line_ending_note(&listing, &config) {
+        step.say(format!("{NAME}: warning: {note}"));
+    }
     step.say(format!(
         "{NAME}: ready: {} ({}, profile {profile}, {files} files) in {} s",
         flow.sha,
@@ -720,6 +740,38 @@ fn run_inner(
         started.elapsed().as_secs()
     ));
     0
+}
+
+/// What a checkout whose tracked text files have CRLF in the working tree where the index has LF says (`None` when none do): their count,
+/// the first three, and the git settings that decide line endings. `listing` is `git ls-files --eol`, `config` is
+/// `git config --show-origin --get-regexp ...`. A file whose rule says `eol=crlf` is meant to have CRLF and is not counted.
+fn line_ending_note(listing: &str, config: &str) -> Option<String> {
+    let crlf: Vec<&str> = listing
+        .lines()
+        .filter(|l| l.starts_with("i/lf") && l.split_whitespace().nth(1).is_some_and(|w| w == "w/crlf") && !l.contains("eol=crlf"))
+        .filter_map(|l| l.split_once('\t').map(|(_, path)| path))
+        .collect();
+    if crlf.is_empty() {
+        return None;
+    }
+    let settings: Vec<String> = config
+        .lines()
+        .filter_map(|l| {
+            let (origin, kv) = l.split_once('\t')?;
+            let (key, value) = kv.split_once(' ')?;
+            Some(format!("{key}={value} ({origin})"))
+        })
+        .collect();
+    Some(format!(
+        "{} tracked file(s) have CRLF in the working tree though the index has LF ({}); git settings: {}; .gitattributes of the commit decides the rest",
+        crlf.len(),
+        crlf.iter().take(3).copied().collect::<Vec<_>>().join(", "),
+        if settings.is_empty() {
+            "none".to_string()
+        } else {
+            settings.join(";")
+        }
+    ))
 }
 
 /// Rename, then link, then delete the old folder: a folder held open (or a failed link) leaves the work folder where it was.
@@ -1129,6 +1181,23 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_crlf_checkout_where_the_index_has_lf_is_named_with_the_settings_and_a_crlf_by_rule_file_is_not() {
+        let listing = "i/lf    w/crlf  attr/text=auto eol=lf \tdocs/a.svg\ni/lf    w/crlf  attr/text eol=crlf \twin/b.cmd\ni/lf    w/lf    attr/text=auto eol=lf \tc.rs\ni/crlf  w/crlf  attr/-text \td.bin\ni/lf    w/crlf  attr/ \te.md\n";
+        let config = "file:C:/Program Files/Git/etc/gitconfig\tcore.autocrlf true\nfile:.git/config\tcore.eol lf\n";
+        let note = line_ending_note(listing, config).unwrap();
+        assert!(
+            note.starts_with("2 tracked file(s) have CRLF in the working tree though the index has LF (docs/a.svg, e.md)"),
+            "{note}"
+        );
+        assert!(
+            note.contains("core.autocrlf=true (file:C:/Program Files/Git/etc/gitconfig);core.eol=lf (file:.git/config)"),
+            "{note}"
+        );
+        assert_eq!(line_ending_note("i/lf    w/lf    attr/ \tx\n", config), None);
+        assert!(line_ending_note(listing, "").unwrap().contains("git settings: none"));
+    }
+
     use super::*;
 
     const ALL: [PhaseId; 7] = [
