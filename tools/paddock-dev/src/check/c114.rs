@@ -105,7 +105,7 @@ pub fn bound_problem(toml: &str) -> Option<String> {
             trim(line)
         ));
     }
-    if !(seconds > 0.0) {
+    if seconds.is_nan() || seconds <= 0.0 {
         return Some(format!(
             "[profile.default] slow-timeout is not period * terminate-after: {}",
             trim(line)
@@ -153,7 +153,7 @@ pub fn override_problems(toml: &str) -> Vec<(usize, String)> {
             ));
             continue;
         }
-        if !(seconds > 0.0) {
+        if seconds.is_nan() || seconds <= 0.0 {
             problems.push((
                 at + 1,
                 format!(
