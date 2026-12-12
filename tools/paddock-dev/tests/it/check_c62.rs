@@ -47,5 +47,5 @@ fn c62_waivers_skips_test_items_and_other_paths_are_not_read() {
 
 #[test]
 fn live_c62_tree_run_completes() {
-    live_tree_runs("C62");
+    live_tree_runs("C62", "", "paddock");
 }

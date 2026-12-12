@@ -71,5 +71,5 @@ fn c91_files_that_are_not_json_are_read_as_absent() {
 
 #[test]
 fn live_c91_tree_run_completes() {
-    live_tree_runs("C91");
+    live_tree_runs("C91", "", "paddock");
 }

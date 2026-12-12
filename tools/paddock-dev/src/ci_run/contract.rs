@@ -149,8 +149,8 @@ pub fn conformance_args(contract: &Value) -> Result<Vec<String>, String> {
 
 /// The arguments after `./dev conformance` of the checks the Rust host runs on Paddock itself (pair P3, ADR 0022 amendment
 /// 2026-11-19): `--app <app> --root <root> --only <ids>` with the ids of `conformance.rust`. The list is the checks that have no
-/// JavaScript module any more; one in `conformance.only` as well would run in both hosts, so that is an error, and an empty list is
-/// one too (no check would run: ER-33).
+/// JavaScript module any more, less the ones `conformance.skip` names (they run on neither host); one in `conformance.only` as well
+/// would run in both hosts, so that is an error, and an empty list is one too (no check would run: ER-33).
 pub fn conformance_rust_args(contract: &Value) -> Result<Vec<String>, String> {
     let js = conformance_args(contract)?;
     let c = &contract["conformance"];
@@ -166,6 +166,13 @@ pub fn conformance_rust_args(contract: &Value) -> Result<Vec<String>, String> {
                 .ok_or("conformance/paddock.ci.json: `conformance.rust` holds an invalid check id")
         })
         .collect::<Result<_, _>>()?;
+    // A check `conformance.skip` names does not run here on either host (the JavaScript list leaves it out of `conformance.only`).
+    let skip = match c.get("skip") {
+        None => serde_json::Map::new(),
+        Some(Value::Object(m)) => m.clone(),
+        Some(_) => return Err("conformance/paddock.ci.json: `conformance.skip` is not an object of check id to reason".into()),
+    };
+    let ids: Vec<String> = ids.into_iter().filter(|id| !skip.contains_key(id)).collect();
     if ids.is_empty() {
         return Err("conformance/paddock.ci.json: `conformance.rust` is empty (no check would run on the Rust host: ER-33)".into());
     }
@@ -238,6 +245,29 @@ mod tests {
         );
         let no_strict = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": []}});
         assert!(!conformance_args(&no_strict).unwrap().contains(&"--strict".to_string()));
+    }
+
+    /// A check `conformance.skip` names does not run on Paddock itself, on either host: the JavaScript list leaves it out of
+    /// `conformance.only`, and the Rust host's line leaves it out of its `--only` (WP-14 moved C33, C50, C51 and C61, all skipped, to
+    /// the Rust host; without this they would have started running in CI and C100 called C50's [[not_gated]] entry stale).
+    #[test]
+    fn the_rust_hosts_line_leaves_out_what_the_contract_skips() {
+        let c = json!({"conformance": {"app": "paddock", "root": ".", "only": ["C06"], "strict": [], "rust": ["C39", "C50", "C53"],
+            "skip": {"C50": "see docs/gates.toml [[not_gated]] C50", "C07": "a JavaScript check"}}});
+        assert_eq!(
+            conformance_rust_args(&c).unwrap().join(" "),
+            "--app paddock --root . --only C39,C53"
+        );
+        let all = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": [], "rust": ["C50"], "skip": {"C50": "x"}}});
+        assert!(
+            conformance_rust_args(&all).unwrap_err().contains("ER-33"),
+            "skipping every Rust check leaves nothing to run"
+        );
+        let bad = json!({"conformance": {"app": "p", "root": ".", "only": ["C06"], "strict": [], "rust": ["C39"], "skip": ["C50"]}});
+        assert!(
+            conformance_rust_args(&bad).unwrap_err().contains("`conformance.skip`"),
+            "a skip that is not an object is refused"
+        );
     }
 
     #[test]

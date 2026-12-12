@@ -128,5 +128,5 @@ fn c08_an_empty_missing_or_unversioned_artifacts_folder_and_broken_json_are_erro
 
 #[test]
 fn live_c08_tree_run_completes() {
-    live_tree_runs("C08");
+    live_tree_runs("C08", "", "paddock");
 }

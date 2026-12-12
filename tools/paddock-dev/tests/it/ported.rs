@@ -143,45 +143,34 @@ pub(crate) fn live_tree_sound(id: &str) {
     }
 }
 
-/// The run of check `id` over this working tree for a check CI does not gate (`conformance.skip`, docs/gates.toml `not_gated`): the tree
-/// may well hold findings, so soundness here is that the check ran to the end over what it read and passed its own control; while the
-/// JavaScript module exists, its answer over the tree must be the same.
-pub(crate) fn live_tree_runs(id: &str) {
-    let root = repo_root();
+/// The run of check `id` over `rel` of this working tree as app `app` (`""` and `paddock` for the root) for a check whose findings on
+/// the real tree are expected (a check the contract skips, or one that runs only on the apps): it ran, looked, passed its control and
+/// met its precondition, and while the JavaScript module exists, its answer is the JavaScript one. Unlike [`live_tree_sound`] it does
+/// not ask for zero errors.
+pub(crate) fn live_tree_runs(id: &str, rel: &str, app: &str) {
+    let root = repo_root().join(rel);
     let id_owned = id.to_string();
+    let app_owned = app.to_string();
     let r = paddock_testkit::guarded("a ported check over the live tree", LIVE_STALL, {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
             let opts = RunOptions {
-                base_ref: Some(live_base(&root)),
-                ..options(&id_owned, &root, "paddock")
+                base_ref: Some(live_base(&repo_root())),
+                ..options(&id_owned, &root, &app_owned)
             };
             run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
-    let json = r.json();
-    let runs = json["runs"].as_array().unwrap();
-    assert!(!runs.is_empty(), "{id}: the report has no run record");
-    for run in runs {
-        if run["notCheckedOut"].as_array().is_some_and(|a| !a.is_empty()) {
-            paddock_testkit::not_measured::record(
-                env!("CARGO_PKG_NAME"),
-                &format!("{id}: a path of this commit is not checked out here (a sparse checkout)"),
-                "run it in a full checkout",
-            );
-            return;
-        }
-        assert!(
-            run["ran"] == true && run["completed"] == true && run["control"] == true,
-            "{id}: did not run to the end: {run}"
-        );
-    }
+    let report = r.json();
+    let without_errors = json!({"errors": 0, "findings": [], "runs": report["runs"]});
+    let problems = crate::recorded::live_tree_problems(&without_errors);
+    assert!(problems.is_empty(), "{id} over {rel} as {app}: the run is not sound: {problems:?}");
     if js_module_present(id) {
         assert_eq!(
-            shared_part(&json),
-            js_answer(id, &root, "paddock"),
-            "{id} over this tree: the Rust and JavaScript checks differ"
+            shared_part(&report),
+            js_answer(id, &root, app),
+            "{id} over {rel} as {app}: the Rust and JavaScript checks differ"
         );
     }
 }

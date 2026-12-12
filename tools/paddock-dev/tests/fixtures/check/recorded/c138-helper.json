@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C138"
+ ],
+ "findings": [
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "ui/projects/lib/widgets/src/bare.ts",
+   "line": 2,
+   "message": "the `owned-scroll` waiver for this `scrollTop` has no reason",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "ui/projects/lib/widgets/src/gesture.ts",
+   "line": 2,
+   "message": "writes `scrollTop` outside a component: the scroller it is given is not known to carry the shared style",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

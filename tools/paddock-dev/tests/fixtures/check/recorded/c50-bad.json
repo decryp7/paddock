@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C50"
+ ],
+ "findings": [
+  {
+   "check": "C50",
+   "severity": "error",
+   "rule": 43,
+   "file": "apps/a/app/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "no start test: none of its Rust tests runs the composed start through paddock_shell::testing::start",
+   "fix": "Compose the app in one function (`pub fn app(builder, shell, launch, tray_backend)` with `shell.tray(..).launch(launch).add_to(builder)`), use it in `run`, and test it with `paddock_shell::testing::start` and a `HeadlessTray` (see templates/repo)."
+  },
+  {
+   "check": "C50",
+   "severity": "error",
+   "rule": 43,
+   "file": "apps/a/app/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "opens its own main window (paddock_window::tauri::start or create_main): the shell opens it (Builder::launch and Builder::add_to)",
+   "fix": "Compose the app in one function (`pub fn app(builder, shell, launch, tray_backend)` with `shell.tray(..).launch(launch).add_to(builder)`), use it in `run`, and test it with `paddock_shell::testing::start` and a `HeadlessTray` (see templates/repo)."
+  },
+  {
+   "check": "C50",
+   "severity": "error",
+   "rule": 43,
+   "file": "apps/a/app/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "installs no paddock_log: the shared crates' log lines (the start's error among them) go nowhere",
+   "fix": "Compose the app in one function (`pub fn app(builder, shell, launch, tray_backend)` with `shell.tray(..).launch(launch).add_to(builder)`), use it in `run`, and test it with `paddock_shell::testing::start` and a `HeadlessTray` (see templates/repo)."
+  }
+ ],
+ "waived": [],
+ "errors": 3,
+ "warnings": 0
+}

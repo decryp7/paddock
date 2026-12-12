@@ -58,15 +58,22 @@ The Rust checks (generated from each check's `impl Check`):
 | C30 | Rust tests do not assert on the wall clock | root | gate | all | ported |
 | C31 | ADR and rule numbers are unique | root | gate | all | ported |
 | C32 | The translation catalogs are current | apps | gate | ui | ported |
+| C33 | Every window is checked with axe; keyboard flows and the accent are tested | apps | gate | ui | ported |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all | ported |
 | C36 | Parser crates have a fuzz target or a never-panics test | both | report-only | all | ported |
 | C37 | One integration-test binary per crate; every workspace member tested in CI and on the workspace hack | root | gate | all | ported |
 | C39 | Tests never free a port they probe | both | gate | all | ported |
+| C43 | sticky table headers stay above their rows | both | gate | all | ported |
+| C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all | ported |
+| C48 | Apps on the shared shell grant their dialog windows paddock-shell:dialog | both | gate | all | ported |
+| C50 | Every app on the shell lets the shell open its start, and tests it | both | gate | all | ported |
+| C51 | Starts are judged on run state, not on a fixed wait (report-only) | both | report-only | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C54 | Work a person waits for never runs at an OS starvable background level | both | gate | all | ported |
 | C56 | Every app reads the build commit and date under the names build-env sets | both | gate | all | ported |
 | C57 | No tracked file is a symlink | root | gate | all | ported |
 | C59 | Every app that wires the shared updater says how it installs | both | gate | all | ported |
+| C61 | The app loads the family Material bridge and has no Material theme of its own | both | report-only | all | ported |
 | C62 | Every limit row has a case, and limit-shaped constants are in a registry | both | report-only | all | ported |
 | C71 | Tests do not settle on real time | both | gate | all | ported |
 | C91 | Per-machine installers use the shared include | apps | gate | rust | ported |
@@ -79,10 +86,14 @@ The Rust checks (generated from each check's `impl Check`):
 | C120 | No guessing of the cargo build-folder layout | both | gate | all | ported |
 | C123 | a Rust test starts ./dev, cargo or node only through paddock_testkit::TestCommand | root | gate | all | ported |
 | C131 | A golden file holds no value of the machine that captured it | root | gate | all | ported |
+| C136 | A unit test that starts a live mock feed runs it on a clock the test moves | root | gate | all | ported |
+| C137 | An app e2e spec imports the kit by package name only when its CI job builds it | root | gate | all | ported |
+| C138 | Scrollers our code positions make no scroll moves of their own | both | gate | all | ported |
 | C141 | every setup-rust use passes the S3 cache key in its own with:, and nothing else names it | root | gate | all | ported |
 | C145 | docs/lessons.md keeps its format: a blank line before every heading, one title, no repeated heading | root | gate | all | born in Rust |
 | C154 | specs wait on a condition, not a fixed time, and put the real timers back after faking them | root | gate | all | ported |
 | C155 | hostTests exceptions agree with the OS placement derived from the code | root | gate | all | ported |
+| C156 | An axe scan in an e2e spec runs with the page held still (withPageStill or axeViolations) | root | gate | all | ported |
 | C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | both | gate | all | ported |
 | C171 | Rust tests build absolute paths with paddock_testkit::path, never from a Unix-style literal | both | gate | all | ported |
 | C173 | No new shell, PowerShell, Python or JavaScript tooling file outside the allow list and its shrink-only baseline | root | gate | all | born in Rust |
@@ -115,14 +126,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
 | C28 | The repo baseline files equal the Paddock templates | apps | gate | all |
-| C33 | Every window is checked with axe; keyboard flows and the accent are tested | apps | gate | ui |
 | C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |
-| C43 | sticky table headers stay above their rows | both | gate | all |
-| C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all |
-| C48 | Apps on the shared shell grant their dialog windows paddock-shell:dialog | both | gate | all |
-| C50 | Every app on the shell lets the shell open its start, and tests it | both | gate | all |
-| C51 | Starts are judged on run state, not on a fixed wait (report-only) | both | report-only | all |
-| C61 | The app loads the family Material bridge and has no Material theme of its own | both | report-only | all |
 | C79 | Binaries that start supervised children call the orphan guardian | root | gate | all |
 | C85 | Every feature has a row with its real-engine test and VM steps (features.toml, report-only) | apps | report-only | all |
 | C98 | temporary opt-outs of the read retry end on time | root | gate | all |
@@ -132,13 +136,9 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C117 | steps that run after a failure also stop when the job setup failed | root | gate | all |
 | C128 | Tests take a recorded pid's identity through the kit, never ProcessId::of | root | gate | all |
 | C135 | The test leak detector is switched off only where listed | root | gate | all |
-| C136 | A unit test that starts a live mock feed runs it on a clock the test moves | root | gate | all |
-| C137 | An app e2e spec imports the kit by package name only when its CI job builds it | root | gate | all |
-| C138 | Scrollers our code positions make no scroll moves of their own | both | gate | all |
 | C139 | the exceptions to paddock/e2e-ready-reads (eslint-suppressions.json) only shrink | root | gate | all |
 | C140 | Every per-item opt-out of the bulk-call lint is counted in a list that only shrinks | root | gate | all |
 | C143 | A spawned program is never a join with a relative first part | root | gate | all |
-| C156 | An axe scan in an e2e spec runs with the page held still (withPageStill or axeViolations) | root | gate | all |
 | C167 | A workflow job that runs the merge-base growth tests checks out the history and names the base ref | root | gate | all |
 | C172 | Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh) | root | report-only | all |
 <!-- checks:end -->

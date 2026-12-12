@@ -431,11 +431,17 @@ fn rust_check_modules() -> Vec<String> {
         .collect()
 }
 
-/// The ids `conformance.rust` of `conformance/paddock.ci.json` names, through the one accessor of that contract.
+/// The ids the Rust host's conformance line runs (`--only`), through the one accessor of the contract: `conformance.rust` less what
+/// `conformance.skip` names.
 fn contract_rust_ids() -> Vec<String> {
     let args = paddock_dev::ci_run::contract::conformance_rust_args_at(&repo()).unwrap();
     let only = args.iter().position(|a| a == "--only").and_then(|i| args.get(i + 1)).unwrap();
     only.split(',').map(str::to_string).collect()
+}
+
+/// The contract (`conformance/paddock.ci.json`) as JSON.
+fn contract_json() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(repo().join("conformance/paddock.ci.json")).unwrap()).unwrap()
 }
 
 /// The checks the JavaScript host still lists (`list --json`).
@@ -463,8 +469,8 @@ fn the_registry_is_one_list_in_id_order_and_names_every_check_module() {
     }
 }
 
-/// Pair P3: a check that the JavaScript host no longer lists runs on the Rust host through `conformance.rust` of the contract, and that
-/// list holds nothing else; a check both hosts have (C139 until it is retired) stays in `conformance.only` and agrees on its metadata.
+/// Pair P3: a check that the JavaScript host no longer lists runs on the Rust host through `conformance.rust` of the contract (unless
+/// `conformance.skip` names it), and that list holds nothing else; a check both hosts have (C139 until it is retired) stays in `conformance.only` and agrees on its metadata.
 #[test]
 fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_lists() {
     let js = js_list();
@@ -474,11 +480,25 @@ fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_l
         .map(|c| c.id().to_string())
         .filter(|id| !js_ids.contains(&id.as_str()))
         .collect();
-    let listed = contract_rust_ids();
+    let contract = contract_json();
+    let listed: Vec<String> = contract["conformance"]["rust"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
     assert!(
         rust_only == listed,
         "`conformance.rust` of conformance/paddock.ci.json must be the checks only the Rust host has, in id order; set it to\n{}",
         serde_json::to_string(&rust_only).unwrap()
+    );
+    // The line CI runs leaves out what `conformance.skip` names, as the JavaScript host's `conformance.only` does.
+    let skip = contract["conformance"]["skip"].as_object().cloned().unwrap_or_default();
+    let run: Vec<String> = rust_only.iter().filter(|id| !skip.contains_key(id.as_str())).cloned().collect();
+    assert_eq!(
+        contract_rust_ids(),
+        run,
+        "the Rust host's line is `conformance.rust` less `conformance.skip`"
     );
     for entry in check::conformance::list_checks(&check::registry()).as_array().unwrap() {
         let Some(theirs) = js.iter().find(|j| j["id"] == entry["id"]) else {

@@ -56,6 +56,7 @@ mention icons/tools/ the icons steps of the ui job (Linux) and the icon install 
 mention ui/ the shared UI's e2e specs and config run on Linux (the ui and e2e jobs), where they write the folders
 mention apps/debrief/app/scripts/screenshots/ the screenshot capture, run by hand
 mention apps/dyno/app/playwright.config.ts names the folder the screenshots project writes (SCREENSHOTS=1, by hand)
+mention tools/paddock-dev/tests/fixtures/check/ui-scans-tree.json a frozen copy of source files whose text names docs/screenshots; the frozen-tree test writes them to a temporary folder and reads no folder of the checkout
 mention apps/dyno/app/src-tauri/src/tray_look.rs doc comment
 mention apps/dyno/crates/dyno-core/ doc comments, and the tray_sheets example writes the design sheets (run by hand)
 mention apps/pitcrew/app/ the screenshots project writes the folder (SCREENSHOTS=1, by hand)

@@ -96,5 +96,5 @@ fn c07_the_preflight_flags_a_skip_ci_commit_and_a_fix_branch_with_commits_the_ta
 
 #[test]
 fn live_c07_tree_run_completes() {
-    live_tree_runs("C07");
+    live_tree_runs("C07", "", "paddock");
 }

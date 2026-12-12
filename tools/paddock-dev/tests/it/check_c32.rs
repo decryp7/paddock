@@ -65,5 +65,5 @@ fn c32_the_config_named_in_paddock_conformance_json_and_the_root_install_are_use
 
 #[test]
 fn live_c32_tree_run_completes() {
-    live_tree_runs("C32");
+    live_tree_runs("C32", "", "paddock");
 }
