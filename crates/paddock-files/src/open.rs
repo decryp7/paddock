@@ -605,7 +605,7 @@ mod tests {
             .unwrap();
         hung.join().unwrap();
         assert!(
-            // conformance: clock — hang guard: a wide safety limit; the test waits on the event, not on the time
+            // conformance: clock — hang guard: the child is stopped at its own short timeout, this 20 s limit only catches a hang; the test ran 0.22 s (nextest, 2026-12-12, host 1-minute load 30 to 46), 90x margin
             started.elapsed() < Duration::from_secs(20),
             "the reaper stopped the child at its timeout"
         );

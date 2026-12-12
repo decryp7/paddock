@@ -111,8 +111,13 @@ impl PathGrants {
         access: Access,
         source: GrantSource,
     ) -> Result<GrantedPath> {
-        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-        self.grant_at(window, path, access, source, Instant::now())
+        self.grant_at(
+            window,
+            path,
+            access,
+            source,
+            paddock_env::clock::SystemClock.instant(),
+        )
     }
 
     pub(crate) fn grant_at(
@@ -179,8 +184,13 @@ impl PathGrants {
         access: Access,
         extensions: &[&str],
     ) -> Result<GrantedPath> {
-        // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-        self.check_at(window, raw, access, extensions, Instant::now())
+        self.check_at(
+            window,
+            raw,
+            access,
+            extensions,
+            paddock_env::clock::SystemClock.instant(),
+        )
     }
 
     pub(crate) fn check_at(

@@ -59,7 +59,7 @@ use ::tauri::{
 };
 use paddock_commands::labels::{Label, resolve};
 use serde_json::Value;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod sizing;
 pub use sizing::user_resize_started;
@@ -558,8 +558,7 @@ pub fn close_requested<R: Runtime>(app: &AppHandle<R>, label: &str) -> bool {
     let Some(dialogs) = app.try_state::<Dialogs>() else {
         return true;
     };
-    // conformance: clock — edge of a core that takes the Instant as an argument; a test passes its own
-    match dialogs.close_request(label, Instant::now()) {
+    match dialogs.close_request(label, paddock_env::clock::SystemClock.instant()) {
         CloseDecision::Close => true,
         CloseDecision::Keep => false,
         CloseDecision::Ask => {

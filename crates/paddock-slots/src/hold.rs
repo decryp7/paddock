@@ -2,7 +2,7 @@ use crate::{FsLocks, OwnerInfo, SlotError, SlotId, SlotLocks};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 /// Why a hold ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,8 +139,8 @@ pub fn acquire_within_preferring<L: SlotLocks>(
 /// A token no other holder has had: process id, clock and a counter, in hex.
 pub fn fresh_token() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let nanos = SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!(

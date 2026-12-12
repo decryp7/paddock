@@ -965,10 +965,9 @@ fn link_folder(toolchain: &Toolchain, root: &Path) -> std::io::Result<Option<Pat
         return Ok(Some(dir));
     }
     std::fs::create_dir_all(root)?;
-    // conformance: clock — compared with file modification times or OS process start times, which only the real clock matches
-    sweep(root, std::time::SystemTime::now());
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let nanos = std::time::SystemTime::now()
+    sweep(root, paddock_env::clock::SystemClock.system_time());
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let staging = root.join(format!(

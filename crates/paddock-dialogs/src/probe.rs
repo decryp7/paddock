@@ -216,8 +216,7 @@ struct Trace {
 impl Default for Trace {
     fn default() -> Self {
         Self {
-            // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-            start: std::time::Instant::now(),
+            start: paddock_env::clock::SystemClock.instant(),
             calls: Default::default(),
         }
     }
