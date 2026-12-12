@@ -103,42 +103,93 @@ impl LogCapture {
     /// bounds the whole wait, the quiet part included: an endpoint that keeps ending connections is [`Settled::NeverQuiet`],
     /// not a hang. The quiet part can only miss a very late extra, never invent one.
     pub fn wait_settled(&self, from: usize, n: usize, guard: Duration, quiet: Duration) -> Settled {
-        let until = Instant::now() + guard;
+        let start = Instant::now();
         if !self.wait_for_end_lines_since(from, n, guard) {
             return Settled::TooFew;
         }
-        let count = |l: &Vec<String>| {
-            l.iter()
-                .skip(from)
-                .filter(|x| x.contains(END_MARKER))
-                .count()
-        };
-        let mut g = self.0.0.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Settled::NeverQuiet;
-            }
-            let seen = count(&g);
-            let (next, timeout) = self
-                .0
-                .1
-                .wait_timeout_while(g, quiet.min(left), |l| count(l) == seen)
-                .unwrap_or_else(|p| p.into_inner());
-            g = next;
-            if timeout.timed_out() {
-                return if quiet <= left {
-                    Settled::Quiet
-                } else {
-                    Settled::NeverQuiet
-                };
-            }
-        }
+        settle(
+            &mut Live {
+                log: self,
+                from,
+                start,
+            },
+            guard,
+            quiet,
+        )
     }
 
     /// Whether nothing was logged.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// What the quiet-window loop needs from the world: the end lines counted so far, the time spent, and a wait for the count to change.
+/// [`Live`] is the real one (a capture and the clock); the tests of the loop give a scripted one, so no test of it depends on how a
+/// loaded machine schedules a thread (ER-12).
+trait Settle {
+    /// The time spent since the wait began (the first wait for the expected lines included).
+    fn elapsed(&self) -> Duration;
+    /// The end lines counted so far.
+    fn count(&self) -> usize;
+    /// Waits at most `max` for the count to differ from `seen`: true when it did, false when `max` passed first.
+    fn changed(&mut self, seen: usize, max: Duration) -> bool;
+}
+
+/// The quiet-window loop of [`LogCapture::wait_settled`]: no further end line for `quiet` is [`Settled::Quiet`]; lines still arriving when
+/// `guard` is spent are [`Settled::NeverQuiet`] (so is a quiet time that does not fit in what is left of the guard).
+fn settle(world: &mut impl Settle, guard: Duration, quiet: Duration) -> Settled {
+    loop {
+        let left = guard.saturating_sub(world.elapsed());
+        if left.is_zero() {
+            return Settled::NeverQuiet;
+        }
+        let seen = world.count();
+        if !world.changed(seen, quiet.min(left)) {
+            return if quiet <= left {
+                Settled::Quiet
+            } else {
+                Settled::NeverQuiet
+            };
+        }
+    }
+}
+
+/// The real world of [`settle`]: the end lines of a capture from index `from` on, and the clock since `start`.
+struct Live<'a> {
+    log: &'a LogCapture,
+    from: usize,
+    start: Instant,
+}
+
+impl Live<'_> {
+    fn count_in(&self, lines: &[String]) -> usize {
+        lines
+            .iter()
+            .skip(self.from)
+            .filter(|x| x.contains(END_MARKER))
+            .count()
+    }
+}
+
+impl Settle for Live<'_> {
+    fn elapsed(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    fn count(&self) -> usize {
+        self.count_in(&self.log.lines())
+    }
+
+    fn changed(&mut self, seen: usize, max: Duration) -> bool {
+        let g = self.log.0.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (_held, timeout) = self
+            .log
+            .0
+            .1
+            .wait_timeout_while(g, max, |l| self.count_in(l) == seen)
+            .unwrap_or_else(|p| p.into_inner());
+        !timeout.timed_out()
     }
 }
 
@@ -197,28 +248,117 @@ pub fn process_capture() -> Result<LogCapture, String> {
 mod tests {
     use super::*;
 
+    /// A scripted world: the next end line arrives after `gap(count)` (never when `None`), on a clock that only the script moves.
+    struct Script<G: Fn(usize) -> Option<Duration>> {
+        now: Duration,
+        count: usize,
+        gap: G,
+    }
+
+    impl<G: Fn(usize) -> Option<Duration>> Settle for Script<G> {
+        fn elapsed(&self) -> Duration {
+            self.now
+        }
+
+        fn count(&self) -> usize {
+            self.count
+        }
+
+        fn changed(&mut self, _seen: usize, max: Duration) -> bool {
+            match (self.gap)(self.count) {
+                Some(g) if g <= max => {
+                    self.now += g;
+                    self.count += 1;
+                    true
+                }
+                _ => {
+                    self.now += max;
+                    false
+                }
+            }
+        }
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// A writer that never goes quiet (a line every 10 ms, the quiet time 50 ms) ends the wait at the guard, not never. The clock is the
+    /// script's, so no machine load moves it (it was a real thread against a real 50 ms window, and failed under load).
     #[test]
     fn a_writer_that_never_goes_quiet_ends_the_wait_at_the_guard_not_never() {
-        let log = LogCapture::new();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (writer, flag) = (log.clone(), stop.clone());
-        let t = std::thread::spawn(move || {
-            let mut n = 0;
-            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
-                writer.push(format!("INFO {END_MARKER} id=a{n} drain=eof"));
-                n += 1;
-                std::thread::yield_now();
-            }
-        });
-        let started = Instant::now();
-        let result = log.wait_settled(0, 1, Duration::from_millis(300), Duration::from_millis(50));
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        t.join().expect("the writer");
-        assert_eq!(result, Settled::NeverQuiet);
+        let mut world = Script {
+            now: Duration::ZERO,
+            count: 0,
+            gap: |_| Some(ms(10)),
+        };
+        assert_eq!(settle(&mut world, ms(300), ms(50)), Settled::NeverQuiet);
         assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "bounded by the guard"
+            world.now >= ms(300),
+            "the wait ended at the guard: {:?}",
+            world.now
         );
+        assert!(world.count > 0, "lines arrived while it waited");
+    }
+
+    /// A gap longer than the quiet time ends the window as `Quiet`, however many lines came before it.
+    #[test]
+    fn a_gap_longer_than_the_quiet_time_settles_and_a_shorter_one_does_not() {
+        let mut gap_after_three = Script {
+            now: Duration::ZERO,
+            count: 0,
+            gap: |c| (c < 3).then(|| ms(40)),
+        };
+        assert_eq!(
+            settle(&mut gap_after_three, ms(300), ms(50)),
+            Settled::Quiet
+        );
+        assert_eq!(
+            gap_after_three.count, 3,
+            "the three lines came, then 50 ms of quiet"
+        );
+        let mut too_short = Script {
+            now: Duration::ZERO,
+            count: 0,
+            gap: |_| Some(ms(49)),
+        };
+        assert_eq!(settle(&mut too_short, ms(300), ms(50)), Settled::NeverQuiet);
+    }
+
+    /// A quiet time that does not fit in what is left of the guard is `NeverQuiet`, not `Quiet` (the endpoint was not seen quiet).
+    #[test]
+    fn a_quiet_time_longer_than_the_guard_is_never_quiet() {
+        let mut silent = Script {
+            now: Duration::ZERO,
+            count: 0,
+            gap: |_| None,
+        };
+        assert_eq!(settle(&mut silent, ms(30), ms(50)), Settled::NeverQuiet);
+        let mut fits = Script {
+            now: Duration::ZERO,
+            count: 0,
+            gap: |_| None,
+        };
+        assert_eq!(settle(&mut fits, ms(300), ms(50)), Settled::Quiet);
+    }
+
+    /// The real world: a line that is already there when the wait looks counts as a change at once, with no waiting.
+    #[test]
+    fn the_live_world_sees_a_line_that_arrived_before_it_looked() {
+        let log = LogCapture::new();
+        let mut live = Live {
+            log: &log,
+            from: 0,
+            start: Instant::now(),
+        };
+        assert_eq!(live.count(), 0);
+        log.push(format!("INFO {END_MARKER} id=a1 drain=eof"));
+        log.push("INFO not an end line");
+        assert!(
+            live.changed(0, Duration::from_secs(5)),
+            "the pushed line is a change"
+        );
+        assert_eq!(live.count(), 1, "only end lines count");
     }
 
     #[test]

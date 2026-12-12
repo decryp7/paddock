@@ -5627,3 +5627,11 @@ after the click); the likeliest cause is software rendering of the whole page on
 hang detector set over that worst case, with the measurements beside it. **Lesson:** the slowness of a leg is measured with its server and recording
 switched one at a time (four trials of 25 here) before a limit is chosen; a bring-to-front, a trace change and an unpinned clock each looked plausible and moved
 nothing or little.
+
+2026-12-13, `paddock-ipc` `endings::log` test `a_writer_that_never_goes_quiet_ends_the_wait_at_the_guard_not_never` failed once (FLKY-FL 2/2, push gate of
+`chore/c174-blocking`, machine load about 40). It ran a real writer thread against `wait_settled`'s real 50 ms quiet window: a writer that is not scheduled for
+50 ms (or 300 ms before its first line) is a quiet log, so the wait answers `Quiet` or `TooFew`, never `NeverQuiet`. **Not reproduced:** 100 unloaded runs, then
+400 runs at 28 in parallel beside 14 busy loops, then 1500 at 112 beside 56 busy loops: 0 failures in 2000 loaded runs, so the rate is below about 1 in 2000 and
+the cause is shown by mechanism (the scripted test of a gap longer than the quiet time answers `Quiet`), not by a rate (ER-28). **Fix:** the loop is `settle`, over a
+`Settle` seam (the count, the elapsed time, a wait for a change); `Live` is the real one, the tests drive a scripted clock, so no test of the window depends on a
+scheduler. **Lesson:** a test of a time window never uses a real thread and the real clock for the "keeps arriving" side; give the loop its clock (ER-12).
