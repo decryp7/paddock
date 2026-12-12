@@ -33,13 +33,25 @@ pub trait Clock: Send + Sync {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct SystemClock;
 
-impl Clock for SystemClock {
-    fn system_time(&self) -> SystemTime {
+impl SystemClock {
+    /// The wall clock. Inherent, so a call site needs no `use` of [`Clock`] (and a `cfg`-gated function leaves no unused import).
+    pub fn system_time(&self) -> SystemTime {
         SystemTime::now()
     }
 
-    fn instant(&self) -> Instant {
+    /// The monotonic clock, inherent for the same reason.
+    pub fn instant(&self) -> Instant {
         Instant::now()
+    }
+}
+
+impl Clock for SystemClock {
+    fn system_time(&self) -> SystemTime {
+        SystemClock::system_time(self)
+    }
+
+    fn instant(&self) -> Instant {
+        SystemClock::instant(self)
     }
 }
 
