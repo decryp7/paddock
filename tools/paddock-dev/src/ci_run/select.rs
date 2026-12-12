@@ -17,12 +17,13 @@
 //! The planner computes the kept phases with the same [`narrow_lines`] the executor applies, so the two cannot disagree (ER-22).
 
 use super::Line;
+use paddock_ci_config::settings::PADDOCK_PLAN_SELECTION;
 use paddock_repo_graph::model::glob;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The environment variable a job passes the plan job's `selection` output in.
-pub const ENV: &str = "PADDOCK_PLAN_SELECTION";
+pub const ENV: &str = PADDOCK_PLAN_SELECTION.name;
 
 /// One project's narrowed selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

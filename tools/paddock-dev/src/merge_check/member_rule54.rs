@@ -16,6 +16,7 @@ use super::generator_step::Step;
 use super::member_trial::{self, Reader};
 use crate::ci_runs::rule54::member::{MemberState, required_at};
 use crate::merge_check::gates::GateRun;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_RULE54;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -42,7 +43,7 @@ pub trait Look {
 pub struct Real;
 
 /// The variable of the tests' stand-in, like `PADDOCK_MERGE_CHECK_TRIAL`.
-pub const STAND_IN: &str = "PADDOCK_MERGE_CHECK_RULE54";
+pub const STAND_IN: &str = PADDOCK_MERGE_CHECK_RULE54.name;
 
 /// The tests' stand-in ([`STAND_IN`]): `not-applicable`, `green`, `missing:a,b` or `red:a,b` answers without the planner and the trial.
 /// Anything else is not held, never a pass.
