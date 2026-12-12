@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 /// The phase ids of a download job, in order (`resume` only when a partial file is resumed).
 pub mod phases {
@@ -810,8 +810,7 @@ fn throttle_wait(config: &Config, resp: &Response) -> Duration {
         resp.headers
             .retry_after
             .as_deref()
-            // conformance: clock — edge read of the wall clock: the logic takes the time as an argument, a test passes its own
-            .and_then(|v| parse_retry_after(v, SystemTime::now())),
+            .and_then(|v| parse_retry_after(v, paddock_env::clock::SystemClock.system_time())),
     )
 }
 

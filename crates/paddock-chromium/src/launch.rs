@@ -434,8 +434,8 @@ fn me() -> Option<ProcessId> {
 fn unique_dir(base: &Path) -> PathBuf {
     static LAUNCHES: AtomicU64 = AtomicU64::new(0);
     let k = LAUNCHES.fetch_add(1, Ordering::Relaxed);
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let n = std::time::SystemTime::now()
+    let n = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);

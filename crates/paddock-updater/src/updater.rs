@@ -353,8 +353,7 @@ impl Updater {
             records,
             emit,
             now: Box::new(unix_now),
-            // conformance: clock — start of a monotonic timer kept in this value; no test needs to set it
-            started: Instant::now(),
+            started: paddock_env::clock::SystemClock.instant(),
         }
     }
 

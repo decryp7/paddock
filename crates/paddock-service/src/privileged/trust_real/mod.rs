@@ -62,8 +62,8 @@ fn walk_no_follow(
 
 /// Renames `path` next to itself to a free name; the entry is never opened or followed.
 fn rename_aside_free(path: &str) -> io::Result<String> {
-    // conformance: clock — a unique name from the wall clock; its value is never compared
-    let secs = std::time::SystemTime::now()
+    let secs = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     for n in 0..100 {
