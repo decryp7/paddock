@@ -2,6 +2,11 @@
 //! the same inputs and must append the same lines to `$GITHUB_ENV` and print the same. The date is the day the test runs (both read
 //! the clock), so the comparison runs twice around a midnight at worst. The probe sees a difference: the commit lower-casing and the
 //! `unknown` case are compared too.
+//!
+//! A sha that is not a sha makes both fall back to `git rev-parse HEAD` in the folder they run in. In the checkout that read is
+//! another process the test does not control: the script gives git 5 s and answers `unknown` when it runs out, the tool waits for it,
+//! so on a loaded Windows runner (run 10212, the test took 9 s) the two printed different commits. Those cases therefore run in a
+//! folder that is no git repository (git ceiling set), where both answer `unknown` whatever the load (ER-12, ER-28).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_testkit::TestCommand;
@@ -11,8 +16,11 @@ fn repo() -> PathBuf {
     paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
 }
 
-fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path) -> (i32, String, String) {
-    program.env("GITHUB_ENV", env_file).current_dir(repo());
+fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path, cwd: &Path) -> (i32, String, String) {
+    program.env("GITHUB_ENV", env_file).current_dir(cwd);
+    if let Some(parent) = cwd.parent() {
+        program.env("GIT_CEILING_DIRECTORIES", parent);
+    }
     if let Some(s) = sha {
         program.env("GITHUB_SHA", s);
     }
@@ -29,6 +37,9 @@ fn run(program: &mut TestCommand, sha: Option<&str>, env_file: &Path) -> (i32, S
 #[test]
 fn the_rust_command_and_the_script_append_and_print_the_same() {
     let dir = tempfile::tempdir().unwrap();
+    let no_repo = dir.path().join("no-repo");
+    std::fs::create_dir(&no_repo).unwrap();
+    let script = repo().join("conformance/ci/build-env.mjs");
     for (n, sha) in [
         Some("ABCDEF0123456789abcdef0123456789abcdef01"),
         Some("abcdef0"),
@@ -41,13 +52,18 @@ fn the_rust_command_and_the_script_append_and_print_the_same() {
         let (a, b) = (dir.path().join(format!("rust{n}")), dir.path().join(format!("node{n}")));
         std::fs::write(&a, "A=1\n").unwrap();
         std::fs::write(&b, "A=1\n").unwrap();
-        let rust = run(crate::dev_bin::command().args(["ci", "build-env"]), sha, &a);
-        let node = run(
-            paddock_testkit::TestCommand::new("node").arg("conformance/ci/build-env.mjs"),
-            sha,
-            &b,
-        );
+        // A real sha never reads git; any other input falls back to git, which must find nothing (see the module comment).
+        let cwd = if sha.is_some_and(|s| s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit())) {
+            repo()
+        } else {
+            no_repo.clone()
+        };
+        let rust = run(crate::dev_bin::command().args(["ci", "build-env"]), sha, &a, &cwd);
+        let node = run(paddock_testkit::TestCommand::new("node").arg(&script), sha, &b, &cwd);
         assert_eq!(rust, node, "GITHUB_SHA={sha:?}");
+        if cwd == no_repo {
+            assert!(rust.1.contains("PADDOCK_BUILD_COMMIT=unknown\n"), "GITHUB_SHA={sha:?}: {}", rust.1);
+        }
         assert!(rust.1.starts_with("A=1\nPADDOCK_BUILD_COMMIT="), "{}", rust.1);
     }
 }
