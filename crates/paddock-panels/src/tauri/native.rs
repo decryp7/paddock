@@ -106,6 +106,7 @@ pub(super) fn spawn_tracker<R: Runtime>(
     std::thread::Builder::new()
         .name("paddock-drag-ghost".into())
         .spawn(move || {
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let started = Instant::now();
             let mut up = 0u32;
             loop {

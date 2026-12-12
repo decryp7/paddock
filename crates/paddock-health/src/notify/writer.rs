@@ -112,6 +112,7 @@ impl Debounced {
 
     /// Writes what is pending now and waits for it, at most `timeout`. True when nothing is pending any more.
     pub fn flush(&self, timeout: Duration) -> bool {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + timeout;
         let mut g = self.shared.lock();
         if g.value.is_some() {
@@ -120,6 +121,7 @@ impl Debounced {
             self.shared.changed.notify_all();
         }
         while g.value.is_some() || g.writing {
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let now = Instant::now();
             if now >= deadline {
                 return false;

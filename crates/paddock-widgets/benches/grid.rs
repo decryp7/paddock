@@ -29,6 +29,7 @@ fn time<T>(name: &str, runs: u32, mut f: impl FnMut() -> T) {
     let batch = (runs / 15).max(1);
     let best = (0..15)
         .map(|_| {
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             let start = Instant::now();
             for _ in 0..batch {
                 black_box(f());

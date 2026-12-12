@@ -154,7 +154,8 @@ struct Private(PathBuf);
 
 impl Private {
     fn make(base: &Path) -> std::io::Result<Private> {
-        let nanos = std::time::SystemTime::now()
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.subsec_nanos());
         let dir = base.join(format!("guardian-as-user.{}.{nanos}", std::process::id()));
@@ -383,6 +384,7 @@ pub fn run_with(machine: &dyn Machine, env: &HashMap<String, String>, out: &mut 
         FILTERSET.to_string(),
     ]);
     step.say(format!("Running as uid {uid}: {}", argv.join(" ")));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let call = ToolCall::new(argv[0].clone())
         .args(argv[1..].iter().cloned())

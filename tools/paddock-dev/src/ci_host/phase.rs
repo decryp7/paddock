@@ -70,6 +70,7 @@ impl Held {
 
     /// Ends every program noted so far and every one noted later; returns once they are gone (at most [`ENDED_WITHIN`]).
     pub fn end_all(&self) -> EndedAll {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let began = Instant::now();
         let (running, unidentified) = {
             let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,10 +84,12 @@ impl Held {
         for id in running.iter().filter(|id| !id.has_ended()) {
             ended_or_ending.extend(paddock_proc::kill_tree(*id).into_iter().map(|(id, _)| id));
         }
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + ENDED_WITHIN;
         let mut pause = Duration::from_millis(1);
         let left = loop {
             let left: Vec<_> = ended_or_ending.iter().copied().filter(|id| !id.has_ended()).collect();
+            // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
             if left.is_empty() || Instant::now() >= deadline {
                 break left;
             }
@@ -154,6 +157,7 @@ pub fn bounded_hung<T: Send + 'static>(
     hung: Option<&AtomicBool>,
     f: impl FnOnce(Arc<Held>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, Phase> {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let start = Instant::now();
     step.say(format!("{}: {label} ...", step.name));
     let (tx, rx) = mpsc::channel();
@@ -221,6 +225,7 @@ pub fn bounded_marked<T: Send + 'static>(
         return (bounded_hung(step, label, limit, hung, f), false);
     };
     let _ = std::fs::remove_file(mark.file);
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let start = Instant::now();
     step.say(format!("{}: {label} ...", step.name));
     let (tx, rx) = mpsc::channel();
@@ -233,6 +238,7 @@ pub fn bounded_marked<T: Send + 'static>(
     let (mut from, mut bound, mut seen) = (start, mark.wait, false);
     let got = loop {
         if !seen && mark.file.exists() {
+            // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
             (from, bound, seen) = (Instant::now(), limit, true);
         }
         let left = bound.saturating_sub(from.elapsed());

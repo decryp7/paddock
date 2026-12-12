@@ -66,6 +66,7 @@ static FLUSH_QUEUED: AtomicBool = AtomicBool::new(false);
 
 impl State {
     fn new() -> State {
+        // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
         let now = Instant::now();
         State {
             ring: Ring::new(),
@@ -87,6 +88,7 @@ fn lock() -> std::sync::MutexGuard<'static, State> {
 }
 
 fn now_ms() -> u64 {
+    // conformance: clock — a stamp written for a log or a record; no test needs to set it
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
@@ -214,6 +216,7 @@ fn record_with(duration: Duration, names: impl FnOnce() -> (String, String)) -> 
 /// Ends the startup phase `name`: its duration runs from the previous phase's end (or from the start).
 pub fn startup_phase(name: &'static str) {
     let mut st = lock();
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let now = Instant::now();
     let (at, took) = (
         millis(now.duration_since(st.began)),
@@ -233,7 +236,7 @@ pub struct Timer {
 
 /// Times `op` until the returned guard is dropped.
 pub fn time(op: &'static str) -> Timer {
-    time_since(op, Instant::now())
+    time_since(op, paddock_env::clock::SystemClock.instant())
 }
 
 /// Times `op` from `since` (work that began before the guard could be made) until the returned guard is dropped.

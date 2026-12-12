@@ -971,6 +971,7 @@ fn error_messages_say_what_to_do() {
 
 #[test]
 fn sweep_removes_only_old_leftovers_of_that_destination() {
+    use paddock_env::clock::Clock as _;
     let d = tempfile::tempdir().unwrap();
     let dest = d.path().join("rt");
     let old = [
@@ -987,18 +988,28 @@ fn sweep_removes_only_old_leftovers_of_that_destination() {
     std::fs::create_dir(d.path().join(".rt.paddock-staging-9-9")).unwrap();
     std::fs::create_dir(d.path().join("other")).unwrap();
     std::fs::create_dir(d.path().join(".other.paddock-staging-1-0")).unwrap();
+    // The clock is set, so no real time decides which leftover is old (decision 358): everything is a minute old, then two hours.
+    let clock = paddock_env::clock::ManualClock::at_unix(1_800_000_000);
+    let aged = |secs: u64| clock.system_time() - std::time::Duration::from_secs(secs);
+    let stale = old.iter().chain(&["rt.paddock-expand-1-3"]);
+    for n in stale.clone() {
+        paddock_testkit::file_time::set_folder_time(&d.path().join(format!(".{n}")), aged(60));
+    }
+    // The one that belongs to a run in progress is a minute old and stays.
+    paddock_testkit::file_time::set_folder_time(
+        &d.path().join(".rt.paddock-staging-9-9"),
+        aged(60),
+    );
     // Nothing is old enough yet.
     assert_eq!(
-        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600)),
+        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600), &clock),
         0
     );
-    let ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-    for n in old.iter().chain(&["rt.paddock-expand-1-3"]) {
-        let p = d.path().join(format!(".{n}"));
-        paddock_testkit::file_time::set_folder_time(&p, ago);
+    for n in stale {
+        paddock_testkit::file_time::set_folder_time(&d.path().join(format!(".{n}")), aged(7200));
     }
     assert_eq!(
-        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600)),
+        paddock_archive::sweep_stale(&dest, std::time::Duration::from_secs(3600), &clock),
         4
     );
     assert_eq!(
@@ -1010,7 +1021,11 @@ fn sweep_removes_only_old_leftovers_of_that_destination() {
         ]
     );
     assert_eq!(
-        paddock_archive::sweep_stale(&d.path().join("missing/dir"), std::time::Duration::ZERO),
+        paddock_archive::sweep_stale(
+            &d.path().join("missing/dir"),
+            std::time::Duration::ZERO,
+            &clock
+        ),
         0
     );
 }

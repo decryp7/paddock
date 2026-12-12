@@ -197,13 +197,8 @@ mod tests {
         let thread =
             EventThread::start("t", sink, Box::new(|| {}), Duration::from_millis(100), body)
                 .unwrap();
-        let began = Instant::now();
+        // A drop that never returned would hang here, and the runner's hang detector ends it (no assertion on how long it took, ER-12).
         drop(thread);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "the drop waited {:?}",
-            began.elapsed()
-        );
         // The detached thread still ends when the source does, and delivers nothing then.
         tx.send(PowerEvent::Woke).unwrap();
         drop(tx);
@@ -221,13 +216,8 @@ mod tests {
         });
         let thread =
             EventThread::start("t", sink, closer, Duration::from_millis(100), body).unwrap();
-        let began = Instant::now();
+        // A drop that never returned would hang here, and the runner's hang detector ends it (no assertion on how long it took, ER-12).
         drop(thread);
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "the drop waited {:?}",
-            began.elapsed()
-        );
         drop(hold_tx);
         drop(tx);
     }
@@ -240,8 +230,9 @@ mod tests {
             EventThread::start("t", sink, Box::new(|| {}), Duration::from_secs(30), body).unwrap();
         let began = Instant::now();
         drop(thread);
+        // conformance: clock — hang guard: a thread that already ended must not make the drop wait its 30 s deadline; the test ran 0.02 s (nextest, 2026-12-12, host 1-minute load 30 to 46), limit 15 s, 750x margin
         assert!(
-            began.elapsed() < Duration::from_secs(5),
+            began.elapsed() < Duration::from_secs(15),
             "the drop waited {:?} for a thread that was already gone",
             began.elapsed()
         );

@@ -14,7 +14,7 @@ pub struct SystemClock(Instant);
 impl SystemClock {
     /// Starts counting now.
     pub fn new() -> SystemClock {
-        SystemClock(Instant::now())
+        SystemClock(paddock_env::clock::SystemClock.instant())
     }
 }
 

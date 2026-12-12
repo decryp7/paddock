@@ -156,11 +156,13 @@ impl Cache {
             .truncate(false)
             .open(&path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         let deadline = Instant::now() + self.wait;
         loop {
             let got = if exclusive { file.try_lock() } else { file.try_lock_shared() };
             match got {
                 Ok(()) => return Ok(file),
+                // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(LOCK_POLL),
                 Err(TryLockError::WouldBlock) => {
                     return Err(format!(
@@ -275,7 +277,10 @@ impl Cache {
     /// Stores the folders of `tree` as the entry `name`: clones them into a staging folder, writes `entry.json` last and renames the
     /// staging folder into place.
     fn store(&self, name: &str, roots: &[String], markers: Markers<'_>, tree: &Path) -> Result<(), String> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let nanos = paddock_env::clock::SystemClock
+            .system_time()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         let staging = self.root.join(format!(".staging-{name}-{}-{nanos:x}", std::process::id()));
         let payload = staging.join("payload");
         let made = (|| {
@@ -294,6 +299,7 @@ impl Cache {
                 return Err(format!("the build is incomplete: {missing} is missing, so it is not stored"));
             }
             let (files, bytes) = tree_files(&payload);
+            // conformance: clock — a stamp written for a log or a record; no test needs to set it
             let created = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let entry = json!({"name": name, "roots": roots, "files": files, "bytes": bytes, "created_unix": created});
             std::fs::write(staging.join("entry.json"), format!("{entry:#}\n")).map_err(|e| format!("cannot write entry.json: {e}"))?;
@@ -495,6 +501,7 @@ pub fn command(c: DepsCommand) -> Result<Report, CliError> {
         None => top_level(&std::env::current_dir().map_err(|e| CliError::failure(format!("cannot read the current folder: {e}.")))?)?,
     };
     let cache = cache_for(&root)?;
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let mut lines = Vec::new();
