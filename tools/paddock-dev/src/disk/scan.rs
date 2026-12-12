@@ -128,6 +128,7 @@ pub enum Sizes {
 
 /// Runs a scan. With an index the folders and sizes are written to it; without one they are only returned.
 pub fn scan(s: &Settings, mode: Sizes, index: Option<&mut Index>, note: &mut dyn FnMut(&str)) -> Snapshot {
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = Instant::now();
     let now = now_secs();
     let mut snap = Snapshot::default();

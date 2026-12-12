@@ -252,6 +252,7 @@ impl StepWatch for StallWatch {
             // The gap from the last event to the end counts too (a step that spends its last minutes in one unit).
             let tail = self
                 .started
+                // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
                 .map_or(Duration::ZERO, |_| Instant::now().saturating_duration_since(last));
             h.append(&StepRecord {
                 kind: self.step.0.clone(),

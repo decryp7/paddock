@@ -330,8 +330,10 @@ fn wait_for_own_hold(pid: u32) {
         return;
     }
     let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+    // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while crate::tool_cache::hold_of_pid(&env, pid).is_none() {
+        // conformance: clock — deadline of a bounded wait, a hang detector no test needs to set
         if std::time::Instant::now() >= deadline {
             eprintln!(
                 "::warning::the detached slow run {pid} made no hold of paddock-dev within 10 s; it may lose its binary when this push ends. Next step: read its log; run `./dev merge check --gates` to run the rows itself."

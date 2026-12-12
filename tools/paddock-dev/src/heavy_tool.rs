@@ -85,7 +85,8 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
         Some(d) => PathBuf::from(d),
         None => root.join("tools/throttle/target"),
     };
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let target = base.join(format!("heavy-{}-{}-{nanos:x}", &key[..key.len().min(12)], std::process::id()));
@@ -93,6 +94,7 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
     let recorded = std::fs::create_dir_all(&target)
         .map_err(|e| format!("cannot make the build folder {}: {e}", target.display()))
         .and_then(|()| record::write(&target, &Record::new(Kind::Build, "dev:pre-push-heavy")));
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let result = recorded.and_then(|()| build(root, env, &target, &key, left.min(BUILD_LIMIT)));
     eprintln!(

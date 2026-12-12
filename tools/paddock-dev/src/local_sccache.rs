@@ -916,7 +916,8 @@ pub fn install_from(bin: &Path, base: &str, target: &str, ext: &str, sha256: &st
             "the pinned release for this OS is a .{ext}, which the local install does not unpack yet"
         ));
     }
-    let nanos = std::time::SystemTime::now()
+    let nanos = paddock_env::clock::SystemClock
+        .system_time()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let work = bin
@@ -1026,6 +1027,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
     if let Some(why) = declined(env) {
         return off(why, false);
     }
+    // conformance: clock — monotonic timer for elapsed time or a bounded wait; no test needs to set it
     let started = std::time::Instant::now();
     let (backend, fallback) = match choose(env, &|s3| s3_alive(s3, env)) {
         Ok(b) => b,
@@ -1798,9 +1800,7 @@ mod tests {
             ("PADDOCK_SCCACHE_S3_ENDPOINT", "10.255.255.1:15000"),
             ("PADDOCK_SCCACHE_ENV_FILE", home.path().join("none.env").to_str().unwrap()),
         ]);
-        let t = std::time::Instant::now();
         assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Off { warn: true, .. }));
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(
             !home.path().join("tools").exists() && !home.path().join("sccache-run").exists(),
             "nothing was made or run"

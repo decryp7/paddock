@@ -29,7 +29,8 @@ impl Date {
 
     /// Today by the system clock (the edge passes it in; the core never reads a clock).
     pub fn today() -> Date {
-        let secs = std::time::SystemTime::now()
+        let secs = paddock_env::clock::SystemClock
+            .system_time()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         Date(i64::try_from(secs / 86_400).unwrap_or(0))
