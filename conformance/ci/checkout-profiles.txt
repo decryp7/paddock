@@ -62,7 +62,6 @@ mention apps/pitcrew/app/ the screenshots project writes the folder (SCREENSHOTS
 mention apps/pitwall/app/e2e/screenshots/ the screenshot capture, run by hand
 mention apps/spotter/app/ the screenshots project writes the folder (SCREENSHOTS=1, by hand)
 mention apps/sighter/docs/diagrams/ the diagram script, run by hand
-mention conformance/test/c24-reviewed-images.test.mjs fixture strings of the C24 test (the conformance job, Linux)
 mention docs/images/src/ the diagram generators, run by hand
 mention scripts/svg-drift.mjs the SVG drift check names docs/images as the committed export of the two family drawings; it runs in the tools job (Linux, full checkout)
 mention scripts/svg-drift.test.mjs fixture strings of the drift check's test (the tools job, Linux)
@@ -70,3 +69,6 @@ mention docs/gates.toml a glob in the register's docs.exclude list; the register
 mention conformance/test/kept-clone.test.mjs fixture strings of this test
 mention tools/paddock-dev/src/trailers.rs doc comment and test strings: docs/images/ is an example trailer path, nothing reads the folder
 mention tools/paddock-dev/tests/it/merge_check.rs test strings: a fixture repository of its own with a docs/images file, not the real folder
+mention tools/paddock-dev/src/check/c24.rs the C24 check reads the screenshot folders of the tree it is given (the conformance job, Linux, full checkout); the names are strings and doc comments
+mention tools/paddock-dev/tests/it/check_c24.rs fixture trees of its own with docs/screenshots files, not the real folder
+mention tools/paddock-dev/tests/fixtures/check/recorded/ the recorded answers of C24 on those fixture trees quote their docs/screenshots and docs/images paths, nothing reads the real folders
