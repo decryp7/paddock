@@ -5180,7 +5180,11 @@ fn the_host_test_rows_carry_the_stage_of_the_run() {
             .find(|g| g.id == "tests tools/paddock-dev")
             .cloned()
             .unwrap_or_else(|| panic!("no tests row: {:?}", ids(&planned)));
-        let stage = row.env.iter().find(|(k, _)| k == crate::check::growth_approval::STAGE_ENV).map(|(_, v)| v.as_str());
+        let stage = row
+            .env
+            .iter()
+            .find(|(k, _)| k == crate::check::growth_approval::STAGE_ENV)
+            .map(|(_, v)| v.as_str());
         assert_eq!(stage, Some(want), "member_gate={member_gate}");
     }
 }
