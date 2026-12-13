@@ -29,7 +29,7 @@
 //! checkouts and merges in flight, not the CPU; the rows' own parallelism is throttle's. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
-mod scratch;
+pub mod scratch;
 #[cfg(test)]
 mod tests;
 
@@ -188,6 +188,11 @@ pub struct Extras<'a> {
     pub heartbeat: Duration,
     /// Where those lines and each branch's result line go as they happen (standard error in the command).
     pub say: &'a (dyn Fn(&str) + Sync),
+    /// The size limit of each lane build folder, cut to when the lane is done ([`scratch::CAP_BYTES`] in the command; the tests', smaller).
+    pub cap: u64,
+    /// The dev-targets folder (`places::dev_targets`), where the lanes' kept build folders outside their checkouts are found to be capped;
+    /// unknown: only the folders inside the lanes are capped.
+    pub dev_targets: Option<&'a Path>,
 }
 
 fn say_nothing(_: &str) {}
@@ -201,6 +206,8 @@ impl Extras<'static> {
             poll: Duration::from_millis(250),
             heartbeat: Duration::from_secs(60),
             say: &say_nothing,
+            cap: scratch::CAP_BYTES,
+            dev_targets: None,
         }
     }
 }
@@ -262,6 +269,19 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     let rows = static_rows::RealIn(opts.priority);
     let starter = RealStarter { max: opts.trial_max };
     let say = |l: &str| eprintln!("{l}");
+    // The dev-targets folder through its one resolver: where the lanes' kept build folders are found to be capped. Unknown: only the
+    // folders inside the lanes are capped, and the run says so.
+    let repo_root = crate::repo_root::repo_root(root)?;
+    let dev_targets = match crate::places::dev_targets(&repo_root, &|n| std::env::var(n).ok()) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            say(&format!(
+                "::warning::merge ready-check: the dev-targets folder is unknown ({}), so the lanes' build folders outside their checkouts are not capped",
+                e.message
+            ));
+            None
+        }
+    };
     if let Some(w) = token_warning(std::env::var("GITEA_TOKEN").ok().as_deref()) {
         say(&w);
     }
@@ -280,6 +300,8 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
             poll: Duration::from_secs(5),
             heartbeat: Duration::from_secs(60),
             say: &say,
+            cap: scratch::CAP_BYTES,
+            dev_targets: dev_targets.as_deref(),
         },
     )
     .map(|(report, _)| report)
@@ -393,6 +415,10 @@ fn run_with(
                     if let Ok(mut all) = slots.lock() {
                         all[i] = Some(done);
                     }
+                }
+                // The lane is done and still ours: its build folders are cut to their cap before the lock goes (user decision 368).
+                for line in lane.cap_builds(extras.cap, extras.dev_targets) {
+                    (extras.say)(&line);
                 }
                 if ended.fetch_add(1, Ordering::SeqCst) + 1 == lane_threads {
                     finished.store(true, Ordering::SeqCst);
