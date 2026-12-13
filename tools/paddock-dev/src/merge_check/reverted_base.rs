@@ -30,16 +30,7 @@ pub struct Names<'a> {
     pub merged: bool,
 }
 
-/// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
-pub(crate) fn trailer_targets(message: &str) -> Vec<String> {
-    const KEY: &str = "This reverts commit ";
-    message
-        .lines()
-        .filter_map(|l| l.trim_start().strip_prefix(KEY))
-        .map(|rest| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
-        .filter(|h| (7..=64).contains(&h.len()))
-        .collect()
-}
+pub(crate) use crate::git::trailer_targets;
 
 /// The subject a hand-made pull-out names: `Revert "<s>"` on the first line, for a message that has no trailer.
 fn subject_target(message: &str) -> Option<String> {

@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "warn",
+   "rule": 8,
+   "file": ".git",
+   "line": 1,
+   "message": "re-lands were not judged (not measured): the commit that introduces the re-land rule is not in this clone",
+   "fix": "Fetch the full history (fetch-depth: 0)."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

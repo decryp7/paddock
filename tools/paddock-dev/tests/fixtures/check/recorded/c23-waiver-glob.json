@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "commit 13735c7816",
+   "line": 1,
+   "message": "\"wip: not conventional\" does not start with \"<type>(<scope>)?: <subject>\"; types: feat, fix, perf, refactor, test, docs, ci, chore, build, style, revert. Reword the commit before it lands (git commit --amend for the last one, an interactive rebase for an earlier one), then push again.",
+   "fix": "Reword the commit (git commit --amend / rebase) before it is pushed."
+  },
+  {
+   "check": "W002",
+   "severity": "error",
+   "rule": 5,
+   "file": "paddock.waivers.toml",
+   "line": 1,
+   "message": "waiver file: line 1: a commit waiver needs path = \"commit <10 or 40 hex digits>\" (no pattern), not \"commit 13735*\"; it waives nothing",
+   "fix": "Fix the line."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

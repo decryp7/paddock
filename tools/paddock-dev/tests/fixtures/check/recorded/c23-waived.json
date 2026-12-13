@@ -1,0 +1,24 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [],
+ "waived": [
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "commit 13735c7816",
+   "line": 1,
+   "message": "\"wip: not conventional\" does not start with \"<type>(<scope>)?: <subject>\"; types: feat, fix, perf, refactor, test, docs, ci, chore, build, style, revert. Reword the commit before it lands (git commit --amend for the last one, an interactive rebase for an earlier one), then push again.",
+   "fix": "Reword the commit (git commit --amend / rebase) before it is pushed.",
+   "waiver": {
+    "reason": "unshared branch",
+    "expires": "2999-01-01"
+   }
+  }
+ ],
+ "errors": 0,
+ "warnings": 0
+}

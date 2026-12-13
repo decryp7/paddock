@@ -586,6 +586,36 @@ pub fn short(rev: &str) -> &str {
     rev.get(..9).unwrap_or(rev)
 }
 
+// The re-land rule (one implementation: merge_check's re-land and revert readers, commit-lint and C23 use it; its cases are
+// conformance/reland-cases.json). It reads commit messages and runs no git, so it sits in this low layer where both can reach it.
+
+/// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
+/// subject of `git revert` of a revert, `Revert "Revert ..."` (what `merge sync-member` tells the author to run).
+pub fn is_reland_subject(subject: &str) -> bool {
+    let s = subject.trim().to_ascii_lowercase();
+    if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
+        return true;
+    }
+    // `revert: reapply ...`, with an optional `(scope)` and `!` (what commit-lint accepts).
+    let Some(mut rest) = s.strip_prefix("revert") else { return false };
+    if let Some(scoped) = rest.strip_prefix('(') {
+        let Some((_, after)) = scoped.split_once(')') else { return false };
+        rest = after;
+    }
+    rest.strip_prefix('!').unwrap_or(rest).starts_with(": reapply")
+}
+
+/// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
+pub fn trailer_targets(message: &str) -> Vec<String> {
+    const KEY: &str = "This reverts commit ";
+    message
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix(KEY))
+        .map(|rest| rest.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+        .filter(|h| (7..=64).contains(&h.len()))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

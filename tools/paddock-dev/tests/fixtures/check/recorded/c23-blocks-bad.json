@@ -1,0 +1,56 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "warn",
+   "rule": 8,
+   "file": ".git",
+   "line": 1,
+   "message": "not a git checkout (an export?): commit messages were not checked",
+   "fix": "Run the conformance job on a checkout with history."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"design-principles\" is outdated: Paddock's source changed",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the markers of the shared block \"where-logic-lives\" are unmatched",
+   "fix": "Repair the markers by hand, then run `./dev conformance sync --write`."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the section \"style\" is not between paddock:block markers (it may have drifted)",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"working-practices\" was edited by hand inside its markers",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  }
+ ],
+ "waived": [],
+ "errors": 4,
+ "warnings": 1
+}

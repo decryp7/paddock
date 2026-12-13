@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "commit b9084b0fba",
+   "line": 1,
+   "message": "a re-land commit must name the commit it reverts with a body line \"This reverts commit <sha>.\"; without it `./dev merge check --write-reverted` cannot tie its findings. Write it with `git revert <sha>` (then `git revert <that sha>` to reapply), or add the body line \"This reverts commit <sha>.\" (7 to 64 hex digits) naming what it re-lands.",
+   "fix": "Reword the commit (git commit --amend / rebase) before it is pushed."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "commit c2db213dee",
+   "line": 1,
+   "message": "a re-land commit must name the commit it reverts with a body line \"This reverts commit <sha>.\"; without it `./dev merge check --write-reverted` cannot tie its findings. Write it with `git revert <sha>` (then `git revert <that sha>` to reapply), or add the body line \"This reverts commit <sha>.\" (7 to 64 hex digits) naming what it re-lands.",
+   "fix": "Reword the commit (git commit --amend / rebase) before it is pushed."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

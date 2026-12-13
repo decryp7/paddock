@@ -33,21 +33,7 @@ struct Reland {
     files: HashSet<String>,
 }
 
-/// Whether a subject says the commit re-applies work (any case): `revert: reapply ...` (scope and `!` allowed), git's `Reapply "..."`, or the default
-/// subject of `git revert` of a revert, `Revert "Revert ..."` (what `merge sync-member` tells the author to run).
-pub fn is_reland_subject(subject: &str) -> bool {
-    let s = subject.trim().to_ascii_lowercase();
-    if s.starts_with("reapply \"") || s.starts_with("revert \"revert ") {
-        return true;
-    }
-    // `revert: reapply ...`, with an optional `(scope)` and `!` (what conformance/src/commit-lint.mjs accepts).
-    let Some(mut rest) = s.strip_prefix("revert") else { return false };
-    if let Some(scoped) = rest.strip_prefix('(') {
-        let Some((_, after)) = scoped.split_once(')') else { return false };
-        rest = after;
-    }
-    rest.strip_prefix('!').unwrap_or(rest).starts_with(": reapply")
-}
+pub use crate::git::is_reland_subject;
 
 /// The commit names `(cherry picked from commit <hex>)` lines give.
 fn cherry_picked(message: &str) -> Vec<String> {
@@ -294,7 +280,7 @@ mod tests {
         }
     }
 
-    /// The table `conformance/commit-lint.mjs` reads too (docs/known-copies.toml, mechanism `reland-rule`).
+    /// The table the commit-lint tests read too (`tests/it/check_c23.rs`): commit-lint uses this rule.
     const CASES: &str = include_str!("../../../../conformance/reland-cases.json");
 
     #[test]

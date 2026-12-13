@@ -140,8 +140,8 @@ fn a_crates_change_reaches_every_gate_of_ci_er_9() {
         ("/x/dev", "ci run conformance paddock".to_string())
     );
     assert_eq!(
-        by("commit-lint").args.join(" "),
-        "conformance/bin/paddock-conformance.mjs commit-lint --range abc..HEAD"
+        (by("commit-lint").program.as_str(), by("commit-lint").args.join(" ")),
+        ("/x/dev", "conformance commit-lint --range abc..HEAD".to_string())
     );
 }
 

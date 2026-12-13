@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "warn",
+   "rule": 8,
+   "file": ".git",
+   "line": 1,
+   "message": "not a git checkout (an export?): commit messages were not checked",
+   "fix": "Run the conformance job on a checkout with history."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"design-principles\" is missing",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"where-logic-lives\" is missing",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"working-in-parallel\" is missing",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"style\" is missing",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  },
+  {
+   "check": "C23",
+   "severity": "error",
+   "rule": 8,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md: the shared block \"working-practices\" is missing",
+   "fix": "Run `./dev conformance sync --write`; change the text in Paddock (docs/blocks) first, and keep app-specific text outside the markers."
+  }
+ ],
+ "waived": [],
+ "errors": 5,
+ "warnings": 1
+}

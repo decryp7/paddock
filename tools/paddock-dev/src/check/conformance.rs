@@ -1,11 +1,13 @@
 //! `./dev conformance`: the command line of `paddock-conformance` (`conformance/src/cli.mjs`) on the Rust host, option for option,
 //! with the same output and exit codes, so a CI step can switch hosts without changing a line of its annotations: 0 clean, 1
 //! findings, 2 usage, 6 a check did not look, 7 a check is broken (ADR 0089). It runs the checks registered in [`super::registry`];
-//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight`, `sync`
-//! and `commit-lint` as well. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
+//! the rest still run in the JavaScript host (`node conformance/bin/paddock-conformance.mjs`), which keeps `window-weight` as well.
+//! `commit-lint` ([`super::commit_lint`]) and `sync` ([`super::sync`]) run here. The parity tests (`tests/it/check_engine.rs`) hold both hosts to the same findings.
 
+use super::commit_lint;
 use super::config::Config;
 use super::outcome::{self, exit_status};
+use super::sync;
 use super::util::full_checkout;
 use super::{Check, RunOptions, registry, report, run_checks_at, sources, today_utc};
 use serde_json::{Value, json};
@@ -23,7 +25,7 @@ const USAGE: &str = "usage: paddock-conformance --app <name> [--root <dir>] [--o
 pub const COMMANDS: [&str; 5] = ["list", "commands", "window-weight", "sync", "commit-lint"];
 
 /// The subcommands only the JavaScript host has so far.
-const JS_ONLY: [&str; 3] = ["window-weight", "sync", "commit-lint"];
+const JS_ONLY: [&str; 1] = ["window-weight"];
 
 const VALUE: [&str; 17] = [
     "stats",
@@ -161,6 +163,35 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
                 "`{cmd}` is not in the Rust host yet. Fix: run `node conformance/bin/paddock-conformance.mjs {cmd} ...` (the JavaScript host keeps it)."
             ),
         );
+    }
+    if cmd == "commit-lint" {
+        let cwd = abs(None);
+        let today = today_utc();
+        let lint_env = commit_lint::Env {
+            cwd: &cwd,
+            today: &today,
+            reland_rule: commit_lint::RELAND_RULE_COMMIT,
+            // CI must measure the re-land rule: a shallow clone fails instead of warning (the JavaScript host's `Boolean(process.env.CI)`).
+            strict_unmeasured: env("CI").is_some_and(|v| !v.is_empty()),
+        };
+        return commit_lint::main(&argv[1..], &lint_env, err);
+    }
+    if cmd == "sync" {
+        let o = match parse_args(&argv[1..]) {
+            Ok(o) => o,
+            Err(m) => return usage_error(err, &m),
+        };
+        let root = abs(o.value("root"));
+        let paddock = paddock_dir(o.value("paddock"));
+        let request = sync::Request {
+            root: &root,
+            root_given: o.value("root").is_some(),
+            app: o.value("app"),
+            paddock: paddock.as_deref(),
+            write: o.flag("write"),
+            blocks_only: o.flag("blocks-only"),
+        };
+        return sync::main(&request, out, err);
     }
     if cmd == "list" || cmd == "commands" {
         // `dev gates check` reads both from the current folder: a sparse checkout is named here, not by a later ENOENT.

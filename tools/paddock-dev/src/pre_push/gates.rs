@@ -435,7 +435,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.extend(active_apps_row(facts));
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
-    out.extend(commit_lint(change));
+    out.extend(commit_lint(change, facts));
     out.push(member_audits(change, facts));
     out.push(job_model(facts));
     out.push(goldens(facts));
@@ -1253,7 +1253,7 @@ fn job_model(facts: &Facts) -> Planned {
     )
 }
 
-fn commit_lint(change: &Change) -> Vec<Planned> {
+fn commit_lint(change: &Change, facts: &Facts) -> Vec<Planned> {
     if change.ranges.is_empty() {
         return vec![Planned::Skip {
             id: "commit-lint".into(),
@@ -1269,14 +1269,18 @@ fn commit_lint(change: &Change) -> Vec<Planned> {
             } else {
                 format!("commit-lint {range}")
             };
-            Planned::Run(gate(
-                id,
-                "",
-                "node",
-                &["conformance/bin/paddock-conformance.mjs", "commit-lint", "--range", range],
-                0,
-                "reword the commit it names (a Conventional Commit subject of at most 100 characters; no trailers the rules forbid)".into(),
-            ))
+            dev_run(
+                facts,
+                gate(
+                    id,
+                    "",
+                    "",
+                    &["conformance", "commit-lint", "--range", range],
+                    0,
+                    "reword the commit it names (a Conventional Commit subject of at most 100 characters; no trailers the rules forbid)"
+                        .into(),
+                ),
+            )
         })
         .collect()
 }

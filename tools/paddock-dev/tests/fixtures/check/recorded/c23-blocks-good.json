@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C23"
+ ],
+ "findings": [
+  {
+   "check": "C23",
+   "severity": "warn",
+   "rule": 8,
+   "file": ".git",
+   "line": 1,
+   "message": "not a git checkout (an export?): commit messages were not checked",
+   "fix": "Run the conformance job on a checkout with history."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}
