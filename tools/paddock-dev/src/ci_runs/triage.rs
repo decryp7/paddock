@@ -679,7 +679,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         if j.never_ran() {
             // A job marked failed that never ran is Gitea's state disagreeing with the log when it has none (user decision 388, run
             // 10144): one INFRA row. Any other job that never ran has nothing to triage.
-            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, j)) {
+            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &run, j)) {
                 Some(Ok((n, r, f @ Fault::Infra(_)))) => failed.push((j, Ok(n), r, f)),
                 _ => skipped_jobs += 1,
             }
