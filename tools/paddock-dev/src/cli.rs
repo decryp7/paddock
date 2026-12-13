@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
-    ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
-    input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr,
-    pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    ci_setup_windows_tests, ci_tool_publish, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd,
+    heavy_install, hook, input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate,
+    places, plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -547,6 +547,10 @@ enum CiCommand {
     /// The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its
     /// hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job.
     DevToolStore(ci_dev_tool_store::StoreArgs),
+    /// Publishes a tool of `tools/` (`paddock-dev`, `throttle`, `devkit`) to the generic package store by its input hash, binary first and
+    /// checksum last (the port of conformance/ci/dev-tool-publish.sh, user decision 379). `--mode main` builds and writes the main store
+    /// (exit 1 on a refusal); `--mode ci-tier --file <tool>` writes the CI tier of a train and never fails.
+    ToolPublish(ci_tool_publish::PublishArgs),
     /// The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the
     /// lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app
     /// under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing.
@@ -950,6 +954,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         return ci_build_env::run(a, out, err);
     }
     if let Command::Ci {
+        command: CiCommand::ToolPublish(a),
+    } = &cli.command
+    {
+        return ci_tool_publish::run(a, &ci_tool_publish::Curl, &|k| std::env::var(k).ok(), out, err);
+    }
+    if let Command::Ci {
         command: CiCommand::DevToolStore(a),
     } = &cli.command
     {
@@ -1049,6 +1059,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::BuildEnv(_),
         } => Err(CliError::failure("`ci build-env` was dispatched through the report path.")),
+        Command::Ci {
+            command: CiCommand::ToolPublish(_),
+        } => Err(CliError::failure("`ci tool-publish` was dispatched through the report path.")),
         Command::Ci {
             command: CiCommand::DevToolStore(_),
         } => Err(CliError::failure("`ci dev-tool-store` was dispatched through the report path.")),

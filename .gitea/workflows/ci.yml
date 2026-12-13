@@ -1653,7 +1653,7 @@ jobs:
           CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
           # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
           PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-        run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+        run: ./dev ci tool-publish --mode ci-tier --file "$(./dev --print-binary)"
 
   # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
   # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan

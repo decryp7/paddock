@@ -73,6 +73,7 @@ pub mod ci_server;
 pub mod ci_setup_rust;
 pub mod ci_setup_windows_tests;
 pub mod ci_tool;
+pub mod ci_tool_publish;
 mod cli;
 pub mod curl_config;
 pub mod debrief_test_setup;

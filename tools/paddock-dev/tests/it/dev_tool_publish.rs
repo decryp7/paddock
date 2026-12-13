@@ -1,11 +1,11 @@
-//! `conformance/ci/dev-tool-publish.sh` (ADR 0022 R0b) uploads the tool the way Gitea's generic package store accepts it. Gitea answers
-//! HTTP 500 "request Content-Type isn't multipart/form-data" to a PUT that curl's `--data-binary` labelled as a form (run 7769).
+//! `dev ci tool-publish` (ADR 0022 R0b; the port of conformance/ci/dev-tool-publish.sh, user decision 379) uploads the tool the way
+//! Gitea's generic package store accepts it, through the real `curl` adapter against a stand-in server. Gitea answers HTTP 500 "request
+//! Content-Type isn't multipart/form-data" to a PUT that curl's `--data-binary` labelled as a form (run 7769). The decisions (order,
+//! 409 handling, half entries) are unit-tested beside the code with an in-memory wire.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // windows-twin: none: it runs a shell script that only runs on Linux and macOS
 #![cfg(unix)]
-use super::wrapper::{BUILD_FOLDER_ENV, Fixture, built_tool, cargo_builds, fake_rustc, install_cargo};
-use paddock_testkit::TestCommand;
-use paddock_testkit::{Actions, Case};
+use paddock_dev::ci_tool_publish::{Curl, Entry, Mode, Outcome, upload};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -114,107 +114,63 @@ impl Drop for Store {
     }
 }
 
-struct Run {
-    out: std::process::Output,
-    consumer_hash: String,
-}
+const SECRET: &str = "write-token-0123456789";
+const NAME: &str = "paddock-dev-test-host";
 
-impl Run {
-    fn stdout(&self) -> String {
-        String::from_utf8_lossy(&self.out.stdout).into_owned()
-    }
-    fn stderr(&self) -> String {
-        String::from_utf8_lossy(&self.out.stderr).into_owned()
-    }
-}
-
-/// Runs the publish script (with `bash -x`, so a leaked secret would show in the trace) in a fixture against `store`.
-fn publish(store: &Store) -> Run {
-    let f = Fixture::new();
-    let scratch = tempfile::tempdir().unwrap();
-    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
-    let shims = f.cargo_home.path().join("shims");
-    // The publish script passes `CARGO_TARGET_DIR` (one throw-away tool, no compile cache), not `--config build.target-dir`.
-    install_cargo(&shims, false, |c| {
-        c.when(
-            &Case::new().env_is_set("CARGO_TARGET_DIR"),
-            cargo_builds(
-                BUILD_FOLDER_ENV,
-                Actions::new(),
-                &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
-            ),
-        )
-    });
-    std::fs::copy(rustc, shims.join("rustc")).unwrap();
-    std::fs::create_dir_all(f.root().join("conformance/ci")).unwrap();
-    let script = f.root().join("conformance/ci/dev-tool-publish.sh");
-    std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("conformance/ci/dev-tool-publish.sh"),
-        &script,
+fn staged(bin: &[u8]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join(NAME), bin).unwrap();
+    std::fs::write(
+        d.path().join(format!("{NAME}.sha256")),
+        format!(
+            "{}  {NAME}\n",
+            paddock_dev::input_hash::hex(&<sha2::Sha256 as sha2::Digest>::digest(bin))
+        ),
     )
     .unwrap();
-    let (consumer_hash, _) = f.both(&[("RUSTC", shims.join("rustc").display().to_string())]);
-    let shims_dir = shims.to_path_buf();
-    let out = TestCommand::new("bash")
-        .arg("-x")
-        .arg(&script)
-        .current_dir(f.root())
-        .path_first(&shims_dir)
-        .env("CARGO_HOME", f.cargo_home.path())
-        .env("PADDOCK_DEV_PACKAGES", format!("http://{}/generic", store.addr))
-        .env("PUBLISH_TOKEN", SECRET)
-        .env_remove("RUSTC")
-        .env_remove("GITHUB_STEP_SUMMARY")
-        .output()
-        .unwrap();
-    Run { out, consumer_hash }
+    d
 }
 
-const SECRET: &str = "write-token-0123456789";
+fn send(store: &Store, work: &tempfile::TempDir, mode: Mode) -> Outcome {
+    let base = format!("http://{}/generic", store.addr);
+    let e = Entry {
+        base: &base,
+        tool: "paddock-dev",
+        hash: "h1",
+        name: NAME,
+        work: work.path(),
+    };
+    upload(&Curl, &e, SECRET, mode, &mut Vec::new())
+}
 
 fn names(keys: &[String]) -> Vec<String> {
     keys.iter().map(|k| k.rsplit('/').next().unwrap().to_string()).collect()
 }
 
 #[test]
-fn the_tool_is_uploaded_binary_first_then_its_checksum_under_the_consumers_hash_and_no_secret_is_printed() {
+fn the_tool_is_uploaded_with_a_put_binary_first_then_its_checksum_under_the_hash() {
     let store = Store::start(BTreeMap::new(), None);
-    let r = publish(&store);
-    assert!(r.out.status.success(), "{}\n{}", r.stdout(), r.stderr());
-    let order = store.order.lock().unwrap().clone();
+    let w = staged(b"the tool");
     assert_eq!(
-        names(&order),
-        ["paddock-dev-test-host", "paddock-dev-test-host.sha256"],
-        "binary first, checksum last"
+        send(&store, &w, Mode::Main),
+        Outcome::Published,
+        "the stand-in answers 500 to a form-labelled body"
     );
-    // The consumer (the wrapper every CI job runs) asks for the version the script published under.
-    assert!(
-        order.iter().all(|k| k.contains(&format!("/paddock-dev/{}/", r.consumer_hash))),
-        "published under {order:?}, consumers ask for {}",
-        r.consumer_hash
-    );
-    // The trace (bash -x) and the output never hold the token.
-    assert!(
-        !r.stdout().contains(SECRET) && !r.stderr().contains(SECRET),
-        "the token leaked into the log"
-    );
+    let order = store.order.lock().unwrap().clone();
+    assert_eq!(names(&order), [NAME.to_string(), format!("{NAME}.sha256")]);
+    assert!(order.iter().all(|k| k.contains("/paddock-dev/h1/")), "{order:?}");
+    assert_eq!(store.files.lock().unwrap().get(&order[0]).unwrap(), b"the tool");
 }
 
 #[test]
-fn a_server_error_on_the_binary_stops_the_job_and_no_checksum_is_uploaded() {
-    let store = Store::start(BTreeMap::new(), Some(("paddock-dev-test-host", "503 Service Unavailable")));
-    let r = publish(&store);
-    assert!(!r.out.status.success());
-    assert!(
-        r.stderr()
-            .contains("::error::dev-tool: upload of paddock-dev-test-host failed (HTTP 503"),
-        "{}",
-        r.stderr()
-    );
+fn a_server_error_on_the_binary_stops_the_upload_and_no_checksum_is_sent() {
+    let store = Store::start(BTreeMap::new(), Some((NAME, "503 Service Unavailable")));
+    let w = staged(b"the tool");
+    let Outcome::Failed(state, msg) = send(&store, &w, Mode::Main) else {
+        panic!("expected a failure")
+    };
+    assert_eq!(state, "failed: HTTP 503");
+    assert!(msg.contains("upload of paddock-dev-test-host failed (HTTP 503"), "{msg}");
     assert!(
         store.order.lock().unwrap().is_empty(),
         "nothing was stored, in particular no checksum"
@@ -222,437 +178,17 @@ fn a_server_error_on_the_binary_stops_the_job_and_no_checksum_is_uploaded() {
 }
 
 #[test]
-fn a_binary_that_is_already_stored_is_checked_before_its_checksum_is_uploaded() {
-    // First a normal publish, to get the bytes this script produces; then a store that holds only the binary (a half-finished run).
-    let first = Store::start(BTreeMap::new(), None);
-    assert!(publish(&first).out.status.success());
-    let stored = first.files.lock().unwrap().clone();
-    let binary_only: BTreeMap<_, _> = stored
-        .iter()
-        .filter(|(k, _)| !k.ends_with(".sha256"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+fn a_half_entry_with_other_bytes_is_deleted_by_a_real_delete_and_uploaded_again_in_the_ci_tier() {
+    let seed: BTreeMap<_, _> = [(format!("/generic/paddock-dev/h1/{NAME}"), b"torn".to_vec())].into();
+    let store = Store::start(seed, None);
+    let w = staged(b"the tool");
+    assert_eq!(send(&store, &w, Mode::CiTier), Outcome::Published);
+    assert_eq!(*store.deleted.lock().unwrap(), ["/generic/paddock-dev/h1"]);
+    assert_eq!(names(&store.order.lock().unwrap()), [NAME.to_string(), format!("{NAME}.sha256")]);
 
-    let same = Store::start(binary_only.clone(), None);
-    let r = publish(&same);
-    assert!(r.out.status.success(), "{}\n{}", r.stdout(), r.stderr());
-    assert_eq!(
-        names(&same.order.lock().unwrap()),
-        ["paddock-dev-test-host.sha256"],
-        "only the missing checksum is uploaded"
-    );
-
-    let other: BTreeMap<_, _> = binary_only.keys().map(|k| (k.clone(), b"another build".to_vec())).collect();
-    let differs = Store::start(other, None);
-    let r = publish(&differs);
-    assert!(!r.out.status.success());
-    assert!(
-        r.stderr().contains("::error::dev-tool:") && r.stderr().contains("differs"),
-        "{}",
-        r.stderr()
-    );
-    assert!(
-        differs.order.lock().unwrap().is_empty(),
-        "no checksum for a binary that is not ours"
-    );
-}
-
-// ---- the CI tier's writer (ADR 0126, decisions 2, 4 and 5): `dev-tool-publish.sh --ci-tier <file>` ----
-
-const CI_SECRET: &str = "ci-write-token-9876543210";
-const TRAIN: &str = "refs/heads/train/2026-11-29-a";
-
-/// What a CI-mode run is given and how its checkout is made.
-struct CiCase<'a> {
-    git_ref: &'a str,
-    /// The main store the writer checks first (a stand-in server), with its read token.
-    main: Option<&'a Store>,
-    /// The tool's own hash as it reports it (None: the consumer's hash).
-    embedded: Option<&'a str>,
-    /// Make the checkout dirty (a tracked input changed).
-    dirty: bool,
-    token: Option<&'a str>,
-    /// The CI tier's base URL, instead of the stand-in server's.
-    base: Option<String>,
-}
-
-impl Default for CiCase<'_> {
-    fn default() -> Self {
-        CiCase {
-            git_ref: TRAIN,
-            main: None,
-            embedded: None,
-            dirty: false,
-            token: Some(CI_SECRET),
-            base: None,
-        }
-    }
-}
-
-struct CiRun {
-    run: Run,
-    hash: String,
-}
-
-impl CiRun {
-    fn last(&self) -> String {
-        self.run.stdout().lines().last().unwrap_or("").to_string()
-    }
-}
-
-/// Runs the writer in CI mode (under `bash -x`) on a stand-in tool file against `ci`.
-fn ci_publish(ci: &Store, case: &CiCase) -> CiRun {
-    let f = Fixture::new();
-    let scratch = tempfile::tempdir().unwrap();
-    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
-    let shims = f.cargo_home.path().join("shims");
-    install_cargo(&shims, false, |c| c);
-    std::fs::copy(rustc, shims.join("rustc")).unwrap();
-    std::fs::create_dir_all(f.root().join("conformance/ci")).unwrap();
-    let script = f.root().join("conformance/ci/dev-tool-publish.sh");
-    std::fs::copy(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("conformance/ci/dev-tool-publish.sh"),
-        &script,
-    )
-    .unwrap();
-    let (hash, _) = f.both(&[("RUSTC", shims.join("rustc").display().to_string())]);
-    if case.dirty {
-        std::fs::write(f.root().join("tools/paddock-dev/src/main.rs"), "fn main() { /* changed */ }\n").unwrap();
-    }
-    // The tool the prebuild job holds: a stand-in that reports the hash it was built for.
-    let tool = scratch.path().join("paddock-dev");
-    std::fs::write(
-        &tool,
-        format!(
-            "#!/bin/sh\ncase \"$1 $2\" in\n  'self hash') echo 'embedded {}' ;;\n  '--version ') echo 0 ;;\nesac\n# binary body {}\n",
-            case.embedded.unwrap_or(&hash),
-            hash
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let mut cmd = TestCommand::new("bash");
-    cmd.arg("-x")
-        .arg(&script)
-        .arg("--ci-tier")
-        .arg(&tool)
-        .current_dir(f.root())
-        .path_first(&shims)
-        .env("CARGO_HOME", f.cargo_home.path())
-        .env("GITHUB_REF", case.git_ref)
-        .env(
-            "PADDOCK_DEV_CI_PACKAGES",
-            case.base.clone().unwrap_or_else(|| format!("http://{}/generic", ci.addr)),
-        )
-        .env(
-            "PADDOCK_DEV_PACKAGES",
-            case.main.map_or_else(
-                || "http://127.0.0.1:9/generic".to_string(),
-                |m| format!("http://{}/generic", m.addr),
-            ),
-        )
-        .env("PADDOCK_DEV_TOKEN", "read-token-0123")
-        // The main store's write token is never used by this mode, even when it is in the environment.
-        .env("PUBLISH_TOKEN", SECRET)
-        .env_remove("RUSTC")
-        .env_remove("GITHUB_STEP_SUMMARY");
-    match case.token {
-        Some(t) => cmd.env("CI_PUBLISH_TOKEN", t),
-        None => cmd.env_remove("CI_PUBLISH_TOKEN"),
-    };
-    let out = cmd.output().unwrap();
-    CiRun {
-        run: Run {
-            out,
-            consumer_hash: hash.clone(),
-        },
-        hash,
-    }
-}
-
-fn no_secrets(r: &CiRun) {
-    for s in [CI_SECRET, SECRET, "read-token-0123"] {
-        assert!(
-            !r.run.stdout().contains(s) && !r.run.stderr().contains(s),
-            "a token leaked into the log: {s}"
-        );
-    }
-}
-
-#[test]
-fn a_train_run_uploads_the_binary_then_its_checksum_under_the_hash_and_no_token_is_printed() {
-    let store = Store::start(BTreeMap::new(), None);
-    let r = ci_publish(&store, &CiCase::default());
-    assert!(r.run.out.status.success(), "{}\n{}", r.run.stdout(), r.run.stderr());
-    let order = store.order.lock().unwrap().clone();
-    assert_eq!(
-        names(&order),
-        ["paddock-dev-test-host", "paddock-dev-test-host.sha256"],
-        "binary first, checksum last"
-    );
-    assert!(order.iter().all(|k| k.contains(&format!("/paddock-dev/{}/", r.hash))), "{order:?}");
-    assert_eq!(r.last(), "dev-tool-prebuild: published yes");
-    no_secrets(&r);
-}
-
-#[test]
-fn a_hash_the_ci_tier_already_holds_is_not_uploaded_again() {
-    let first = Store::start(BTreeMap::new(), None);
-    assert!(ci_publish(&first, &CiCase::default()).run.out.status.success());
-    let stored = first.files.lock().unwrap().clone();
-    let again = Store::start(stored, None);
-    let r = ci_publish(&again, &CiCase::default());
-    assert!(r.run.out.status.success());
-    assert!(
-        again.order.lock().unwrap().is_empty(),
-        "nothing is uploaded: {:?}",
-        again.order.lock().unwrap()
-    );
-    assert_eq!(r.last(), "dev-tool-prebuild: published already (ci tier)");
-}
-
-#[test]
-fn a_hash_the_main_store_holds_is_not_uploaded_to_the_ci_tier() {
-    let ci = Store::start(BTreeMap::new(), None);
-    let main = Store::start(BTreeMap::new(), None);
-    // The main store holds this hash: make it by publishing there the way `dev-tool.yml` does (main mode), then read the key.
-    let probe = ci_publish(&Store::start(BTreeMap::new(), None), &CiCase::default());
-    let key = format!("/generic/paddock-dev/{}/paddock-dev-test-host.sha256", probe.hash);
-    main.files.lock().unwrap().insert(key, b"sum  paddock-dev-test-host\n".to_vec());
-    let r = ci_publish(
-        &ci,
-        &CiCase {
-            main: Some(&main),
-            ..CiCase::default()
-        },
-    );
-    assert!(r.run.out.status.success());
-    assert!(ci.order.lock().unwrap().is_empty());
-    assert_eq!(r.last(), "dev-tool-prebuild: published already (main store)");
-}
-
-#[test]
-fn a_half_entry_with_the_same_bytes_is_completed_and_one_with_other_bytes_is_deleted_and_uploaded_again() {
-    let first = Store::start(BTreeMap::new(), None);
-    assert!(ci_publish(&first, &CiCase::default()).run.out.status.success());
-    let binary_only: BTreeMap<_, _> = first
-        .files
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(k, _)| !k.ends_with(".sha256"))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-
-    let same = Store::start(binary_only.clone(), None);
-    let r = ci_publish(&same, &CiCase::default());
-    assert!(r.run.out.status.success(), "{}\n{}", r.run.stdout(), r.run.stderr());
-    assert_eq!(
-        names(&same.order.lock().unwrap()),
-        ["paddock-dev-test-host.sha256"],
-        "only the checksum is missing"
-    );
-    assert!(same.deleted.lock().unwrap().is_empty(), "an identical half entry is not deleted");
-    assert!(
-        r.run.stderr().contains("identical") || r.run.stdout().contains("identical"),
-        "{}",
-        r.run.stdout()
-    );
-
-    let other: BTreeMap<_, _> = binary_only.keys().map(|k| (k.clone(), b"another build".to_vec())).collect();
-    let differs = Store::start(other, None);
-    let r = ci_publish(&differs, &CiCase::default());
-    assert!(r.run.out.status.success(), "{}\n{}", r.run.stdout(), r.run.stderr());
-    assert_eq!(differs.deleted.lock().unwrap().len(), 1, "the half entry's version is deleted once");
-    assert!(differs.deleted.lock().unwrap()[0].ends_with(&format!("/paddock-dev/{}", r.hash)));
-    assert_eq!(
-        names(&differs.order.lock().unwrap()),
-        ["paddock-dev-test-host", "paddock-dev-test-host.sha256"]
-    );
-    assert_eq!(r.last(), "dev-tool-prebuild: published yes");
-}
-
-#[test]
-fn a_complete_entry_with_other_bytes_is_never_replaced() {
-    // Another run finished between the check and the upload: the binary differs and the checksum is there on the second look.
-    let first = Store::start(BTreeMap::new(), None);
-    assert!(ci_publish(&first, &CiCase::default()).run.out.status.success());
-    let stored: BTreeMap<_, _> = first
-        .files
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|(k, v)| {
-            (
-                k.clone(),
-                if k.ends_with(".sha256") {
-                    v.clone()
-                } else {
-                    b"another build".to_vec()
-                },
-            )
-        })
-        .collect();
-    let racing = Store::start_with(stored.clone(), None, true);
-    let r = ci_publish(&racing, &CiCase::default());
-    assert!(r.run.out.status.success(), "the step never fails the job");
-    assert!(r.run.stdout().contains("::warning::dev-tool-prebuild:"), "{}", r.run.stdout());
-    assert!(
-        racing.order.lock().unwrap().is_empty() && racing.deleted.lock().unwrap().is_empty(),
-        "nothing replaced, nothing deleted"
-    );
-    assert_eq!(*racing.files.lock().unwrap(), stored, "the stored entry is as it was");
-    assert!(r.last().starts_with("dev-tool-prebuild: published failed:"), "{}", r.last());
-}
-
-#[test]
-fn a_ref_that_is_not_a_train_is_refused_before_anything_is_asked_of_the_store() {
-    for git_ref in [
-        "refs/heads/main",
-        "refs/heads/feat/x",
-        "refs/tags/v1.0.0",
-        "refs/heads/trains/x",
-        "",
-    ] {
-        let store = Store::start(BTreeMap::new(), None);
-        let r = ci_publish(
-            &store,
-            &CiCase {
-                git_ref,
-                ..CiCase::default()
-            },
-        );
-        assert!(r.run.out.status.success(), "{git_ref}: never fails the job");
-        assert!(store.order.lock().unwrap().is_empty(), "{git_ref}: nothing uploaded");
-        assert!(
-            r.last().starts_with("dev-tool-prebuild: published skipped:"),
-            "{git_ref}: {}",
-            r.last()
-        );
-    }
-}
-
-#[test]
-fn the_main_stores_address_is_refused_in_ci_mode() {
-    // The CI mode can never write `paddock-build-inputs`, whatever the variables say.
-    for base in [
-        "https://dev.decryptology.net/api/packages/paddock-build-inputs/generic".to_string(),
-        "http://127.0.0.1:9/api/packages/paddock-build-inputs/generic".to_string(),
-    ] {
-        let store = Store::start(BTreeMap::new(), None);
-        let r = ci_publish(
-            &store,
-            &CiCase {
-                base: Some(base.clone()),
-                ..CiCase::default()
-            },
-        );
-        assert!(r.run.out.status.success());
-        assert!(store.order.lock().unwrap().is_empty());
-        assert!(
-            r.last().starts_with("dev-tool-prebuild: published skipped:"),
-            "{base}: {}",
-            r.last()
-        );
-        assert!(r.last().contains("paddock-build-inputs"), "{}", r.last());
-    }
-    // The same address as the main store's, under any owner name.
-    let store = Store::start(BTreeMap::new(), None);
-    let same = format!("http://{}/generic", store.addr);
-    let r = ci_publish(
-        &store,
-        &CiCase {
-            main: Some(&store),
-            base: Some(same),
-            ..CiCase::default()
-        },
-    );
-    assert!(store.order.lock().unwrap().is_empty(), "the CI tier is never the main store");
-    assert!(r.last().starts_with("dev-tool-prebuild: published skipped:"), "{}", r.last());
-}
-
-#[test]
-fn a_dirty_checkout_a_tool_of_another_hash_and_a_missing_token_upload_nothing() {
-    let cases: [(&str, CiCase); 3] = [
-        (
-            "dirty",
-            CiCase {
-                dirty: true,
-                ..CiCase::default()
-            },
-        ),
-        (
-            "other hash",
-            CiCase {
-                embedded: Some("0000other"),
-                ..CiCase::default()
-            },
-        ),
-        (
-            "no token",
-            CiCase {
-                token: None,
-                ..CiCase::default()
-            },
-        ),
-    ];
-    for (what, case) in cases {
-        let store = Store::start(BTreeMap::new(), None);
-        let r = ci_publish(&store, &case);
-        assert!(r.run.out.status.success(), "{what}: never fails the job");
-        assert!(store.order.lock().unwrap().is_empty(), "{what}: nothing uploaded");
-        assert!(
-            r.run.stdout().contains("::warning::dev-tool-prebuild:"),
-            "{what}: {}",
-            r.run.stdout()
-        );
-        assert!(r.last().starts_with("dev-tool-prebuild: published "), "{what}: {}", r.last());
-        no_secrets(&r);
-    }
-}
-
-#[test]
-fn a_server_error_on_the_binary_is_a_warning_and_no_checksum_is_uploaded() {
-    let store = Store::start(BTreeMap::new(), Some(("paddock-dev-test-host", "503 Service Unavailable")));
-    let r = ci_publish(&store, &CiCase::default());
-    assert!(r.run.out.status.success(), "never fails the job");
-    assert!(r.run.stdout().contains("HTTP 503"), "{}", r.run.stdout());
-    assert!(store.order.lock().unwrap().is_empty());
-    assert!(r.last().starts_with("dev-tool-prebuild: published failed:"), "{}", r.last());
-}
-
-#[test]
-fn the_main_mode_never_reads_the_ci_token_and_the_ci_mode_never_uses_the_main_one() {
-    // Main mode ignores CI_PUBLISH_TOKEN: with only it set, it stops for want of PUBLISH_TOKEN.
-    let script = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("conformance/ci/dev-tool-publish.sh"),
-    )
-    .unwrap();
-    let ci_part = script
-        .split("# ---- CI tier")
-        .nth(1)
-        .and_then(|t| t.split("# ---- main store").next())
-        .expect("the CI mode is its own marked part of the script");
-    assert!(ci_part.contains("CI_PUBLISH_TOKEN"), "the marked part is the CI mode");
-    let code: String = ci_part
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .map(|l| l.replace("CI_PUBLISH_TOKEN", ""))
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        !code.contains("PUBLISH_TOKEN"),
-        "the CI mode's code never names the main store's PUBLISH_TOKEN"
-    );
+    // The main store never deletes: the same half entry is refused there.
+    let seed: BTreeMap<_, _> = [(format!("/generic/paddock-dev/h1/{NAME}"), b"torn".to_vec())].into();
+    let main = Store::start(seed, None);
+    assert!(matches!(send(&main, &w, Mode::Main), Outcome::Failed(..)));
+    assert!(main.deleted.lock().unwrap().is_empty() && main.order.lock().unwrap().is_empty());
 }

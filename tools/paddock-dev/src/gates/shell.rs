@@ -456,7 +456,7 @@ mod tests {
 
     #[test]
     fn a_case_arm_pattern_is_no_command() {
-        // conformance/ci/dev-tool-publish.sh: `refs/heads/train/*) ;;` was read as a command running a path that resolves to no
+        // the former conformance/ci/dev-tool-publish.sh (ported to `dev ci tool-publish`): `refs/heads/train/*) ;;` was read as a command running a path that resolves to no
         // file, so the model's users ran in full (unresolved ref).
         let c = commands(
             "case \"${GITHUB_REF:-}\" in\n  refs/heads/train/*) ;;\n  a|b/c) echo hi ;;\n  *) done_with x ;;\nesac\necho after",

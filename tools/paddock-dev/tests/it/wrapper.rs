@@ -412,7 +412,7 @@ pub(crate) fn idle_tool() -> StandIn {
 
 /// A stand-in `cargo` in `shims`, answering as `build` says. With `folder_rule` it takes its build folder from
 /// `--config build.target-dir='...'` and fails when `CARGO_TARGET_DIR` reaches it: sccache hashes every `CARGO_*` variable, so the
-/// variable defeats the compile cache across worktrees (lessons.md). `conformance/ci/dev-tool-publish.sh` builds one folder per
+/// variable defeats the compile cache across worktrees (lessons.md). `dev ci tool-publish` builds one folder per
 /// tool, so its test turns the rule off.
 #[cfg(unix)]
 pub(crate) fn install_cargo(shims: &Path, folder_rule: bool, build: impl FnOnce(StandIn) -> StandIn) {
@@ -456,7 +456,7 @@ pub(crate) fn building(cargo: StandIn, builds: Actions) -> StandIn {
     cargo.when(&build_call(), builds)
 }
 
-/// The build folder of a stand-in `cargo` that has no folder rule (`conformance/ci/dev-tool-publish.sh` passes `CARGO_TARGET_DIR`).
+/// The build folder of a stand-in `cargo` that has no folder rule (`dev ci tool-publish` passes `CARGO_TARGET_DIR`).
 #[cfg(unix)]
 pub(crate) const BUILD_FOLDER_ENV: &str = "{env:CARGO_TARGET_DIR}";
 

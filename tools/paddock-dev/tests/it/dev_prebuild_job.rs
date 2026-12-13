@@ -149,9 +149,9 @@ fn findings(ci: &str) -> Vec<String> {
             // write token in its own `env:` and nowhere else.
             let publish = steps[at + 1..]
                 .iter()
-                .find(|s| s.get_text("run").is_some_and(|r| r.contains("dev-tool-publish.sh --ci-tier")));
+                .find(|s| s.get_text("run").is_some_and(|r| r.contains("tool-publish --mode ci-tier")));
             match publish {
-                None => out.push("no step after the script step publishes to the CI tier (`dev-tool-publish.sh --ci-tier`)".to_string()),
+                None => out.push("no step after the script step publishes to the CI tier (`tool-publish --mode ci-tier`)".to_string()),
                 Some(p) => {
                     if !p
                         .get_text("if")
@@ -277,7 +277,7 @@ fn a_prebuild_job_that_would_hold_a_leg_back_or_run_where_it_must_not_is_seen() 
         )
     });
     broken("the job has no publish step", &|t| {
-        t.replace("dev-tool-publish.sh --ci-tier", "dev-tool-other.sh")
+        t.replace("tool-publish --mode ci-tier", "tool-other")
     });
     broken("the publish step runs on every ref", &|t| {
         t.replace("        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}\n", "")

@@ -34,7 +34,8 @@ on:
       - crates/paddock-tool-store/**
       - crates/paddock-workspace-hack/**
       - .cargo/config.toml
-      - conformance/ci/dev-tool-publish.sh
+      - tools/throttle/**
+      - tools/devkit/**
       - .gitea/workflows/dev-tool.yml
   schedule:
     - cron: '3 22 * * *' # 06:03 UTC+8, Windows leg (30 minutes after the nightly's 05:30 start, as before; user decision 360)
@@ -126,7 +127,8 @@ jobs:
       - name: Build and publish the tool for this runner
         env:
           PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
-        run: bash conformance/ci/dev-tool-publish.sh
+        # The tools of tools/ (user decision 379): each under its own input hash, one package per tool.
+        run: for t in paddock-dev throttle devkit; do ./dev ci tool-publish --mode main --tool "$t" || exit 1; done
 
       - uses: ./.gitea/actions/job-isolation
         if: always()
@@ -164,7 +166,8 @@ jobs:
       - name: Build and publish the tool for this runner
         env:
           PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_PUBLISH_TOKEN }}
-        run: bash conformance/ci/dev-tool-publish.sh
+        # The tools of tools/ (user decision 379): each under its own input hash, one package per tool.
+        run: for t in paddock-dev throttle devkit; do ./dev ci tool-publish --mode main --tool "$t" || exit 1; done
 
       - uses: ./.gitea/actions/job-isolation
         if: always()

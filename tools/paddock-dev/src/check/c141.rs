@@ -66,7 +66,7 @@ const TEST_CACHE_COMMAND: &str = "ci test-cache";
 /// job-level `env:`, another step or an action file ([`ci_publish_strays`]).
 pub const CI_PUBLISH_SECRET: &str = "DEV_TOOL_CI_PUBLISH_TOKEN";
 /// What a step that may hold [`CI_PUBLISH_SECRET`] runs.
-const CI_PUBLISH_COMMAND: &str = "dev-tool-publish.sh --ci-tier";
+const CI_PUBLISH_COMMAND: &str = "tool-publish --mode ci-tier";
 
 const WORKFLOWS: &str = ".gitea/workflows";
 /// The action that receives the key; the only action file that may name the secrets' inputs.
@@ -589,7 +589,7 @@ impl Check for C141 {
                         RULE,
                         f,
                         i + 1,
-                        "names the CI tier's write token outside a step that runs `dev-tool-publish.sh --ci-tier`",
+                        "names the CI tier's write token outside a step that runs `tool-publish --mode ci-tier`",
                         "Remove it here: DEV_TOOL_CI_PUBLISH_TOKEN reaches only the CI-tier publish step, in its own `env:` (ADR 0126, decision 2).",
                     )
                 })),
@@ -654,7 +654,7 @@ impl Check for C141 {
                         f,
                         i + 1,
                         "an action names the CI tier's write token",
-                        "Remove it: DEV_TOOL_CI_PUBLISH_TOKEN is read in the `env:` of the step that runs `dev-tool-publish.sh --ci-tier`, never by an action.",
+                        "Remove it: DEV_TOOL_CI_PUBLISH_TOKEN is read in the `env:` of the step that runs `tool-publish --mode ci-tier`, never by an action.",
                     ));
                 }
             }
@@ -770,7 +770,7 @@ mod tests {
         );
     }
 
-    const CI_OK: &str = "jobs:\n  a:\n    steps:\n      - name: Publish\n        run: bash conformance/ci/dev-tool-publish.sh --ci-tier \"$X\"\n        env:\n          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n";
+    const CI_OK: &str = "jobs:\n  a:\n    steps:\n      - name: Publish\n        run: ./dev ci tool-publish --mode ci-tier --file \"$X\"\n        env:\n          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n";
 
     #[test]
     fn the_ci_tier_token_is_allowed_in_the_ci_publish_step_and_nowhere_else() {
@@ -780,9 +780,9 @@ mod tests {
         assert_eq!(ci_publish_strays(&job_env).unwrap(), vec![3]);
         let wf_env = format!("env:\n  K: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n{CI_OK}");
         assert_eq!(ci_publish_strays(&wf_env).unwrap(), vec![1]);
-        let other = CI_OK.replace("dev-tool-publish.sh --ci-tier", "cargo test");
+        let other = CI_OK.replace("tool-publish --mode ci-tier", "cargo test");
         assert_eq!(ci_publish_strays(&other).unwrap(), vec![6]);
-        let main_mode = CI_OK.replace("--ci-tier ", "");
+        let main_mode = CI_OK.replace("--mode ci-tier", "--mode main");
         assert_eq!(
             ci_publish_strays(&main_mode).unwrap(),
             vec![6],
