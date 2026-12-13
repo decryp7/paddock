@@ -63,3 +63,37 @@ test('every Playwright config of the repository takes its expect timeout from th
     assert.match(readFileSync(f, 'utf8'), /import \{ E2E_EXPECT_LIMIT_MS \} from '[./]*(?:[\w.-]+\/)*limits\.ts';/, `${relative(root, f)} imports it from limits.ts`);
   }
 });
+
+/** Every `*TIMEOUT*` property of an object literal in a node:test file, with its initializer's text (read with the TypeScript parser, ER-42). */
+function timeoutProperties(file: string): string[] {
+  const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && /TIMEOUT/.test(node.name.getText(source).replace(/['"]/g, ''))) found.push(node.initializer.getText(source));
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+test('a node:test of the conformance suite takes the limit it gives a hung step from the register, never a number of its own', () => {
+  const dir = join(root, 'conformance/test');
+  const files = readdirSync(dir).filter((f) => f.endsWith('.test.mjs'));
+  assert.ok(files.length > 50, `found ${files.length} test files`);
+  const bad: string[] = [];
+  for (const f of files) {
+    for (const value of timeoutProperties(join(dir, f))) {
+      if (/^['"`]?\d+['"`]?$/.test(value)) bad.push(`conformance/test/${f}: a *TIMEOUT* of ${value}`);
+    }
+  }
+  assert.deepEqual(bad, [], 'set it from testLimitClass(<class>) of conformance/test/test-limits.mjs (docs/test-time-limits.json)');
+});
+
+test('the node:test files the register names import its reader', () => {
+  const classes = JSON.parse(readFileSync(join(root, 'docs/test-time-limits.json'), 'utf8')).classes as Record<string, { reads?: string }>;
+  const readers = Object.values(classes).map((c) => c.reads).filter((r): r is string => !!r && r.startsWith('conformance/test/'));
+  assert.ok(readers.length > 0);
+  for (const file of readers) {
+    assert.match(readFileSync(join(root, file), 'utf8'), /testLimitClass/, `${file} reads its limit through testLimitClass`);
+  }
+});

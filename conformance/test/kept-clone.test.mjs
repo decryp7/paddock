@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { PADDOCK } from './helpers.mjs';
+import { testLimitClass } from './test-limits.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -340,9 +341,10 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
-  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: '1' } }); // only the hanging phase has the short limit: a slow clone under load meets none
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit; it is the register's class "script-phase" (decision 392)
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within 1 s/);
+  assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());
   assert.doesNotMatch(r.out, /::error::/);

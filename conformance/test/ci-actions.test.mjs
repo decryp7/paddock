@@ -14,6 +14,7 @@ import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
 import { PADDOCK } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
+import { testLimitClass } from './test-limits.mjs';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
@@ -841,12 +842,6 @@ test('stable-workspace keeps a clone at the stable path at the checkout\'s commi
   assert.equal(git(stable, 'rev-parse', 'HEAD'), git(ws, 'rev-parse', 'HEAD'));
   assert.ok(!existsSync(join(stable, 'left-over.rs')));
 });
-
-// The register of the repository's test time limits (docs/test-time-limits.json), read through its JSON.
-function testLimitClass(name) {
-  const register = JSON.parse(readFileSync(new URL('../../docs/test-time-limits.json', import.meta.url), 'utf8'));
-  return register.classes[name];
-}
 
 // CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
 // a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
