@@ -263,7 +263,10 @@ fn judge(found: &[(String, Site)], entries: &[(String, String)]) -> (Vec<String>
 /// The judging is exact: a new site, a gone site and an entry without a reason are each found, and a listed site is quiet.
 #[test]
 fn the_register_finds_a_new_site_a_stale_entry_and_a_missing_reason() {
-    let site = |name: &str| Site { line: 1, name: name.to_string() };
+    let site = |name: &str| Site {
+        line: 1,
+        name: name.to_string(),
+    };
     let found = vec![("a.rs".to_string(), site("listed")), ("b.rs".to_string(), site("brand_new"))];
     let entries = register("# comment\n\na.rs::listed | a hang guard\nc.rs::gone | was converted\nd.rs::bare\n");
     // d.rs::bare is stale too: nothing flags it. It is listed to show the missing reason is found on its own.
@@ -271,7 +274,10 @@ fn the_register_finds_a_new_site_a_stale_entry_and_a_missing_reason() {
     assert_eq!(new, ["b.rs::brand_new"]);
     assert_eq!(stale, ["c.rs::gone", "d.rs::bare"]);
     assert_eq!(no_reason, ["d.rs::bare"]);
-    assert_eq!(judge(&found, &register("a.rs::listed | x\nb.rs::brand_new | y\n")), (vec![], vec![], vec![]));
+    assert_eq!(
+        judge(&found, &register("a.rs::listed | x\nb.rs::brand_new | y\n")),
+        (vec![], vec![], vec![])
+    );
 }
 
 /// The real tree, **blocking for a new site** (user decision 395; ER-41: it was report-only until the 2026-12-13 sweep read every
@@ -287,10 +293,17 @@ fn live_real_time_windows_in_tests_are_only_the_registered_ones() {
     let (new, stale, no_reason) = judge(&found, &entries);
     for (file, s) in &found {
         if new.contains(&key(file, s)) {
-            println!("::error file={file},line={}::real-time window in test `{}`: a thread or process, a window under 1 s and a real wait; make it deterministic (`paddock_testkit::Gate`, an event, a clock the test moves) or mark it `{WAIVER} <why>` (docs/testing/real-time-windows.md)", s.line, s.name);
+            println!(
+                "::error file={file},line={}::real-time window in test `{}`: a thread or process, a window under 1 s and a real wait; make it deterministic (`paddock_testkit::Gate`, an event, a clock the test moves) or mark it `{WAIVER} <why>` (docs/testing/real-time-windows.md)",
+                s.line, s.name
+            );
         }
     }
-    println!("real-time windows in tests: {} site(s) in {read} files, {} registered", found.len(), entries.len());
+    println!(
+        "real-time windows in tests: {} site(s) in {read} files, {} registered",
+        found.len(),
+        entries.len()
+    );
     assert!(new.is_empty(), "new real-time windows in tests, not in {REGISTER}: {new:?}");
     assert!(stale.is_empty(), "these sites are gone; remove them from {REGISTER}: {stale:?}");
     assert!(no_reason.is_empty(), "every entry of {REGISTER} names why it stays: {no_reason:?}");
@@ -303,35 +316,43 @@ fn the_register_does_not_grow_against_the_merge_base() {
     use paddock_dev::check::baseline::{Growth, growth};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let git = paddock_dev::git::Git::new(&root);
-    let base_ref = std::env::var("PADDOCK_BASE_REF")
-        .ok()
-        .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| {
-            git.text(&["merge-base", "HEAD", "origin/main"])
-                .map(|t| t.trim().to_string())
-                .ok()
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "HEAD".into())
-        });
-    let current: Vec<String> = register(&std::fs::read_to_string(root.join(REGISTER)).unwrap()).into_iter().map(|(k, _)| k).collect();
+    let base_ref = std::env::var("PADDOCK_BASE_REF").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| {
+        git.text(&["merge-base", "HEAD", "origin/main"])
+            .map(|t| t.trim().to_string())
+            .ok()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "HEAD".into())
+    });
+    let current: Vec<String> = register(&std::fs::read_to_string(root.join(REGISTER)).unwrap())
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
     let entries_of = |text: &str| Some(register(text).into_iter().map(|(k, _)| k).collect::<Vec<String>>());
     match growth(&root, &base_ref, REGISTER, &current, &entries_of, &|k: &String| k.clone(), None) {
         Growth::Unmeasured(why) => paddock_testkit::not_measured::record(
             env!("CARGO_PKG_NAME"),
-            &format!("the register's shrink-only rule ({REGISTER}) was not checked against {base_ref}: {}", why.reason()),
+            &format!(
+                "the register's shrink-only rule ({REGISTER}) was not checked against {base_ref}: {}",
+                why.reason()
+            ),
             "fetch the target branch (`git fetch origin main`, full history) or set PADDOCK_BASE_REF",
         ),
         Growth::Added { added: 0, .. } => {}
         Growth::Added { base, added, .. } => {
             let at_base = git.text(&["cat-file", "-e", &format!("{base}:{REGISTER}")]).is_ok();
             if at_base {
-                panic!("{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (a gate, an event, a clock) or ask the user", if added == 1 { "y is" } else { "ies are" });
+                panic!(
+                    "{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (a gate, an event, a clock) or ask the user",
+                    if added == 1 { "y is" } else { "ies are" }
+                );
             }
             // Created by this change (decision 395): every entry is growth against a base without the file, which is the one growth the
             // user has approved. It is said, so a reviewer sees it; once the register is on the target branch this branch is silent.
             paddock_testkit::not_measured::record(
                 env!("CARGO_PKG_NAME"),
-                &format!("{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"),
+                &format!(
+                    "{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"
+                ),
                 "the register lands with the change that creates it; the next comparison is against it",
             );
         }
