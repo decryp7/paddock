@@ -87,7 +87,9 @@
       "C191",
       "C192"
     ],
-    "strict": []
+    "strict": [
+      "C36"
+    ]
   },
   "tests": [
     "cd conformance",
