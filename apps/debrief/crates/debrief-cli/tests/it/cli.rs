@@ -401,15 +401,34 @@ fn watch_reports_a_missing_folder_and_a_vanishing_file() {
     // A file that is gone before it settles is forgotten, not an error.
     let f = dir.path().join("gone.log");
     std::fs::write(&f, "2026-10-14 09:00:00.000 +00:00 [INF] x\n").unwrap();
-    let remover = std::thread::spawn({
-        let f = f.clone();
-        move || {
-            std::thread::sleep(std::time::Duration::from_millis(30));
-            let _ = std::fs::remove_file(f);
+    // The scripted clock moves only when the watcher pauses between two scans: the first pause is the point where the file
+    // is known to be seen but not settled, and the test deletes it there.
+    let clock = paddock_env::clock::ManualClock::at_unix(0);
+    let removed = std::cell::Cell::new(false);
+    let pause = |step: std::time::Duration| {
+        if !removed.replace(true) {
+            std::fs::remove_file(&f).unwrap();
         }
-    });
-    let (r, events, _) = run_watch(&watch_options(dir.path()));
-    remover.join().unwrap();
+        clock.advance(step);
+    };
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = InProcess.create(store_dir.path(), &Profile::default_profile()).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let r = debrief_cli::watch::watch_with(
+        &clock,
+        &pause,
+        store.as_ref(),
+        &watch_options(dir.path()),
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut out,
+        &mut err,
+    );
+    assert!(removed.get(), "the watcher never paused between scans");
+    let events: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
     assert_eq!(r, Ok(0));
     assert!(events.is_empty(), "{events:?}");
 }

@@ -276,12 +276,11 @@ mod tests {
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
 
-    /// A gate in front of `begin_source`: from the `from`-th call on (0-based) every call tells `reached` and then blocks
-    /// until the test drops the sender of `gate` (no sleep stands in for "slow").
+    /// A gate in front of `begin_source`: from the `from`-th call on (0-based) every call waits inside `gate` until the test
+    /// opens it (no sleep stands in for "slow"); the test sees a call held through `Gate::wait_for_waiters`.
     struct Hold {
         from: usize,
-        reached: Mutex<std::sync::mpsc::Sender<()>>,
-        gate: Mutex<std::sync::mpsc::Receiver<()>>,
+        gate: paddock_testkit::Gate,
     }
 
     /// Records the ids handed out per path; reading a source can be held at a gate.
@@ -295,23 +294,16 @@ mod tests {
     }
 
     impl Sink {
-        /// A sink that holds `begin_source` from call `from` on: the receiver says a call is held, dropping the sender
+        /// A sink that holds `begin_source` from call `from` on: `wait_for_waiters` on the gate says a call is held, opening it
         /// lets every held call go.
-        fn held_from(from: usize) -> (Sink, std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
-            let (reached, reached_rx) = std::sync::mpsc::channel();
-            let (release, gate) = std::sync::mpsc::channel();
-            let hold = Hold {
-                from,
-                reached: Mutex::new(reached),
-                gate: Mutex::new(gate),
-            };
+        fn held_from(from: usize) -> (Sink, paddock_testkit::Gate) {
+            let gate = paddock_testkit::Gate::new();
             (
                 Sink {
-                    hold: Some(hold),
+                    hold: Some(Hold { from, gate: gate.clone() }),
                     ..Sink::default()
                 },
-                reached_rx,
-                release,
+                gate,
             )
         }
     }
@@ -323,9 +315,8 @@ mod tests {
         fn begin_source(&self, s: &NewSource, id: Option<SourceId>) -> Result<SourceId> {
             if let Some(h) = &self.hold {
                 if self.calls.fetch_add(1, Ordering::SeqCst) >= h.from {
-                    let _ = h.reached.lock().unwrap_or_else(|p| p.into_inner()).send(());
-                    // Held until the sender is dropped (the error is that): the condition, never a time.
-                    let _ = h.gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                    // Held until the test opens the gate: the condition, never a time.
+                    h.gate.wait();
                 }
             }
             let id = id.unwrap_or_else(|| SourceId(self.next_source.fetch_add(1, Ordering::SeqCst)));
@@ -444,11 +435,11 @@ mod tests {
     fn the_walk_is_held_back_by_the_queue_and_finding_overlaps_importing() {
         let tree = Tree::new(150);
         // One worker, held on its second source: the walk fills the queue of 4 and then cannot go on.
-        let (sink, reached, release) = Sink::held_from(1);
+        let (sink, gate) = Sink::held_from(1);
         let progress = ImportProgress::default();
         std::thread::scope(|s| {
             let job = s.spawn(|| run(&tree, &sink, &progress, &opts(1, 4)));
-            paddock_testkit::recv("the worker to be held on its second source", &reached);
+            gate.wait_for_waiters("the worker to be held on its second source", 1);
             paddock_testkit::wait_until("importing while still finding", || {
                 let p = progress.snapshot();
                 p.phase == ImportPhase::Importing && p.finding && p.done > 0
@@ -461,7 +452,7 @@ mod tests {
                 "the walk ran {} files ahead of a queue of 4",
                 p.total - p.done
             );
-            drop(release);
+            gate.open();
             assert_eq!(job.join().unwrap().len(), 150);
         });
         let end = progress.snapshot();
@@ -472,13 +463,13 @@ mod tests {
     fn cancel_stops_the_walk_and_the_import_and_lists_the_rest_as_not_imported() {
         let tree = Tree::new(400);
         // Every source is held until the cancel is set, so only the sources in flight (one per worker) are read after it.
-        let (sink, reached, release) = Sink::held_from(0);
+        let (sink, gate) = Sink::held_from(0);
         let progress = ImportProgress::default();
         let out = std::thread::scope(|s| {
             let job = s.spawn(|| run(&tree, &sink, &progress, &opts(2, 8)));
-            paddock_testkit::recv("a source to be held", &reached);
+            gate.wait_for_waiters("a source to be held", 1);
             progress.cancel();
-            drop(release);
+            gate.open();
             job.join().unwrap()
         });
         let read = sink.began.lock().unwrap().len();

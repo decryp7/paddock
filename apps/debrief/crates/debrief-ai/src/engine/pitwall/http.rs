@@ -497,12 +497,12 @@ mod tests {
         assert!(HttpError::Timeout("x").to_string().contains("in time"));
     }
 
-    /// A server that writes `pieces` and then holds the connection until `hold` is dropped (the far side never answers
+    /// A server that writes `pieces` and then holds the connection until `hold` is opened (the far side never answers
     /// again): no sleep stands in for "slow". `reading` is sent once the request has been read.
     fn serve_held(
         pieces: Vec<Vec<u8>>,
         reading: std::sync::mpsc::Sender<()>,
-        hold: std::sync::mpsc::Receiver<()>,
+        hold: paddock_testkit::Gate,
     ) -> (u16, std::thread::JoinHandle<()>) {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
@@ -517,8 +517,8 @@ mod tests {
                 }
                 let _ = s.flush();
             }
-            // Held until the test drops its sender (the end of the test): the condition, never a time.
-            let _ = hold.recv();
+            // Held until the test opens the gate (the end of the test): the condition, never a time.
+            hold.wait();
         });
         (port, h)
     }
@@ -533,8 +533,8 @@ mod tests {
         // A header the server sends at once: the first-byte limit here is a hang guard, so a late server thread
         // cannot fail the test. The body then never comes: `idle` is a deadline against a side that never answers.
         let (reading, _read) = std::sync::mpsc::channel();
-        let (stall_hold, stall) = std::sync::mpsc::channel::<()>();
-        let (port, _h) = serve_held(vec![b"HTTP/1.1 200 OK\r\n\r\n".to_vec()], reading, stall);
+        let stall = paddock_testkit::Gate::new();
+        let (port, _h) = serve_held(vec![b"HTTP/1.1 200 OK\r\n\r\n".to_vec()], reading, stall.clone());
         // Nothing arrives at first: the request is never answered.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let silent = l.local_addr().unwrap().port();
@@ -548,13 +548,13 @@ mod tests {
         };
         let mut r = send(port, &Request::get("/"), patient, None).unwrap();
         assert_eq!(r.next_piece().unwrap_err(), HttpError::Timeout("the next piece of the answer"));
-        drop(stall_hold);
+        stall.open();
 
         // Cancel: the test cancels once the server has read the request, so it is known to be in flight. With a 30 s
         // first byte and a server that never answers, only the cancel can end it as `Cancelled`.
         let (reading, in_flight) = std::sync::mpsc::channel();
-        let (release, hold) = std::sync::mpsc::channel::<()>();
-        let (held_port, _hh) = serve_held(vec![], reading, hold);
+        let hold = paddock_testkit::Gate::new();
+        let (held_port, _hh) = serve_held(vec![], reading, hold.clone());
         let cancel = Arc::new(AtomicBool::new(false));
         let (done_tx, done) = std::sync::mpsc::channel();
         let c = cancel.clone();
@@ -567,7 +567,7 @@ mod tests {
             paddock_testkit::recv("the cancelled request to end", &done),
             Some(HttpError::Cancelled)
         );
-        drop(release);
+        hold.open();
         // Already cancelled: the request ends at once.
         assert_eq!(
             send(silent, &Request::get("/"), patient, Some(cancel)).err(),

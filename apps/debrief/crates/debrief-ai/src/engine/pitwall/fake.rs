@@ -55,9 +55,9 @@ pub struct FakeState {
     /// Pause before the first byte of a chat answer and between pieces.
     pub chat_delay: Duration,
     pub piece_delay: Duration,
-    /// A gate before the first byte of a chat answer: the fake answers only when the test sends on it or drops the sender
+    /// A gate before the first byte of a chat answer: the fake answers only when the test opens it
     /// (a side that never answers, with no sleep standing in for it).
-    pub chat_hold: Option<Arc<Mutex<std::sync::mpsc::Receiver<()>>>>,
+    pub chat_hold: Option<ChatHold>,
     /// Every request: (method, path, headers lowercased, body).
     pub seen: Vec<Seen>,
 }
@@ -82,6 +82,16 @@ impl Default for FakeState {
             chat_hold: None,
             seen: vec![],
         }
+    }
+}
+
+/// The gate of [`FakeState::chat_hold`] (a newtype only because the state is `Debug` and `Gate` is not).
+#[derive(Clone)]
+pub struct ChatHold(pub paddock_testkit::Gate);
+
+impl std::fmt::Debug for ChatHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatHold").field("open", &self.0.is_open()).finish()
     }
 }
 
@@ -331,8 +341,8 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
         ("POST", "/v1/chat/completions") => {
             std::thread::sleep(s.chat_delay);
             if let Some(gate) = &s.chat_hold {
-                // Held until the test lets go; the error is the sender being dropped.
-                let _ = gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                // Held until the test opens the gate.
+                gate.0.wait();
             }
             if stop.load(Ordering::Relaxed) {
                 return;

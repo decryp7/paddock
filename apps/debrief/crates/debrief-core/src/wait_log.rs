@@ -237,6 +237,15 @@ impl Waits {
         self.shared.parked.load(Ordering::SeqCst)
     }
 
+    /// Whether some thread has a watch labelled `label` open now (a read-only look, for a test that must know a thread has
+    /// reached a lock before it goes on).
+    pub fn is_waiting_on(&self, label: &str) -> bool {
+        self.shared
+            .shards
+            .iter()
+            .any(|s| s.lock().unwrap_or_else(|p| p.into_inner()).values().any(|e| e.label == label))
+    }
+
     /// How many watches are open.
     pub fn open_count(&self) -> usize {
         self.shared

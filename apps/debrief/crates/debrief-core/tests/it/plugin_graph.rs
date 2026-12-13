@@ -679,20 +679,26 @@ fn the_watchdog_abandons_a_sleeping_import_and_fails_fast_afterwards() {
 
 #[test]
 fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
-    /// A service whose call is held on a gate the test owns (a side that never answers, with no sleep as its delay): one
-    /// `send` lets one call go.
-    struct Slow(Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
+    /// A service whose call is held on a gate the test owns (a side that never answers, with no sleep as its delay): call
+    /// number n waits on gate n, so opening one lets one call go.
+    struct Slow(Arc<[paddock_testkit::Gate; 2]>, std::sync::atomic::AtomicUsize);
     impl Clock for Slow {
         fn now(&self) -> i64 {
-            let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).recv();
+            let n = self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.0[n.min(1)].wait();
             1
         }
     }
-    let (release, gate) = std::sync::mpsc::channel::<()>();
-    let gate = Arc::new(Mutex::new(gate));
+    let gates = Arc::new([paddock_testkit::Gate::new(), paddock_testkit::Gate::new()]);
+    let _release_all = (gates[0].opener(), gates[1].opener());
+    let gate = gates.clone();
     let mut r = PluginRegistry::empty();
     r.install(&P::new("t.slow", "1.0.0").on_register(move |r| {
-        r.provide::<dyn Clock>("slow", "1.0.0", Arc::new(Slow(gate.clone())))?;
+        r.provide::<dyn Clock>(
+            "slow",
+            "1.0.0",
+            Arc::new(Slow(gate.clone(), std::sync::atomic::AtomicUsize::new(0))),
+        )?;
         Ok(())
     }))
     .unwrap();
@@ -707,7 +713,7 @@ fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
     let answer = std::thread::scope(|sc| {
         let call = sc.spawn(|| s.call(|c| c.now()));
         wait_until("the service to be marked hung while running", || h.get("t.slow").hung);
-        release.send(()).unwrap();
+        gates[0].open();
         call.join().unwrap()
     });
     assert_eq!(answer.unwrap(), 1);
@@ -717,7 +723,7 @@ fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
     // Detached: the caller stops waiting. With the call held, an `abandoned` error can only mean it did.
     let e = s.call_detached(|c| c.now()).unwrap_err().to_string();
     assert!(e.contains("abandoned"), "{e}");
-    release.send(()).unwrap();
+    gates[1].open();
 }
 
 // ---------------------------------------------- markers and mark()

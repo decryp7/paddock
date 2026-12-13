@@ -675,6 +675,7 @@ fn the_store_pane_reaches_the_worker() {
     let out = control.scope(|| store.sql_run(&sql("SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3")));
     cancel.join().unwrap();
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
+    // conformance: hang-guard — the statement counts to 10^12 and only the cancel ends it; 20 s only detects a missed cancel
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
         store.sql_run(&sql("SELECT 7")).unwrap().rows[0][0],

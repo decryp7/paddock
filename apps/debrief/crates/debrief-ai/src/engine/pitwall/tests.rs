@@ -375,9 +375,10 @@ fn an_error_event_in_the_stream_and_typed_statuses_reach_the_user() {
 #[test]
 fn slow_answers_time_out_and_cancel_stops_at_once() {
     // The fake holds every chat answer on a gate the test owns: a side that never answers, with no sleep as its delay.
-    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = paddock_testkit::Gate::new();
+    let _release = gate.opener();
     let state = FakeState {
-        chat_hold: Some(Arc::new(Mutex::new(gate))),
+        chat_hold: Some(super::fake::ChatHold(gate)),
         ..paired_state()
     };
     let (fake, pw, _d) = setup(state, Some("pw_ok"));
@@ -404,7 +405,6 @@ fn slow_answers_time_out_and_cancel_stops_at_once() {
     })
     .unwrap();
     assert_eq!(r.stop_reason, StopReason::Cancelled);
-    drop(release);
 }
 
 #[test]

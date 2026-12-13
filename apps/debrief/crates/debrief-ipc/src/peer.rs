@@ -86,6 +86,9 @@ pub struct PeerOptions {
     /// The protocol the host serves on this connection, checked against the child's in the handshake
     /// ([`frame::ProtocolVersion::accepts`]); [`frame::ProtocolVersion::UNVERSIONED`] by default.
     pub protocol: frame::ProtocolVersion,
+    /// How long a callee has to answer a cancel before the call counts as hung ([`CANCEL_GRACE`] by default; a test sets a
+    /// long one so "the callee answered the cancel" is shown by the outcome, never by a stopwatch).
+    pub cancel_grace: Duration,
 }
 
 impl PeerOptions {
@@ -95,6 +98,7 @@ impl PeerOptions {
             max_frame: frame::DEFAULT_MAX_FRAME,
             max_concurrent_calls: 64,
             protocol: frame::ProtocolVersion::UNVERSIONED,
+            cancel_grace: CANCEL_GRACE,
         }
     }
 }
@@ -299,7 +303,7 @@ impl Peer {
             Ok(e) => e,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
                 self.cancel(id);
-                let late = rx.recv_timeout(CANCEL_GRACE);
+                let late = rx.recv_timeout(self.inner.opts.cancel_grace);
                 lock(&self.inner.pending).remove(&id);
                 return match late {
                     Ok(Event::Reply(b)) => Ok(b),
@@ -588,7 +592,7 @@ impl CallStream {
     /// Cancels and waits up to [`CANCEL_GRACE`] for the callee to end the call; `Err(Timeout)` if it did not.
     pub fn cancel_and_wait(&mut self) -> Result<(), IpcError> {
         self.cancel();
-        let deadline = Instant::now() + CANCEL_GRACE;
+        let deadline = Instant::now() + self.peer.inner.opts.cancel_grace;
         while !self.done {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
