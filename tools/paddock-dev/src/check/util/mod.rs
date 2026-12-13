@@ -4,8 +4,8 @@
 
 pub mod full_checkout;
 pub mod keychain_graph;
-pub mod mini_toml;
 pub mod md_tables;
+pub mod mini_toml;
 pub mod scope;
 pub mod version;
 pub mod windows_bash;

@@ -1175,7 +1175,7 @@ fn wiring_of(read: &dyn Fn(&str) -> Option<String>) -> Caps {
 
 /// The app's release tags of the checkout at `paddock` (`git tag -l '<app>-v*'`), or `None` when git cannot say.
 pub fn git_tags(paddock: &Path, app: &str) -> Option<Vec<String>> {
-    let mut cmd = paddock_proc::command("git");
+    let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(paddock).args(["tag", "-l", &format!("{app}-v*")]);
     let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(GIT_LIMIT)).ok()?;
     if !out.success() {
@@ -1194,7 +1194,7 @@ pub fn git_tags(paddock: &Path, app: &str) -> Option<Vec<String>> {
 /// When each committed line of `features.toml` under `root` was written: one `git blame --porcelain` for the file (the JavaScript host
 /// asked once per owed row). A line not committed yet, or no git, has no date.
 pub fn git_blame(root: &Path) -> BTreeMap<usize, jiff::Timestamp> {
-    let mut cmd = paddock_proc::command("git");
+    let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(["blame", "--porcelain", "--", FILE]);
     let Ok(out) = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(GIT_LIMIT).max_output(64 << 20)) else {
         return BTreeMap::new();
