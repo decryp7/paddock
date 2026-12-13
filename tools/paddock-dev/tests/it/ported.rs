@@ -176,6 +176,10 @@ pub(crate) fn live_tree_sound(id: &str) {
 /// the real tree are expected (a check the contract skips, or one that runs only on the apps): it ran, looked, passed its control and
 /// met its precondition, and while the JavaScript module exists, its answer is the JavaScript one. Unlike [`live_tree_sound`] it does
 /// not ask for zero errors.
+///
+/// Its hang detector counts tree reads as progress. A check with a phase that starts a slow child (cargo, git) reads nothing while
+/// that child runs, so a correct run on a slow host reads as hung: the live-tree test runs that phase off through
+/// [`live_tree_runs_with`], and a `graph_` (or `tree_`) test covers the phase against the real tool (C99's graph; CI run 10266).
 pub(crate) fn live_tree_runs(id: &str, rel: &str, app: &str) {
     live_tree_runs_with(id, rel, app, &[]);
 }
