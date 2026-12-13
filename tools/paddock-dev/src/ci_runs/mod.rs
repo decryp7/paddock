@@ -1493,6 +1493,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
             None,
         ) {
             Ok(Ok(_)) => {}
+            Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
+                return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                    .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
+            }
             Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
                 return Err(CliError::failure(format!("not dispatched: {last}."))
                     .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
@@ -1635,6 +1639,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
                     .with_hint("Do not dispatch again: find the run in Gitea's Actions list by `[dispatch <id>]` in its title."))
                 }
             }
+        }
+        Ok(dispatch::Dispatched::RunnerOffline { runners }) => {
+            Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."))
         }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
