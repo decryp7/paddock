@@ -217,13 +217,13 @@ pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Op
     pick_green(&body, current).ok_or_else(|| NO_GREEN_NIGHTLY.to_string())
 }
 
-/// The head commit of the newest green nightly run in an API answer, apart from `current`.
+/// The head commit of the newest green nightly run in an API answer, apart from the run whose id is `current` (a run id, never a run number: nightly 10242).
 pub fn pick_green(body: &Value, current: u64) -> Option<String> {
     body["workflow_runs"]
         .as_array()?
         .iter()
         .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
-        .filter(|r| r["conclusion"] == "success" && r["run_number"].as_u64() != Some(current) && r["id"].as_u64() != Some(current))
+        .filter(|r| r["conclusion"] == "success" && r["id"].as_u64() != Some(current))
         .find_map(|r| r["head_sha"].as_str().map(str::to_string))
 }
 
@@ -243,7 +243,13 @@ pub fn command(
             "--head" => head = Some(val()?),
             "--since" => since = Some(val()?),
             "--results" => results = Some(PathBuf::from(val()?)),
-            "--run" => run = Some(val()?.parse::<u64>().map_err(|_| "--run needs a run number".to_string())?),
+            "--run" => {
+                run = Some(
+                    val()?
+                        .parse::<u64>()
+                        .map_err(|_| "--run needs a run id (github.run_id, not the run number)".to_string())?,
+                )
+            }
             "--bisect-cmd" => bisect = Some(PathBuf::from(val()?)),
             "--register" => {
                 let id = val()?.parse::<u64>().map_err(|_| "--register needs <run> <date>".to_string())?;

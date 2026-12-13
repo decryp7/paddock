@@ -76,6 +76,7 @@ mod state_folders;
 mod test_features;
 mod tree;
 mod wait_worktree;
+mod workflow_steps;
 mod worktree;
 mod wrapper;
 mod wrapper_download;

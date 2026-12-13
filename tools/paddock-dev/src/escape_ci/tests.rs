@@ -401,6 +401,15 @@ fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_th
     assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
 }
 
+/// `--run` is a run id. A past run whose NUMBER equals this run's id is another run and stays a candidate (nightly 10242 passed the number).
+#[test]
+fn a_past_run_whose_number_equals_this_runs_id_is_not_this_run() {
+    let body = serde_json::json!({"workflow_runs": [
+        {"id": 500, "run_number": 9, "path": "nightly.yml@refs/heads/main", "conclusion": "success", "head_sha": "other"},
+    ]});
+    assert_eq!(super::cmd::pick_green(&body, 9).as_deref(), Some("other"));
+}
+
 /// Nightly 10023, "Escape monitor": the token held `read:package` only, the runs API answered 403 `required=[read:repository]` and the
 /// step ended in a bare `curl exited with 22`. A scope refusal is `not measured` with its cause and next step (exit 6, never a pass,
 /// never a crash); a 404 or an unreadable answer is still a crash of the check.
