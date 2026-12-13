@@ -62,6 +62,7 @@ members = [
     "paddock-testplan",
     "paddock-throttle",
     "paddock-tool",
+    "paddock-tool-store",
     "paddock-updater",
     "paddock-view",
     "paddock-watch",

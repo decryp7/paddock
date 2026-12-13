@@ -142,6 +142,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, member gate, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-throttle` | the throttle core: one heavy step at a time per machine; slots as kernel file locks, a FIFO queue, load rules, the priority lane, the CLEF troubleshooting log and per-run logs, and the stall detector; ports for clock, process table and load. The `throttle` program (`tools/throttle`) is the thin binary over it (user decision 77) | yes (`tools/throttle`; `paddock-shim` next); built, moved from the tool |
 | `paddock-tool` | the runtime of the generic developer tools (ADR 0022 G.3 to G.5, WP-D1): the tool contract 1.0 (environment, exit codes, one JSON object, versions), `devkit.toml`, the command registry (built-in, project and `PATH` plugins, built-ins never shadowed), masked values, timed phases, one `::error::` line per failure and data packs through `paddock-packs`; every start is `paddock-proc`'s, every exit code and report `paddock-cli`'s, the log file `paddock-log`'s | yes (`tools/devkit` next, WP-D2); built |
+| `paddock-tool-store` | where the developer tools keep their binaries by input hash (WP-D2): the per-user tool cache with run holds and an identity-checked sweep (`held`), and the runner-local store of a tool binary with one writer, atomic entries, a size limit and LRU eviction (`store`); moved from `tools/paddock-dev` with its tests, the removal a port | not published (path dependency of `tools/paddock-dev`, `devkit` next); built |
 | `paddock-shim` | interception and monitoring of heavy tools (cargo, npm, npx, node, playwright, ng) by the name a program is called as: the real tool further along PATH, a throttle slot, the same arguments, streams and exit code, an event stream with sinks (run log line, stall report); install of the links (user decision 77) | yes (`tools/throttle`, as `throttle shims install`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
 | `paddock-names` | identifier search (rule 20): word segmentation, name normalisation (`Path` and `Text` styles), grouping of spellings, ranked and explained matching of parts, joins, separators, case, plurals, filler words, word order and typos, clarifying question on a true tie (plan X18; from Debrief `names/` and Dyno's counter search) | yes (Debrief, Dyno; Pitwall, Spotter, Pacenotes later); built |
@@ -2172,6 +2173,14 @@ adds no mechanism of its own. Library name `paddock_tool`; the contract is [padd
 
 Not in this crate yet: the NTSTATUS names of Windows exit codes (they belong in `paddock-proc`, G.5), and the `devkit` binary and its fetch (WP-D2).
 The contract test runs two compiled fixture plugins (`tests/plugins`), a `report` and a `wrapper` one. No Tauri, no feature flags.
+
+## `paddock-tool-store` (plan WP-D2, ER-22)
+
+The generic part of `tools/paddock-dev/src/tool_cache.rs` and `ci_dev_tool_store.rs`, moved with its tests and no change of behaviour so
+that `paddock-dev`, `throttle` and `devkit` fetch and keep their binaries by input hash through one mechanism. `held`: the tool cache
+folder, `hold`, `touch`, `sweep_holds` (by process identity, rule 105). `store`: `publish` under a kernel lock, atomic entries, the size
+limits and LRU eviction; the deleting path is a port (`store::Remove`), which `paddock-dev` fills with `safe_remove`. What names a tool
+(`hold_self`, `self_exe`) and the command line stay in the tool. Not published (it reads the settings register of `paddock-ci-config`).
 
 ## `paddock-shim` (user decision 77, 2026-11-26)
 
