@@ -48,8 +48,8 @@ runs:
     # The test results (user decision 398): the native reports of the job's test tools (nextest's JUnit in the build folder, the JSON files of
     # Playwright's reporter in <job temp>/test-results, written by `resultsReporters` of @decryp7/paddock-e2e; vitest's JSON reporter, set in each angular.json test target, in <app>/.angular/vitest-results) become one versioned
     # `results.jsonl` (`./dev ci test-results write`, ci_runs/results_adapt.rs), uploaded as `test-results-<job>-a<attempt>`; the readers read
-    # it (ci_runs/results.rs) and read the log only for a tool with no lines, saying so. A report older than 6 hours is not this job's
-    # (the build folder is kept between jobs). A job that ran no test tool writes nothing and uploads nothing.
+    # it (ci_runs/results.rs) and read the log only for a tool with no lines, saying so. A report not newer than the job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by job-tmpdir)
+    # is an earlier job's (the build folder is kept between jobs) and is left out (`--newer-than`). A job that ran no test tool writes nothing and uploads nothing.
     - id: results
       name: Write the test results
       shell: bash
@@ -60,11 +60,11 @@ runs:
         root="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}"
         from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
         args=()
-        while IFS= read -r f; do [ -n "$f" ] && args+=(--nextest "$f"); done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml' -mmin -360; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml' -mmin -360; } 2>/dev/null | sort -u)
+        while IFS= read -r f; do [ -n "$f" ] && args+=(--nextest "$f"); done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u)
         for f in "$from"/playwright-*.json; do [ -e "$f" ] && args+=(--playwright "$f"); done
-        while IFS= read -r f; do [ -n "$f" ] && args+=(--vitest "$f"); done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' -mmin -360 2>/dev/null | sort -u)
+        while IFS= read -r f; do [ -n "$f" ] && args+=(--vitest "$f"); done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u)
         "$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "$JOB_NAME" --attempt "${RUN_ATTEMPT:-1}" \
-          --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \
+          --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \
           || echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
     - name: Upload the test results
       id: upload-results

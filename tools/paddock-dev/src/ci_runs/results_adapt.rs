@@ -188,6 +188,10 @@ pub struct WriteArgs {
     /// The folder `results.jsonl` is written to.
     #[arg(long)]
     pub dir: PathBuf,
+    /// The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's
+    /// (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read.
+    #[arg(long)]
+    pub newer_than: Option<PathBuf>,
     /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
     #[arg(long)]
     pub job_name: Option<String>,
@@ -199,6 +203,25 @@ pub struct WriteArgs {
     pub output: Option<PathBuf>,
 }
 
+/// Why `file` is not this job's report, `None` when it is (or no marker was asked for): it is older than the job's start `marker`, or the
+/// marker is missing, so nothing proves it fresh (ER-33).
+fn stale(file: &std::path::Path, marker: Option<&std::path::Path>) -> Option<String> {
+    let marker = marker?;
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(start) = modified(marker) else {
+        return Some(format!(
+            "{} left out: no job start marker ({}), so nothing proves it is this job's",
+            file.display(),
+            marker.display()
+        ));
+    };
+    match modified(file) {
+        Some(t) if t >= start => None,
+        Some(_) => Some(format!("{} left out: older than the job's start", file.display())),
+        None => None, // not there: the read below skips it
+    }
+}
+
 /// `dev ci test-results write`. Several files of one tool (a job that runs the tool more than once) are one tool's lines with one
 /// `end` line, so the count check still holds.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
@@ -208,6 +231,7 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     };
     let mut lines = Vec::new();
     let mut seen = Vec::new();
+    let mut left_out = Vec::new();
     for (tool, files) in [
         (Tool::Nextest, &a.nextest),
         (Tool::Playwright, &a.playwright),
@@ -216,6 +240,10 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
+            if let Some(why) = stale(f, a.newer_than.as_deref()) {
+                left_out.push(why);
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(f) else { continue };
             read_any = true;
             seen.push(f.display().to_string());
@@ -254,8 +282,9 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             })
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
+    let skipped: String = left_out.iter().map(|w| format!("test results: {w}\n")).collect();
     let text = if lines.is_empty() {
-        "test results: no native report found; the readers read the log\n".to_string()
+        format!("{skipped}test results: no native report read; the readers read the log\n")
     } else {
         format!(
             "test results written: {} ({} line(s) from {})\n",
@@ -310,6 +339,46 @@ mod tests {
         );
     }
 
+    /// A report older than the job's start marker belongs to an earlier job on this host (the build folder is kept between jobs): it is
+    /// never read, and a job with no marker proves nothing about its files, so none is read either (ER-33).
+    #[test]
+    fn a_report_older_than_the_jobs_start_marker_is_never_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let old = d.join("old-junit.xml");
+        std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let marker = d.join(".job-start");
+        std::fs::write(&marker, "").unwrap();
+        let new = d.join("new-junit.xml");
+        std::fs::write(&new, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let args = |files: Vec<PathBuf>, marker: Option<PathBuf>, out: &str| WriteArgs {
+            nextest: files,
+            playwright: vec![],
+            vitest: vec![],
+            dir: d.join(out),
+            job_name: None,
+            attempt: None,
+            newer_than: marker,
+            output: None,
+        };
+        // Stale: nothing is written, and the report says which file was left out.
+        let r = write(&args(vec![old.clone()], Some(marker.clone()), "o1")).unwrap();
+        assert!(!d.join("o1").exists());
+        assert!(r.text.contains("older than the job's start"), "{}", r.text);
+        // Fresh: read. No marker: not provable, so not read.
+        write(&args(vec![new.clone()], Some(marker), "o2")).unwrap();
+        assert!(d.join("o2").join(RESULTS_FILE).exists());
+        let r = write(&args(vec![new], Some(d.join("no-such-marker")), "o3")).unwrap();
+        assert!(!d.join("o3").exists() && r.text.contains("no job start marker"), "{}", r.text);
+    }
+
     #[test]
     fn write_turns_the_native_files_into_one_results_file_and_skips_a_missing_one() {
         let tmp = tempfile::tempdir().unwrap();
@@ -323,6 +392,7 @@ mod tests {
             playwright: vec![dir.join("none.json")],
             vitest: vec![],
             dir: out.clone(),
+            newer_than: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -344,6 +414,7 @@ mod tests {
             playwright: vec![],
             vitest: vec![],
             dir: dir.join("o2"),
+            newer_than: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),

@@ -30,6 +30,7 @@ use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
 use super::infra::{self, Fault};
 use super::logfind;
+use super::results;
 use crate::job_outcome::JobOutcome;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -427,17 +428,19 @@ fn retried_ok(f: &logfind::Findings) -> BTreeSet<String> {
 }
 
 /// A failed job's tests: the names, `WholeJob` when the log has none, or why it cannot be said.
-fn read_job(client: &mut Client, job: &TimedJob) -> Result<BTreeSet<String>, String> {
-    read_job_ends(client, job).map(|(names, _, _)| names)
+fn read_job(client: &mut Client, run: &RunInfo, job: &TimedJob) -> Result<BTreeSet<String>, String> {
+    read_job_ends(client, run, job).map(|(names, _, _)| names)
 }
 
 /// A failed job's tests, of them those that passed on a retry in this run (the runner marked them flaky), and whether the job failed
 /// because of the infrastructure ([`infra::classify`] over the same log).
-fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
+fn read_job_ends(client: &mut Client, run: &RunInfo, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
             let fault = infra::classify(job, Some(&t));
-            let f = logfind::read(&t);
+            // The job's results file first, its log for a tool with no lines ([`results::of_job`], user decision 398).
+            // per-item: one named artifact lookup per failed job; a run has a few failed jobs.
+            let f = results::of_job(client, run.id, run.run_attempt.max(1), &job.name, &t).findings;
             match f.broken {
                 Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
                 Some(why) => Err(format!("job \"{}\": {why}", job.name)),
@@ -520,7 +523,7 @@ fn job_in(client: &mut Client, run: &RunInfo, jobs: &[TimedJob], name: &str, log
         InRun::NotRun(format!("run {} ended it {} before it ran", run.id, j.outcome))
     } else {
         log(&format!("baseline run {} job {}: reading the log", run.id, j.id));
-        InRun::Result(JobState::Failed(read_job(client, j)))
+        InRun::Result(JobState::Failed(read_job(client, run, j)))
     }
 }
 
@@ -662,7 +665,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             continue;
         }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
-        let (names, retried, fault) = match read_job_ends(client, j) {
+        let (names, retried, fault) = match read_job_ends(client, &run, j) {
             Ok((n, r, f)) => (Ok(n), r, f),
             Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
@@ -898,6 +901,40 @@ mod tests {
         );
         assert_eq!(s.word(true, Some(9)), "FAILED (flaky history: 3 of 154 runs)");
         assert_eq!(s.kind(), "failed");
+    }
+
+    /// User decision 398: a failed job's tests come from its results file; the log only for a tool with no lines in it.
+    #[test]
+    fn a_failed_jobs_results_file_names_its_tests_and_its_retries_whatever_its_log_shows() {
+        let lines = "{\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"bin t::fails\",\"outcome\":\"failed\"}\n\
+                     {\"v\":1,\"kind\":\"test\",\"tool\":\"nextest\",\"id\":\"bin t::flaky\",\"outcome\":\"flaky\"}\n\
+                     {\"v\":1,\"kind\":\"end\",\"tool\":\"nextest\",\"tests\":2}\n";
+        let mut f = Fake::default();
+        f.log(5, "Job: x\nthe log of a job whose tests it no longer shows\n");
+        crate::ci_runs::testutil::serve_results(
+            &mut f,
+            "https://gitea.invalid/api/v1/repos/example/paddock/actions",
+            3,
+            "job x",
+            991,
+            lines,
+        );
+        let job = TimedJob::from_json(&json!({"id": 5, "name": "job x", "conclusion": "failure", "runner_id": 1, "steps": []}));
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+        let (names, retried, _) = read_job_ends(
+            &mut c,
+            &RunInfo {
+                id: 3,
+                ..Default::default()
+            },
+            &job,
+        )
+        .unwrap();
+        assert_eq!(
+            names.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["bin t::fails", "bin t::flaky"]
+        );
+        assert_eq!(retried.iter().map(String::as_str).collect::<Vec<_>>(), ["bin t::flaky"]);
     }
 
     #[test]
