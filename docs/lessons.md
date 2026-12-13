@@ -5235,6 +5235,16 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
   rule 111 and the `not measured` of ER-33.
 
+## A `./dev` call with its stderr discarded built the tool in a CI step and logged nothing (2026-12-13, fix/fleet-load-no-build, ER-27, ER-21, decision 394)
+
+- **What happened.** The shell `build-jobs` step read the fleet layout with `bash ./dev ci fleet 2>/dev/null`. On the Mac and Windows legs, which have no built tool, that built it from source
+  inside the step: 59 s and 158 s (run 10233), with no line in the log. The same class as the first-`./dev` build WP-C found (175 to 245 s), so the second hidden build of the tool.
+- **Cause.** The call was written as a read of a file's contents; that it can start a build is not visible in the line, and the discarded stderr removed the only trace.
+- **Fix.** The script reads `docs/ci-fleet.toml` itself (`fleet_read`, equal to the Rust reader by a parity test) and logs what it read and how long it took.
+  C194 (rule 116, a gate, zero findings) fails any `./dev` call in `.gitea/` or `conformance/ci` that discards its stderr.
+- **Rule of thumb.** A call of the tool keeps its stderr in the log, or the step does not call the tool.
+- **Class (ER-21).** A hidden build or failure of the tool behind a quiet redirect: two instances (WP-C's first build, this one); C191's probe class is the near cousin.
+
 ## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
 - **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
   and CI graded it that way (`ci_runs::green::grade_flaky`). The push gate and the member sync and gate ran the host tests with
