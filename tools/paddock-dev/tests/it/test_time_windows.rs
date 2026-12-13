@@ -1,0 +1,246 @@
+//! A test whose verdict depends on how a loaded machine schedules a thread or process against a real-time window (ER-12, user decisions
+//! 358, 363 and 392): the scan that finds them, report-only.
+//!
+//! The class (ER-21): `paddock-ipc` `endings::log` ran a real writer thread against a real 50 ms quiet window and failed once at machine load
+//! about 40; `debrief` `config_store`'s debounce test let a real 50 ms timer race five `schedule` calls; a read limit of 500 ms stood beside a
+//! 40 ms drip. The sweep of 2026-12-13 (docs/testing/real-time-windows.md) read the sites by hand; this scan makes it re-runnable.
+//!
+//! What it flags: a `#[test]` (or `#[tokio::test]`) function that has **all** of
+//! - a thread or a process: `thread::spawn`, `thread::scope`, `.spawn(`, `Command::new`, `spawn_blocking`, `tokio::spawn`, a listener;
+//! - a short real-time literal: `Duration::from_millis(n)` with n under 1000, or `from_secs(0)` / `from_secs(1)`;
+//! - a real wait: `thread::sleep`, `recv_timeout`, `wait_timeout`, a socket timeout, `wait_settled`, `wait_for_*`, `.elapsed()`, `timeout(`, `park_timeout`,
+//!
+//! and **none** of
+//! - a clock the test moves (`ManualClock`, `FakeClock`, `MockClock`, `clock.advance`, `tokio::time::pause`);
+//! - the waiver `// clock: <why>` anywhere in the function (a true hang guard, a poll interval, a negative window with no event to show it).
+//!
+//! What it does not see (the heuristic is lexical): a window that sits in a helper the test calls, a literal built from a constant, a test in
+//! a macro. It finds candidates to read, not verdicts, so the live test reports and never fails on a site (ER-41: report-only until the
+//! sweep has read every site it lists). It fails only when it read too few files, so a scan that sees nothing cannot pass (ER-33).
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use regex::Regex;
+use std::path::{Path, PathBuf};
+
+/// The waiver, with the reason after it.
+const WAIVER: &str = "// clock:";
+
+/// The folders of the repository the scan reads.
+const ROOTS: [&str; 3] = ["crates", "tools", "apps"];
+
+/// Folders that are not source: build output and installed packages.
+const SKIP: [&str; 4] = ["target", "node_modules", ".git", "dist"];
+
+/// One flagged test function.
+#[derive(Debug, PartialEq, Eq)]
+struct Site {
+    /// 1-based line of the `#[test]` attribute.
+    line: usize,
+    name: String,
+}
+
+/// The byte just after the `}` that closes the `{` at `open`: strings, raw strings, characters and comments are skipped.
+fn block_end(text: &str, open: usize) -> usize {
+    let b = text.as_bytes();
+    let (mut depth, mut i) = (0usize, open);
+    while i < b.len() {
+        match b[i] {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            b'"' => {
+                // A raw string `r#"..."#` has as many `#` after the closing quote as before the opening one.
+                let hashes = b[..i].iter().rev().take_while(|c| **c == b'#').count();
+                let raw = b[..i - hashes].last() == Some(&b'r');
+                i += 1;
+                while i < b.len() {
+                    if !raw && b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'"' && b[i + 1..].iter().take_while(|c| **c == b'#').count() >= hashes {
+                        i += hashes;
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'\'' if i + 2 < b.len() && (b[i + 2] == b'\'' || (b[i + 1] == b'\\' && i + 3 < b.len() && b[i + 3] == b'\'')) => {
+                i += if b[i + 1] == b'\\' { 3 } else { 2 };
+            }
+            b'/' if b.get(i + 1) == Some(&b'/') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    text.len()
+}
+
+/// The test functions of `text` that depend on a real-time window and carry no waiver.
+fn window_sites(text: &str) -> Vec<Site> {
+    let test_fn = Regex::new(r"#\[(?:tokio::)?test[^\]]*\]\s*(?:#\[[^\]]*\]\s*)*(?:async\s+)?fn\s+(\w+)").unwrap();
+    let spawn =
+        Regex::new(r"thread::spawn|thread::scope|\.spawn\(|Command::new|spawn_blocking|tokio::spawn|TcpListener|UnixListener").unwrap();
+    let short = Regex::new(r"from_millis\(\s*\d{1,3}\s*\)|from_secs\(\s*[01]\s*\)").unwrap();
+    let wait = Regex::new(
+        r"thread::sleep|recv_timeout|wait_timeout|set_read_timeout|set_write_timeout|wait_settled|\.elapsed\(\)|timeout\(|park_timeout|wait_for_",
+    )
+    .unwrap();
+    let fake = Regex::new(r"ManualClock|FakeClock|MockClock|clock\.advance|tokio::time::pause").unwrap();
+    let mut out = Vec::new();
+    for m in test_fn.captures_iter(text) {
+        let whole = m.get(0).unwrap();
+        let Some(rel) = text[whole.end()..].find('{') else { continue };
+        let open = whole.end() + rel;
+        let body = &text[open..block_end(text, open)];
+        if spawn.is_match(body) && short.is_match(body) && wait.is_match(body) && !fake.is_match(body) && !body.contains(WAIVER) {
+            out.push(Site {
+                line: text[..whole.start()].bytes().filter(|c| *c == b'\n').count() + 1,
+                name: m[1].to_string(),
+            });
+        }
+    }
+    out
+}
+
+/// The `.rs` files under `dir`, sorted, without build output.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        let skipped = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIP.contains(&n));
+        if skipped {
+            continue;
+        }
+        if p.is_dir() {
+            rust_files(&p, out);
+        } else if p.extension().is_some_and(|e| e == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+/// `(file, site)` of every flagged function under the [`ROOTS`] of `repo`, files relative to it, and how many files were read.
+fn scan(repo: &Path) -> (Vec<(String, Site)>, usize) {
+    let mut files = Vec::new();
+    for r in ROOTS {
+        rust_files(&repo.join(r), &mut files);
+    }
+    let mut out = Vec::new();
+    let mut read = 0;
+    for f in &files {
+        let Ok(text) = std::fs::read_to_string(f) else { continue };
+        read += 1;
+        // This file's own samples are the text it must flag.
+        if f.ends_with("test_time_windows.rs") {
+            continue;
+        }
+        for s in window_sites(&text) {
+            out.push((paddock_testkit::path::text(f.strip_prefix(repo).unwrap()), s));
+        }
+    }
+    (out, read)
+}
+
+/// The planted cases: the shape that failed (a real writer thread, a short real window, a wait) is found, and each way out of it is not.
+#[test]
+fn a_planted_real_window_is_found_and_each_way_out_is_not() {
+    let window = "
+#[test]
+fn a_writer_that_never_goes_quiet() {
+    let t = std::thread::spawn(move || loop { w.push(1); });
+    let r = log.wait_settled(0, 1, Duration::from_millis(300), Duration::from_millis(50));
+    assert_eq!(r, Settled::NeverQuiet);
+}
+";
+    assert_eq!(
+        window_sites(window),
+        [Site {
+            line: 2,
+            name: "a_writer_that_never_goes_quiet".to_string()
+        }]
+    );
+    // An async test and an attribute between `#[test]` and `fn` are read too.
+    let tokio = "#[tokio::test]\n#[ignore]\nasync fn a() { tokio::spawn(f()); tokio::time::sleep(x); let _ = Duration::from_millis(10); let _ = t.elapsed(); }\n";
+    assert_eq!(window_sites(tokio).len(), 1, "{:?}", window_sites(tokio));
+    // The ways out: a clock the test moves, the waiver with a reason, no spawn, no short literal, no wait.
+    let ways_out = [
+        "#[test]\nfn a() { let c = ManualClock::new(); std::thread::spawn(f); thread::sleep(Duration::from_millis(5)); }\n",
+        "#[test]\nfn a() {\n    // clock: a poll interval, the wait is on an event\n    std::thread::spawn(f); thread::sleep(Duration::from_millis(5));\n}\n",
+        "#[test]\nfn a() { thread::sleep(Duration::from_millis(5)); }\n",
+        "#[test]\nfn a() { std::thread::spawn(f); thread::sleep(Duration::from_secs(30)); }\n",
+        "#[test]\nfn a() { std::thread::spawn(f); let _ = Duration::from_millis(5); }\n",
+    ];
+    for text in ways_out {
+        assert!(window_sites(text).is_empty(), "flagged: {text}");
+    }
+    // Braces in strings, raw strings, characters and comments do not end the function early.
+    let tricky = "#[test]\nfn a() {\n    let s = \"}\"; let r = r#\"}\"#; let c = '}'; // }\n    std::thread::spawn(f); thread::sleep(Duration::from_millis(5));\n}\n";
+    assert_eq!(window_sites(tricky).len(), 1, "{:?}", window_sites(tricky));
+    // The next function is its own: a flagged one does not make its neighbour flagged.
+    let two = "#[test]\nfn a() { std::thread::spawn(f); thread::sleep(Duration::from_millis(5)); }\n#[test]\nfn b() { assert!(true); }\n";
+    assert_eq!(window_sites(two).iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a"]);
+}
+
+/// ER-33, the positive control: a planted file in a fixture tree is found by the tree scan, a waived one is not, and a tree with nothing to
+/// read reads no files (the live test refuses that), so a scan that is blind cannot pass.
+#[test]
+fn the_tree_scan_sees_a_planted_window_and_counts_what_it_read() {
+    let d = tempfile::tempdir().unwrap();
+    let put = |rel: &str, text: &str| {
+        let to = d.path().join(rel);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::write(to, text).unwrap();
+    };
+    put(
+        "crates/a/src/lib.rs",
+        "#[test]\nfn flaky() { std::thread::spawn(f); thread::sleep(Duration::from_millis(5)); }\n",
+    );
+    put(
+        "tools/b/src/lib.rs",
+        "#[test]\nfn waived() { // clock: only a poll\n std::thread::spawn(f); thread::sleep(Duration::from_millis(5)); }\n",
+    );
+    put(
+        "apps/c/target/debug/build.rs",
+        "#[test]\nfn built() { std::thread::spawn(f); thread::sleep(Duration::from_millis(5)); }\n",
+    );
+    let (found, read) = scan(d.path());
+    assert_eq!(read, 2, "the build output is not read");
+    assert_eq!(
+        found,
+        [(
+            "crates/a/src/lib.rs".to_string(),
+            Site {
+                line: 1,
+                name: "flaky".to_string()
+            }
+        )]
+    );
+    assert_eq!(scan(tempfile::tempdir().unwrap().path()).1, 0);
+}
+
+/// The real tree, report-only: every flagged function is a `::warning::` line to read; none fails the run. It fails only when the scan read
+/// too few files to mean anything.
+#[test]
+fn live_real_time_windows_in_tests_are_reported() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (found, read) = scan(&repo);
+    assert!(read > 1000, "the scan read only {read} files under {}", repo.display());
+    for (file, s) in &found {
+        println!(
+            "::warning file={file},line={}::real-time window in test `{}`: a thread or process, a window under 1 s and a real wait; make it deterministic (a gate, an event, a clock the test moves) or mark it `{WAIVER} <why>` (docs/testing/real-time-windows.md)",
+            s.line, s.name
+        );
+    }
+    println!("real-time windows in tests: {} site(s) in {read} files (report-only)", found.len());
+}
