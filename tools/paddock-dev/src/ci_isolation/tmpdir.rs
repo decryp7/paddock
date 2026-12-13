@@ -11,6 +11,7 @@
 
 use super::home::job_temp;
 use super::{Ctx, R, Sinks, Stop};
+use paddock_ci_config::settings::{PADDOCK_INTERNAL_TMP_ROOT, PADDOCK_JOB_TEMP, PADDOCK_SOCKET_BASE, PADDOCK_SOCKET_ROOT};
 use std::io::Write;
 use std::path::Path;
 
@@ -19,12 +20,12 @@ fn die(msg: impl AsRef<str>) -> Stop {
 }
 
 fn socket_root(ctx: &Ctx) -> String {
-    let r = ctx.get("PADDOCK_SOCKET_ROOT").unwrap_or("/tmp");
+    let r = ctx.get(PADDOCK_SOCKET_ROOT.name).unwrap_or("/tmp");
     r.strip_suffix('/').unwrap_or(r).to_string()
 }
 
 fn internal_root(ctx: &Ctx) -> String {
-    let r = match ctx.get("PADDOCK_INTERNAL_TMP_ROOT") {
+    let r = match ctx.get(PADDOCK_INTERNAL_TMP_ROOT.name) {
         Some(r) => r.to_string(),
         None => format!("{}/gitea-runner/tmp", ctx.get("HOME").unwrap_or("/tmp")),
     };
@@ -208,7 +209,7 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         }
     }
     let root = socket_root(ctx);
-    let base = if let Some(b) = ctx.get("PADDOCK_SOCKET_BASE") {
+    let base = if let Some(b) = ctx.get(PADDOCK_SOCKET_BASE.name) {
         if !ours(ctx, b) {
             return Err(die(format!(
                 "PADDOCK_SOCKET_BASE={b} is not a folder of this job (a real folder of this user under {root}, named pd-*)"
@@ -237,8 +238,8 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
         return Ok(());
     }
-    let base = ctx.get("PADDOCK_SOCKET_BASE").unwrap_or("");
-    let j = ctx.get("PADDOCK_JOB_TEMP").unwrap_or("");
+    let base = ctx.get(PADDOCK_SOCKET_BASE.name).unwrap_or("");
+    let j = ctx.get(PADDOCK_JOB_TEMP.name).unwrap_or("");
     let iroot = internal_root(ctx);
     let is_internal = !j.is_empty()
         && ctx.get("RUNNER_OS") == Some("macOS")
