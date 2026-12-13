@@ -313,10 +313,10 @@
    "whyRaw": "x coordinate 4 (after \"=\"21\"/><rect x=\"31\"/><rect x=\"\") is 40 in the export and 40 in the committed file, but the other x coordinates differ by 5 px: this one moved on its own, not the host's fonts"
   },
   {
-   "a": "<svg width=\"9px\"><text>éè 12</text></svg>",
-   "b": "<svg width=\"9px\"><text>éè 13</text></svg>",
-   "na": "<svg width=\"9px\"><text>éè 12</text></svg>",
-   "nb": "<svg width=\"9px\"><text>éè 13</text></svg>",
+   "a": "<svg width=\"9px\"><text>\u00e9\u00e8 12</text></svg>",
+   "b": "<svg width=\"9px\"><text>\u00e9\u00e8 13</text></svg>",
+   "na": "<svg width=\"9px\"><text>\u00e9\u00e8 12</text></svg>",
+   "nb": "<svg width=\"9px\"><text>\u00e9\u00e8 13</text></svg>",
    "why": "number 2 (not an x coordinate) is 12 in the export and 13 in the committed file",
    "whyRaw": "number 2 (not an x coordinate) is 12 in the export and 13 in the committed file"
   },
@@ -652,7 +652,7 @@
    "display": true,
    "exit": 1,
    "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\n",
-   "stderr": "file:///Volumes/vault-dev/dev-targets/wt/port-coverage-svg/scripts/svg-drift.mjs:155\n  if (!m) throw new Error('ci-image/Dockerfile has no ARG DRAWIO_VERSION');\n                ^\n\nError: ci-image/Dockerfile has no ARG DRAWIO_VERSION\n    at pinnedVersion (file:///Volumes/vault-dev/dev-targets/wt/port-coverage-svg/scripts/svg-drift.mjs:155:17)\n    at main (file:///Volumes/vault-dev/dev-targets/wt/port-coverage-svg/scripts/svg-drift.mjs:214:16)\n    at file:///Volumes/vault-dev/dev-targets/wt/port-coverage-svg/scripts/svg-drift.mjs:261:98\n    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)\n    at async node:internal/modules/esm/loader:647:26\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\n\nNode.js v24.22.0\n"
+   "stderr": "(a stack trace of the script, not compared)"
   },
   {
    "name": "the sighter layout is read from the table",

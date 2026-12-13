@@ -332,7 +332,7 @@ adds = true
 # list from the test sources (`repo_root()` or a test file's own `repo()` helper, joined with a literal) and plans each file (a committed traced
 # script, `conformance/ci/*.sh`, is declared here: files mode refuses it, build_jobs.rs reads build-jobs.sh as data); `adds`: the files keep their owner (conformance, crates).
 name = "paddock-dev-reads"
-files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh"]
+files = ["conformance/test/parity-corpus/**", "/conformance/paddock.ci.json", "crates/paddock-ipc/src/testing/endings/**", "conformance/ci/*.sh", "apps/dyno/scripts/check-bundle.sh"]
 reaches = ["project:paddock-dev"]
 adds = true
 

@@ -375,7 +375,7 @@ pub struct Real;
 
 impl Runtime for Real {
     fn tracked_files(&self, root: &Path) -> Result<String, String> {
-        let mut cmd = proc_command("git");
+        let mut cmd = crate::git_env::git();
         cmd.arg("-C").arg(root).args(["ls-files", "-z"]);
         let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 28)).map_err(|e| format!("git cannot run: {e}"))?;
         if !matches!(out.outcome, Outcome::Exited(s) if s.success()) {
