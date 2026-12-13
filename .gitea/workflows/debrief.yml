@@ -675,7 +675,7 @@ jobs:
         run: |
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
-          node ../../../scripts/npm-audit.mjs
+          ../../../dev audit npm
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI

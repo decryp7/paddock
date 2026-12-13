@@ -14,9 +14,10 @@
 //! is `1`, which is set after the first green run of each job. The tools are `cargo deny` (every Cargo.lock that has a Cargo.toml
 //! and a deny.toml beside it) and `npm audit` (every package-lock.json).
 
-mod allow;
+pub mod allow;
 mod judge;
 mod parse;
+pub mod plain;
 #[cfg(test)]
 mod tests;
 
@@ -43,6 +44,8 @@ pub enum AuditCommand {
     Nightly(AuditArgs),
     /// Audit this tree and the merge base with `--base`: only an advisory the change adds fails, one main has too warns.
     Compare(CompareArgs),
+    /// The apps' plain npm audit of production dependencies with the family's approved exceptions (run in an app folder).
+    Npm(plain::NpmArgs),
 }
 
 /// Arguments of both commands.
@@ -411,6 +414,7 @@ fn root_of(given: Option<PathBuf>) -> Result<PathBuf, CliError> {
 /// `audit nightly` and `audit compare`.
 pub fn command(c: AuditCommand) -> Result<Report, CliError> {
     match c {
+        AuditCommand::Npm(a) => plain::command(a),
         AuditCommand::Nightly(a) => {
             let npm = a.npm();
             let root = root_of(a.root)?;

@@ -1,13 +1,13 @@
-//! The family's approved npm audit exceptions: `scripts/npm-audit-allow.json`, whose owner is `scripts/npm-audit.mjs` (the app jobs' plain
+//! The family's approved npm audit exceptions: `scripts/npm-audit-allow.json`, whose owner is `dev audit npm` (`plain.rs`, the app jobs' plain
 //! audit). `dev audit` reads the same file, in its declared format and with the same checks and the same rule: an entry counts while
 //! its review day is after today, and on its review day it stops counting (ER-46; ER-42: one declared source, never a second list).
-//! `parse_allow` is tested against the script's own `parseAllow` on the same fixtures, so the two readers cannot drift apart.
+//! `parse_allow` is tested on the shared fixtures recorded from the script it replaced.
 
 use paddock_approvals::{Approver, Claim, Verdict};
 use serde_json::Value;
 use std::path::Path;
 
-/// The longest an exception may run: its review day is at most this many days after its approval day (as `MAX_DAYS` in npm-audit.mjs).
+/// The longest an exception may run: its review day is at most this many days after its approval day (as the script `dev audit npm` replaced had it).
 pub const MAX_DAYS: i64 = 90;
 
 /// Where the list lives, relative to the repository root.
@@ -67,7 +67,7 @@ fn is_ghsa(s: &str) -> bool {
             .all(|p| p.len() == 4 && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
 }
 
-/// The list, parsed and checked as `parseAllow` in scripts/npm-audit.mjs does: every entry has an id, a reason, an approver, an approval
+/// The list, parsed and checked as the script `dev audit npm` replaced did: every entry has an id, a reason, an approver, an approval
 /// day and a later review day at most 90 days on, and no id is listed twice.
 pub fn parse_allow(text: &str) -> Result<Vec<Exception>, String> {
     let doc: Value = serde_json::from_str(text).map_err(|e| format!("the allow list is not JSON: {e}"))?;
@@ -95,7 +95,7 @@ pub fn parse_allow(text: &str) -> Result<Vec<Exception>, String> {
             return Err(format!("entry {n}: {} is not a GHSA id", x.id));
         }
         // The one judge of an approval is `paddock_approvals` (user decision 125); a new exception grows a shrink-only list, so the
-        // user gives it (ER-46). scripts/npm-audit.mjs keeps its copy of this rule, and the shared fixtures make both answer alike.
+        // user gives it (ER-46); the shared fixtures hold the cases.
         match Claim::from_word(Some(&x.approved_by)).verdict("approvedBy", Approver::User, "approvedBy = \"user\"") {
             Verdict::Approved => {}
             Verdict::Missing { line_to_add } => return Err(format!("entry {n} ({}): add {line_to_add}", x.id)),
@@ -128,7 +128,20 @@ pub fn load(root: &Path) -> Result<Vec<Exception>, String> {
     parse_allow(&text).map_err(|e| format!("{} is broken: {e}", file.display()))
 }
 
-/// Today's date in UTC, `YYYY-MM-DD` (civil-from-days, Howard Hinnant's algorithm), as `npm-audit.mjs` reads it.
+/// What makes two entries the same for the list's growth (ER-46): the id and both days. The reason is not the signal, and a later review
+/// day or a changed approval day is growth (renewing an exception needs the user too).
+pub fn growth_key(e: &Exception) -> String {
+    format!("{}\0{}\0{}", e.id, e.approved, e.review_by)
+}
+
+/// The list under `root` against the merge base with `base_ref` (the one comparison of the allow lists, `check::baseline::growth`).
+pub fn growth(root: &Path, base_ref: &str) -> Result<crate::check::baseline::Growth<Exception>, String> {
+    let current = load(root)?;
+    let entries_of = |text: &str| parse_allow(text).ok();
+    Ok(crate::check::baseline::growth(root, base_ref, ALLOW_FILE, &current, &entries_of, &growth_key, None))
+}
+
+/// Today's date in UTC, `YYYY-MM-DD` (civil-from-days, Howard Hinnant's algorithm), as the script read it.
 pub fn today_utc() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
