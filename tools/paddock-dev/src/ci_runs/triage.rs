@@ -335,9 +335,16 @@ impl Report {
             })
             .collect();
         for w in infra {
-            out.push_str(&format!(
-                "infra: {w}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)\n"
-            ));
+            if w == super::infra::STATE_MISMATCH_WHAT {
+                // User decision 388: the one job is rerun alone (Gitea's per-job rerun), and its new attempt decides.
+                out.push_str(&format!(
+                    "{w}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "infra: {w}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)\n"
+                ));
+            }
         }
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
@@ -444,7 +451,12 @@ fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String
                 None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
-        Ok(_) => Err(format!("job \"{}\": the server has no log for it", job.name)),
+        // No log at all: the job's own records may still say it never ran (user decision 388, run 10144), which is infra.
+        Ok(None) => match infra::classify(job, None) {
+            Fault::Real => Err(format!("job \"{}\": the server has no log for it", job.name)),
+            fault => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+        },
+        Ok(Some(_)) => Err(format!("job \"{}\": the server has no log for it", job.name)),
         Err(e) => Err(format!("job \"{}\": its log could not be read ({e})", job.name)),
     }
 }
@@ -657,8 +669,17 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         JobOutcome::Passed | JobOutcome::Skipped => false,
     };
     for j in jobs.iter().filter(|j| to_triage(&j.outcome)) {
-        if j.is_caller() || j.never_ran() {
+        if j.is_caller() {
             skipped_jobs += 1;
+            continue;
+        }
+        if j.never_ran() {
+            // A job marked failed that never ran is Gitea's state disagreeing with the log when it has none (user decision 388, run
+            // 10144): one INFRA row. Any other job that never ran has nothing to triage.
+            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, j)) {
+                Some(Ok((n, r, f @ Fault::Infra(_)))) => failed.push((j, Ok(n), r, f)),
+                _ => skipped_jobs += 1,
+            }
             continue;
         }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
@@ -1273,6 +1294,26 @@ mod tests {
         assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
         assert!(text.contains("rerun the run's failed jobs once"), "{text}");
         assert_eq!(r.json()["counts"]["infra"], 1);
+    }
+
+    /// User decision 388: run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, no step that ran) is one INFRA row, never NEW, and the
+    /// report says to rerun that job alone. Recorded with `./dev ci record-fixture 10144 --name gitea-state-no-log`.
+    #[test]
+    fn a_gitea_state_mismatch_is_one_infra_row_never_new_and_says_to_rerun_that_job_alone() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/gitea-state-no-log"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 10144, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(r.rows[0].status, Status::Infra(super::infra::STATE_MISMATCH_WHAT), "{:?}", r.rows);
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: Gitea state disagrees with the log; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
     }
 
     // Nightly 9021 against main (recorded: runs 9021, 8658, 8331, 8284 and 8226 of nightly.yml). The last finished main nightly,
