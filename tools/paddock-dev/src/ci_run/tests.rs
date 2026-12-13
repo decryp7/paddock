@@ -542,15 +542,40 @@ fn tree_every_phase_the_workflows_call_exists_in_its_contract() {
 fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let args = contract::conformance_args_at(&root).unwrap();
-    assert!(args.iter().any(|a| a.starts_with("C23,")), "{args:?}");
-    // A strict id goes to the host that runs it: C36 runs on the Rust host.
     let rust = contract::conformance_rust_args_at(&root).unwrap();
-    assert!(
-        !args.contains(&"--strict".to_string()) && rust.contains(&"--strict".to_string()),
-        "{args:?} {rust:?}"
-    );
+    // The ids are read from the contract at run time, never typed (user decision 396).
+    let c = contract::load(&root, "conformance").unwrap();
+    let list = |k: &str| -> Vec<String> {
+        c["conformance"][k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
+    };
+    let value = |a: &[String], flag: &str| {
+        a.iter()
+            .position(|x| x == flag)
+            .and_then(|i| a.get(i + 1))
+            .cloned()
+            .unwrap_or_default()
+    };
+    let only = list("only");
+    assert_eq!(value(&args, "--only"), only.join(","), "{args:?}");
+    // A strict id goes to the host whose list holds it.
+    let rust_only = value(&rust, "--only");
+    let on = |l: &str, id: &str| l.split(',').any(|x| x == id);
+    for id in list("strict") {
+        let host = if only.contains(&id) { &args } else { &rust };
+        let other = if only.contains(&id) { &rust } else { &args };
+        assert!(
+            on(&value(host, "--strict"), &id) && !on(&value(other, "--strict"), &id),
+            "{id}: {args:?} {rust:?}"
+        );
+        assert!(only.contains(&id) || on(&rust_only, &id), "{id} runs on neither host: {rust:?}");
+    }
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
-    assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
+    assert!(!ci.contains(&format!("--only {}", only[0])), "ci.yml holds no copy of the list");
     assert!(!ci.contains("PADDOCK_CONFORMANCE_ARGS:"), "ci.yml sets no copy of the list");
 }
 

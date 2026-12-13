@@ -141,11 +141,30 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
-    assert!(!rust.contains(&"C23"), "C23 has a JavaScript module: {rust:?}");
+    // The examples are picked from the lists at run time, never typed (user decision 396): a check that the JavaScript host runs
+    // (`conformance.only`, with its module) and one of the registry with no module.
+    let js = lists::js_module_ids(&repo_root()).unwrap();
+    let only: Vec<String> = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(repo_root().join(CONTRACT)).unwrap())
+        .unwrap()["conformance"]["only"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let with_module = only
+        .iter()
+        .find(|id| js.contains(id.as_str()))
+        .expect("a check of conformance.only with a JavaScript module");
     assert!(
-        rust.contains(&"C139"),
-        "C139 has had no JavaScript module since 2026-12-11: {rust:?}"
+        !rust.contains(&with_module.as_str()),
+        "{with_module} has a JavaScript module: {rust:?}"
     );
+    let without = registry
+        .iter()
+        .map(|c| c.id())
+        .find(|id| !js.contains(*id))
+        .expect("a registry check with no JavaScript module");
+    assert!(rust.contains(&without), "{without} has no JavaScript module: {rust:?}");
     let row = out[1]
         .1
         .lines()
