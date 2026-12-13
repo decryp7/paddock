@@ -15,8 +15,9 @@
 //! - the waiver `// clock: <why>` anywhere in the function (a true hang guard, a poll interval, a negative window with no event to show it).
 //!
 //! What it does not see (the heuristic is lexical): a window that sits in a helper the test calls, a literal built from a constant, a test in
-//! a macro. It finds candidates to read, not verdicts, so the live test reports and never fails on a site (ER-41: report-only until the
-//! sweep has read every site it lists). It fails only when it read too few files, so a scan that sees nothing cannot pass (ER-33).
+//! a macro. It finds candidates to read, not verdicts. The live test is blocking for a site that is not in the register
+//! (`real_time_windows_allow.txt`, user decision 395; it was report-only until the 2026-12-13 sweep had read every site it lists). It also fails
+//! when it read too few files, so a scan that sees nothing cannot pass (ER-33).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use regex::Regex;
@@ -229,18 +230,110 @@ fn the_tree_scan_sees_a_planted_window_and_counts_what_it_read() {
     assert_eq!(scan(tempfile::tempdir().unwrap().path()).1, 0);
 }
 
-/// The real tree, report-only: every flagged function is a `::warning::` line to read; none fails the run. It fails only when the scan read
-/// too few files to mean anything.
+/// The register of the sites that exist today: one `file::test | reason` per line, comments with `#`. ER-46: it only ever shrinks.
+const REGISTER: &str = "tools/paddock-dev/tests/it/real_time_windows_allow.txt";
+
+/// `(key, reason)` of each entry: the key is `file::test`, the reason is what keeps the site until it is converted.
+fn register(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match l.split_once(" | ") {
+            Some((k, why)) => (k.trim().to_string(), why.trim().to_string()),
+            None => (l.to_string(), String::new()),
+        })
+        .collect()
+}
+
+/// The key a site has in the register: its file and its test name, never a line that moves.
+fn key(file: &str, s: &Site) -> String {
+    format!("{file}::{}", s.name)
+}
+
+/// The sort of finding the live tree gives: sites with no entry (new), entries with no site (stale), entries with no reason.
+fn judge(found: &[(String, Site)], entries: &[(String, String)]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let now: std::collections::BTreeSet<String> = found.iter().map(|(f, s)| key(f, s)).collect();
+    let listed: std::collections::BTreeSet<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
+    let new = now.iter().filter(|k| !listed.contains(k.as_str())).cloned().collect();
+    let stale = entries.iter().filter(|(k, _)| !now.contains(k)).map(|(k, _)| k.clone()).collect();
+    let no_reason = entries.iter().filter(|(_, why)| why.is_empty()).map(|(k, _)| k.clone()).collect();
+    (new, stale, no_reason)
+}
+
+/// The judging is exact: a new site, a gone site and an entry without a reason are each found, and a listed site is quiet.
 #[test]
-fn live_real_time_windows_in_tests_are_reported() {
+fn the_register_finds_a_new_site_a_stale_entry_and_a_missing_reason() {
+    let site = |name: &str| Site { line: 1, name: name.to_string() };
+    let found = vec![("a.rs".to_string(), site("listed")), ("b.rs".to_string(), site("brand_new"))];
+    let entries = register("# comment\n\na.rs::listed | a hang guard\nc.rs::gone | was converted\nd.rs::bare\n");
+    // d.rs::bare is stale too: nothing flags it. It is listed to show the missing reason is found on its own.
+    let (new, stale, no_reason) = judge(&found, &entries);
+    assert_eq!(new, ["b.rs::brand_new"]);
+    assert_eq!(stale, ["c.rs::gone", "d.rs::bare"]);
+    assert_eq!(no_reason, ["d.rs::bare"]);
+    assert_eq!(judge(&found, &register("a.rs::listed | x\nb.rs::brand_new | y\n")), (vec![], vec![], vec![]));
+}
+
+/// The real tree, **blocking for a new site** (user decision 395; ER-41: it was report-only until the 2026-12-13 sweep read every
+/// site, and no site is new now). A site not in [`REGISTER`] fails, naming the way out: a gate, an event, a clock the test moves, or a
+/// `// clock: <why>` in the function. An entry whose site is gone fails too, so the register only shrinks; and it may not grow against
+/// the merge base (ER-46), checked below. It also fails when the scan read too few files to mean anything (ER-33).
+#[test]
+fn live_real_time_windows_in_tests_are_only_the_registered_ones() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (found, read) = scan(&repo);
     assert!(read > 1000, "the scan read only {read} files under {}", repo.display());
+    let entries = register(&std::fs::read_to_string(repo.join(REGISTER)).unwrap());
+    let (new, stale, no_reason) = judge(&found, &entries);
     for (file, s) in &found {
-        println!(
-            "::warning file={file},line={}::real-time window in test `{}`: a thread or process, a window under 1 s and a real wait; make it deterministic (a gate, an event, a clock the test moves) or mark it `{WAIVER} <why>` (docs/testing/real-time-windows.md)",
-            s.line, s.name
-        );
+        if new.contains(&key(file, s)) {
+            println!("::error file={file},line={}::real-time window in test `{}`: a thread or process, a window under 1 s and a real wait; make it deterministic (`paddock_testkit::Gate`, an event, a clock the test moves) or mark it `{WAIVER} <why>` (docs/testing/real-time-windows.md)", s.line, s.name);
+        }
     }
-    println!("real-time windows in tests: {} site(s) in {read} files (report-only)", found.len());
+    println!("real-time windows in tests: {} site(s) in {read} files, {} registered", found.len(), entries.len());
+    assert!(new.is_empty(), "new real-time windows in tests, not in {REGISTER}: {new:?}");
+    assert!(stale.is_empty(), "these sites are gone; remove them from {REGISTER}: {stale:?}");
+    assert!(no_reason.is_empty(), "every entry of {REGISTER} names why it stays: {no_reason:?}");
+}
+
+/// ER-46: the register is compared with the merge base by the shared comparison; growth needs the user. A register the base does not
+/// have yet (it is created by the change that adds it, user decision 395) is said so, never silently passed (ER-33).
+#[test]
+fn the_register_does_not_grow_against_the_merge_base() {
+    use paddock_dev::check::baseline::{Growth, growth};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let git = paddock_dev::git::Git::new(&root);
+    let base_ref = std::env::var("PADDOCK_BASE_REF")
+        .ok()
+        .filter(|r| !r.is_empty())
+        .unwrap_or_else(|| {
+            git.text(&["merge-base", "HEAD", "origin/main"])
+                .map(|t| t.trim().to_string())
+                .ok()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "HEAD".into())
+        });
+    let current: Vec<String> = register(&std::fs::read_to_string(root.join(REGISTER)).unwrap()).into_iter().map(|(k, _)| k).collect();
+    let entries_of = |text: &str| Some(register(text).into_iter().map(|(k, _)| k).collect::<Vec<String>>());
+    match growth(&root, &base_ref, REGISTER, &current, &entries_of, &|k: &String| k.clone(), None) {
+        Growth::Unmeasured(why) => paddock_testkit::not_measured::record(
+            env!("CARGO_PKG_NAME"),
+            &format!("the register's shrink-only rule ({REGISTER}) was not checked against {base_ref}: {}", why.reason()),
+            "fetch the target branch (`git fetch origin main`, full history) or set PADDOCK_BASE_REF",
+        ),
+        Growth::Added { added: 0, .. } => {}
+        Growth::Added { base, added, .. } => {
+            let at_base = git.text(&["cat-file", "-e", &format!("{base}:{REGISTER}")]).is_ok();
+            if at_base {
+                panic!("{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (a gate, an event, a clock) or ask the user", if added == 1 { "y is" } else { "ies are" });
+            }
+            // Created by this change (decision 395): every entry is growth against a base without the file, which is the one growth the
+            // user has approved. It is said, so a reviewer sees it; once the register is on the target branch this branch is silent.
+            paddock_testkit::not_measured::record(
+                env!("CARGO_PKG_NAME"),
+                &format!("{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"),
+                "the register lands with the change that creates it; the next comparison is against it",
+            );
+        }
+    }
 }

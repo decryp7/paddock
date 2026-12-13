@@ -63,26 +63,32 @@ Three read-only reviewers read all 75; the test-only conversions are on `chore/c
 A loaded machine makes these pass more easily, never fail, so they do not flake. The one-line reason is in a `// clock:` comment at each.
 `jobs/service.rs` `wait_returns_only_once...` and `live.rs` `refreshes_run_one_at_a_time` (the claim "wait blocks" is only visible as a window; needs a lock-contention counter), `import_discovery.rs` `the_first_progress_is_finding...` (needs an observer hook on `ImportProgress`), `stand_in.rs` `..._waits_for_a_file...` (the "did not go on" half) and `a_named_pipe_hands_one_stand_in...` (`reads_file` cannot echo what it read), `qlang.rs` and `parity.rs` (sleep then cancel, both outcomes accepted: a smoke check), `output.rs` upper bound, `peer/tests.rs` polite pair (`elapsed() < CANCEL_GRACE`), `worker.rs` mid-query kill.
 
-### Needs a production seam (not done; each is a design question for the owner)
+### Seams (user decision 395: test-only seams are allowed; all added, 2026-12-13)
 
-| Test | Seam |
+`paddock_testkit::Gate` (a held far side the test opens itself, hang-guarded) replaced the five hand-rolled `Mutex<Receiver<()>>` gates: pitwall `fake.rs` and `http.rs` `serve_held`, the pipeline `Sink`, `plugin_graph.rs` `Slow`, `peer/tests.rs`.
+
+| Test | Seam added |
 |---|---|
-| `debrief-cli` `cli.rs` `watch_reports_a_missing_folder...` | `watch_with(.., ticks: &mut dyn Ticks)`, or the `paddock_env::clock` port with a sleep |
-| `debrief-ipc` `peer/tests.rs` polite pair | `PeerOptions::cancel_grace` |
-| `debrief-store-duck` `catalogue.rs` `giving_up_on_a_source...` | `Waits::is_waiting_on(label)` |
-| `store_pane.rs` `one_run_at_a_time` | `DuckStore::sql_running()` (DuckDB reports no progress for `range()`) |
-| `qlang.rs`, `parity.rs` | a `QueryControl` accessor saying the interrupt hook is registered |
-| `dyno` `link/tests.rs` `the_first_runs_registration...` | a Tick or Transitions counter on the link driver |
-| `dyno-helper` `server.rs` `a_scenarios_window_holds...` | `paddock-ipc` `logged_closed_by(run, close)` |
-| `paddock-chromium` `launch/tests.rs` `a_look_the_browser_does_not_answer...` | a pure `look_budget(remaining)` |
-| `paddock-files` `open.rs` `a_finished_child_is_reaped...` | the reaper returns how the child ended |
-| Spotter `long_operations.rs` `cancelling_check_all_stops...` | same sink-cancel shape as its sibling; not yet converted |
-| `spotter-sources` `folder.rs` settle | the settle wait reads `Instant` directly, not the clock port (decisions 358/363) |
+| `debrief-cli` `watch_reports_a_missing_folder...` | `watch_with(clock, pause, ..)` on the clock port; `watch` passes `SystemClock` |
+| `debrief-ipc` `peer/tests.rs` polite pair | `PeerOptions::cancel_grace` (default `CANCEL_GRACE`) |
+| `catalogue.rs` `giving_up_on_a_source...` | `Waits::is_waiting_on(label)` |
+| `store_pane.rs` `one_run_at_a_time` | `DuckStore::sql_running()` |
+| `qlang.rs` | `QueryControl::hooks_registered()`; both outcomes are still accepted, so it stays a smoke check |
+| Dyno `link/tests.rs` | none needed: `Transitions::steps()` and `wait_steps()` existed |
+| `dyno-helper` `server.rs` | `paddock-ipc` `logged_closed_by(run, close)` |
+| `paddock-chromium` `launch/tests.rs` | a pure `look_budget(remaining)` with its own unit test |
+| `paddock-files` `open.rs` | `spawn_detached` returns `Reaped { Exited, Stopped }` |
+| Spotter `folder.rs` settle | `settle` reads the clock port (`scan_job_on`); the public `scan_job` passes `SystemClock` |
+| Spotter `cancelling_check_all...` | converted: cancels when a watch reports `checking` (the check-all job mutes its checks' reports) |
+
+Still open: `parity.rs` (the client registers no hook and the worker reports progress only every 150 ms; it needs a client-side "call is in flight" accessor, or a worker signal: a design question), and the mid-query kill in `worker.rs` (a smoke check with no event).
 
 ### Read and fine (no timing decides the verdict)
 
 `names.rs`, `segmented_download.rs` `an_unreadable_sidecar...`, `source.rs` `threads_are_not_sampled...`, `captures.rs` x2, `bench_reads.rs`, `store_pane.rs` `sql_results_export...`, `firewall.rs`, `processes.rs`, `probe.rs`, `basics.rs` x2 (false positives), `unix.rs`, `loopback.rs` `a_key_line...`, `service_main.rs`, `holder.rs`, `reap.rs`, `stand_in.rs` `a_broken_script...` and `npm_like...`.
 
-## The scan is kept: `tools/paddock-dev/tests/it/test_time_windows.rs`
+## The scan is kept and blocks new sites
 
-A report-only member audit (re-run it with `cargo nextest run -E 'test(test_time_windows)' --no-capture` in `tools/paddock-dev`). It reads every `.rs` file under `crates/`, `tools/`, `apps/`, picks each test function that has a thread or process spawn, a literal wait under 1 s (or a `recv_timeout`/`elapsed()`), and no `ManualClock`, and prints one `::warning file=..,line=..::real-time window in test <name>` per function. It never fails on findings (ER-41); a planted case proves it finds one, a clean case proves it stays quiet (ER-33). A site that is reviewed and stays carries `// clock: <why>` inside the function (a hang guard gets `// clock: hang guard, <why>` next to its `// conformance: hang-guard` comment), which the scan reads as its waiver. The first run found 73 sites; after these conversions it finds 33 (the kept negative windows, the seams above, and sites that the reviewers judged fine). It becomes blocking only with the user's yes.
+- `tools/paddock-dev/tests/it/test_time_windows.rs` (re-run: `cargo nextest run -E 'test(test_time_windows)' --no-capture` in `tools/paddock-dev`): picks each test function with a thread or process spawn, a literal wait under 1 s (or `recv_timeout`, `elapsed()`) and no scripted clock. It **fails for a site that is not in the register** `tools/paddock-dev/tests/it/real_time_windows_allow.txt`, for a register entry whose site is gone, and for an entry with no reason; a second test compares the register with the merge base (ER-46: growth needs the user). A site is waived in source with `// clock: <why>` inside the function. A planted case and a clean case are its positive controls (ER-33).
+- The register holds the 29 sites that exist today, each with why it stays. It shrinks as sites are read or converted.
+- **Sleeps in fakes (C71).** C71 already blocked `thread::sleep` in test code with a shrink-only baseline; decision 395's Clippy rule was not needed, because Clippy's `disallowed-methods` cannot be scoped to test code and C71 is. C71 now also reads fakes (`fake.rs`, `*_fake.rs`, `fake_*.rs`, `mock*.rs`, `testutil*.rs`) as test code and accepts `// clock: <why>` beside the sleep. The 27 existing sleeps in fakes carry that comment with their reason (the fake's own scripted delay, a `hang` mode or a poll tick); the baseline did not grow, and 38 stale entries of converted sites were removed from it.
