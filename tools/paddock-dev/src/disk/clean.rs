@@ -34,6 +34,10 @@ pub struct CleanArgs {
     /// for typing.
     #[arg(long, hide = true, requires = "apply")]
     pub scheduled: bool,
+    /// The gen-check cap in bytes, for a test that cannot make 200 GiB (the production cap is
+    /// [`crate::kept_folders::gen_check::CAP_BYTES`]). Not for typing.
+    #[arg(long, hide = true, value_name = "BYTES")]
+    pub gen_check_cap: Option<u64>,
 }
 
 /// Why a folder may not be removed, `None` when it may. `kind` and `state` are the freshly worked-out ones.
@@ -48,6 +52,90 @@ pub fn refusal(f: &Found, state: State) -> Option<String> {
         Kind::Slot => Some("a CI slot folder: the CI kit sweeps those itself".to_string()),
         Kind::Worktree | Kind::Build | Kind::Scratch => None,
     }
+}
+
+/// Releases the locked worktrees of every repository the records name whose owner is gone and whose work is pushed
+/// ([`crate::worktree::inventory::release_expired`]); one call per repository, never per worktree. Returns the JSON of what was
+/// removed or kept and the report text. A repository that cannot be read is said, never fatal.
+fn release_expired_locks(s: &Settings, apply: bool, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
+    let mut repos: Vec<String> = discover(s)
+        .into_iter()
+        .filter_map(|f| f.record)
+        .filter(|r| r.kind == Kind::Worktree && !r.repo.is_empty())
+        .map(|r| r.repo)
+        .collect();
+    repos.sort();
+    repos.dedup();
+    let (mut data, mut text) = (Vec::new(), String::new());
+    for common in repos {
+        // per-item: one release pass per repository, which lists its worktrees once (a handful of repositories, never one per folder)
+        let repo = match crate::worktree::git::Repo::discover(Path::new(&common)) {
+            Ok(r) => r,
+            Err(e) => {
+                text.push_str(&format!("lock release: {common} cannot be read ({e})\n"));
+                continue;
+            }
+        };
+        match crate::worktree::inventory::release_expired(&repo, crate::worktree::REMOTE_MAIN, !apply) {
+            Ok(r) => {
+                for line in r
+                    .text
+                    .lines()
+                    .filter(|l| l.starts_with("removed ") || l.starts_with("would remove "))
+                {
+                    note(&format!("disk clean: {line}"));
+                }
+                text.push_str(&r.text);
+                data.push(r.data);
+            }
+            Err(e) => text.push_str(&format!("lock release: {common}: {} {}\n", e.message, e.hint)),
+        }
+    }
+    (json!(data), text)
+}
+
+/// Brings the gen-check kept folders under their cap ([`crate::kept_folders::gen_check`]).
+fn cap_gen_check(s: &Settings, apply: bool, cap: Option<u64>, note: &mut dyn FnMut(&str)) -> (serde_json::Value, String) {
+    use crate::kept_folders::gen_check;
+    let out = gen_check::enforce(
+        &s.roots,
+        cap.unwrap_or(gen_check::CAP_BYTES),
+        !apply,
+        &crate::worktree::procs::process_folders(),
+    );
+    let mut text = String::new();
+    let verb = if apply { "removed" } else { "would remove" };
+    for (p, bytes) in &out.removed {
+        text.push_str(&format!(
+            "{verb} {} ({}, gen-check over its cap, least recently used)\n",
+            p.display(),
+            gib(*bytes)
+        ));
+        if apply {
+            note(&format!(
+                "disk clean: removed {} ({}, gen-check over its cap)",
+                p.display(),
+                gib(*bytes)
+            ));
+        }
+    }
+    for (p, why) in &out.kept {
+        text.push_str(&format!("keep {} ({why})\n", p.display()));
+    }
+    if out.still_over {
+        text.push_str(&format!(
+            "::warning::gen-check is still over its {} cap after the unheld folders went: the rest belong to locked worktrees with a live owner or to running processes. Next step: finish or drop those worktrees.\n",
+            gib(gen_check::CAP_BYTES)
+        ));
+    }
+    let data = json!({
+        "total": out.total,
+        "cap": cap.unwrap_or(gen_check::CAP_BYTES),
+        "removed": out.removed.iter().map(|(p, b)| json!({"path": p.display().to_string(), "bytes": b})).collect::<Vec<_>>(),
+        "kept": out.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
+        "still_over": out.still_over,
+    });
+    (data, text)
 }
 
 /// Runs `clean`.
@@ -84,6 +172,12 @@ pub fn run_with(
         if a.apply { "APPLY" } else { "dry run, nothing is removed" },
         s.jobs
     ));
+    // User decision 380: the locks whose owner is proven gone are released first (the same checks as `./dev worktree clean`), so the
+    // worktrees they held are folders this pass can judge; then the gen-check container is brought under its cap.
+    let (released, released_text) = release_expired_locks(&s, a.apply, note);
+    text.push_str(&released_text);
+    let (capped, capped_text) = cap_gen_check(&s, a.apply, a.gen_check_cap, note);
+    text.push_str(&capped_text);
     for f in discover(&s) {
         // The clock and the processes are read again for every folder: a long clean must not judge by what it saw minutes ago.
         let ctx = context(&s, crate::worktree::note::now_secs());
@@ -250,7 +344,7 @@ pub fn run_with(
         None => json!({"skipped": "no TMPDIR, TEMP or TMP: the temp folder is not swept here (`./dev disk temp --root <folder>`)"}),
     };
     Ok(Report::new(
-        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp}),
+        json!({"apply": a.apply, "removed": removed, "kept": kept, "bytes": total, "temp": temp, "released_locks": released, "gen_check": capped}),
         text,
     ))
 }
@@ -311,6 +405,7 @@ mod tests {
             apply: false,
             dry_run: false,
             scheduled: false,
+            gen_check_cap: None,
         };
         (d, a)
     }

@@ -27,7 +27,7 @@ citation and sets the rule field of each check that names it (a check with an un
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
-   check starts report-only and blocks only after its first green run on the real tree, recorded by run id where the
+   check starts report-only, with zero findings on the real tree (rule NEW-checks-land-at-zero), and blocks only after its first green run on the real tree, recorded by run id where the
    gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
@@ -409,6 +409,13 @@ citation and sets the rule field of each check that names it (a check with an un
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
     tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
     `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    (a4) (user decision 382, 2026-12-11) The train's counting full `ci.yml` run tests the apps the train reaches, an inactive one
+    included: the planner switches on, for a landing run (`train/*` ref with `PLAN_LANDING_BASE`), every inactive app the diff
+    reaches, as a member's apps-on trial does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
+    is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
+    legs, and the landing verdict has checked that they ran. An app whose tests did not run in that run (no leg in the scope, the
+    scope unreadable, no token) is not held with gates off; `./dev ci rule54` defaults to gates off only for apps the counting run
+    tested, and `--gates` forces them on. WebKit legs still run only in the nightly, on a `v*` tag and on a manual run with `webkit`.
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
@@ -771,3 +778,12 @@ directly above the site, and a waiver with no reason is a finding. C191 (report-
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
+
+NEW-checks-land-at-zero. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
+for what the check finds go in the same branch as the check, or land before it (user decision 375, 2026-12-11; ER-41, ER-44, ER-46).
+Report-only stays allowed for the first green run on the real tree (rule 5), but only at zero. C100 (`./dev gates check`) enforces it: a
+`[[report_only]]` entry that the register at the merge base lacks is refused when its check reports any finding over the whole tree, and when
+the findings cannot be counted (ER-33); the count is the one `./dev conformance --only <id>` reports, run for the new entries only. An entry
+the base already carries is not judged, and an id that names no check (a register or port) is not counted. *Why:* C172, C176/C177, C179 and
+C174/C175 each reached the end of their report-only phase with the findings they reported on day one untouched, so the phase bought a date
+and no fixes. Status: in force.

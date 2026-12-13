@@ -16,12 +16,18 @@
 #   at the train's head on the server, or has changes of its own, is not measured. Blocking from the start, with no record here: the
 #   audits are established tests the member gate already blocks on (user, 2026-11-17). 4 of 8 red train rounds were such audits
 #   failing only on the merged train. The override is `--audits-anyway "<reason>"`, logged.
+# - red-nightly (user decision 359; a landing's hold, not a dispatch guard, kept here for its mode): `./dev ci landing-held` holds a train's
+#   landing while the newest finished scheduled nightly on main is red and a red job has no fix branch recorded
+#   (`./dev ci nightly-ack "<job>" --fix-branch <branch>`, in the repository's state folder), until a later nightly is green.
+#   `./dev ci fix-items --nightly` files one fix item per red job with its first error. A nightly that cannot be read, or none that ran
+#   with the rule in its commit, is not held (ER-33). Its first green use is a green train run whose `landing-held` measured the hold
+#   and let it go; there is no override flag.
 #
 # A guard not named below is report-only: it prints what it would refuse as a `::warning::` and the dispatch goes on. Record its first
 # green use (a green train run that `./dev ci dispatch` sent after the guard measured and let it go) in one step that also switches it to
 # blocking, from the repository root:
 #
-#   ./dev ci guard-record --guard <failed-first|green-main> --run <id>
+#   ./dev ci guard-record --guard <failed-first|green-main|red-nightly> --run <id>
 #
 # The tool refuses a run that is not finished and green, not on a train, or not dispatched through `./dev ci dispatch` (no dispatch token
 # in its title), and a guard already recorded. green-main is not measured while the nightly is disabled in Gitea (no finished nightly on

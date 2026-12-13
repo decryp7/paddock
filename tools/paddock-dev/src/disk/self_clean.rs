@@ -691,6 +691,7 @@ mod tests {
             apply: true,
             dry_run: false,
             scheduled: true,
+            gen_check_cap: None,
         };
         let mut lines = Vec::new();
         run_scheduled(&args, &|_| None, &mut |l| lines.push(l.to_string())).unwrap();

@@ -27,7 +27,6 @@ use super::reverted_base::live_for_member;
 use super::static_rows::{self, StaticGates};
 use super::trial_dispatch::{self, Dispatcher, Pusher};
 use crate::git::{Git, short};
-use crate::prerequisites;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
@@ -65,119 +64,30 @@ fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
     Ok(found.unwrap_or_else(|| head.to_string()))
 }
 
-/// What making the sync tip's worktree ready said: the lines to print, the exit and the data.
-pub struct Made {
-    /// One line per prerequisite, and one `::error::` line for each that is not ready.
-    pub text: Vec<String>,
-    /// `Ok` only when every prerequisite asked for is ready.
-    pub exit: paddock_cli::Exit,
-    /// The structured answer.
-    pub data: serde_json::Value,
-}
+pub use crate::prerequisites::before_rows::{Made, Readiness, RealReady};
 
-/// Makes the prerequisites of docs/prerequisites.toml ready in the sync tip's worktree before the rows run: the eager ones and `needs`
-/// (what the generators the member's change makes due need). Behind a trait so the tests run the flow without a download or a build.
-pub trait Readiness {
-    /// Makes ready the eager entries and `needs` in `root`; `Ok(None)` when the tree declares no register; `Err` is why it could not try.
-    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String>;
-}
-
-/// The real step: [`prerequisites::ready_in`], one lock per worktree.
-pub struct RealReady;
-
-impl Readiness for RealReady {
-    fn ready(&self, root: &Path, needs: &[String]) -> Result<Option<Made>, String> {
-        let log = |l: &str| eprintln!("{l}");
-        Ok(prerequisites::ready_in(root, needs, true, &log)?.map(|(reg, lines)| Made {
-            text: prerequisites::run::render(&reg, &lines, "error"),
-            exit: prerequisites::run::exit_of(&lines),
-            data: json!(
-                lines
-                    .iter()
-                    .map(|l| json!({"id": l.id, "ready": l.verdict.is_ready()}))
-                    .collect::<Vec<_>>()
-            ),
-        }))
-    }
-}
-
-/// The prerequisites the generators this member's change makes due `need` (`docs/generators.toml`, `needs`): the change is the sync tip
-/// against the train. A registry or a change that cannot be read gives none, and says so; the rows then name what is missing (ER-33).
-fn needs_of_change(root: &Path, git: &Git, train_tip: &str) -> (Vec<String>, Option<String>) {
-    // A tree with no generator registry has no generator to need anything.
-    if !root.join(crate::generators::registry::PATH).exists() {
-        return (Vec::new(), None);
-    }
-    let reg = match crate::generators::load(root) {
-        Ok(r) => r,
-        Err(_) => {
-            return (
-                Vec::new(),
-                Some("the generator registry cannot be read (run `./dev gen check` for the cause)".to_string()),
-            );
-        }
-    };
-    let changed = match git.changed_paths(train_tip, "HEAD") {
-        Ok(c) => c,
-        Err(e) => return (Vec::new(), Some(format!("the paths the member changed cannot be listed ({e})"))),
-    };
-    let mut needs: Vec<String> = Vec::new();
-    for n in reg.due(&changed).iter().flat_map(|g| g.needs.iter()) {
-        if !needs.contains(n) {
-            needs.push(n.clone());
-        }
-    }
-    (needs, None)
-}
-
-/// The readiness step on the sync tip (and, for `merge ready-check`, on the test merge of a branch against the base: the one step, ER-22): the lines to print (and the data), and the step that ends the command when something is not ready
-/// (rows on a tree that lacks what they read would only say NOT MEASURED, one by one).
+/// The readiness step on the sync tip (and, for `merge ready-check`, on the test merge of a branch against the base): the one shared step
+/// of every entry that runs gate rows ([`crate::prerequisites::before_rows::prepare`], decision 356), with the change read as the sync tip
+/// against the train. The lines to print (and the data), and the step that ends the command when something is not ready (rows on a tree
+/// that lacks what they read would only say NOT MEASURED, one by one).
 pub(super) fn prepare(
     root: &Path,
     git: &Git,
     train_tip: &str,
     ready: &dyn Readiness,
 ) -> (Vec<String>, serde_json::Value, Option<static_rows::Step>) {
-    let (needs, why) = needs_of_change(root, git, train_tip);
-    let mut text: Vec<String> = why
-        .map(|w| {
-            vec![format!(
-                "::warning::merge sync-member: {w}, so only the eager prerequisites are made; a row that needs another says NOT MEASURED with `./dev worktree ready --needs <id>`"
-            )]
-        })
-        .unwrap_or_default();
-    match ready.ready(root, &needs) {
-        Ok(None) => (text, json!({"outcome": "no register"}), None),
-        Ok(Some(made)) => {
-            text.extend(made.text);
-            let data =
-                json!({"outcome": if made.exit == paddock_cli::Exit::Ok { "ready" } else { "not ready" }, "prerequisites": made.data});
-            if made.exit == paddock_cli::Exit::Ok {
-                (text, data, None)
-            } else {
-                let blocked = static_rows::Step {
-                    text: vec![
-                        "static rows not run: the sync tip's worktree is not ready (above); fix it, then run this command again"
-                            .to_string(),
-                    ],
-                    data: json!({"outcome": "not run", "why": "the worktree is not ready"}),
-                    exit: made.exit,
-                };
-                (text, data, Some(blocked))
-            }
-        }
-        Err(why) => {
-            text.push(format!(
-                "::error::merge sync-member: the prerequisites NOT MEASURED: {why}. Next step: run `./dev worktree ready` in this worktree, then run this command again; rows on a tree that is not ready are not run."
-            ));
-            let blocked = static_rows::Step {
-                text: vec!["static rows not run: the sync tip's worktree could not be made ready".to_string()],
-                data: json!({"outcome": "not run", "why": "the prerequisites are not measured"}),
-                exit: paddock_cli::Exit::NotMeasured,
-            };
-            (text, json!({"outcome": "not measured", "why": why}), Some(blocked))
-        }
-    }
+    let changed = || git.changed_paths(train_tip, "HEAD").map_err(|e| e.to_string());
+    let p = crate::prerequisites::before_rows::prepare("merge sync-member", root, crate::generators::needs_of(root, &changed), ready);
+    let blocked = p.blocked.map(|b| static_rows::Step {
+        text: vec![format!(
+            "static rows not run: the sync tip's worktree is not ready ({}); {}",
+            b.why,
+            b.next()
+        )],
+        data: json!({"outcome": "not run", "why": b.why, "not_ready": b.ids}),
+        exit: b.exit,
+    });
+    (p.text, p.data, blocked)
 }
 
 /// The escapes and the trial's wait, from the command line.
@@ -384,6 +294,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         look.required(&root, &head, &bases)
     };
     let activate: Vec<String> = required.iter().flatten().cloned().collect();
+    // A leftover flat `sync/<member>` in this clone is named even when no trial is pushed (decision 357); the trial path below refuses it.
+    if no_trial.is_some() || !after || step.exit != paddock_cli::Exit::Ok {
+        match trial_dispatch::local_flat_refs(&git, trial_dispatch::member_key(&name)) {
+            Ok(old) if !old.is_empty() => text.push(trial_dispatch::local_flat_ref_warning(&old)),
+            Ok(_) => {}
+            Err(why) => text.push(format!(
+                "::warning::merge sync-member: the flat sync refs of this clone could not be listed: {}",
+                why.trim()
+            )),
+        }
+    }
     // The trial follows the static rows: only a sync tip they passed (or that `--no-static` let through, logged) is worth a CI run.
     let trial = match (no_trial, after, step.exit) {
         (Some(reason), _, _) => trial_dispatch::skipped(reason.trim()),
@@ -487,6 +408,7 @@ mod tests {
             text: vec!["ready: node-modules current (0.0 s)".into()],
             exit,
             data: json!([]),
+            not_ready: Vec::new(),
         }))
     }
 

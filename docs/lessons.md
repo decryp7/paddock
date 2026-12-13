@@ -5336,6 +5336,24 @@ could be dispatched. **Rule:** a tool path whose output another check judges is 
 The check now accepts the change exactly when `Paddock-Trial-Activate` names the apps newly switched on and nothing else of the file
 changed (`backwards::activation_only`; test `the_real_merge_check_accepts_exactly_the_activation_the_trailer_names`).
 
+## Locks nobody released piled up a second time (2026-12-11, decision 380, ER-21)
+
+Decision 235 (2026-12-03) dropped 267 locked worktrees by hand and made only the landing step drop a train's. Eight days later 215 of 235
+worktrees were locked again (1.6 TiB of worktrees, 714 GiB of gen-check folders, the dev disk at 92%): a lock records who a worktree is for,
+never whether that someone still exists, and no cleanup may remove a locked worktree (ER-2). Class: a **hold with no liveness**, seen twice.
+**Rule:** a lock carries its owner's process identity (`session=<pid>@<start>` in the note, `paddock_proc::ProcessId`), and `clean` releases it
+only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
+serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
+
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule NEW-checks-land-at-zero)
+
+C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
+the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
+failing**. **Rule:** a new check lands with zero findings; the fixes go in its branch or before it. C100 now refuses a new `[[report_only]]`
+entry whose check reports any finding on the real tree (or cannot be counted), reading the count from the same conformance run a person
+uses; report-only remains for the first green run at zero. Test: `a_new_report_only_entry_with_findings_is_refused_...` in
+`tools/paddock-dev/src/gates/register.rs` with its positive controls.
+
 ## Four tests read the live active-apps registry (2026-12-07, decision 316, rule 115)
 
 Run 9891, the activated trial of a serde_json bump, switched apps on in `docs/ci-active-apps.toml`; four tests of `fix/rule54-review` read that
@@ -5360,6 +5378,45 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] apps/spotter/crates/spotter-render/tests/install.rs` review_by 2026-12-13.
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
+
+## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
+
+On feat/charts-round-10, `./dev gen check` reported `publish-dry-run` and `i18n-debrief` NOT MEASURED without ever starting them:
+`publish-dry-run` waited 1850 s for the heavy slot, then ran in 9 s. Each generator's hang guard (1800 s for a heavy one) was the process
+timeout around `throttle`, so it counted the wait for the slot as run time. The push gate had already split them (`--run-max` and
+`--queue-stall`); gen check had not. **Fix:** gen check gives our `throttle` the guard as `--run-max` (counted from the slot taken) and the
+wait its own bound (`--queue-stall`, `PADDOCK_QUEUE_STALL`), with the process timeout only a backstop of the wait; throttle's run limit
+(exit 80) is a timeout and its stalled queue (exit 79) is a slot wait that names the holder. A wrapper that is not our `throttle` is still
+bounded from its start. **Rule:** a hang guard counts run time only; a caller that queues for a slot bounds the wait apart (ER-43).
+
+## The landing left the train's sync scratch behind (2026-12-10, fix/clean-landed-sync, ER-21, ER-51, decision 357)
+
+`./dev worktree clean --landed` dropped only worktrees in the base, so a pulled member's sync worktree and every sync branch with no
+worktree (`sync/<member>`, `sync/<member>/<sha>`, the integrator's `wip/integrator-<label>-sync-<n>`) stayed after each train. A flat
+`sync/<member>` left that way then made the next train's `sync/<member>/<sha>` fail with git's bare "cannot lock ref", and when it was
+checked out in an old worktree, the delete sync-member named (`git branch -D`) was refused too. **Rule:** what a train makes per train is
+dropped by its landing whether its member landed or not, kept only for work no remote has; a leftover that blocks a later step is named
+with the command that removes it, at the first step that can see it. Tests: `a_landing_drops_the_trains_sync_worktrees_and_branches_of_every_named_member_landed_or_not`,
+`a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop`, `a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped`.
+
+## A missing prerequisite read as "the code does not compile" (2026-12-10, fix/gate-rows-prepare-needs, ER-21, ER-22, ER-45, decision 356)
+
+Only `merge sync-member` and `merge ready-check` made a tree ready before their rows; the push gate and the member gate ran rows on whatever the
+worktree held. In a worktree without libduckdb the goldens row ran `ts-debrief-wire`, cargo printed both "library 'duckdb' not found" and
+"could not compile", and the sign list matched the second first, so the row said "the code does not compile". **Rule:** every entry that runs
+rows prepares their needs first through one shared function, and a missing prerequisite is reported by its id and the command that makes it,
+before any row and in any order of the tool's output. Tests: `the_push_entry_prepares_the_rows_needs_first_and_a_missing_one_is_named_by_its_id`,
+`a_missing_prerequisite_is_named_by_its_id_and_the_command_that_makes_it`,
+`a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile`.
+
+## A red nightly did not hold the next train (2026-12-10, feat/red-nightly-holds-trains, ER-33, ER-41, decision 359)
+
+Nightly run 10023 was red in five jobs. The green-main guard reads the nightly only when a train is dispatched (and is still
+report-only), and nothing at the landing asked about it, so a red night could stay red with no fix branch named for it. **Rule (decision 359):**
+`./dev ci landing-held` holds a train's landing while the newest finished scheduled nightly on main is red and a red job has no fix branch
+(`./dev ci nightly-ack "<job>" --fix-branch <branch>`), until a later nightly is green; `./dev ci fix-items --nightly` files one fix item
+per red job with its failing step's first error. A nightly that cannot be read, or none whose commit carries the rule, is not held. The hold
+starts report-only (one `::warning::` line) and blocks once its first green use is recorded (`./dev ci guard-record --guard red-nightly`).
 
 ## Two holds of one tool got one name and the first drop took the second's binary (2026-12-11, fix/tool-hold-unique-name, ER-51)
 

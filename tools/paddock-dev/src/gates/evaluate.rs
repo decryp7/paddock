@@ -80,6 +80,9 @@ pub struct Input<'a> {
     pub shallow: bool,
     /// Where the check runs: what a missing approval counts as ([`paddock_approvals::severity`]).
     pub stage: paddock_approvals::Stage,
+    /// What the checks of the register's NEW `[[report_only]]` entries find on the real tree ([`register::new_report_only_ids`], counted by
+    /// [`edge::new_entry_findings`]): the input of rule NEW-checks-land-at-zero.
+    pub new_entry_findings: BTreeMap<String, register::Count>,
 }
 
 /// One finding.
@@ -267,6 +270,7 @@ pub fn evaluate(input: &Input) -> Outcome {
     // other push it is a warning, as is the reminder before the date.
     let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
     problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today, &input.history));
+    problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
     let tag_app = input
         .release_tag
         .as_deref()
@@ -903,6 +907,7 @@ mod tests {
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         })
     }
 
@@ -958,6 +963,7 @@ mod tests {
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         })
     }
 
@@ -993,6 +999,7 @@ mod tests {
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         });
         let m = messages(&o);
         assert!(
@@ -1054,6 +1061,7 @@ mod tests {
             warn: false,
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         })
     }
 
@@ -1079,6 +1087,7 @@ mod tests {
             warn: false,
             shallow: false,
             stage,
+            new_entry_findings: Default::default(),
         })
     }
 

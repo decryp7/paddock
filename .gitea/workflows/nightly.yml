@@ -13,7 +13,7 @@ name: nightly
 
 on:
   schedule:
-    - cron: "3 21 * * *" # 05:03 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md)
+    - cron: "30 21 * * *" # 05:30 UTC+8, Windows leg (backup end only assumed; docs/ci-schedules.md; user decision 360)
   workflow_dispatch:
 
 concurrency:
@@ -612,7 +612,7 @@ jobs:
       timeout-minutes: 45
 
   # ER-40 / ER-41: every command of the generator registry (docs/generators.toml) runs on the real tree every night, so a
-  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:03 UTC (05:03 UTC+8,
+  # check that passes without looking, or was never run, shows within a day. Slot: this workflow's 21:30 UTC (05:30 UTC+8,
   # outside 00:00-04:00 local), one Linux slot. `--all` exits 5 on a stale file and 6 on a check that could not run.
   generators:
     name: generators (every registry check)

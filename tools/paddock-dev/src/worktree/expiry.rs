@@ -1,0 +1,287 @@
+//! When a lock may be released (user decision 380, ER-21; the class seen twice: decision 235 on 2026-12-03 and again on 2026-12-11, when
+//! 215 of 235 worktrees were locked, the dev disk 92% full and nothing but the landing step ever dropped a locked worktree).
+//!
+//! A worktree's lock says who it was made for; it never said whether that someone still exists. Now the lock note carries the owner's
+//! session process by identity ([`super::note::Note::session`], rule 53: pid plus start time, never a bare pid), and [`life`] turns
+//! the note into one of three answers:
+//!
+//! - [`Life::Alive`]: the session still runs, or the process table could not be read (not measured is never gone, ER-33);
+//! - [`Life::Gone`]: the session's pid is free or now held by another process, proven by [`ProcessId::presence`];
+//! - [`Life::Unknown`]: the note names no session (an old note, a free-text lock). Releasable only when the lock is older than
+//!   [`UNKNOWN_OWNER_MIN_AGE_SECS`].
+//!
+//! `worktree clean` and `disk clean` release a lock only when [`Life::releasable`] AND the work is safe (HEAD on a remote, clean, no stash,
+//! no process inside): the same checks every unlocked removal already makes ([`super::inventory::keep_reason`]).
+
+use super::git::{Repo, WorktreeInfo, git_at, key, worktrees};
+use super::note::{Note, now_secs};
+use paddock_cli::CliError;
+use paddock_proc::{Presence, ProcessId};
+
+/// A lock whose note names no session is released only when it is older than this: seven days (the age `list` already calls stale,
+/// [`super::inventory::STALE_LOCK_SECS`]).
+pub const UNKNOWN_OWNER_MIN_AGE_SECS: u64 = super::inventory::STALE_LOCK_SECS;
+
+/// What is known of the owner of a locked worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Life {
+    /// The owner's session runs (or could not be looked at).
+    Alive,
+    /// The owner's session is proven gone.
+    Gone,
+    /// The note names no session; `age` is the lock's age in seconds (`None`: not known either).
+    Unknown {
+        /// Seconds since the lock was made, or since its commit when the note has no time.
+        age: Option<u64>,
+    },
+}
+
+impl Life {
+    /// The lock may be released: the owner is proven gone, or unknown for longer than [`UNKNOWN_OWNER_MIN_AGE_SECS`] (never when the
+    /// age is not known: ER-33).
+    pub fn releasable(self) -> bool {
+        match self {
+            Life::Alive => false,
+            Life::Gone => true,
+            Life::Unknown { age } => age.is_some_and(|a| a >= UNKNOWN_OWNER_MIN_AGE_SECS),
+        }
+    }
+
+    /// For the reason a lock is kept, or the reason it was released.
+    pub fn describe(self) -> String {
+        match self {
+            Life::Alive => "its owner's session still runs".to_string(),
+            Life::Gone => "its owner's session is gone".to_string(),
+            Life::Unknown { age: Some(a) } if a >= UNKNOWN_OWNER_MIN_AGE_SECS => {
+                format!("its note names no session and the lock is {} days old", a / 86_400)
+            }
+            Life::Unknown { age: Some(a) } => format!(
+                "its note names no session and the lock is {} days old (released after {})",
+                a / 86_400,
+                UNKNOWN_OWNER_MIN_AGE_SECS / 86_400
+            ),
+            Life::Unknown { age: None } => "its note names no session and its age is not known".to_string(),
+        }
+    }
+}
+
+/// The owner of a lock, from its note. `look` asks the process table about a session (the real one is [`ProcessId::presence`]; a test
+/// hands its own). `lock_age` is the age of the note's `created`, `head_age` the age of HEAD's commit, used when the note has no time.
+pub fn life(note: Option<&Note>, lock_age: Option<u64>, head_age: Option<u64>, look: &dyn Fn(ProcessId) -> Presence) -> Life {
+    match note.and_then(|n| n.session) {
+        Some(session) => match look(session) {
+            Presence::Gone => Life::Gone,
+            Presence::Running | Presence::Unknown => Life::Alive,
+        },
+        None => Life::Unknown {
+            age: lock_age.or(head_age),
+        },
+    }
+}
+
+/// The owner of a locked worktree as git lists it (`None` when it is not locked): its note, the age of the lock and, when the note has no
+/// time (an old free-text lock), the age of HEAD's commit, over the real process table. The one reader `clean`, `list` and the kept-folder
+/// cap use (ER-22).
+pub fn lock_life(w: &WorktreeInfo, now: u64) -> Option<Life> {
+    let reason = w.locked.as_deref()?;
+    let note = Note::parse(reason);
+    let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
+    let head_age = if lock_age.is_none() && !w.prunable {
+        git_at(std::path::Path::new(&w.path))
+            .text(&["log", "-1", "--format=%ct", "HEAD"])
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .map(|c| now.saturating_sub(c))
+    } else {
+        None
+    };
+    Some(life_now(note.as_ref(), lock_age, head_age))
+}
+
+/// Why the worktree at `dir` must not lose its kept folders (a build folder serving it): `None` when it is gone, or when nobody holds it
+/// (not locked, or its lock's owner is released) and no process works inside. A worktree that cannot be read counts as held (ER-33), as
+/// does an unreadable process list.
+pub fn held_reason(dir: &std::path::Path, processes: &crate::safe_remove::ProcessFolders) -> Option<String> {
+    if !dir.exists() {
+        return None;
+    }
+    let Ok(repo) = Repo::discover(dir) else {
+        return Some("its worktree's repository cannot be read".to_string());
+    };
+    let Ok(list) = worktrees(&repo) else {
+        return Some("its repository's worktrees cannot be listed".to_string());
+    };
+    let me = key(dir);
+    let entry = list.iter().find(|w| key(std::path::Path::new(&w.path)) == me)?;
+    if let Some(life) = lock_life(entry, now_secs()).filter(|l| !l.releasable()) {
+        return Some(format!("the worktree is locked and {}", life.describe()));
+    }
+    match processes {
+        Ok(folders) if super::procs::any_inside(folders, dir) => Some("a process works in the worktree".to_string()),
+        Ok(_) => None,
+        Err(why) => Some(format!("whether a process uses the worktree is not known ({why})")),
+    }
+}
+
+/// [`life`] over the real process table.
+pub fn life_now(note: Option<&Note>, lock_age: Option<u64>, head_age: Option<u64>) -> Life {
+    life(note, lock_age, head_age, &ProcessId::presence)
+}
+
+/// The environment variable that names the session (`<pid>`), or turns the detection off (`none`).
+pub const SESSION_ENV: &str = "PADDOCK_SESSION_PID";
+
+/// Which of the caller's ancestors is the agent's session: the nearest whose program is `claude` (its own name, or the script a
+/// `node` runs). `chain` is the ancestors from the nearest, each with its command line. Pure, so its edges are tested.
+pub fn pick_session(chain: &[(ProcessId, String)]) -> Option<ProcessId> {
+    chain
+        .iter()
+        .find(|(_, line)| {
+            line.split_whitespace().take(2).any(|word| {
+                word.rsplit(['/', '\\'])
+                    .next()
+                    .is_some_and(|base| base == "claude" || base == "claude.exe")
+            })
+        })
+        .map(|(id, _)| *id)
+}
+
+/// The session a new lock names: `--session-pid` (or [`SESSION_ENV`]) says which process, taken by identity now; `none` records no
+/// session; with neither, the nearest `claude` ancestor of this process, if there is one. A named pid that no process holds is refused
+/// (a typo would make the lock look abandoned).
+pub fn resolve_session(arg: Option<u32>, env: &dyn Fn(&str) -> Option<String>) -> Result<Option<ProcessId>, CliError> {
+    let named = match (arg, env(SESSION_ENV).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())) {
+        (Some(pid), _) => Some(pid),
+        (None, Some(v)) if v == "none" => return Ok(None),
+        (None, Some(v)) => Some(
+            v.parse::<u32>()
+                .map_err(|_| CliError::usage(format!("{SESSION_ENV}=`{v}` is not a process id or `none`.")))?,
+        ),
+        (None, None) => None,
+    };
+    match named {
+        Some(pid) => ProcessId::of(pid).map(Some).ok_or_else(|| {
+            CliError::usage(format!("No process {pid} runs, so it cannot be the session of this worktree."))
+                .with_hint("Pass the pid of the long-lived agent process (--session-pid), or leave it out.")
+        }),
+        None => Ok(detect_session()),
+    }
+}
+
+/// The nearest `claude` ancestor of this process, by identity; `None` when there is none or the table cannot be read.
+fn detect_session() -> Option<ProcessId> {
+    let table = paddock_proc::snapshot();
+    let me = std::process::id();
+    let mut ancestors = Vec::new();
+    let mut at = me;
+    // A bounded walk: a parent chain is a few levels deep, and `parent_of` ends it at the first unsound link.
+    for _ in 0..64 {
+        let Some(parent) = paddock_proc::parent_of(&table, at) else { break };
+        if let Some(id) = paddock_proc::identity(&table, parent) {
+            ancestors.push(id);
+        }
+        at = parent;
+    }
+    if ancestors.is_empty() {
+        return None;
+    }
+    let lines = paddock_proc::processes_with_command_lines();
+    let chain: Vec<(ProcessId, String)> = ancestors
+        .into_iter()
+        .filter_map(|id| lines.iter().find(|(i, _)| *i == id).map(|(i, l)| (*i, l.clone())))
+        .collect();
+    pick_session(&chain)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use paddock_proc::StartTime;
+
+    fn id(pid: u32) -> ProcessId {
+        ProcessId::new(pid, StartTime::from_micros(1_000_000))
+    }
+
+    fn note(session: Option<ProcessId>) -> Note {
+        Note {
+            role: "implementer".into(),
+            task: "t".into(),
+            branch: "b".into(),
+            base: String::new(),
+            created: Some(1),
+            by: "coordinator".into(),
+            session,
+        }
+    }
+
+    #[test]
+    fn a_session_proven_gone_is_gone_and_a_running_or_unreadable_one_is_alive() {
+        let n = note(Some(id(7)));
+        assert_eq!(life(Some(&n), Some(5), None, &|_| Presence::Gone), Life::Gone);
+        assert_eq!(life(Some(&n), Some(5), None, &|_| Presence::Running), Life::Alive);
+        // Not measured is never gone (ER-33).
+        assert_eq!(life(Some(&n), Some(5), None, &|_| Presence::Unknown), Life::Alive);
+        assert!(Life::Gone.releasable() && !Life::Alive.releasable());
+    }
+
+    #[test]
+    fn the_session_is_asked_by_identity_not_by_pid() {
+        let n = note(Some(id(7)));
+        let asked = std::cell::Cell::new(None);
+        life(Some(&n), None, None, &|p| {
+            asked.set(Some(p));
+            Presence::Running
+        });
+        assert_eq!(asked.get(), Some(id(7)), "the look gets pid and start time together");
+    }
+
+    #[test]
+    fn a_note_with_no_session_is_released_only_when_older_than_seven_days() {
+        let week = UNKNOWN_OWNER_MIN_AGE_SECS;
+        let never = &|_: ProcessId| -> Presence { unreachable!("no session to look at") };
+        let n = note(None);
+        assert!(!life(Some(&n), Some(week - 1), None, never).releasable());
+        assert!(life(Some(&n), Some(week), None, never).releasable());
+        // No time in the note: the commit's age stands in; with neither, never (ER-33).
+        assert!(life(None, None, Some(week + 1), never).releasable());
+        assert!(!life(None, None, None, never).releasable());
+        assert!(life(Some(&n), Some(week), None, never).describe().contains("no session"));
+    }
+
+    #[test]
+    fn the_nearest_claude_ancestor_is_the_session() {
+        let chain = vec![
+            (id(10), "/bin/zsh -c ./dev worktree add".to_string()),
+            (id(11), "node /Users/x/.local/bin/claude --resume".to_string()),
+            (id(12), "/Applications/Terminal".to_string()),
+            (id(13), "/usr/local/bin/claude".to_string()),
+        ];
+        assert_eq!(pick_session(&chain), Some(id(11)));
+        assert_eq!(pick_session(&chain[..1]), None);
+        assert_eq!(
+            pick_session(&[(id(1), "/opt/claude-tools/run --claude".to_string())]),
+            None,
+            "a name that only contains claude is not it"
+        );
+    }
+
+    #[test]
+    fn a_named_session_is_taken_by_identity_and_a_missing_one_is_refused() {
+        let none = |_: &str| None;
+        let me = std::process::id();
+        let got = resolve_session(Some(me), &none).unwrap().unwrap();
+        assert_eq!(got.pid(), me);
+        assert!(got.confirmed_running(), "the identity read now is this process's own");
+        assert!(resolve_session(Some(u32::MAX - 1), &none).is_err(), "no process holds that pid");
+        let env = |k: &str| (k == SESSION_ENV).then(|| "none".to_string());
+        assert_eq!(
+            resolve_session(None, &env).unwrap(),
+            None,
+            "`none` records no session and detects none"
+        );
+        let env = |k: &str| (k == SESSION_ENV).then(|| me.to_string());
+        assert_eq!(resolve_session(None, &env).unwrap().unwrap().pid(), me);
+        let env = |k: &str| (k == SESSION_ENV).then(|| "x".to_string());
+        assert!(resolve_session(None, &env).is_err());
+    }
+}

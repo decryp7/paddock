@@ -51,7 +51,7 @@ fn recorded(text: &str, workflow: &str, run: u64, items: &[FixItem]) -> bool {
 }
 
 /// `text` with `entry` added at the end: after a paragraph the bullet gets its blank line, after another bullet it continues the list.
-fn append_entry(text: &str, entry: &str) -> String {
+pub(super) fn append_entry(text: &str, entry: &str) -> String {
     let mut out = text.to_string();
     if !out.ends_with('\n') {
         out.push('\n');
