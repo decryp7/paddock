@@ -18,7 +18,7 @@ pub fn files(config: &Config, kind: &str) -> (Vec<PathBuf>, bool) {
             .split('/')
             .filter(|p| !p.is_empty() && *p != ".")
             .collect();
-        if parts.iter().any(|p| *p == "..") || Path::new(entry).is_absolute() {
+        if parts.contains(&"..") || Path::new(entry).is_absolute() {
             continue; // a pack never leaves the project
         }
         expand(&config.root, &parts, &mut out);
@@ -35,14 +35,14 @@ fn expand(base: &Path, parts: &[&str], out: &mut Vec<PathBuf>) {
         None => {
             if base.is_file() {
                 out.push(base.to_path_buf());
-            } else if base.is_dir() {
-                if let Ok(rd) = std::fs::read_dir(base) {
-                    out.extend(
-                        rd.flatten()
-                            .map(|e| e.path())
-                            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml")),
-                    );
-                }
+            } else if base.is_dir()
+                && let Ok(rd) = std::fs::read_dir(base)
+            {
+                out.extend(
+                    rd.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml")),
+                );
             }
         }
         Some((&"*", rest)) => {

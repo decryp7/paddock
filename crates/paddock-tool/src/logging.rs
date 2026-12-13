@@ -110,12 +110,12 @@ mod tests {
 
     #[test]
     fn the_folder_is_the_variable_when_set_else_the_default_and_a_plugin_has_its_own_file() {
-        let d = Path::new("/default");
+        let d = Path::new("default");
         assert_eq!(Plan::new("devkit", None, |_| None, d).dir, d);
         assert_eq!(Plan::new("devkit", None, |_| Some(String::new()), d).dir, d);
         assert_eq!(
-            Plan::new("devkit", None, |_| Some("/over".into()), d).dir,
-            Path::new("/over")
+            Plan::new("devkit", None, |_| Some("over".into()), d).dir,
+            Path::new("over")
         );
         let p = Plan::new("devkit", Some("foo"), |_| None, d);
         assert_eq!(p.plugin.as_deref(), Some("foo"));
@@ -170,8 +170,8 @@ mod tests {
                 commit: "abc",
                 os: "macOS 15",
                 args: &args,
-                cwd: Path::new("/w"),
-                root: Some(Path::new("/r")),
+                cwd: Path::new("w"),
+                root: Some(Path::new("r")),
                 config: None,
                 ci: true,
                 run_id: "r1",

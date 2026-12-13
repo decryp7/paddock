@@ -161,7 +161,7 @@ rules = ["conformance/packs"]
 "#;
 
     fn parse(t: &str) -> Result<Config, ToolError> {
-        Config::parse(Path::new("/p/devkit.toml"), t)
+        Config::parse(Path::new("p/devkit.toml"), t)
     }
 
     #[test]
@@ -172,7 +172,7 @@ rules = ["conformance/packs"]
         assert_eq!(c.commands["release-steps"].class, Class::Report);
         assert_eq!(
             c.program(&c.commands["release-steps"]),
-            Path::new("/p/tools/bin/devkit-release-steps")
+            Path::new("p/tools/bin/devkit-release-steps")
         );
         assert_eq!(
             c.program(&c.commands["drawio-fmt"]),

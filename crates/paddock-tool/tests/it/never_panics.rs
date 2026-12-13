@@ -9,7 +9,7 @@ const SEED: &[u8] = b"contract = \"1.0\"\n[commands]\nx = { bin = \"b\", contrac
 fn the_config_and_contract_parsers_never_panic() {
     let corpus = paddock_testkit::corpus(SEED);
     let config =
-        |b: &[u8]| Config::parse(Path::new("/p/devkit.toml"), &String::from_utf8_lossy(b)).is_ok();
+        |b: &[u8]| Config::parse(Path::new("p/devkit.toml"), &String::from_utf8_lossy(b)).is_ok();
     assert!(paddock_testkit::never_panics(&corpus, config).is_empty());
     let version = |b: &[u8]| Contract::parse(&String::from_utf8_lossy(b)).is_ok();
     assert!(paddock_testkit::never_panics(&corpus, version).is_empty());

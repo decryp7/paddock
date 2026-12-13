@@ -132,7 +132,7 @@ fn a_wrapper_passes_its_childs_exit_code_through_and_leaves_stdout_to_the_caller
 #[test]
 fn a_plugin_that_cannot_be_started_is_a_spawn_error_naming_it() {
     let r = run(
-        Path::new("/no/such/devkit-plugin"),
+        Path::new("no/such/devkit-plugin"),
         Class::Report,
         &env(false),
         &[],
@@ -141,7 +141,7 @@ fn a_plugin_that_cannot_be_started_is_a_spawn_error_naming_it() {
     );
     match r {
         Err(paddock_tool::ToolError::Spawn(w)) => {
-            assert!(w.contains("/no/such/devkit-plugin"), "{w}")
+            assert!(w.contains("no/such/devkit-plugin"), "{w}")
         }
         other => panic!("{other:?}"),
     }

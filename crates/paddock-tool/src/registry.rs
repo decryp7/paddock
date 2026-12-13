@@ -189,10 +189,11 @@ fn on_path(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
         for e in rd.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
             let stem = file.strip_suffix(".exe").unwrap_or(&file);
-            if let Some(name) = stem.strip_prefix("devkit-") {
-                if !name.is_empty() && executable(&e.path()) {
-                    found.entry(name.to_string()).or_insert_with(|| e.path());
-                }
+            if let Some(name) = stem.strip_prefix("devkit-")
+                && !name.is_empty()
+                && executable(&e.path())
+            {
+                found.entry(name.to_string()).or_insert_with(|| e.path());
             }
         }
     }
@@ -217,7 +218,7 @@ mod tests {
     }
 
     fn config(text: &str) -> Config {
-        Config::parse(Path::new("/p/devkit.toml"), text).unwrap()
+        Config::parse(Path::new("p/devkit.toml"), text).unwrap()
     }
 
     fn plugin(dir: &Path, name: &str) -> PathBuf {
@@ -272,7 +273,7 @@ mod tests {
             }) => {
                 assert_eq!(
                     (program, class, contract.as_str()),
-                    (PathBuf::from("/p/tools/devkit-bar"), Class::Wrapper, "1.0")
+                    (PathBuf::from("p/tools/devkit-bar"), Class::Wrapper, "1.0")
                 );
             }
             _ => panic!("the project plugin must win over the PATH one"),
