@@ -3,7 +3,7 @@ use crate::{
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
     input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, port,
-    pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    port_retire, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -189,6 +189,26 @@ enum PortCommand {
         /// Who holds the claim (the worktree owner note).
         #[arg(long)]
         owner: Option<String>,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Everything a port leaves behind, in one pass through each register's own reader (decisions 379, 399): drops the entries of
+    /// the retired files from tooling-files.json, the conformance/c*-allow.json lists and checkout-profiles `mention` lines, lists
+    /// every other register, contract, golden and doc that names them, adds the golden `mention`, and drops the claim.
+    Retire {
+        /// Old files or check ids (`C06`: its module and test).
+        #[arg(required = true)]
+        what: Vec<String>,
+        /// A golden the port wrote (repository-relative); adds the checkout-profiles `mention` it needs.
+        #[arg(long = "golden")]
+        golden: Vec<String>,
+        /// Only list what would change.
+        #[arg(long)]
+        list: bool,
+        /// Keep the claim on origin.
+        #[arg(long)]
+        no_claim: bool,
         /// The repository root (default: the folder containing .git).
         #[arg(long)]
         root: Option<PathBuf>,
@@ -1181,6 +1201,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Port {
             command: PortCommand::Claim { what, owner, root },
         } => port::claim_command(&what, owner, root),
+        Command::Port {
+            command: PortCommand::Retire { what, golden, list, no_claim, root },
+        } => port_retire::command(&what, &golden, list, no_claim, root),
         Command::Wait(a) => wait::command(&a),
         Command::Throttle(a) => heavy_cmd::command(&a),
         Command::ThrottleInstall(a) => heavy_install::command(&a),
