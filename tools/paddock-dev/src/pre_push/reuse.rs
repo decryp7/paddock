@@ -52,6 +52,7 @@ use crate::gate_rows::{Reads, reads_of};
 use crate::git::git_text;
 use crate::input_hash::is_hashed_var;
 use crate::input_hash::{digest, hex};
+use paddock_ci_config::settings::{PADDOCK_BASE_REF, PADDOCK_NO_REUSE};
 use paddock_repo_graph::Graph;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -61,7 +62,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 /// The variable that turns reuse off (the flag `--no-reuse` is the same switch).
-pub const ENV_OFF: &str = "PADDOCK_NO_REUSE";
+pub const ENV_OFF: &str = PADDOCK_NO_REUSE.name;
 
 /// The folder of the records, in the pre-push state folder.
 pub const DIR: &str = "reuse";
@@ -113,7 +114,7 @@ pub const TEST_READS: &[&str] = &["ui/projects/paddock-ui", ".gitea"];
 pub const TESTS_READ_REPO: &[&str] = &["tools/paddock-dev"];
 
 /// The variables a repository-wide row reads besides the tree (conformance's base ref and its CI markers).
-const WHOLE_VARS: &[&str] = &["PADDOCK_BASE_REF", "CI", "GITEA_ACTIONS", "GITHUB_ACTIONS"];
+const WHOLE_VARS: &[&str] = &[PADDOCK_BASE_REF.name, "CI", "GITEA_ACTIONS", "GITHUB_ACTIONS"];
 
 /// What a row reads, as far as reuse knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,7 +374,7 @@ impl Reuse {
             .map(|k| format!("env {k}={}", env.get(*k).map_or("", String::as_str)))
             .collect();
         let base_ref = env
-            .get("PADDOCK_BASE_REF")
+            .get(PADDOCK_BASE_REF.name)
             .map(|v| v.trim())
             .filter(|v| !v.is_empty())
             .unwrap_or("origin/main")
