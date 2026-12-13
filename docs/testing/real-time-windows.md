@@ -43,83 +43,46 @@ real-time window** (user decisions 358 and 363: time only through the clock port
    - **Product timeouts held by a gate** (the test gives the product a 1 ms deadline and holds the other side at a gate, so the order does not depend on timing):
      `paddock-ipc` `basics.rs`, `peer.rs`, `endpoint/unix.rs`. Read and fine.
 
-## Not reviewed (75 functions the scan flagged)
+## The 75 functions the scan flagged, sorted (2026-12-13)
 
-Most are product-timeout tests like the ones in class 5 (the slow side is held by a gate or never answers). Each owner should read its function for a positive
-short window or a quiet window; the scan is `chore/clock-sweep`'s one-off script and is not kept.
+Three read-only reviewers read all 75; the test-only conversions are on `chore/clock-sweep`. Paths are under `apps/` or `crates/`; a test name is given once.
 
-- `apps/debrief/app/src-tauri/src/jobs/service.rs:1073` `wait_returns_only_once_the_job_is_recorded_as_ended`
-- `apps/debrief/app/src-tauri/src/live.rs:809` `refreshes_run_one_at_a_time`
-- `apps/debrief/app/src-tauri/src/names.rs:718` `the_book_survives_a_restart_and_tolerates_bad_files`
-- `apps/debrief/app/src-tauri/src/sync.rs:96` `a_long_request_logs_its_phase_at_info_and_ends_at_debug`
-- `apps/debrief/app/src-tauri/src/windows.rs:408` `lookups_do_not_wait_while_a_window_is_built`
-- `apps/debrief/crates/chromium-driver/src/launch.rs:1333` `a_look_the_browser_does_not_answer_ends_with_the_callers_time_and_names_the_command`
-- `apps/debrief/crates/debrief-agent/src/agent/tests.rs:190` `run_loop_stops_and_waits`
-- `apps/debrief/crates/debrief-ai/src/engine/pitwall/http.rs:500` `slow_first_byte_and_stalled_body_time_out_and_cancel_acts_at_once`
-- `apps/debrief/crates/debrief-ai/src/engine/pitwall/tests.rs:376` `slow_answers_time_out_and_cancel_stops_at_once`
-- `apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs:365` `an_unreadable_sidecar_or_a_wrong_checksum_never_leaves_a_bad_file`
-- `apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs:414` `progress_never_goes_backwards_or_past_the_total_and_names_the_connections`
-- `apps/debrief/crates/debrief-cli/tests/it/cli.rs:396` `watch_reports_a_missing_folder_and_a_vanishing_file`
-- `apps/debrief/crates/debrief-core/src/ingest/pipeline.rs:407` `the_walk_is_held_back_by_the_queue_and_finding_overlaps_importing`
-- `apps/debrief/crates/debrief-core/src/ingest/pipeline.rs:441` `cancel_stops_the_walk_and_the_import_and_lists_the_rest_as_not_imported`
-- `apps/debrief/crates/debrief-core/tests/it/import_discovery.rs:66` `the_first_progress_is_finding_and_the_found_count_only_grows`
-- `apps/debrief/crates/debrief-core/tests/it/plugin_graph.rs:680` `the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread`
-- `apps/debrief/crates/debrief-ipc/src/child.rs:479` `a_main_that_lost_the_claim_ends_the_process_within_the_bound`
-- `apps/debrief/crates/debrief-ipc/src/peer/tests.rs:143` `a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout`
-- `apps/debrief/crates/debrief-monitor/src/dotnet_win_tests.rs:177` `module_probe_detects_the_framework_and_native_processes`
-- `apps/debrief/crates/debrief-monitor/src/source.rs:232` `threads_are_not_sampled_as_processes`
-- `apps/debrief/crates/debrief-plugin-api/src/output.rs:406` `a_stream_waits_for_the_hosts_credit_instead_of_buffering`
-- `apps/debrief/crates/debrief-plugin-dumps/src/capture.rs:351` `a_running_process_is_dumped_and_reads_back`
-- `apps/debrief/crates/debrief-plugin-native/src/captures.rs:354` `captures_stop_cancel_fail_and_are_listed_newest_first`
-- `apps/debrief/crates/debrief-plugin-native/src/captures.rs:416` `running_captures_are_bounded_and_files_are_named_safely`
-- `apps/debrief/crates/debrief-plugins/tests/it/native_profiling.rs:42` `samples_a_process_out_of_process_and_reports_the_capture_as_a_task`
-- `apps/debrief/crates/debrief-store-duck/src/analysis.rs:1540` `concurrent_identical_analyses_compute_once`
-- `apps/debrief/crates/debrief-store-duck/src/catalogue.rs:1484` `giving_up_on_a_source_waits_for_the_write_lock`
-- `apps/debrief/crates/debrief-store-duck/src/progress.rs:147` `a_statement_cancelled_once_progress_shows_stops_with_the_relay_running`
-- `apps/debrief/crates/debrief-store-duck/tests/bench_reads.rs:56` `read_operations_meet_the_budget`
-- `apps/debrief/crates/debrief-store-duck/tests/it/qlang.rs:51` `programs_run_like_the_workspace`
-- `apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs:368` `the_console_stops_at_its_time_and_memory_limits_and_when_cancelled`
-- `apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs:441` `one_run_at_a_time`
-- `apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs:531` `sql_results_export_to_csv_whole_and_bounded`
-- `apps/debrief/crates/debrief-store-worker/tests/it/parity.rs:128` `every_operation_over_the_worker_answers_like_the_store`
-- `apps/debrief/crates/debrief-store-worker/tests/it/worker.rs:512` `a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers`
-- `apps/debrief/crates/debrief-store-worker/tests/it/worker.rs:627` `the_store_pane_reaches_the_worker`
-- `apps/debrief/crates/debrief-symbols/src/servers.rs:345` `the_gate_bounds_concurrent_downloads`
-- `apps/debrief/crates/debrief-symbols/tests/it/dbghelp.rs:70` `walks_a_suspended_thread_of_this_process`
-- `apps/dyno/app/src-tauri/src/link/tests.rs:1564` `the_first_runs_registration_is_done_before_the_first_launch`
-- `apps/dyno/crates/dyno-agent/src/extras/finder.rs:689` `cancel_returns_at_once_while_a_call_is_stuck_and_its_threads_count_on_the_host_until_they_return`
-- `apps/dyno/crates/dyno-agent/src/firewall.rs:466` `a_view_asked_while_a_read_holds_the_helper_sources_still_answers_within_its_bound`
-- `apps/dyno/crates/dyno-agent/tests/jobs.rs:438` `a_rescan_waits_for_the_scheduled_read_instead_of_answering_with_the_old_state_and_cancel_wakes_the_wait`
-- `apps/dyno/crates/dyno-agent/tests/jobs.rs:611` `a_rescan_that_loses_the_race_to_the_scheduled_read_waits_for_it_instead_of_answering_at_once`
-- `apps/dyno/crates/dyno-helper/src/server.rs:652` `a_scenarios_window_holds_an_end_line_that_lands_just_after_its_own`
-- `apps/dyno/crates/dyno-platform/src/network.rs:280` `a_listener_a_child_inherited_is_still_listed_as_its_parents`
-- `apps/dyno/crates/dyno-platform/src/process.rs:375` `cancel_kills_a_streamed_tool_that_is_silent`
-- `apps/dyno/crates/dyno-platform/src/processes.rs:612` `threads_are_not_listed_as_processes`
-- `apps/pitcrew/crates/notify-channels/src/tests.rs:389` `silent_server_times_out`
-- `apps/pitcrew/crates/pitcrew-service/src/probe.rs:580` `threads_are_not_processes`
-- `apps/spotter/crates/spotter-engine/tests/long_operations.rs:100` `cancelling_check_all_stops_the_waiting_checks_quickly`
-- `apps/spotter/crates/spotter-engine/tests/long_operations.rs:121` `a_single_check_shows_the_growing_count_and_is_not_marked_failed_when_cancelled`
-- `apps/spotter/crates/spotter-render/tests/install_progress.rs:174` `cancel_while_the_server_does_not_answer_is_heard_within_a_moment`
-- `apps/spotter/crates/spotter-sources/src/folder.rs:928` `a_file_that_is_still_being_copied_is_not_announced`
-- `apps/spotter/crates/spotter-sources/src/folder.rs:1319` `the_settle_wait_is_labelled_counts_up_and_can_be_cancelled`
-- `crates/paddock-chromium/src/launch/tests.rs:1264` `a_look_the_browser_does_not_answer_ends_with_the_pages_time_and_says_so`
-- `crates/paddock-download/tests/it/http.rs:1011` `transport_failures_are_classified`
-- `crates/paddock-files/src/open.rs:594` `a_finished_child_is_reaped_and_a_hung_one_is_stopped`
-- `crates/paddock-ipc/src/child.rs:348` `a_main_that_lost_the_claim_ends_the_process_within_the_bound`
-- `crates/paddock-ipc/src/endpoint/unix.rs:571` `a_draining_socket_still_waits_for_data_times_out_and_writes`
-- `crates/paddock-ipc/tests/it/basics.rs:22` `json_crosses_as_text_in_postcard_and_as_itself_in_json`
-- `crates/paddock-ipc/tests/it/basics.rs:50` `bad_bodies_are_errors`
-- `crates/paddock-mcp/src/loopback.rs:1718` `a_key_line_that_cannot_be_read_is_refused_as_a_handshake_problem`
-- `crates/paddock-mcp/src/loopback.rs:1994` `a_stop_returns_within_its_bound_and_names_a_thread_that_overran`
-- `crates/paddock-mcp/src/loopback.rs:2132` `a_member_added_while_the_accept_thread_ends_is_waited_for`
-- `crates/paddock-service/src/service_main.rs:881` `a_stop_in_progress_is_reported_again_with_a_rising_checkpoint_until_the_body_is_done`
-- `crates/paddock-slots/tests/it/holder.rs:538` `control_a_holder_whose_lock_file_is_untouched_keeps_its_slot`
-- `crates/paddock-testkit-start/src/reap.rs:406` `wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end`
-- `crates/paddock-testkit/src/process.rs:1636` `a_git_that_does_not_answer_its_exec_path_in_time_is_no_answer`
-- `crates/paddock-testkit/tests/it/stand_in.rs:269` `a_broken_script_exits_70_and_says_why`
-- `crates/paddock-testkit/tests/it/stand_in.rs:324` `npm_like_answers_the_common_calls_as_npm_prints_them`
-- `crates/paddock-testkit/tests/it/stand_in.rs:599` `a_stand_in_that_waits_for_a_file_runs_on_only_once_it_exists`
-- `crates/paddock-testkit/tests/it/stand_in.rs:718` `a_named_pipe_hands_one_stand_in_to_another_and_the_reader_blocks_until_it_is_written`
-- `crates/paddock-testkit/tests/it/stand_in.rs:752` `a_stand_in_that_ignores_term_survives_it_and_dies_of_kill`
-- `crates/paddock-testkit/tests/it/stand_in.rs:806` `a_stand_in_that_stops_itself_goes_on_after_sigcont`
-- `crates/paddock-testkit/tests/it/stand_in.rs:1241` `repeats_its_steps_until_it_is_ended_and_burns_cpu_until_it_is_ended`
+### Converted: the verdict now rests on an event, a gate or a scripted clock (36)
+
+- **Spotter:** `long_operations` `a_single_check_shows_the_growing_count...`, `folder.rs` `the_settle_wait_is_labelled...` and `a_file_that_is_still_being_copied...` (the Job sink cancels or appends on the first Settling report), `install_progress` `cancel_while_the_server_does_not_answer...` (a Notify when the request head arrives).
+- **crates:** `paddock-download` `transport_failures_are_classified` (a never-answering delay; the connection is read to its end), `paddock-mcp` `loopback` `a_stop_returns_within_its_bound...` and `a_member_added_while_the_accept_thread_ends...`, `paddock-testkit` `process.rs` `a_git_that_does_not_answer...` and `stand_in.rs` `a_stand_in_that_waits_for_a_file...`, `..._ignores_term...`, `..._stops_itself...`, `repeats_its_steps...` (marker files, `waitpid(WUNTRACED)`, CPU time).
+- **Debrief:** `sync.rs`, `windows.rs`, `chromium-driver` `launch.rs`, `debrief-agent` `run_loop_stops_and_waits` (`StopAfter` clock over `FakeClock`), pitwall `http.rs` and `tests.rs` (gates in the fakes), `segmented_download` progress test (rendezvous, check inside `on_data`), `pipeline.rs` x2 (`Sink` hold), `plugin_graph.rs` (gate in `Slow`), `peer/tests.rs` (rude callee on a gate), `output.rs`, `dotnet_win_tests.rs`, `capture.rs` and `native_profiling.rs` (the last three Windows-only, not compiled here), `debrief-store-duck` `analysis.rs`, `progress.rs`, `debrief-symbols` `servers.rs`, `dbghelp.rs` (Windows-only), `worker.rs` (the pid assert).
+- **Dyno and Pitcrew:** `finder.rs`, `jobs.rs` x2, `process.rs`, `notify-channels` `silent_server_times_out`.
+
+### True hang guards (comment `// conformance: hang-guard`)
+
+`paddock-ipc` and `debrief-ipc` `child.rs` (`a_main_that_lost_the_claim...`), `paddock-jobs` `single_flight`, `tools/throttle` `filelock`. Hang guards of 20 s or more with no comment yet: `store_pane.rs` `the_console_stops_at_its_time...`, `worker.rs` `the_store_pane_reaches_the_worker`, `network.rs` `a_listener_a_child_inherited...`.
+
+### Negative windows (the test asserts that nothing happened) kept, with the reason
+
+A loaded machine makes these pass more easily, never fail, so they do not flake. The one-line reason is in a `// clock:` comment at each.
+`jobs/service.rs` `wait_returns_only_once...` and `live.rs` `refreshes_run_one_at_a_time` (the claim "wait blocks" is only visible as a window; needs a lock-contention counter), `import_discovery.rs` `the_first_progress_is_finding...` (needs an observer hook on `ImportProgress`), `stand_in.rs` `..._waits_for_a_file...` (the "did not go on" half) and `a_named_pipe_hands_one_stand_in...` (`reads_file` cannot echo what it read), `qlang.rs` and `parity.rs` (sleep then cancel, both outcomes accepted: a smoke check), `output.rs` upper bound, `peer/tests.rs` polite pair (`elapsed() < CANCEL_GRACE`), `worker.rs` mid-query kill.
+
+### Needs a production seam (not done; each is a design question for the owner)
+
+| Test | Seam |
+|---|---|
+| `debrief-cli` `cli.rs` `watch_reports_a_missing_folder...` | `watch_with(.., ticks: &mut dyn Ticks)`, or the `paddock_env::clock` port with a sleep |
+| `debrief-ipc` `peer/tests.rs` polite pair | `PeerOptions::cancel_grace` |
+| `debrief-store-duck` `catalogue.rs` `giving_up_on_a_source...` | `Waits::is_waiting_on(label)` |
+| `store_pane.rs` `one_run_at_a_time` | `DuckStore::sql_running()` (DuckDB reports no progress for `range()`) |
+| `qlang.rs`, `parity.rs` | a `QueryControl` accessor saying the interrupt hook is registered |
+| `dyno` `link/tests.rs` `the_first_runs_registration...` | a Tick or Transitions counter on the link driver |
+| `dyno-helper` `server.rs` `a_scenarios_window_holds...` | `paddock-ipc` `logged_closed_by(run, close)` |
+| `paddock-chromium` `launch/tests.rs` `a_look_the_browser_does_not_answer...` | a pure `look_budget(remaining)` |
+| `paddock-files` `open.rs` `a_finished_child_is_reaped...` | the reaper returns how the child ended |
+| Spotter `long_operations.rs` `cancelling_check_all_stops...` | same sink-cancel shape as its sibling; not yet converted |
+| `spotter-sources` `folder.rs` settle | the settle wait reads `Instant` directly, not the clock port (decisions 358/363) |
+
+### Read and fine (no timing decides the verdict)
+
+`names.rs`, `segmented_download.rs` `an_unreadable_sidecar...`, `source.rs` `threads_are_not_sampled...`, `captures.rs` x2, `bench_reads.rs`, `store_pane.rs` `sql_results_export...`, `firewall.rs`, `processes.rs`, `probe.rs`, `basics.rs` x2 (false positives), `unix.rs`, `loopback.rs` `a_key_line...`, `service_main.rs`, `holder.rs`, `reap.rs`, `stand_in.rs` `a_broken_script...` and `npm_like...`.
+
+## The scan is kept: `tools/paddock-dev/tests/it/test_time_windows.rs`
+
+A report-only member audit (re-run it with `cargo nextest run -E 'test(test_time_windows)' --no-capture` in `tools/paddock-dev`). It reads every `.rs` file under `crates/`, `tools/`, `apps/`, picks each test function that has a thread or process spawn, a literal wait under 1 s (or a `recv_timeout`/`elapsed()`), and no `ManualClock`, and prints one `::warning file=..,line=..::real-time window in test <name>` per function. It never fails on findings (ER-41); a planted case proves it finds one, a clean case proves it stays quiet (ER-33). A site that is reviewed and stays carries `// clock: <why>` inside the function (a hang guard gets `// clock: hang guard, <why>` next to its `// conformance: hang-guard` comment), which the scan reads as its waiver. The first run found 73 sites; after these conversions it finds 33 (the kept negative windows, the seams above, and sites that the reviewers judged fine). It becomes blocking only with the user's yes.
