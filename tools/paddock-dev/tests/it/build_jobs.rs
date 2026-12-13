@@ -129,11 +129,19 @@ fn normalised(sh: &Result, rs: &Result) -> (Result, Result) {
         .join("\n");
     let sh_out = sh_out.trim_end_matches('\n').to_string();
     let rs_out = rs_out.trim_end_matches('\n').to_string();
+    // The shell reader says where it read the layout from and how long it took (`fleet layout of class ... read from <file> in N s (not
+    // through ./dev ...)`): a line about the route, with a time in it. The Rust command reads the file in process and has no such route to
+    // name, so it is left out of the comparison of what the job gets; `the_shell_route_says_where_it_read_the_layout` holds it.
     let copy = |r: &Result, stdout: String| Result {
         code: r.code,
         env_file: r.env_file.clone(),
         stdout,
-        stderr: r.stderr.clone(),
+        stderr: r
+            .stderr
+            .lines()
+            .filter(|l| !l.contains("(not through ./dev"))
+            .map(|l| format!("{l}\n"))
+            .collect(),
     };
     (copy(sh, sh_out), copy(rs, rs_out))
 }
@@ -406,13 +414,36 @@ fn on_a_windows_host_github_env_is_read_as_a_drive_path() {
 }
 
 #[test]
-fn a_script_with_no_tool_to_ask_holds_no_layout_and_leaves_cargo_its_default() {
-    // ER-33: no `ci fleet` answer (a tool that fails) is "not held", never a guessed class: the same warning as the Rust command's
-    // unreadable file, the variable unset, exit 0.
+fn the_shell_route_says_where_it_read_the_layout() {
+    // ER-27: the step that no longer starts ./dev names the file it read and how long that took (the line the parity comparison leaves out).
     let s = Scratch::new();
-    let mut vars = host("Linux", "30", "65536");
-    vars.push(("PADDOCK_DEV", "/bin/false"));
-    let r = s.shell(None, &vars, true);
+    let r = s.shell(None, &host("Linux", "30", "65536"), true);
+    assert!(
+        r.stderr.lines().any(|l| l.contains("fleet layout of class")
+            && l.contains("read from")
+            && l.contains("docs/ci-fleet.toml")
+            && l.contains("(not through ./dev")),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn a_script_that_cannot_read_the_layout_holds_none_and_leaves_cargo_its_default() {
+    // ER-33: a layout file that is not there is "not held", never a guessed class: the same warning as the Rust command's unreadable
+    // file, the variable unset, exit 0. The script is run from a scratch tree that has no docs/ci-fleet.toml.
+    let s = Scratch::new();
+    let ci = s.path("tree/conformance/ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    std::fs::copy(repo().join("conformance/ci/build-jobs.sh"), ci.join("build-jobs.sh")).unwrap();
+    s.reset();
+    #[allow(clippy::disallowed_methods)]
+    let out = {
+        let mut cmd = TestCommand::new("bash");
+        cmd.args(["-e", "-o", "pipefail"]).arg(ci.join("build-jobs.sh"));
+        cmd.envs(s.base_env(&host("Linux", "30", "65536"), true)).output().unwrap()
+    };
+    let r = s.collect(out);
     assert_eq!((r.code, r.env_file.as_str()), (0, ""), "{r:?}");
     assert!(
         r.stdout.starts_with("::warning::build-jobs: the fleet layout is not held")
@@ -420,7 +451,7 @@ fn a_script_with_no_tool_to_ask_holds_no_layout_and_leaves_cargo_its_default() {
         "{}",
         r.stdout
     );
-    // Positive control: with the tool the same inputs set the variable.
+    // Positive control: from the repository, the same inputs set the variable.
     assert!(
         s.shell(None, &host("Linux", "30", "65536"), true)
             .env_file
