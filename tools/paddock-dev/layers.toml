@@ -52,6 +52,7 @@ modules = [
     "ci_build_env",
     "ci_build_jobs",
     "ci_dev_tool_store",
+    "ci_tool_publish",
     "ci_dyno_linux_units",
     "ci_setup_windows_tests",
     "ci_fleet",

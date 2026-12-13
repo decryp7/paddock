@@ -19,6 +19,7 @@
 use crate::curl_config;
 use crate::input_hash::{self, Real};
 use clap::{Args, ValueEnum};
+use paddock_ci_config::settings::{PADDOCK_DEV_CI_PACKAGES, PADDOCK_DEV_HASH, PADDOCK_DEV_PACKAGES, PADDOCK_DEV_TOKEN};
 use paddock_proc::Limits;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -378,7 +379,7 @@ fn main_mode(
             "no write token. Create the Gitea secret DEV_TOOL_PUBLISH_TOKEN (a token with write:package, ADR 0022 section 3.3);".into(),
         );
     };
-    let base = env("PADDOCK_DEV_PACKAGES")
+    let base = env(PADDOCK_DEV_PACKAGES.name)
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| MAIN_STORE.to_string());
     let root = match repo_root(cwd) {
@@ -466,12 +467,18 @@ fn main_mode(
 fn build(root: &Path, tool: &str, hash: &str, work: &Path) -> Result<PathBuf, String> {
     let target = work.join("target");
     let mut cmd = paddock_proc::command("cargo");
-    cmd.args(["build", "--release", "--locked"])
-        .current_dir(root.join("tools").join(tool))
-        .env_remove("RUSTC_WRAPPER")
-        .env("CARGO_TARGET_DIR", &target);
+    // A TOML literal string (single quotes): a Windows path needs no escapes. Never `CARGO_TARGET_DIR` (sccache hashes every `CARGO_*`).
+    cmd.args([
+        "build",
+        "--release",
+        "--locked",
+        "--config",
+        &format!("build.target-dir='{}'", target.display()),
+    ])
+    .current_dir(root.join("tools").join(tool))
+    .env_remove("RUSTC_WRAPPER");
     if tool == "paddock-dev" {
-        cmd.env("PADDOCK_DEV_HASH", hash);
+        cmd.env(PADDOCK_DEV_HASH.name, hash);
     }
     let o = paddock_proc::run_bounded(cmd, Limits::new(Duration::from_secs(3600)))
         .map_err(|e| format!("cargo build --release --locked in tools/{tool} failed to run: {e}"))?;
@@ -542,10 +549,10 @@ fn ci_tier_state(a: &PublishArgs, wire: &dyn Wire, env: &dyn Fn(&str) -> Option<
             if git_ref.is_empty() { "<none>" } else { &git_ref }
         ));
     }
-    let ci_base = env("PADDOCK_DEV_CI_PACKAGES")
+    let ci_base = env(PADDOCK_DEV_CI_PACKAGES.name)
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| CI_TIER.to_string());
-    let main_base = env("PADDOCK_DEV_PACKAGES")
+    let main_base = env(PADDOCK_DEV_PACKAGES.name)
         .filter(|b| !b.is_empty())
         .unwrap_or_else(|| MAIN_STORE.to_string());
     if ci_base.contains("paddock-build-inputs") {
@@ -615,7 +622,7 @@ fn ci_tier_state(a: &PublishArgs, wire: &dyn Wire, env: &dyn Fn(&str) -> Option<
         Err(e) => warn_with!("failed: no work folder", "no work folder ({e})."),
     };
     // A hash the main store holds needs no copy (the reader finds it there first). A read token, not the write one.
-    let read = env("PADDOCK_DEV_TOKEN").unwrap_or_default();
+    let read = env(PADDOCK_DEV_TOKEN.name).unwrap_or_default();
     let main_entry = Entry {
         base: &main_base,
         tool: &a.tool,
@@ -866,19 +873,19 @@ mod tests {
             Verb::Put,
             "http://h/p",
             "tok-123",
-            Some(Path::new("/w/bin")),
-            Path::new("/w/out"),
+            Some(Path::new("w/bin")),
+            Path::new("w/out"),
             300,
         );
-        assert!(c.contains("header = \"Authorization: token tok-123\"") && c.contains("upload-file = \"/w/bin\""));
+        assert!(c.contains("header = \"Authorization: token tok-123\"") && c.contains("upload-file = \"w/bin\""));
         assert!(
             !c.contains("request"),
             "a PUT is `-T`, which Gitea accepts; a form-labelled body answers 500 (run 7769)"
         );
-        let d = Curl::config(Verb::Delete, "http://h/p", "t", None, Path::new("/w/out"), 300);
+        let d = Curl::config(Verb::Delete, "http://h/p", "t", None, Path::new("w/out"), 300);
         assert!(d.contains("request = \"DELETE\""));
         // Without a token no Authorization header is written at all.
-        assert!(!Curl::config(Verb::Get, "http://h/p", "", None, Path::new("/o"), 5).contains("Authorization"));
+        assert!(!Curl::config(Verb::Get, "http://h/p", "", None, Path::new("o"), 5).contains("Authorization"));
     }
 
     fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
