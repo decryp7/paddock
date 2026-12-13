@@ -13,7 +13,7 @@ const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const conf = (v) => JSON.stringify({ version: v });
 
-// throttle-vX.Y.Z publishes the tool (throttle-release.yml): its version source is tools/throttle/Cargo.toml, not an app folder.
+// throttle-vX.Y.Z and devkit-vX.Y.Z publish a tool (tools-release.yml): its version source is tools/throttle/Cargo.toml, not an app folder.
 test('a throttle-v tag is checked against the version of tools/throttle/Cargo.toml', () => {
   const cargo = 'tools/throttle/Cargo.toml';
   const toml = (v) => `[package]\nname = "throttle"\nversion = "${v}"\n`;
@@ -23,12 +23,12 @@ test('a throttle-v tag is checked against the version of tools/throttle/Cargo.to
   assert.equal(gateWorkflow('throttle', files({})), 'ci.yml');
   // The release workflow, read through the workflow accessor (not by text): it runs on that tag only, builds the four targets, attaches
   // SHA256SUMS through the release script, keeps its notes out of the assets (the core crate goes out with the other crates, publish.yml).
-  const wf = loadWorkflow('throttle-release.yml');
-  assert.deepEqual(wf.on?.push?.tags ?? wf.true?.push?.tags, ['throttle-v*']);
+  const wf = loadWorkflow('tools-release.yml');
+  assert.deepEqual(wf.on?.push?.tags ?? wf.true?.push?.tags, ['throttle-v*', 'devkit-v*']);
   const targets = ['build-linux', 'build-host'].flatMap((id) => (wf.jobs[id].strategy.matrix.include ?? []).map((m) => m.target)).sort();
   assert.deepEqual(targets, ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']);
   const run = (id) => (wf.jobs[id].steps ?? []).map((s) => s.run ?? '').join('\n');
-  assert.match(run('release'), /sha256sum throttle-\* > SHA256SUMS/);
+  assert.match(run('release'), /sha256sum "\$TOOL"-\* > SHA256SUMS/);
   assert.match(run('release'), /conformance\/release\/publish\.mjs .*--dir release\b/);
   assert.doesNotMatch(run('release'), /release\/NOTES\.md/, 'the notes are not an uploaded asset');
   assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host']);
@@ -302,4 +302,71 @@ test('docs: tag.yml, releasing.md and AGENTS.md say plainly it is a guard rail, 
   }
   assert.match(wf, /TOCTOU/);
   assert.doesNotMatch(wf + readFileSync(join(PADDOCK, 'docs', 'blocks', 'releasing.md'), 'utf8'), /\.\/dev release tag/);
+});
+
+test('a devkit-v tag is checked against the version of tools/devkit/Cargo.toml', () => {
+  const cargo = 'tools/devkit/Cargo.toml';
+  const toml = (v) => `[package]\nname = "devkit"\nversion = "${v}"\n`;
+  assert.equal(checkVersion('devkit', 'devkit-v0.1.0', files({ [cargo]: toml('0.1.0') })), '0.1.0');
+  assert.throws(() => checkVersion('devkit', 'devkit-v0.2.0', files({ [cargo]: toml('0.1.0') })), /says 0\.2\.0, tools\/devkit\/Cargo\.toml says 0\.1\.0/);
+  assert.equal(gateWorkflow('devkit', files({})), 'ci.yml');
+});
+
+// The one shared release workflow (user decision 401): its scripts are run for real, so a throttle-v tag keeps releasing throttle exactly as
+// before (same folder, version source, file names, checksum and notes) and a devkit-v tag releases devkit the same way.
+function runStep(wf, jobId, stepName, env, cwd) {
+  const step = (wf.jobs[jobId].steps ?? []).find((s) => s.name === stepName);
+  assert.ok(step, `${jobId} has the step "${stepName}"`);
+  const out = join(cwd, `env-${Math.random().toString(36).slice(2)}`);
+  writeFileSync(out, '');
+  const r = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', step.run], { cwd, env: { ...process.env, ...env, GITHUB_ENV: out }, encoding: 'utf8' });
+  return { status: r.status, text: `${r.stdout}${r.stderr}`, env: Object.fromEntries(readFileSync(out, 'utf8').split('\n').filter(Boolean).map((l) => l.split(/=(.*)/s).slice(0, 2))) };
+}
+
+test('tools-release.yml picks the tool from the tag and checks the version in that tool\'s own folder', () => {
+  const wf = loadWorkflow('tools-release.yml');
+  const dir = mkdtempSync(join(tmpdir(), 'tools-release-'));
+  try {
+    for (const [tool, version] of [['throttle', '0.2.0'], ['devkit', '1.4.1']]) {
+      mkdirSync(join(dir, 'tools', tool), { recursive: true });
+      writeFileSync(join(dir, 'tools', tool, 'Cargo.toml'), `[package]\nname = "${tool}"\nversion = "${version}"\n`);
+      for (const job of ['build-linux', 'build-host', 'release']) {
+        const which = runStep(wf, job, 'Which tool the tag releases', { GITHUB_REF_NAME: `${tool}-v${version}` }, dir);
+        assert.equal(which.status, 0, which.text);
+        assert.equal(which.env.TOOL, tool, `${job}: ${tool}-v${version} releases ${tool}`);
+      }
+      for (const job of ['build-linux', 'build-host']) {
+        const v = runStep(wf, job, "The tag says the package's version", { GITHUB_REF_NAME: `${tool}-v${version}`, TOOL: tool }, dir);
+        assert.equal(v.status, 0, v.text);
+        assert.equal(v.env.VERSION, version, `${job}: the version comes from tools/${tool}/Cargo.toml`);
+        const wrong = runStep(wf, job, "The tag says the package's version", { GITHUB_REF_NAME: `${tool}-v9.9.9`, TOOL: tool }, dir);
+        assert.notEqual(wrong.status, 0);
+        assert.match(wrong.text, new RegExp(`says 9\\.9\\.9, tools/${tool}/Cargo\\.toml says ${version.replace(/\./g, '\\.')}`));
+      }
+    }
+    // A tag of another tool, or of an app, is refused before anything is built.
+    for (const bad of ['wiki-v1.0.0', 'dyno-v1.0.0', 'v1.0.0']) {
+      const r = runStep(wf, 'build-linux', 'Which tool the tag releases', { GITHUB_REF_NAME: bad }, dir);
+      assert.notEqual(r.status, 0, bad);
+      assert.match(r.text, /names no tool this workflow releases \(throttle, devkit\)/, bad);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('tools-release.yml names its files <tool>-<version>-<target>, checksums them all and writes each tool\'s notes', () => {
+  const wf = loadWorkflow('tools-release.yml');
+  for (const id of ['build-linux', 'build-host']) {
+    const build = wf.jobs[id].steps.find((s) => s.name === 'Build').run;
+    assert.match(build, /cd "tools\/\$TOOL"/, `${id}: builds in the tool's folder`);
+    assert.match(build, /exe=\$TOOL; case "\$\{\{ matrix\.target \}\}" in \*windows\*\) exe=\$TOOL\.exe/, `${id}: the executable is the tool's name`);
+    assert.match(build, /out="\$\{TOOL\}-\$\{VERSION\}-\$\{\{ matrix\.target \}\}"/, `${id}: throttle-<version>-<target> as before`);
+  }
+  const rel = wf.jobs.release.steps.find((s) => s.name === 'SHA256SUMS and the release').run;
+  assert.match(rel, /find assets -type f -name "\$TOOL-\*"/);
+  assert.match(rel, /sha256sum "\$TOOL"-\* > SHA256SUMS/);
+  assert.match(rel, /throttle\) printf 'throttle %s: the machine-wide heavy-step lock\./, 'throttle keeps its notes');
+  assert.match(rel, /devkit\) printf 'devkit %s:/);
+  assert.match(rel, /conformance\/release\/publish\.mjs .*--dir release\b/);
 });

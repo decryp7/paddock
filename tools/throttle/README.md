@@ -320,7 +320,7 @@ token is never sent in the clear); the Linux binaries are built in the CI image 
 `--proto =https`. The work folder is private (0700), the curl config (the token) is created 0600 and deleted as soon as curl ends, and folders left by a
 killed run are swept at the next start. On Windows a binary that runs is moved aside (`throttle.exe.old.<pid>`) and the new one renamed into place.
 
-**Release (CI):** the tag `throttle-vX.Y.Z` (requested through the tag workflow, after this reaches main) starts `.gitea/workflows/throttle-release.yml`: it
+**Release (CI):** the tag `throttle-vX.Y.Z` (requested through the tag workflow, after this reaches main) starts `.gitea/workflows/tools-release.yml`: it
 builds macOS arm64, Linux x86_64 and arm64 and Windows x86_64, attaches `throttle-<version>-<target>[.exe]` and `SHA256SUMS` to the Gitea release
 (`conformance/release/publish.mjs`) and, when `paddock-proc` and `paddock-env` are in the `decryp7` registry at the versions this crate asks for,
 publishes the crate `paddock-throttle` there as well (the registry has `paddock-proc` 0.1.0 only today: a `v*` tag publishes 0.2 first; the crate step

@@ -82,7 +82,7 @@ const RULE: u32 = 79;
 /// user (ER-46), and the test `the_no_secret_list_only_shrinks` pins its content so a growing list shows in a diff.
 pub const NO_SECRET: [&str; 6] = [
     "app-release.yml",
-    "throttle-release.yml",
+    "tools-release.yml",
     "dyno-release.yml",
     "pitcrew-release.yml",
     "pitwall-release.yml",
@@ -847,7 +847,7 @@ mod tests {
             NO_SECRET,
             [
                 "app-release.yml",
-                "throttle-release.yml",
+                "tools-release.yml",
                 "dyno-release.yml",
                 "pitcrew-release.yml",
                 "pitwall-release.yml",

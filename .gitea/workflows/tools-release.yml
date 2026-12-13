@@ -1,18 +1,21 @@
-# Releases the `throttle` tool (tools/throttle) from a throttle-v* tag, and only from one (rule 9): binaries for macOS arm64, Linux x86_64 and
-# arm64 and Windows x86_64 plus a SHA256SUMS file go to the Gitea release of the tag (conformance/release/publish.mjs, as the apps'
-# releases do). The core is the shared crate `paddock-throttle` (crates/paddock-throttle), published with the other crates by a v* tag (publish.yml); this tool is only the binary. A machine then
-# installs it with `./dev throttle-install` (downloads the asset for its OS, verifies the checksum, installs atomically into
-# <dev-targets>/throttle/bin/throttle, records the version; tools/throttle/README.md). The tag is requested through the tag workflow
-# (throttle-vX.Y.Z: conformance/ci/request-tag.mjs reads the version from tools/throttle/Cargo.toml and asks ci.yml's verdict).
-# First green run: pending (ER-41: this workflow has not run yet; the first throttle-v* tag is its first run, recorded here by run id).
+# Releases a tool of tools/ (throttle, devkit) from its own tag, and only from one (rule 9; user decision 401: one workflow for the tool family):
+# `throttle-vX.Y.Z` releases tools/throttle, `devkit-vX.Y.Z` releases tools/devkit. The tool is read from the tag's name and must be one of those
+# two; the version must be the one in tools/<tool>/Cargo.toml. Binaries for macOS arm64, Linux x86_64 and arm64 and Windows x86_64 plus a
+# SHA256SUMS file go to the Gitea release of the tag (conformance/release/publish.mjs, as the apps' releases do). The core of throttle is the
+# shared crate `paddock-throttle` (crates/paddock-throttle), published with the other crates by a v* tag (publish.yml); this workflow only builds
+# binaries. A machine installs throttle with `./dev throttle-install` (downloads the asset for its OS, verifies the checksum, installs
+# atomically into <dev-targets>/throttle/bin/throttle, records the version; tools/throttle/README.md). A tag is requested through the tag
+# workflow (conformance/ci/request-tag.mjs reads the version from tools/<tool>/Cargo.toml and asks ci.yml's verdict).
+# First green run of the shared workflow: pending (ER-41: it has not run since the throttle workflow became this one; the first tag of either
+# tool is its first run, recorded here by run id).
 # The Linux binaries are built in the garage image (Ubuntu 24.04): they need glibc 2.39 or newer (tools/throttle/README.md).
 # Secrets: RELEASE_TOKEN (write:repository, as the apps' releases).
 
-name: throttle-release
+name: tools-release
 
 on:
   push:
-    tags: ["throttle-v*"]
+    tags: ["throttle-v*", "devkit-v*"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -48,6 +51,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Which tool the tag releases
+        run: |
+          tool="${GITHUB_REF_NAME%%-v*}"
+          case "$tool" in
+            throttle | devkit) ;;
+            *) echo "::error::the tag $GITHUB_REF_NAME names no tool this workflow releases (throttle, devkit). Next step: request throttle-vX.Y.Z or devkit-vX.Y.Z."; exit 1 ;;
+          esac
+          echo "TOOL=$tool" >> "$GITHUB_ENV"
+
       # The toolchain pinned in rust-toolchain.toml (the image's `stable` when it is that version), settled for every later step.
       - uses: ./.gitea/actions/setup-rust
         with:
@@ -58,12 +70,12 @@ jobs:
 
       - name: The tag says the package's version
         shell: bash
-        working-directory: tools/throttle
         run: |
-          want="${GITHUB_REF_NAME#throttle-v}"
+          cd "tools/$TOOL"
+          want="${GITHUB_REF_NAME#"$TOOL"-v}"
           have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml)
           have=${have%%$'\n'*}
-          [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/throttle/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
+          [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/$TOOL/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
           echo "VERSION=$have" >> "$GITHUB_ENV"
 
       - name: Cross linker (Linux arm64)
@@ -81,17 +93,17 @@ jobs:
 
       - name: Build
         shell: bash
-        working-directory: tools/throttle
         run: |
+          cd "tools/$TOOL"
           cargo build --release --locked --target "${{ matrix.target }}"
           mkdir -p ../../dist
-          exe=throttle; case "${{ matrix.target }}" in *windows*) exe=throttle.exe ;; esac
-          out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
+          exe=$TOOL; case "${{ matrix.target }}" in *windows*) exe=$TOOL.exe ;; esac
+          out="${TOOL}-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
-          name: throttle-${{ matrix.target }}
+          name: tool-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -123,6 +135,15 @@ jobs:
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Which tool the tag releases
+        run: |
+          tool="${GITHUB_REF_NAME%%-v*}"
+          case "$tool" in
+            throttle | devkit) ;;
+            *) echo "::error::the tag $GITHUB_REF_NAME names no tool this workflow releases (throttle, devkit). Next step: request throttle-vX.Y.Z or devkit-vX.Y.Z."; exit 1 ;;
+          esac
+          echo "TOOL=$tool" >> "$GITHUB_ENV"
+
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
@@ -131,12 +152,12 @@ jobs:
 
       - name: The tag says the package's version
         shell: bash
-        working-directory: tools/throttle
         run: |
-          want="${GITHUB_REF_NAME#throttle-v}"
+          cd "tools/$TOOL"
+          want="${GITHUB_REF_NAME#"$TOOL"-v}"
           have=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml)
           have=${have%%$'\n'*}
-          [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/throttle/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
+          [ "$want" = "$have" ] || { echo "::error::the tag $GITHUB_REF_NAME says $want, tools/$TOOL/Cargo.toml says $have. Next step: bump the version, then request the tag again."; exit 1; }
           echo "VERSION=$have" >> "$GITHUB_ENV"
 
       - uses: ./.gitea/actions/setup-rust
@@ -150,17 +171,17 @@ jobs:
 
       - name: Build
         shell: bash
-        working-directory: tools/throttle
         run: |
+          cd "tools/$TOOL"
           cargo build --release --locked --target "${{ matrix.target }}"
           mkdir -p ../../dist
-          exe=throttle; case "${{ matrix.target }}" in *windows*) exe=throttle.exe ;; esac
-          out="throttle-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
+          exe=$TOOL; case "${{ matrix.target }}" in *windows*) exe=$TOOL.exe ;; esac
+          out="${TOOL}-${VERSION}-${{ matrix.target }}"; case "$exe" in *.exe) out="$out.exe" ;; esac
           cp "target/${{ matrix.target }}/release/$exe" "../../dist/$out"
 
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
-          name: throttle-${{ matrix.target }}
+          name: tool-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
@@ -177,6 +198,15 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
+      - name: Which tool the tag releases
+        run: |
+          tool="${GITHUB_REF_NAME%%-v*}"
+          case "$tool" in
+            throttle | devkit) ;;
+            *) echo "::error::the tag $GITHUB_REF_NAME names no tool this workflow releases (throttle, devkit). Next step: request throttle-vX.Y.Z or devkit-vX.Y.Z."; exit 1 ;;
+          esac
+          echo "TOOL=$tool" >> "$GITHUB_ENV"
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
@@ -190,8 +220,13 @@ jobs:
           GITEA_TOKEN: ${{ secrets.RELEASE_TOKEN }}
         run: |
           set -euo pipefail
-          mkdir release && find assets -type f -name 'throttle-*' -exec cp {} release/ \;
+          mkdir release && find assets -type f -name "$TOOL-*" -exec cp {} release/ \;
           [ "$(ls release | wc -l)" = 4 ] || { echo "::error::expected 4 binaries (macOS arm64, Linux x86_64 and arm64, Windows x86_64), found: $(ls release). Next step: look at the failed build job and re-run it."; exit 1; }
-          (cd release && sha256sum throttle-* > SHA256SUMS && cat SHA256SUMS)
-          mkdir notes && printf 'throttle %s: the machine-wide heavy-step lock. Install: `./dev throttle-install` in a Paddock checkout (it checks SHA256SUMS).\n' "${GITHUB_REF_NAME#throttle-v}" > notes/NOTES.md
+          (cd release && sha256sum "$TOOL"-* > SHA256SUMS && cat SHA256SUMS)
+          version="${GITHUB_REF_NAME#"$TOOL"-v}"
+          mkdir notes
+          case "$TOOL" in
+            throttle) printf 'throttle %s: the machine-wide heavy-step lock. Install: `./dev throttle-install` in a Paddock checkout (it checks SHA256SUMS).\n' "$version" > notes/NOTES.md ;;
+            devkit) printf 'devkit %s: the generic developer and CI commands (ADR 0022 G.3). Install: download the asset for your OS and check it against SHA256SUMS.\n' "$version" > notes/NOTES.md ;;
+          esac
           node conformance/release/publish.mjs --api "${{ github.server_url }}/api/v1" --repo "${{ github.repository }}" --tag "$GITHUB_REF_NAME" --notes notes/NOTES.md --dir release

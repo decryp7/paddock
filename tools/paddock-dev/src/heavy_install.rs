@@ -1,4 +1,4 @@
-//! `dev throttle-install`: puts the `throttle` binary of a release (tools/throttle, `.gitea/workflows/throttle-release.yml`) into
+//! `dev throttle-install`: puts the `throttle` binary of a release (tools/throttle, `.gitea/workflows/tools-release.yml`) into
 //! `<dev-targets>/throttle/bin/throttle`, the one place engineering-playbook's `heavy.sh` wrapper looks after `HEAVY_BIN` (its own name for it) and PATH.
 //!
 //! It downloads the asset for this OS and CPU and the release's `SHA256SUMS` from the user's own Gitea
@@ -299,7 +299,7 @@ fn download(i: &Install, work: &Path, file: &str) -> Result<PathBuf, String> {
     if !ran.success {
         return Err(error(
             &format!("cannot download {url} ({}): {}", ran.how, tail(&ran.stderr, 3).trim()),
-            "check that the tag exists and has this asset (throttle-release.yml), that PADDOCK_DEV_TOKEN can read the repository, and run it again.",
+            "check that the tag exists and has this asset (tools-release.yml), that PADDOCK_DEV_TOKEN can read the repository, and run it again.",
         ));
     }
     Ok(dest)
@@ -350,7 +350,7 @@ pub fn install(i: &Install) -> Result<Done, String> {
         let want = find_sum(&sums, &asset).ok_or_else(|| {
             error(
                 &format!("SHA256SUMS of throttle-v{} does not list {asset}.", i.version),
-                "the release was built without this OS; check throttle-release.yml's matrix.",
+                "the release was built without this OS; check tools-release.yml's matrix.",
             )
         })?;
         let file = download(i, &work, &asset)?;

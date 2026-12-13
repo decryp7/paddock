@@ -2735,7 +2735,7 @@ export function toolCacheProblem(job, wfEnv, load) {
   if (!order[cache].token) return `the tool cache (${order[cache].step}) gets no download token, so it reports usable=false and nothing is restored or saved`;
   return '';
 }
-const RELEASE_PATH = new Set(['tag.yml', 'tag-rehearsal.yml', 'throttle-release.yml']);   // a tag's own gates and a release build the tool from source
+const RELEASE_PATH = new Set(['tag.yml', 'tag-rehearsal.yml', 'tools-release.yml']);   // a tag's own gates and a release build the tool from source
 test('every Linux job restores the dev tool, with a download token, before its first ./dev call', () => {
   const problems = [];
   let jobs = 0;
