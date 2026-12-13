@@ -167,7 +167,7 @@ fn executable(file: &Path) -> bool {
 
 fn find_on_path(file_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let candidates: Vec<String> = if cfg!(windows) {
-        vec![format!("{file_name}.exe"), file_name.to_string()]
+        vec![format!("{file_name}.exe")]
     } else {
         vec![file_name.to_string()]
     };
@@ -185,8 +185,13 @@ fn on_path(dirs: &[PathBuf]) -> Vec<(String, PathBuf)> {
         };
         for e in rd.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();
-            let stem = file.strip_suffix(".exe").unwrap_or(&file);
-            if let Some(name) = stem.strip_prefix("devkit-")
+            // On Windows only `devkit-<name>.exe` is a plugin: a file of that name without the suffix cannot be started.
+            let stem = if cfg!(windows) {
+                file.strip_suffix(".exe")
+            } else {
+                Some(file.strip_suffix(".exe").unwrap_or(&file))
+            };
+            if let Some(name) = stem.and_then(|s| s.strip_prefix("devkit-"))
                 && !name.is_empty()
                 && executable(&e.path())
             {
