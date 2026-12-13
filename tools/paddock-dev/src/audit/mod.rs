@@ -14,7 +14,6 @@
 //! is `1`, which is set after the first green run of each job. The tools are `cargo deny` (every Cargo.lock that has a Cargo.toml
 //! and a deny.toml beside it) and `npm audit` (every package-lock.json).
 
-pub mod allow;
 mod judge;
 mod parse;
 pub mod plain;
@@ -22,7 +21,7 @@ pub mod plain;
 mod tests;
 
 use crate::locks::program_for;
-pub use allow::{ALLOW_FILE, Exception, parse_allow};
+pub use crate::npm_allow::{self as allow, ALLOW_FILE, Exception, parse_allow};
 use clap::{Args, Subcommand};
 pub use judge::{Mode, Verdict, lines};
 use paddock_cli::{CliError, Exit, Report};

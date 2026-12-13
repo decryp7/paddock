@@ -15,7 +15,7 @@ use super::growth_approval::{self, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
-use crate::audit::{ALLOW_FILE, parse_allow};
+use crate::npm_allow::{ALLOW_FILE, growth_key, parse_allow};
 
 const RULE: u32 = 83;
 const FIX_GROW: &str = "Fix the dependency instead of excepting it. An exception is an entry of scripts/npm-audit-allow.json, and the family's list only shrinks: a new entry, a later review day or a changed approval day needs the user's own approval (ER-46).";
@@ -35,6 +35,10 @@ impl Check for C195 {
 
     fn title(&self) -> &'static str {
         "the npm audit exceptions (scripts/npm-audit-allow.json) only shrink"
+    }
+
+    fn origin(&self) -> super::Origin {
+        super::Origin::BornInRust
     }
 
     fn scope(&self) -> super::CheckScope {
@@ -92,7 +96,7 @@ impl Check for C195 {
         let mut findings = Vec::new();
         if !ctx.is_in_memory() && baseline::is_work_tree(ctx.root()) {
             let of = |t: &str| parse_allow(t).ok();
-            match baseline::growth(ctx.root(), &ctx.base_ref(), ALLOW_FILE, &current, &of, &crate::audit::allow::growth_key, None) {
+            match baseline::growth(ctx.root(), &ctx.base_ref(), ALLOW_FILE, &current, &of, &growth_key, None) {
                 Growth::Unmeasured(why) => findings.push(baseline::unmeasured_finding(ctx.in_ci(), "C195", RULE, ALLOW_FILE, "the exception list", &why)),
                 Growth::Added { added: 0, .. } => findings.extend(growth_approval::stale_finding(ctx, "C195", RULE)),
                 Growth::Added { base, added, fresh, .. } => match growth_approval::standing(ctx, "C195", &fresh) {

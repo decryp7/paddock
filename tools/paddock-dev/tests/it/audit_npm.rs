@@ -4,9 +4,9 @@
 //! its `::error::` lines to stderr and the rest to stdout; the port writes one stream, so the streams are compared joined).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
-use paddock_dev::audit::allow;
 use paddock_dev::audit::plain;
 use paddock_dev::audit::{Ran, Runner};
+use paddock_dev::npm_allow as allow;
 use serde_json::Value;
 use std::io::Cursor;
 use std::path::Path;

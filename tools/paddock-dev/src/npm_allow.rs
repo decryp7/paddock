@@ -1,3 +1,4 @@
+//! (A top-level module of layer core, so `audit` (host) and the check C195 (repo) share the one reader, C178.)
 //! The family's approved npm audit exceptions: `scripts/npm-audit-allow.json`, whose owner is `dev audit npm` (`plain.rs`, the app jobs' plain
 //! audit). `dev audit` reads the same file, in its declared format and with the same checks and the same rule: an entry counts while
 //! its review day is after today, and on its review day it stops counting (ER-46; ER-42: one declared source, never a second list).
@@ -132,13 +133,6 @@ pub fn load(root: &Path) -> Result<Vec<Exception>, String> {
 /// day or a changed approval day is growth (renewing an exception needs the user too).
 pub fn growth_key(e: &Exception) -> String {
     format!("{}\0{}\0{}", e.id, e.approved, e.review_by)
-}
-
-/// The list under `root` against the merge base with `base_ref` (the one comparison of the allow lists, `check::baseline::growth`).
-pub fn growth(root: &Path, base_ref: &str) -> Result<crate::check::baseline::Growth<Exception>, String> {
-    let current = load(root)?;
-    let entries_of = |text: &str| parse_allow(text).ok();
-    Ok(crate::check::baseline::growth(root, base_ref, ALLOW_FILE, &current, &entries_of, &growth_key, None))
 }
 
 /// Today's date in UTC, `YYYY-MM-DD` (civil-from-days, Howard Hinnant's algorithm), as the script read it.
