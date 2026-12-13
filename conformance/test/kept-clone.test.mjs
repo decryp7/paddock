@@ -8,8 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { PADDOCK } from './helpers.mjs';
-import { testLimitClass } from './test-limits.mjs';
+import { PADDOCK, testLimitClass } from './helpers.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');

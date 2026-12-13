@@ -86,7 +86,7 @@ test('a node:test of the conformance suite takes the limit it gives a hung step 
       if (/^['"`]?\d+['"`]?$/.test(value)) bad.push(`conformance/test/${f}: a *TIMEOUT* of ${value}`);
     }
   }
-  assert.deepEqual(bad, [], 'set it from testLimitClass(<class>) of conformance/test/test-limits.mjs (docs/test-time-limits.json)');
+  assert.deepEqual(bad, [], 'set it from testLimitClass(<class>) of conformance/test/helpers.mjs (docs/test-time-limits.json)');
 });
 
 test('the node:test files the register names import its reader', () => {
