@@ -350,13 +350,20 @@ fn the_register_does_not_grow_against_the_merge_base() {
                 .and_then(|t| paddock_approvals::parse_gates(t).ok())
                 .map(|g| g.growth)
                 .unwrap_or_default();
-            if paddock_approvals::judge_growth(&records, GROWTH_KEY, &fresh) != paddock_approvals::Verdict::Approved {
-                panic!(
-                    "{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (`paddock_testkit::Gate`, an event, a clock), or the user records the growth in {}: {}",
-                    if added == 1 { "y is" } else { "ies are" },
-                    growth_approval::REGISTER,
-                    paddock_approvals::growth_line(GROWTH_KEY, &fresh)
-                );
+            let verdict = paddock_approvals::judge_growth(&records, GROWTH_KEY, &fresh);
+            // The stage policy every growth check shares: a missing record is a warning at a developer's push and an error at the member
+            // gate and at landing; a record that does not match is an error at every stage.
+            let stage = paddock_dev::check::growth_approval::stage_from_env(&|k| std::env::var(k).ok()).unwrap();
+            let message = format!(
+                "{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (`paddock_testkit::Gate`, an event, a clock), or the user records the growth in {}: {}",
+                if added == 1 { "y is" } else { "ies are" },
+                growth_approval::REGISTER,
+                paddock_approvals::growth_line(GROWTH_KEY, &fresh)
+            );
+            match paddock_approvals::severity(stage, &verdict, true) {
+                None => {}
+                Some(paddock_approvals::Severity::Warning) => println!("::warning::{message}"),
+                Some(paddock_approvals::Severity::Error) => panic!("{message}"),
             }
         }
     }
