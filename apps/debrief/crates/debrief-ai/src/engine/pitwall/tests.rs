@@ -378,7 +378,7 @@ fn slow_answers_time_out_and_cancel_stops_at_once() {
     let gate = paddock_testkit::Gate::new();
     let _release = gate.opener();
     let state = FakeState {
-        chat_hold: Some(super::fake::ChatHold(gate)),
+        chat_hold: Some(gate),
         ..paired_state()
     };
     let (fake, pw, _d) = setup(state, Some("pw_ok"));

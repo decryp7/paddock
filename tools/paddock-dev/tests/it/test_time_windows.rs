@@ -309,11 +309,16 @@ fn live_real_time_windows_in_tests_are_only_the_registered_ones() {
     assert!(no_reason.is_empty(), "every entry of {REGISTER} names why it stays: {no_reason:?}");
 }
 
-/// ER-46: the register is compared with the merge base by the shared comparison; growth needs the user. A register the base does not
-/// have yet (it is created by the change that adds it, user decision 395) is said so, never silently passed (ER-33).
+/// The key of the register's growth record in docs/gates.toml (`[[register_growth]] check = ...`; the reader takes any name).
+const GROWTH_KEY: &str = "real_time_windows_allow";
+
+/// ER-46: the register is compared with the merge base by the shared comparison; growth needs the user's record in docs/gates.toml
+/// (`[[register_growth]]`, read by `paddock_approvals` as every growth check reads it; an agent never writes it, ER-39). A register the
+/// base does not have yet has every entry as growth, so the change that creates it carries the user's record of its count and digest.
 #[test]
 fn the_register_does_not_grow_against_the_merge_base() {
     use paddock_dev::check::baseline::{Growth, growth};
+    use paddock_dev::check::growth_approval;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let git = paddock_dev::git::Git::new(&root);
     let base_ref = std::env::var("PADDOCK_BASE_REF").ok().filter(|r| !r.is_empty()).unwrap_or_else(|| {
@@ -338,20 +343,55 @@ fn the_register_does_not_grow_against_the_merge_base() {
             "fetch the target branch (`git fetch origin main`, full history) or set PADDOCK_BASE_REF",
         ),
         Growth::Added { added: 0, .. } => {}
-        Growth::Added { base, added, .. } => {
-            let at_base = git.text(&["cat-file", "-e", &format!("{base}:{REGISTER}")]).is_ok();
-            if at_base {
+        Growth::Added { base, added, fresh, .. } => {
+            let gates = std::fs::read_to_string(root.join(growth_approval::REGISTER)).ok();
+            let records = gates
+                .as_deref()
+                .and_then(|t| paddock_approvals::parse_gates(t).ok())
+                .map(|g| g.growth)
+                .unwrap_or_default();
+            if paddock_approvals::judge_growth(&records, GROWTH_KEY, &fresh) != paddock_approvals::Verdict::Approved {
                 panic!(
-                    "{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (a gate, an event, a clock) or ask the user",
-                    if added == 1 { "y is" } else { "ies are" }
+                    "{REGISTER} grew against {base_ref} (merge base {base}): {added} entr{} not there; it may only shrink. Convert the test instead (`paddock_testkit::Gate`, an event, a clock), or the user records the growth in {}: {}",
+                    if added == 1 { "y is" } else { "ies are" },
+                    growth_approval::REGISTER,
+                    paddock_approvals::growth_line(GROWTH_KEY, &fresh)
                 );
             }
-            // Created by this change (decision 395): the base was read and does not have the file, so every entry is growth against it,
-            // the one growth the user approved. That is a measured answer, not a missing one: it is said, so a reviewer sees it, and once
-            // the register is on the target branch this branch compares against it.
-            println!(
-                "::notice::{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"
-            );
         }
     }
+}
+
+/// The approval path, by the reader the growth checks use: a user record with the count and digest of exactly the added entries approves
+/// them; no record, a record for other entries and a record not by the user do not (so a new register with no approval fails).
+#[test]
+fn a_matching_user_record_approves_the_growth_and_nothing_else_does() {
+    use paddock_approvals::{Verdict, growth_line, judge_growth, parse_gates};
+    let added: Vec<String> = ["a.rs::one", "b.rs::two"].map(String::from).to_vec();
+    let digest = growth_line(GROWTH_KEY, &added)
+        .rsplit("digest = \"")
+        .next()
+        .unwrap()
+        .trim_end_matches('"')
+        .to_string();
+    let record = |by: &str, count: usize, digest: &str| {
+        format!(
+            "[[register_growth]]\ncheck = \"{GROWTH_KEY}\"\nby = \"{by}\"\ndate = \"2026-12-13\"\ncount = {count}\ndigest = \"{digest}\"\n"
+        )
+    };
+    let judge = |text: &str, added: &[String]| judge_growth(&parse_gates(text).unwrap().growth, GROWTH_KEY, added);
+    assert_eq!(judge(&record("user", 2, &digest), &added), Verdict::Approved);
+    assert!(
+        matches!(judge("", &added), Verdict::Missing { .. }),
+        "no record: the new register is refused"
+    );
+    let more: Vec<String> = ["a.rs::one", "b.rs::two", "c.rs::three"].map(String::from).to_vec();
+    assert!(
+        matches!(judge(&record("user", 2, &digest), &more), Verdict::Mismatch { .. }),
+        "a record for other entries"
+    );
+    assert!(
+        matches!(judge(&record("claude", 2, &digest), &added), Verdict::Mismatch { .. }),
+        "an agent's record is not the user's"
+    );
 }

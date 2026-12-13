@@ -89,6 +89,16 @@ impl Gate {
     }
 }
 
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.state();
+        f.debug_struct("Gate")
+            .field("open", &state.open)
+            .field("waiting", &state.waiting)
+            .finish()
+    }
+}
+
 /// Opens its [`Gate`] when dropped.
 pub struct Opener(Gate);
 
@@ -137,6 +147,14 @@ mod tests {
         // A hang detector with a tiny bound, to show the guard ends the wait and reports it was not opened.
         // clock: the bound under test is the guard itself; the gate is never opened, so only the guard can end it.
         assert!(!gate.wait_within(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn a_gate_prints_whether_it_is_open_and_who_waits() {
+        let gate = Gate::new();
+        assert_eq!(format!("{gate:?}"), "Gate { open: false, waiting: 0 }");
+        gate.open();
+        assert_eq!(format!("{gate:?}"), "Gate { open: true, waiting: 0 }");
     }
 
     #[test]

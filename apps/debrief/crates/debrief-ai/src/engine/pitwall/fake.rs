@@ -57,7 +57,7 @@ pub struct FakeState {
     pub piece_delay: Duration,
     /// A gate before the first byte of a chat answer: the fake answers only when the test opens it
     /// (a side that never answers, with no sleep standing in for it).
-    pub chat_hold: Option<ChatHold>,
+    pub chat_hold: Option<paddock_testkit::Gate>,
     /// Every request: (method, path, headers lowercased, body).
     pub seen: Vec<Seen>,
 }
@@ -82,16 +82,6 @@ impl Default for FakeState {
             chat_hold: None,
             seen: vec![],
         }
-    }
-}
-
-/// The gate of [`FakeState::chat_hold`] (a newtype only because the state is `Debug` and `Gate` is not).
-#[derive(Clone)]
-pub struct ChatHold(pub paddock_testkit::Gate);
-
-impl std::fmt::Debug for ChatHold {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChatHold").field("open", &self.0.is_open()).finish()
     }
 }
 
@@ -344,7 +334,7 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
             std::thread::sleep(s.chat_delay);
             if let Some(gate) = &s.chat_hold {
                 // Held until the test opens the gate.
-                gate.0.wait();
+                gate.wait();
             }
             if stop.load(Ordering::Relaxed) {
                 return;
