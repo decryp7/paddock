@@ -5379,6 +5379,16 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
 
+## ready-check measured a stale local branch (2026-12-10, fix/member-commit-resolver, ER-21, ER-22, ER-33, decision 364)
+
+In trains bh and bi `merge ready-check` reported `chore/gates-review-deletions` as a conflict; the integrator's `git merge-tree` of origin's
+head was clean. The tool looked the name up as a local branch first, and the main checkout still had the branch at e88784ad7, two days
+behind origin's a4fbfd272 (before it merged main for decision 339), whose old head does conflict. `merge member` and sync-member each had
+their own lookup too (train ak's wrong `Paddock-Member` from a flat local branch was the first instance of the class). **Rule:** a member's
+commit is read in one place, as origin's pushed head; a differing local copy is named with both commits and the fix, and a name with no
+pushed copy is not measured. Tests: `a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both` (the replay,
+red on the old resolver with `conflict`) and `the_three_tools_resolve_a_member_only_through_this_module`.
+
 ## A test that meets the real clock (2026-12-10; user decision 358)
 Nightly 10023 started `ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only` at 21:08 UTC. The code under test asks the
 clock whether it is inside the nightly's quiet window (20:30 to 22:30 UTC) and refused the rerun, in both tries; the same test passed all day. It
