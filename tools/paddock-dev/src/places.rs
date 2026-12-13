@@ -21,18 +21,19 @@
 
 use crate::worktree::git::Repo;
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_DEV_TARGETS, PADDOCK_TRIAL_DIR, PADDOCK_VM_DATA, PADDOCK_VM_LOCK_ROOT, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
 /// The environment variable that names the dev-targets folder outright.
-pub const DEV_TARGETS_ENV: &str = "PADDOCK_DEV_TARGETS";
+pub const DEV_TARGETS_ENV: &str = PADDOCK_DEV_TARGETS.name;
 
 const HINT: &str = "Run `git config paddock.worktreeRoot <dev-targets>/wt` once in the main checkout (docs/dev-setup.md), or set \
                     PADDOCK_DEV_TARGETS to the folder that holds the worktrees, build folders and scratch.";
 
 /// The environment variable that names the trial scratch folder outright (`ci dispatch --trial`, `ci trial-prune`, `merge sync-member`).
-pub const TRIAL_DIR_ENV: &str = "PADDOCK_TRIAL_DIR";
+pub const TRIAL_DIR_ENV: &str = PADDOCK_TRIAL_DIR.name;
 
 /// The trial scratch folder (the tool's own clone and askpass program for trial refs): `--trial-dir`, then git config
 /// `paddock.trialDir`, then `PADDOCK_TRIAL_DIR`, then `<dev-targets>/trials` ([`dev_targets`]); the one resolver every command that
@@ -79,7 +80,7 @@ pub fn dev_targets(from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Result<
     } else {
         match Repo::discover(from) {
             Ok(repo) => crate::worktree::ops::resolve_root(&repo, None, env).ok(),
-            Err(_) => env("PADDOCK_WORKTREE_ROOT").filter(|v| !v.is_empty()).map(PathBuf::from),
+            Err(_) => env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()).map(PathBuf::from),
         }
     };
     dev_targets_of(set, root)
@@ -214,8 +215,8 @@ impl Layout {
             None => dev_disk.as_ref().map_err(clone_err).map(|d| d.join(rel)),
         };
         Layout {
-            vm_data: below("PADDOCK_VM_DATA", "vm-data"),
-            lock_root: below("PADDOCK_VM_LOCK_ROOT", "ci/locks/test-machines"),
+            vm_data: below(PADDOCK_VM_DATA.name, "vm-data"),
+            lock_root: below(PADDOCK_VM_LOCK_ROOT.name, "ci/locks/test-machines"),
             main_checkout: main_checkout(from),
             dev_targets,
             dev_disk,
