@@ -262,6 +262,7 @@ version = "0.1.0"
 dependencies = [
  "paddock-cli",
  "paddock-env",
+ "paddock-proc",
  "paddock-tool",
  "serde_json",
  "tempfile",
