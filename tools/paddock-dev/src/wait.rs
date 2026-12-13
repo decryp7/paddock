@@ -1021,7 +1021,7 @@ fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Optio
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         // Self-declared like the worktree tool's caller (README: the guard hook passes it); none is the coordinator.
-        owner: std::env::var("PADDOCK_AGENT_ID").unwrap_or_default(),
+        owner: std::env::var(paddock_ci_config::settings::PADDOCK_AGENT_ID.name).unwrap_or_default(),
         presence,
     })
 }
