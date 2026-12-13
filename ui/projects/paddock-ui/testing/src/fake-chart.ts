@@ -3,13 +3,11 @@ type Handler = (event: unknown) => void;
 
 /**
  * An ECharts instance for jsdom, which has no canvas: it records what it was asked to do and answers the geometry questions
- * with fixed values a test may change. Structurally compatible with the `setOption`, `setTheme`, `on`, `resize`, `dispose`,
+ * with fixed values a test may change. Structurally compatible with the `setOption`, `on`, `resize`, `dispose`,
  * `dispatchAction`, `containPixel`, `convertFromPixel` and `getZr` an app's chart wrapper calls.
  */
 export class FakeChart {
   readonly options: unknown[] = [];
-  /** The themes given to `setTheme`, in order. */
-  readonly themes: unknown[] = [];
   readonly handlers: Record<string, Handler> = {};
   /** zrender's handlers (`getZr().on`), e.g. a right-click anywhere on the canvas. */
   readonly zrHandlers: Record<string, Handler> = {};
@@ -23,9 +21,6 @@ export class FakeChart {
 
   setOption(option: unknown): void {
     this.options.push(option);
-  }
-  setTheme(theme: unknown): void {
-    this.themes.push(theme);
   }
   /** The last option given, or undefined. */
   get lastOption(): unknown {
