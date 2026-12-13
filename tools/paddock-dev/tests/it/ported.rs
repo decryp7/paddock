@@ -177,17 +177,26 @@ pub(crate) fn live_tree_sound(id: &str) {
 /// met its precondition, and while the JavaScript module exists, its answer is the JavaScript one. Unlike [`live_tree_sound`] it does
 /// not ask for zero errors.
 pub(crate) fn live_tree_runs(id: &str, rel: &str, app: &str) {
+    live_tree_runs_with(id, rel, app, &[]);
+}
+
+/// [`live_tree_runs`] with `config` set on the check's run (C99 runs its scans with the graph off: see its test).
+pub(crate) fn live_tree_runs_with(id: &str, rel: &str, app: &str, config: &[(&str, Value)]) {
     let root = repo_root().join(rel);
+    let config: Vec<(String, Value)> = config.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
     let id_owned = id.to_string();
     let app_owned = app.to_string();
     let r = paddock_testkit::guarded("a ported check over the live tree", LIVE_STALL, {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            let opts = RunOptions {
+            let mut opts = RunOptions {
                 base_ref: Some(live_base(&repo_root())),
                 ..options(&id_owned, &root, &app_owned)
             };
+            for (k, v) in config {
+                opts.config = opts.config.with(&k, v);
+            }
             run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });

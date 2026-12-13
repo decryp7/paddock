@@ -1171,7 +1171,10 @@ fn graph_c99_with_a_real_cargo_a_keyring_feature_enabled_off_macos_is_only_in_th
     assert_eq!(runs.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), MACOS_TARGETS);
 }
 
+/// The manifest and source scans over the live tree, with the graph off: the graph phase spawns cargo (one fetch may take its whole
+/// 120 s limit with no tree read), which the live-tree hang detector cannot tell from a hang (CI run 10266, Windows). The graph over
+/// the real tree runs in CI's quick job (the keychain action) whenever the plan says `c99`; its behaviour is the `graph_` tests'.
 #[test]
 fn c99_live_tree_runs() {
-    crate::ported::live_tree_runs("C99", "", "paddock");
+    crate::ported::live_tree_runs_with("C99", "", "paddock", &[("graph", json!("off"))]);
 }
