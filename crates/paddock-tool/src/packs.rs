@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub const MAX_FILES: usize = 256;
 
 /// The `*.toml` files the entries of `kind` name, sorted. An entry is a file, a folder (its `*.toml`, not nested), or a path with
-/// whole-component `*` (`apps/*/vm-smoke.toml`). An entry that matches nothing is not an error: the caller sees an empty list.
+/// whole-component `*` (`members/*/smoke.toml`). An entry that matches nothing is not an error: the caller sees an empty list.
 /// `truncated` is true when [`MAX_FILES`] cut the list.
 pub fn files(config: &Config, kind: &str) -> (Vec<PathBuf>, bool) {
     let mut out = Vec::new();
@@ -116,14 +116,14 @@ mod tests {
 
     #[test]
     fn entries_name_files_folders_and_starred_components_and_never_leave_the_project() {
-        let (d, c) = project(r#"["one.toml", "packs", "apps/*/w.toml", "../outside", "/abs"]"#);
+        let (d, c) = project(r#"["one.toml", "packs", "members/*/w.toml", "../outside", "/abs"]"#);
         write(d.path(), "one.toml", "x");
         write(d.path(), "packs/b.toml", "x");
         write(d.path(), "packs/skip.txt", "x");
         write(d.path(), "packs/deep/c.toml", "x");
-        write(d.path(), "apps/a/w.toml", "x");
-        write(d.path(), "apps/b/w.toml", "x");
-        write(d.path(), "apps/b/other.toml", "x");
+        write(d.path(), "members/a/w.toml", "x");
+        write(d.path(), "members/b/w.toml", "x");
+        write(d.path(), "members/b/other.toml", "x");
         let (f, cut) = files(&c, "words");
         let rel: Vec<String> = f
             .iter()
@@ -136,7 +136,12 @@ mod tests {
             .collect();
         assert_eq!(
             rel,
-            ["apps/a/w.toml", "apps/b/w.toml", "one.toml", "packs/b.toml"]
+            [
+                "members/a/w.toml",
+                "members/b/w.toml",
+                "one.toml",
+                "packs/b.toml"
+            ]
         );
         assert!(!cut);
         assert!(files(&c, "other-kind").0.is_empty());

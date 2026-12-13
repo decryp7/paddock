@@ -85,6 +85,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
 | C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
 | C194 | a ./dev call in CI keeps its stderr: a hidden build or failure of the tool leaves a line in the log (decision 394) | root | gate | all | born in Rust |
+| C196 | a generic tool (devkit, paddock-tool) names no Paddock path or app in its sources | root | report-only | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):

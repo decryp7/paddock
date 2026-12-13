@@ -157,7 +157,7 @@ contract = "1.0"
 release-steps = { path = "tools/bin/devkit-release-steps", contract = "1.0" }
 drawio-fmt = { bin = "drawio-fmt", version = ">=0.3, <0.4", contract = "1.0", class = "wrapper" }
 [packs]
-rules = ["conformance/packs"]
+rules = ["rules/packs"]
 "#;
 
     fn parse(t: &str) -> Result<Config, ToolError> {
@@ -178,7 +178,7 @@ rules = ["conformance/packs"]
             c.program(&c.commands["drawio-fmt"]),
             Path::new("drawio-fmt")
         );
-        assert_eq!(c.packs["rules"], ["conformance/packs"]);
+        assert_eq!(c.packs["rules"], ["rules/packs"]);
     }
 
     #[test]

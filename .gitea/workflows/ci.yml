@@ -1745,6 +1745,35 @@ jobs:
         working-directory: tools/throttle
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
+      # devkit (tools/devkit, ADR 0022 G.3): the generic tool binary has its own Cargo workspace and the same leg as the heavy tool, so a change
+      # to it (or to a crate it uses: the plan marks `tools`) is gated here. Same five gates, its own folder.
+      - name: devkit, lockfile is current
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/devkit
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null || {
+            echo "::error::tools/devkit/Cargo.lock is stale, run cargo update -w in tools/devkit and commit it"; exit 1; }
+
+      - name: devkit, format
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/devkit
+        run: cargo fmt --check
+
+      - name: devkit, clippy
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/devkit
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: devkit, tests
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/devkit
+        run: cargo nextest run --profile ci --locked --no-fail-fast
+
+      - name: devkit, deny
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/devkit
+        run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+
       # The tool builds with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace
       # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of heavy needed GTK headers). The
       # check reads the dependency graph for the Linux target, so it holds on an image that happens to have GTK installed.
@@ -1755,7 +1784,7 @@ jobs:
           # bash -e -o pipefail: every command that may legitimately fail is handled by hand. grep exits 1 when it finds nothing,
           # which is the success case here.
           rc=0
-          for tool in throttle; do
+          for tool in throttle devkit; do
             tree=$(cd "tools/$tool" && cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none) || {
               echo "::error::cargo tree failed for tools/$tool (see the lines above). Run it in tools/$tool with the same arguments."
               rc=1; continue; }

@@ -1183,3 +1183,11 @@ owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9
 since = 2026-12-07
 review_by = 2026-12-21
 approved = "user"
+
+[[report_only]]
+id = "C196"
+reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c196.rs, then flip the mode to Gate. A string literal in the Rust sources of the generic tools (tools/devkit, crates/paddock-tool) that names a Paddock path (paddock.ci.json, docs/rules.md, apps/, tools/paddock-dev, conformance/) or an app id as a whole word is one finding at its line; comments are not read; a waiver `// conformance: paddock-path — <why>` at the line or the line above. Lexical by design: a path built at run time is not seen. No baseline (ER-46)."
+owner = "ADR 0022 G.2 and G.8, ER-62: a generic tool reads no Paddock path (user decisions 371 and 377; work package WP-D2 of docs/plans/ci-in-rust.md)"
+since = 2026-12-13
+review_by = 2026-12-27
+approved = "coordinator"

@@ -2933,3 +2933,19 @@ test('build-jobs says why the layout is not held: an unreadable file or a line i
   assert.equal(jobsOf(b), undefined);
   assert.match(b.stdout + b.stderr, /::warning::build-jobs: the fleet layout is not held \(.*ci-fleet\.toml:3: .*reserved_cores = two/, b.stdout + b.stderr);
 });
+
+// devkit (tools/devkit, ADR 0022 G.3) is gated on the heavy tool's leg: when the plan marks `tools`, the quick job runs its lockfile, format,
+// clippy, tests and deny steps in tools/devkit, and its no-GTK probe covers it. Deleting the steps fails this (ER-33).
+test('the quick job gates tools/devkit on the `tools` plan output like the heavy tool', () => {
+  const quick = workflowJob(loadWorkflow('ci.yml'), 'quick');
+  const steps = stepsOf(quick);
+  for (const name of ['devkit, lockfile is current', 'devkit, format', 'devkit, clippy', 'devkit, tests', 'devkit, deny']) {
+    const s = steps.find((x) => x.name === name);
+    assert.ok(s, `the quick job has the step "${name}"`);
+    assert.equal(s['working-directory'], 'tools/devkit', name);
+    assert.match(String(s.if), /needs\.plan\.outputs\.tools == 'true'/, `${name} runs when the plan marks tools`);
+  }
+  assert.match(steps.find((x) => x.name === 'devkit, tests').run, /cargo nextest run --profile ci --locked/);
+  const gtk = steps.find((x) => x.name === 'heavy tool, no GTK in its Linux build');
+  assert.match(gtk.run, /for tool in throttle devkit; do/, 'the no-GTK probe covers devkit too');
+});
