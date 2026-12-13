@@ -380,7 +380,7 @@ fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
             out.push(finding(Part::Record,None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
         }
     }
-    results_upload(&steps, out);
+    results_upload(steps, out);
 }
 
 /// Every test step's results reach the artifact (user decision 398): the `job-record` action, the last step of every graded job, writes the
