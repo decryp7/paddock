@@ -1084,10 +1084,21 @@ fn rule54(facts: &Facts) -> Planned {
                 run.map_or(String::new(), |r| format!(", run {r}"))
             )),
         },
-        Rule54Fact::Read(Ok(Reach::Needed { apps, why, next })) => Planned::NotMeasured {
+        Rule54Fact::Read(Ok(Reach::Needed { apps, why, next } | Reach::Unstarted { apps, why, next })) => Planned::NotMeasured {
             id,
             reason: Reach::needed_line(apps, why),
             next: next.clone(),
+        },
+        Rule54Fact::Read(Ok(Reach::Running { run, apps })) => Planned::NotMeasured {
+            id,
+            reason: Reach::needed_line(
+                apps,
+                &format!(
+                    "its apps-on trial is still running{}",
+                    run.map_or(String::new(), |r| format!(" (run {r})"))
+                ),
+            ),
+            next: "wait for it (`./dev wait --ci-run <id> --max <duration>`), then run this again; a running trial is not a pass".into(),
         },
     }
 }
