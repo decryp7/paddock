@@ -989,7 +989,7 @@ fn c99_probe_one_fetch_for_all_targets_with_cargo_network_limits_and_a_dead_netw
         all_features: true,
     };
     let (calls, spawn) = recording(|_| ran(Some(0), "{}", ""));
-    kg::probe_workspace(Path::new("/x"), &args, &spawn, &|_| false);
+    kg::probe_workspace(Path::new("x"), &args, &spawn, &|_| false);
     let calls = calls.borrow();
     let fetches: Vec<_> = calls.iter().filter(|c| c.0[0] == "fetch").collect();
     assert_eq!(fetches.len(), 1, "one fetch call, not one per target");
@@ -1005,7 +1005,7 @@ fn c99_probe_one_fetch_for_all_targets_with_cargo_network_limits_and_a_dead_netw
     assert!(fetches[0].2 <= 120, "the fetch limit is a hang detector of about two minutes");
     // A value the caller already set wins (ER-47: the child inherits, and only what is missing is filled).
     let (calls, spawn) = recording(|_| ran(Some(0), "{}", ""));
-    kg::probe_workspace(Path::new("/x"), &args, &spawn, &|k| k == "CARGO_NET_RETRY");
+    kg::probe_workspace(Path::new("x"), &args, &spawn, &|k| k == "CARGO_NET_RETRY");
     assert!(!calls.borrow()[0].1.contains_key("CARGO_NET_RETRY"));
     // Both ways a dead network shows: the spawn limit ends cargo, or cargo gives up after its retries.
     let timed_out = |_: &Path, _: &[String], _: &BTreeMap<String, String>, _: std::time::Duration| Ran {
@@ -1022,7 +1022,7 @@ fn c99_probe_one_fetch_for_all_targets_with_cargo_network_limits_and_a_dead_netw
         )
     };
     for spawn in [&timed_out as kg::Spawn, &retries] {
-        match kg::probe_workspace(Path::new("/x"), &args, spawn, &|_| false) {
+        match kg::probe_workspace(Path::new("x"), &args, spawn, &|_| false) {
             Probe::Broken(why) => assert!(
                 why.starts_with("cargo fetch: network timeout talking to the registries (crates.io and the project's own); retry the job"),
                 "{why}"
@@ -1033,7 +1033,7 @@ fn c99_probe_one_fetch_for_all_targets_with_cargo_network_limits_and_a_dead_netw
     let lock = |_: &Path, _: &[String], _: &BTreeMap<String, String>, _: std::time::Duration| {
         ran(Some(101), "", "error: the lock file needs to be updated")
     };
-    match kg::probe_workspace(Path::new("/x"), &args, &lock, &|_| false) {
+    match kg::probe_workspace(Path::new("x"), &args, &lock, &|_| false) {
         Probe::Broken(why) => assert!(why.contains("needs to be updated"), "{why}"),
         Probe::Resolved { .. } => panic!("a refused lock resolved"),
     }
