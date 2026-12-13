@@ -142,7 +142,10 @@ fn dropping_a_stream_cancels_the_call() {
 
 #[test]
 fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
-    let slow: Arc<dyn Handler> = Arc::new(|ctx: &CallCtx, body: &[u8]| -> Result<Vec<u8>, RemoteError> {
+    // The rude callee is held on a gate the test drops at the end: it never answers, whatever the load.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    let slow: Arc<dyn Handler> = Arc::new(move |ctx: &CallCtx, body: &[u8]| -> Result<Vec<u8>, RemoteError> {
         if body == b"polite" {
             // The probe sees the cancel from another thread (e.g. a watcher interrupting a statement).
             let probe = ctx.cancel_probe();
@@ -151,7 +154,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
             assert!(ctx.is_cancelled());
             return Err(CallCtx::cancelled_error());
         }
-        std::thread::sleep(Duration::from_secs(4));
+        let _ = gate.lock().unwrap_or_else(|p| p.into_inner()).recv();
         Ok(Vec::new())
     });
     let (a, _b) = pair(Arc::new(NoCalls), slow);
@@ -162,6 +165,8 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
     );
     assert!(started.elapsed() >= CANCEL_GRACE);
     // One that answers the cancel is still a timeout for the caller, but quick.
+    // clock: "quick" is only visible as time here (the proof needs a grace set per peer: PeerOptions::cancel_grace, a
+    // production seam not made yet); the bound is 2 s for a call that takes about 50 ms.
     let started = Instant::now();
     assert_eq!(
         a.call(b"polite".to_vec(), Some(Duration::from_millis(50))).unwrap_err(),
@@ -171,6 +176,7 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
     // An idle stream says so.
     let mut s = a.stream(b"polite".to_vec(), 1).unwrap();
     assert!(matches!(s.next(Some(Duration::from_millis(20))).unwrap(), StreamEvent::Idle));
+    drop(release);
 }
 
 #[test]

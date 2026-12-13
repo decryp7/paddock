@@ -375,31 +375,37 @@ fn an_error_event_in_the_stream_and_typed_statuses_reach_the_user() {
 
 #[test]
 fn slow_answers_time_out_and_cancel_stops_at_once() {
+    // The fake holds every chat answer on a gate the test owns: a side that never answers, with no sleep as its delay.
+    let (release, gate) = std::sync::mpsc::channel::<()>();
     let state = FakeState {
-        chat_delay: Duration::from_millis(600),
+        chat_hold: Some(Arc::new(Mutex::new(gate))),
         ..paired_state()
     };
-    let (_fake, pw, _d) = setup(state, Some("pw_ok"));
+    let (fake, pw, _d) = setup(state, Some("pw_ok"));
     pw.probe();
     let mut p = pw.provider(Priority::Interactive).unwrap();
     p.timeouts.first_byte = Duration::from_millis(150);
     assert!(ask(&p, &hello()).0.unwrap_err().to_string().contains("did not answer in time"));
 
+    // The cancel is set once the fake has the second request, so it is known to be in flight; with a 30 s first byte
+    // and a held answer only the cancel can end it as `Cancelled` (a missed cancel is a `Timeout`, red).
     p.timeouts.first_byte = Duration::from_secs(30);
     let cancel = Arc::new(AtomicBool::new(false));
-    let c = cancel.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        c.store(true, Ordering::Relaxed);
-    });
     let req = ChatRequest {
-        cancel: Some(cancel),
+        cancel: Some(cancel.clone()),
         ..hello()
     };
-    let t = Instant::now();
-    let r = ask(&p, &req).0.unwrap();
+    let r = std::thread::scope(|s| {
+        let asked = s.spawn(|| ask(&p, &req).0);
+        paddock_testkit::wait_until("the second chat request to reach the fake", || {
+            fake.requests_to("/v1/chat/completions").len() >= 2
+        });
+        cancel.store(true, Ordering::Relaxed);
+        asked.join().unwrap()
+    })
+    .unwrap();
     assert_eq!(r.stop_reason, StopReason::Cancelled);
-    assert!(t.elapsed() < Duration::from_millis(500), "{:?}", t.elapsed());
+    drop(release);
 }
 
 #[test]

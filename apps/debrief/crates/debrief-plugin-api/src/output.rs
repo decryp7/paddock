@@ -367,7 +367,7 @@ pub(crate) fn serve_pull(ctx: &CallCtx, id: u64) -> Result<Vec<u8>, RemoteError>
                 return Err(RemoteError::new(
                     code::INTERNAL,
                     "the plugin discarded the output before finishing it",
-                ))
+                ));
             }
         }
     }
@@ -451,10 +451,13 @@ mod tests {
             d.store(true, Ordering::SeqCst);
             saved
         });
-        std::thread::sleep(Duration::from_millis(600));
+        paddock_testkit::wait_until("the producer to use the host's credit", || {
+            pieces.load(Ordering::SeqCst) >= u64::from(OUTPUT_CREDIT)
+        });
         // At most the credits, the queue and the pieces being handed over are written ahead of the host.
         let ahead = pieces.load(Ordering::SeqCst);
-        assert!(ahead >= u64::from(OUTPUT_CREDIT), "{ahead}");
+        // clock: the two bounds below are negative checks ("it did not run further"); no seam reports "blocked on the full
+        // queue", so under load they can only pass vacuously, never fail.
         assert!(
             ahead <= u64::from(OUTPUT_CREDIT) + QUEUE as u64 + 2,
             "the producer ran {ahead} pieces ahead"

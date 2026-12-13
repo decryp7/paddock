@@ -818,10 +818,12 @@ mod tests {
             tx.send(()).unwrap();
         });
         assert!(
+            // clock: "nothing happened" check: no event says the thread is blocked on the lock without a production counter
             rx.recv_timeout(Duration::from_millis(300)).is_err(),
             "a refresh waits while another one runs"
         );
         drop(held);
+        // conformance: hang-guard — ends only a refresh that never runs once the lock is free
         rx.recv_timeout(Duration::from_secs(60))
             .expect("the refresh ran once the other ended");
         t.join().unwrap();

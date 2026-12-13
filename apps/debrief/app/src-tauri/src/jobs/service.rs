@@ -1085,6 +1085,8 @@ pub(crate) mod tests {
             r
         });
         assert!(
+            // clock: "nothing happened" check: only a window shows that `wait` blocks while the state lock is held; a late
+            // waiter makes it pass vacuously and the final `state_of` check is deterministic
             was_returned.recv_timeout(Duration::from_millis(300)).is_err(),
             "wait returned while the job was still recorded as running"
         );

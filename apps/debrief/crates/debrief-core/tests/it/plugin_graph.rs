@@ -679,16 +679,20 @@ fn the_watchdog_abandons_a_sleeping_import_and_fails_fast_afterwards() {
 
 #[test]
 fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
-    struct Slow;
+    /// A service whose call is held on a gate the test owns (a side that never answers, with no sleep as its delay): one
+    /// `send` lets one call go.
+    struct Slow(Arc<Mutex<std::sync::mpsc::Receiver<()>>>);
     impl Clock for Slow {
         fn now(&self) -> i64 {
-            std::thread::sleep(Duration::from_millis(400));
+            let _ = self.0.lock().unwrap_or_else(|p| p.into_inner()).recv();
             1
         }
     }
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
     let mut r = PluginRegistry::empty();
-    r.install(&P::new("t.slow", "1.0.0").on_register(|r| {
-        r.provide::<dyn Clock>("slow", "1.0.0", Arc::new(Slow))?;
+    r.install(&P::new("t.slow", "1.0.0").on_register(move |r| {
+        r.provide::<dyn Clock>("slow", "1.0.0", Arc::new(Slow(gate.clone())))?;
         Ok(())
     }))
     .unwrap();
@@ -698,17 +702,22 @@ fn the_watchdog_marks_a_sleeping_service_hung_on_the_calling_thread() {
     });
     let s = r.service::<dyn Clock>("slow", "*").unwrap();
     let h = r.health();
-    let watcher = std::thread::spawn(move || paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || h.get("t.slow").hung));
-    // The call itself cannot be pre-empted: it completes, late.
-    assert_eq!(s.call(|c| c.now()).unwrap(), 1);
-    assert!(watcher.join().unwrap(), "marked hung while running");
+    // The call itself cannot be pre-empted: it completes, late. It is held until the watchdog has marked it hung, so the
+    // observation window is not a time.
+    let answer = std::thread::scope(|sc| {
+        let call = sc.spawn(|| s.call(|c| c.now()));
+        wait_until("the service to be marked hung while running", || h.get("t.slow").hung);
+        release.send(()).unwrap();
+        call.join().unwrap()
+    });
+    assert_eq!(answer.unwrap(), 1);
     let info = info(&r, "t.slow");
     assert!(!info.hung && info.failures == 1);
     assert!(info.last_error.unwrap().contains("(service) did not finish within 50 ms"));
-    // Detached: the caller stops waiting.
-    let started = Instant::now();
+    // Detached: the caller stops waiting. With the call held, an `abandoned` error can only mean it did.
     let e = s.call_detached(|c| c.now()).unwrap_err().to_string();
-    assert!(e.contains("abandoned") && started.elapsed() < Duration::from_millis(350), "{e}");
+    assert!(e.contains("abandoned"), "{e}");
+    release.send(()).unwrap();
 }
 
 // ---------------------------------------------- markers and mark()
