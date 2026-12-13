@@ -121,47 +121,20 @@ fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// What a hash mismatch says about line endings (ER-27). A checkout writes LF everywhere (`.gitattributes`), so a file with CRLF came
-/// from a checkout that did not apply it, not from an edit: the note names that and whether the review matches once they are LF.
-fn crlf_note(bytes: &[u8], reviewed: &str, git_says: impl FnOnce() -> String) -> String {
-    if !bytes.windows(2).any(|w| w == b"\r\n") {
-        return String::new();
+/// The bytes a review is of. A text image (SVG) is hashed in its LF form, which is git's own form of the file (`.gitattributes`: LF
+/// everywhere, ER-61): a work tree that holds CRLF is the same file. Run 10230 on Windows had every SVG as CRLF in a reused partial
+/// clone (`i/lf w/crlf attr/text=auto eol=lf`: git calls it clean and never rewrites it) and the review is of the LF form. A binary image
+/// is hashed as it is.
+fn canonical_bytes(file: &str, bytes: &[u8]) -> Vec<u8> {
+    if !file.to_ascii_lowercase().ends_with(".svg") {
+        return bytes.to_vec();
     }
-    let git = git_says();
-    let lf: Vec<u8> = bytes
+    bytes
         .iter()
         .enumerate()
         .filter(|&(i, &b)| !(b == b'\r' && bytes.get(i + 1) == Some(&b'\n')))
         .map(|(_, &b)| b)
-        .collect();
-    if sha256_hex(&lf) == reviewed {
-        format!(
-            "; the file has CRLF line endings and matches the review with LF: the checkout did not write LF (.gitattributes says LF){git}"
-        )
-    } else {
-        format!("; the file has CRLF line endings{git}")
-    }
-}
-
-/// What git says about the line endings of one image and the settings that decide them (ER-27: C24 on Windows, run 10230, had CRLF
-/// images in a checkout whose .gitattributes says LF). Read once per run, for the first image that has CRLF, and only for that one
-/// file: `git ls-files --eol` over a whole partial clone fetches every missing blob (measured: 15 minutes in kept-clone, run 10236).
-fn git_line_endings(ctx: &Ctx, file: &str, said: &mut bool) -> String {
-    if *said || ctx.is_in_memory() {
-        return String::new();
-    }
-    *said = true;
-    let ask = |args: &[&str]| {
-        super::baseline::git(ctx.root(), args)
-            .map(|s| s.trim().replace('\t', " "))
-            .unwrap_or_else(|(m, _)| m)
-    };
-    let eol = ask(&["ls-files", "--eol", "--", file]);
-    let config = ask(&["config", "--show-origin", "--get-regexp", r"^core\.(autocrlf|eol|safecrlf)$"]).replace('\n', "; ");
-    format!(
-        "; git says `{eol}`; settings: {}",
-        if config.is_empty() { "none".into() } else { config }
-    )
+        .collect()
 }
 
 /// The check.
@@ -199,7 +172,6 @@ impl Check for C24 {
         let mut out = Vec::new();
         let mut probes = 0;
         let mut unread: Vec<String> = Vec::new();
-        let mut said_git = false;
         let captured = outside(ctx);
         for (dir, hashes) in roots(ctx) {
             let mut images: Vec<String> = ctx
@@ -277,7 +249,7 @@ impl Check for C24 {
                     unread.push(format!("{f} could not be read, so its hash is unknown"));
                     continue;
                 };
-                let actual = sha256_hex(&bytes);
+                let actual = sha256_hex(&canonical_bytes(f, &bytes));
                 if hashes && ctx.exists(&manifest_file) && !is_outside(f) {
                     match manifest.get(&name) {
                         None => out.push(Finding::error(
@@ -317,10 +289,9 @@ impl Check for C24 {
                         &reviewed_file,
                         row.line,
                         format!(
-                            "{name} changed since it was reviewed (reviewed {}, now {}){}",
+                            "{name} changed since it was reviewed (reviewed {}, now {})",
                             &row.hash[..12],
-                            &actual[..12],
-                            crlf_note(&bytes, &row.hash, || git_line_endings(ctx, f, &mut said_git))
+                            &actual[..12]
                         ),
                         "Review the new image and update its row.",
                     )),

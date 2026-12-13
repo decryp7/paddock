@@ -286,42 +286,19 @@ fn live_c24_tree_run_is_sound() {
     live_tree_sound("C24");
 }
 
-/// ER-27: a hash mismatch on a text image that holds CRLF names it. A checkout writes LF everywhere (`.gitattributes`), so a CRLF
-/// copy is the checkout's doing, not an edit; the message says whether the review matches once the line endings are LF. This case has
-/// no JavaScript twin (the JavaScript check only said "changed").
+/// ER-27, ER-61: the hash of a text image (SVG) is the hash of its LF form, git's own form of the file. A work tree that holds CRLF
+/// (run 10230: a reused partial clone on Windows, `i/lf w/crlf attr/text=auto eol=lf`, git calls it clean and never rewrites it) is
+/// the same file, so a review of the LF form still holds; an edit with CRLF is still an edit. A binary image is hashed as it is.
 #[test]
-fn c24_a_changed_hash_names_crlf_line_endings_and_whether_lf_matches_the_review() {
+fn c24_a_text_image_is_hashed_in_its_lf_form_whatever_the_checkout_wrote() {
     let lf = "<svg>\n<g/>\n</svg>\n";
-    let crlf = lf.replace('\n', "\r\n");
     let review = reviewed(&[row("a.svg", lf, "Ada", "2026-10-25")]);
-    let message = |image: &str| {
+    let findings = |image: &str| {
         let d = tree_of(&[("docs/images/a.svg", image), ("docs/images/REVIEWED.md", &review)]);
-        let a = rust_answer("C24", d.path(), "fixture");
-        let findings = a["findings"].as_array().unwrap();
-        assert_eq!(findings.len(), 1, "{a}");
-        findings[0]["message"].as_str().unwrap().to_string()
+        rust_answer("C24", d.path(), "fixture")["findings"].as_array().unwrap().len()
     };
-    let m = message(&crlf);
-    assert!(m.contains("CRLF") && m.contains("matches the review with LF"), "{m}");
-    let edited = message("<svg>\r\n<g id='x'/>\r\n</svg>\r\n");
-    assert!(edited.contains("CRLF") && !edited.contains("matches the review"), "{edited}");
-    let plain = message("<svg>\n<g id='x'/>\n</svg>\n");
-    assert!(!plain.contains("CRLF"), "{plain}");
-}
-
-/// ER-27: in a git work tree the CRLF note also says what git reports for the image and the settings that decide line endings, read for
-/// that one file only (a whole-tree `--eol` over a partial clone fetches every missing blob).
-#[test]
-fn c24_a_crlf_image_in_a_work_tree_gets_gits_own_words_and_settings() {
-    let lf = "<svg>\n<g/>\n</svg>\n";
-    let review = reviewed(&[row("a.svg", lf, "Ada", "2026-10-25")]);
-    let d = tree_of(&[("docs/images/a.svg", lf), ("docs/images/REVIEWED.md", &review)]);
-    crate::ported::git(d.path(), &["init", "-q"]);
-    crate::ported::git(d.path(), &["add", "-A"]);
-    crate::ported::git(d.path(), &["commit", "-q", "-m", "x"]);
-    std::fs::write(d.path().join("docs/images/a.svg"), lf.replace('\n', "\r\n")).unwrap();
-    let a = rust_answer("C24", d.path(), "fixture");
-    let message = a["findings"][0]["message"].as_str().unwrap().to_string();
-    assert!(message.contains("git says `i/lf") && message.contains("w/crlf"), "{message}");
-    assert!(message.contains("settings:"), "{message}");
+    assert_eq!(findings(&lf.replace('\n', "\r\n")), 0, "a CRLF checkout of the reviewed file is the reviewed file");
+    assert_eq!(findings(lf), 0);
+    assert_eq!(findings("<svg>\r\n<g id='x'/>\r\n</svg>\r\n"), 1, "an edit with CRLF is still an edit");
+    assert_eq!(findings("<svg>\n<g id='x'/>\n</svg>\n"), 1);
 }
