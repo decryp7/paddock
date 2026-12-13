@@ -328,20 +328,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
                         Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         Ok(local) if !local.is_empty() => trial_dispatch::local_flat_ref_blocks(&local, &synced),
                         Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
-                            Ok(()) => trial_dispatch::interpret(
-                                dispatcher.dispatch(
-                                    &root,
-                                    &dir,
-                                    &synced,
-                                    train,
-                                    opts.trial_max,
-                                    &trial_dispatch::Extra {
-                                        relands: &relands,
-                                        activate: &activate,
-                                    },
-                                ),
+                            Ok(()) => trial_dispatch::start(
+                                dispatcher,
+                                &root,
+                                &dir,
                                 &synced,
                                 train,
+                                opts.trial_max,
+                                &trial_dispatch::Extra {
+                                    relands: &relands,
+                                    activate: &activate,
+                                },
                             ),
                             Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         },
