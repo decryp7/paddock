@@ -1,0 +1,43 @@
+[package]
+name = "paddock-tool"
+version = "0.1.0"
+description = "The runtime of the generic developer tools (ADR 0022 G.3 to G.5): the tool contract version 1.0 (environment, exit codes, JSON, versions), the project config devkit.toml, the command registry with built-in, configured and PATH plugins, masked values, timed phases, one ::error:: line per failure, and data packs read through paddock-packs."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = ["decryp7"]
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+paddock-cli = { workspace = true }
+paddock-env = { workspace = true }
+paddock-log = { workspace = true }
+paddock-packs = { workspace = true }
+paddock-proc = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.9"
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[dev-dependencies]
+# The never-panics test of the parsers (conformance check C36).
+paddock-testkit = { workspace = true }
+tempfile = "3"
+log = "0.4"
+
+# The two compiled plugins of the contract test (CONTRACT.md): one of class `report`, one `wrapper`. Never installed or published.
+[[bin]]
+name = "devkit-fixture-report"
+path = "tests/plugins/report.rs"
+test = false
+
+[[bin]]
+name = "devkit-fixture-wrapper"
+path = "tests/plugins/wrapper.rs"
+test = false
+
+[package.metadata.paddock]
+# `tests/it/contract.rs` runs the two fixture binaries of this package; no repository file is read.
+test-reads = []

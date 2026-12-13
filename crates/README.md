@@ -141,6 +141,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
 | `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, member gate, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
 | `paddock-throttle` | the throttle core: one heavy step at a time per machine; slots as kernel file locks, a FIFO queue, load rules, the priority lane, the CLEF troubleshooting log and per-run logs, and the stall detector; ports for clock, process table and load. The `throttle` program (`tools/throttle`) is the thin binary over it (user decision 77) | yes (`tools/throttle`; `paddock-shim` next); built, moved from the tool |
+| `paddock-tool` | the runtime of the generic developer tools (ADR 0022 G.3 to G.5, WP-D1): the tool contract 1.0 (environment, exit codes, one JSON object, versions), `devkit.toml`, the command registry (built-in, project and `PATH` plugins, built-ins never shadowed), masked values, timed phases, one `::error::` line per failure and data packs through `paddock-packs`; every start is `paddock-proc`'s, every exit code and report `paddock-cli`'s, the log file `paddock-log`'s | yes (`tools/devkit` next, WP-D2); built |
 | `paddock-shim` | interception and monitoring of heavy tools (cargo, npm, npx, node, playwright, ng) by the name a program is called as: the real tool further along PATH, a throttle slot, the same arguments, streams and exit code, an event stream with sinks (run log line, stall report); install of the links (user decision 77) | yes (`tools/throttle`, as `throttle shims install`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
 | `paddock-names` | identifier search (rule 20): word segmentation, name normalisation (`Path` and `Text` styles), grouping of spellings, ranked and explained matching of parts, joins, separators, case, plurals, filler words, word order and typos, clarifying question on a true tie (plan X18; from Debrief `names/` and Dyno's counter search) | yes (Debrief, Dyno; Pitwall, Spotter, Pacenotes later); built |
@@ -2157,6 +2158,20 @@ the same code. Library name `paddock_throttle`; modules as in the tool's README 
 `slotfile` the kernel locks, `gate` load, `runner` the run, `hang` and `waitfor` the stall and queue detectors, `log` and `capture` the
 logs, `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
 clock, fake process table and fake load. No Tauri, no feature flags.
+
+## `paddock-tool` (ADR 0022 G.3 to G.5, plan WP-D1)
+
+The runtime every generic tool shares, so `devkit`, `./dev` and a project's own plugins behave alike. It wires crates that exist (ER-22) and
+adds no mechanism of its own. Library name `paddock_tool`; the contract is [paddock-tool/CONTRACT.md](paddock-tool/CONTRACT.md), the one source.
+
+- `contract`: `Contract` (`<major>.<minor>`; same major, the plugin's minor at most the host's), the `DEVKIT_*` variable names, `PluginEnv`, `plugin_check`.
+- `config`: `Config` (`devkit.toml`, found up to the git top; unknown keys, a plugin with both or neither of `path` and `bin`, and a bad version are errors).
+- `registry`: `ToolCommand` and `Registry`; `resolve` is built-in, then `[commands]`, then `devkit-<name>` on `PATH`; `help` says where each came from.
+- `external`: `run` a plugin by the contract (`report`: captured, exactly one JSON object in JSON mode; `wrapper`: terminal shared, exit code passed through) and `decode` its exit code.
+- `mask`, `phase`, `ci`, `logging`, `packs`: `DEVKIT_MASK` values hidden, timed phases and the summary, the one `::error::` line, the log plan and first line, and the files of `[packs]` read through `paddock-packs`.
+
+Not in this crate yet: the NTSTATUS names of Windows exit codes (they belong in `paddock-proc`, G.5), and the `devkit` binary and its fetch (WP-D2).
+The contract test runs two compiled fixture plugins (`tests/plugins`), a `report` and a `wrapper` one. No Tauri, no feature flags.
 
 ## `paddock-shim` (user decision 77, 2026-11-26)
 
