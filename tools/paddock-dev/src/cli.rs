@@ -2,8 +2,8 @@ use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
-    input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr,
-    pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, port,
+    pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -33,6 +33,11 @@ enum Command {
     Ci {
         #[command(subcommand)]
         command: CiCommand,
+    },
+    /// Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it.
+    Port {
+        #[command(subcommand)]
+        command: PortCommand,
     },
     /// Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops.
     Wait(wait::WaitArgs),
@@ -173,6 +178,21 @@ enum HookCommand {
 enum HooksCommand {
     /// Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use.
     Install(hook::install::InstallArgs),
+}
+
+#[derive(Subcommand)]
+enum PortCommand {
+    /// Claim a check id (C06) or an old file for one builder: pushes refs/paddock/ports/<key>, which a second builder cannot create.
+    Claim {
+        /// A check id (`C06`) or the repository-relative path of the old file.
+        what: String,
+        /// Who holds the claim (the worktree owner note).
+        #[arg(long)]
+        owner: Option<String>,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1158,6 +1178,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::NightlyAck(a),
         } => ci_runs::nightly_ack(&a),
+        Command::Port {
+            command: PortCommand::Claim { what, owner, root },
+        } => port::claim_command(&what, owner, root),
         Command::Wait(a) => wait::command(&a),
         Command::Throttle(a) => heavy_cmd::command(&a),
         Command::ThrottleInstall(a) => heavy_install::command(&a),
