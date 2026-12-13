@@ -198,9 +198,10 @@ fn module_probe_detects_the_framework_and_native_processes() {
     let pid = child.0.id();
     // The child needs a moment to load the CLR: wait on the condition, bounded by the hang guard.
     let mut found = None;
-    paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+    let _reached = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
         found = opened.source.runtime(pid);
         found.is_some()
     });
+    // `found` is asserted next, which says more than the flag.
     assert_eq!(found, Some(Runtime::Framework));
 }
