@@ -1098,10 +1098,11 @@ fn graph_global_inputs_mark_everything_an_unknown_root_file_too_and_editor_metad
 fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_they_feed() {
     assert_eq!(run(&["icons/shell-demo/shell-demo-macos-1024.png"])["apps"], json!(["shell-demo"]));
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
-    for f in ["icons/tools/build.mjs", "conformance/src/checks/C06-key-strip.mjs"] {
-        let got = names(&run(&[f])["apps"]);
-        assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{f}: {got:?}");
-    }
+    let got = names(&run(&["icons/tools/build.mjs"])["apps"]);
+    assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{got:?}");
+    // A JavaScript check reaches no app: no app's CI line runs the JavaScript host any more (Pitwall's C85 moved to `./dev`).
+    let got = names(&run(&["conformance/src/checks/C07-release-preflight.mjs"])["apps"]);
+    assert!(got.is_empty(), "{got:?}");
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
     let s = run(&["scripts/new-app.mjs"]);
     assert_eq!(

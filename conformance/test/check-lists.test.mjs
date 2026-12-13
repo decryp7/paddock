@@ -43,7 +43,7 @@ test('a new module with no other edit is imported, listed, run on Paddock and in
   const [index, ci, readme] = generate([...files(), 'C99999-fake.mjs'], read(CONTRACT_PATH), read(README_PATH), [...metas, fake]);
   assert.equal(index.path, INDEX_PATH);
   assert.match(index.text, /^import C99999 from '\.\/C99999-fake\.mjs';$/m);
-  assert.match(index.text, /^export const checks = \[C06, .*, C99999\];$/m);
+  assert.match(index.text, /^export const checks = \[C07, .*, C99999\];$/m);
   assert.equal(JSON.parse(ci.text).conformance.only.at(-1), 'C99999');
   assert.match(readme.text, /^\| C99999 \| A fake check \| root \| report-only \| all \|$/m);
 });
@@ -67,8 +67,14 @@ test('contract: only is every module less skip; a stale, unreasoned or strict-bu
   assert.deepEqual(JSON.parse(contractText(contract({ C2: 'app-only' }), mods)).conformance.only, ['C1', 'C3']);
   assert.throws(() => contractText(contract({ C9: 'gone' }), mods), /names C9, which has no module/);
   assert.throws(() => contractText(contract({ C2: ' ' }), mods), /skip\.C2` needs the reason/);
+  // A skipped id the Rust host runs has no module here; the Rust engine applies the skip, so the contract accepts it.
+  assert.deepEqual(JSON.parse(contractText(contract({ C13: 'apps only' }, { rust: ['C13'] }), mods)).conformance.only, ['C1', 'C2', 'C3']);
   assert.throws(() => contractText(contract({ C2: 'x' }, { strict: ['C2'] }), mods), /strict` names C2, which does not run/);
   assert.throws(() => contractText(JSON.stringify({ conformance: { only: [] } }), mods), /`conformance\.skip` must be an object/);
+  // A strict id the Rust host runs (no module any more) is accepted; one in neither list is not.
+  const rust = JSON.stringify({ conformance: { skip: {}, strict: ['C36'], rust: ['C36'] } });
+  assert.deepEqual(JSON.parse(contractText(rust, mods)).conformance.only, ['C1', 'C2', 'C3']);
+  assert.throws(() => contractText(JSON.stringify({ conformance: { skip: {}, strict: ['C36'], rust: ['C39'] } }), mods), /strict` names C36/);
 });
 
 test('readme: the index between the markers is rewritten, the rest kept; a pipe in a title is escaped; no markers is refused', () => {

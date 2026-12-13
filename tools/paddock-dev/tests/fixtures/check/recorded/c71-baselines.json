@@ -1,0 +1,56 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C71"
+ ],
+ "findings": [
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 1,
+   "message": "`waitForTimeout` is a fixed wait (ER-12, rule 49): await page.waitForTimeout(500);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 2,
+   "message": "`waitForTimeout` is a fixed wait (ER-12, rule 49): await page.waitForTimeout(600);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "warn",
+   "rule": 49,
+   "file": "app/e2e/a.spec.ts",
+   "line": 1,
+   "message": "conformance/baselines/C71.json lists a site that is gone (hash 0000000000000000); the baseline may only shrink",
+   "fix": "Remove the entry (`./dev check baseline c71 --shrink` rewrites the file without it)."
+  },
+  {
+   "check": "C71",
+   "severity": "warn",
+   "rule": 49,
+   "file": "gone.spec.ts",
+   "line": 3,
+   "message": "conformance/baselines/C71.json lists a site that is gone (hash 1111111111111111); the baseline may only shrink",
+   "fix": "Remove the entry (`./dev check baseline c71 --shrink` rewrites the file without it)."
+  },
+  {
+   "check": "C71",
+   "severity": "warn",
+   "rule": 49,
+   "file": "conformance/baselines/C71.json",
+   "line": 1,
+   "message": "the baseline's shrink-only rule is not enforced here: no merge base (Command failed: git rev-parse HEAD)",
+   "fix": "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 3
+}

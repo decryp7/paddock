@@ -1,0 +1,22 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C167"
+ ],
+ "findings": [
+  {
+   "check": "C167",
+   "severity": "error",
+   "rule": 21,
+   "file": ".gitea/workflows",
+   "line": 1,
+   "message": "check broken: no workflow file was found to read",
+   "fix": "Run it with --root at the repository root.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

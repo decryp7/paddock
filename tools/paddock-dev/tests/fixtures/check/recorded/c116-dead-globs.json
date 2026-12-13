@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C116"
+ ],
+ "findings": [
+  {
+   "check": "C116",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/generators.toml",
+   "line": 1,
+   "message": "entry `notices-x`: the outputs glob `apps/x/app/src-tauri/resources/THIRD_PARTY_NOTICES.md` matches no tracked file",
+   "fix": "Remove the glob, or fix it to the files the generator writes."
+  },
+  {
+   "check": "C116",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/generators.toml",
+   "line": 1,
+   "message": "entry `notices-x`: the outputs glob `apps/x/Cargo.lock` matches no tracked file",
+   "fix": "Remove the glob, or fix it to the files the generator writes."
+  },
+  {
+   "check": "C116",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/generators.toml",
+   "line": 1,
+   "message": "entry `ts`: the outputs glob `ui/projects/*/generated/*.ts` matches no tracked file",
+   "fix": "Remove the glob, or fix it to the files the generator writes."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 3
+}

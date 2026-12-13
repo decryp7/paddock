@@ -1,0 +1,31 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C48"
+ ],
+ "findings": [
+  {
+   "check": "C48",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/a/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "the dialog capability of an app on the shared shell: no capability names the dialog windows `d-*` (in `windows` or `webviews`)",
+   "fix": "Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/shell-demo/src-tauri/capabilities/dialog.json does."
+  },
+  {
+   "check": "C48",
+   "severity": "error",
+   "rule": 40,
+   "file": "",
+   "line": 1,
+   "message": "not measured: C48 it did not complete (a file could not be read); its precondition failed: 1 listed file(s) could not be read (apps/a/src-tauri/capabilities/dialog.json); next step: fix their access and run again",
+   "fix": "Fix the check or its input; a run that did not look is not a pass.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

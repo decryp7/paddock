@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C138"
+ ],
+ "findings": [
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 3,
+   "message": "writes `scrollTop` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 4,
+   "message": "writes `scrollLeft` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 5,
+   "message": "writes `scrollTo` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 6,
+   "message": "writes `scrollBy` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 7,
+   "message": "writes `scrollToIndex` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  },
+  {
+   "check": "C138",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/one/app/src/app/grid.ts",
+   "line": 8,
+   "message": "writes `scrollTop` but no scroller in this component carries the shared style: the browser may move it by itself (scroll anchoring) and the code reads that as the user's scroll",
+   "fix": "Put `pdOwnedScroll` (`@decryp7/paddock-ui/scroll`) on the scroller in the template (or the `pd-owned-scroll` class / `owned-scroll` mixin in its styles); a helper or a third-party element carries `// conformance: owned-scroll — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 6,
+ "warnings": 0
+}

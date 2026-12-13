@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": "app/src-tauri/Cargo.toml",
+   "line": 6,
+   "message": "app/src-tauri/Cargo.toml names keyring (only paddock-secrets may use it): a shipped process must not reach the macOS Keychain",
+   "fix": "Use the paddock-secrets Secrets port (an owner-only file on macOS); enable paddock-secrets/keyring only under cfg(not(target_os = \"macos\")) and never depend on keyring or the Keychain crates directly (ADR 0057)."
+  },
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": "crates/cli/src/main.rs",
+   "line": 2,
+   "message": "crates/cli/src/main.rs uses security delete-generic-password: a shipped process must not reach the macOS Keychain",
+   "fix": "Keep the secret in an owner-only file through paddock-secrets (FileSecrets or SecretFile) instead (ADR 0057, rule 72)."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

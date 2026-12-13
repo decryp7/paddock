@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C59"
+ ],
+ "findings": [
+  {
+   "check": "C59",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/b/src-tauri/src/b.rs",
+   "line": 2,
+   "message": "UpdatesBuilder::new(..) without .installer(..) or .no_install(): an update is downloaded but \"Restart to update\" fails with \"this build has no installer\"",
+   "fix": "Add `.installer(Arc::new(paddock_updater::tauri::PluginInstaller::new(app.clone(), key)))` (feature `install`), or `.no_install()` for a build that only notifies."
+  },
+  {
+   "check": "C59",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/d/src-tauri/src/d.rs",
+   "line": 2,
+   "message": "UpdatesBuilder::new(..) without .installer(..) or .no_install(): an update is downloaded but \"Restart to update\" fails with \"this build has no installer\"",
+   "fix": "Add `.installer(Arc::new(paddock_updater::tauri::PluginInstaller::new(app.clone(), key)))` (feature `install`), or `.no_install()` for a build that only notifies."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

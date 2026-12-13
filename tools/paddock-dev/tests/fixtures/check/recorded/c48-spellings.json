@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C48"
+ ],
+ "findings": [
+  {
+   "check": "C48",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/dotted/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "the dialog capability of an app on the shared shell: no capability names the dialog windows `d-*` (in `windows` or `webviews`)",
+   "fix": "Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/shell-demo/src-tauri/capabilities/dialog.json does."
+  },
+  {
+   "check": "C48",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/renamed/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "the dialog capability of an app on the shared shell: no capability names the dialog windows `d-*` (in `windows` or `webviews`)",
+   "fix": "Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/shell-demo/src-tauri/capabilities/dialog.json does."
+  },
+  {
+   "check": "C48",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/table/src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "the dialog capability of an app on the shared shell: no capability names the dialog windows `d-*` (in `windows` or `webviews`)",
+   "fix": "Add `capabilities/dialog.json` for `d-*` with `core:event:default` and `paddock-shell:dialog` (and `paddock-workbench:dialog` in a workbench app), as apps/shell-demo/src-tauri/capabilities/dialog.json does."
+  }
+ ],
+ "waived": [],
+ "errors": 3,
+ "warnings": 0
+}

@@ -38,18 +38,30 @@ const JS_RUN: &str = r#"
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const { runChecks } = await import(pathToFileURL(join(process.cwd(), 'conformance/src/runner.mjs')).href);
-const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main' } });
+const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main', paddock: process.env.PORT_PADDOCK || undefined, ...JSON.parse(process.env.PORT_OPTIONS || '{}') } });
 process.stdout.write(JSON.stringify(r));
 "#;
 
 /// The JavaScript check's answer over `root`, run live.
 pub(crate) fn js_answer(id: &str, root: &Path, app: &str) -> Value {
+    js_answer_with(id, root, app, None)
+}
+
+/// [`js_answer`] with a Paddock checkout (`--paddock`), for a check that compares an app with it (C13).
+pub(crate) fn js_answer_with(id: &str, root: &Path, app: &str, paddock: Option<&Path>) -> Value {
+    js_answer_opts(id, root, app, paddock, &json!({}))
+}
+
+/// [`js_answer_with`] with more options of the JavaScript run (`{"graph": "off"}`, `{"scope": "apps/x"}`).
+pub(crate) fn js_answer_opts(id: &str, root: &Path, app: &str, paddock: Option<&Path>, options: &Value) -> Value {
     let out = node(
         JS_RUN,
         &[
             ("PORT_ROOT", root.display().to_string()),
             ("PORT_APP", app.to_string()),
             ("PORT_ID", id.to_string()),
+            ("PORT_PADDOCK", paddock.map(|p| p.display().to_string()).unwrap_or_default()),
+            ("PORT_OPTIONS", options.to_string()),
         ],
     );
     shared_part(&serde_json::from_str(&out).unwrap())
@@ -65,12 +77,18 @@ pub(crate) fn js_module_present(id: &str) -> bool {
     present && super::check::has_node()
 }
 
-/// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
-/// exists, its live answer must be the same first: that is the parity a port is measured by, and what a bless then records.
-pub(crate) fn hold(case: &str, id: &str, root: &Path) {
-    let got = crate::recorded::scrub(rust_answer(id, root, "fixture"));
+/// The Rust check's answer over `root` with a Paddock checkout, as `./dev conformance --paddock <dir>` gives it.
+pub(crate) fn rust_answer_with(id: &str, root: &Path, app: &str, paddock: &Path) -> Value {
+    let mut opts = options(id, root, app);
+    opts.config = opts.config.with("paddock", json!(paddock.display().to_string()));
+    shared_part(&run_checks(&opts, &registry()).unwrap().json())
+}
+
+/// [`hold`] for a check that needs a Paddock checkout: both hosts get `paddock`.
+pub(crate) fn hold_with(case: &str, id: &str, root: &Path, paddock: &Path) {
+    let got = crate::recorded::scrub(rust_answer_with(id, root, "fixture", paddock));
     if js_module_present(id) {
-        let js = crate::recorded::scrub(js_answer(id, root, "fixture"));
+        let js = crate::recorded::scrub(js_answer_with(id, root, "fixture", Some(paddock)));
         assert_eq!(
             got["findings"], js["findings"],
             "{id} on {case}: the Rust and JavaScript checks differ"
@@ -79,6 +97,53 @@ pub(crate) fn hold(case: &str, id: &str, root: &Path) {
     }
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got["findings"], want["findings"], "{id} on {case}");
+    assert_eq!(got, want, "{id} on {case}");
+}
+
+/// Holds the Rust check `id` over the fixture tree `root` to the JavaScript answer recorded for `case`. While the JavaScript module
+/// exists, its live answer must be the same first: that is the parity a port is measured by, and what a bless then records.
+pub(crate) fn hold(case: &str, id: &str, root: &Path) {
+    hold_as(case, id, root, "fixture");
+}
+
+/// [`hold`] with the run's app named (a check that reads only Paddock's own tree runs as `paddock`, as its JavaScript tests ran it).
+pub(crate) fn hold_as(case: &str, id: &str, root: &Path, app: &str) {
+    let got = crate::recorded::scrub(rust_answer(id, root, app));
+    if js_module_present(id) {
+        let js = crate::recorded::scrub(js_answer(id, root, app));
+        assert_eq!(
+            got["findings"], js["findings"],
+            "{id} on {case}: the Rust and JavaScript checks differ"
+        );
+        assert_eq!(got, js, "{id} on {case}: the Rust and JavaScript checks differ");
+    }
+    let want = crate::recorded::expect(case, &got);
+    assert_eq!(got["findings"], want["findings"], "{id} on {case}");
+    assert_eq!(got, want, "{id} on {case}");
+}
+
+/// [`hold_as`] with run settings both hosts take: `js` are the JavaScript run's options, `rust` the same settings as the Rust host's
+/// config keys, and `scope` the run's `--scope`.
+pub(crate) fn hold_set(case: &str, id: &str, root: &Path, js: &Value, rust: &[(&str, Value)], scope: Option<&str>) {
+    let mut opts = options(id, root, "fixture");
+    opts.scope = scope.map(str::to_string);
+    for (k, v) in rust {
+        opts.config = opts.config.clone().with(k, v.clone());
+    }
+    let got = crate::recorded::scrub(shared_part(&run_checks(&opts, &registry()).unwrap().json()));
+    if js_module_present(id) {
+        let mut js = js.clone();
+        if let Some(s) = scope {
+            js["scope"] = json!(s);
+        }
+        let js = crate::recorded::scrub(js_answer_opts(id, root, "fixture", None, &js));
+        assert_eq!(
+            got["findings"], js["findings"],
+            "{id} on {case}: the Rust and JavaScript checks differ"
+        );
+        assert_eq!(got, js, "{id} on {case}: the Rust and JavaScript checks differ");
+    }
+    let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");
 }
 
@@ -107,6 +172,51 @@ pub(crate) fn live_tree_sound(id: &str) {
     }
 }
 
+/// The run of check `id` over `rel` of this working tree as app `app` (`""` and `paddock` for the root) for a check whose findings on
+/// the real tree are expected (a check the contract skips, or one that runs only on the apps): it ran, looked, passed its control and
+/// met its precondition, and while the JavaScript module exists, its answer is the JavaScript one. Unlike [`live_tree_sound`] it does
+/// not ask for zero errors.
+///
+/// Its hang detector counts tree reads as progress. A check with a phase that starts a slow child (cargo, git) reads nothing while
+/// that child runs, so a correct run on a slow host reads as hung: the live-tree test runs that phase off through
+/// [`live_tree_runs_with`], and a `graph_` (or `tree_`) test covers the phase against the real tool (C99's graph; CI run 10266).
+pub(crate) fn live_tree_runs(id: &str, rel: &str, app: &str) {
+    live_tree_runs_with(id, rel, app, &[]);
+}
+
+/// [`live_tree_runs`] with `config` set on the check's run (C99 runs its scans with the graph off: see its test).
+pub(crate) fn live_tree_runs_with(id: &str, rel: &str, app: &str, config: &[(&str, Value)]) {
+    let root = repo_root().join(rel);
+    let config: Vec<(String, Value)> = config.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+    let id_owned = id.to_string();
+    let app_owned = app.to_string();
+    let r = paddock_testkit::guarded("a ported check over the live tree", LIVE_STALL, {
+        let root = root.clone();
+        move |progress| {
+            let tree = Tree::open(&root).with_progress(move || progress.tick());
+            let mut opts = RunOptions {
+                base_ref: Some(live_base(&repo_root())),
+                ..options(&id_owned, &root, &app_owned)
+            };
+            for (k, v) in config {
+                opts.config = opts.config.with(&k, v);
+            }
+            run_checks_in(&tree, &opts, &registry()).unwrap()
+        }
+    });
+    let report = r.json();
+    let without_errors = json!({"errors": 0, "findings": [], "runs": report["runs"]});
+    let problems = crate::recorded::live_tree_problems(&without_errors);
+    assert!(problems.is_empty(), "{id} over {rel} as {app}: the run is not sound: {problems:?}");
+    if js_module_present(id) {
+        assert_eq!(
+            shared_part(&report),
+            js_answer(id, &root, app),
+            "{id} over {rel} as {app}: the Rust and JavaScript checks differ"
+        );
+    }
+}
+
 /// A scratch tree of `files`.
 pub(crate) fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
@@ -127,4 +237,54 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A deliberate difference from the JavaScript check (ER-33, the coordinator's change to the port method after batch 3): a listed file the
+/// check cannot read. `reason` says what the JavaScript check did (it passed over the file, or crashed); the port reports "not measured".
+/// The tree is `files` with `unreadable` made unreadable (mode 000), so the test skips itself where the file system lets the owner read
+/// it anyway (a root user). The Rust answer is recorded under `case` as the deliberate difference; there is no live JavaScript run, since
+/// the point is that the two differ.
+#[cfg(unix)]
+pub(crate) fn blind(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str) {
+    blind_in(case, id, &tree_of(files), unreadable, reason, None);
+}
+
+/// [`blind`] run as `app` (a check that reads only Paddock's own tree).
+#[cfg(unix)]
+pub(crate) fn blind_as(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str, app: &str) {
+    blind_with(case, id, &tree_of(files), unreadable, reason, None, app);
+}
+
+/// [`blind`] over a tree already made, with a Paddock checkout when the check needs one (C13).
+#[cfg(unix)]
+pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
+    blind_with(case, id, d, unreadable, reason, paddock, "fixture");
+}
+
+#[cfg(unix)]
+fn blind_with(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>, app: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let path = d.path().join(unreadable);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        eprintln!("{case}: this user reads a mode 000 file, so the blind case cannot be made here");
+        return;
+    }
+    let mut opts = options(id, d.path(), app);
+    if let Some(p) = paddock {
+        opts.config = opts.config.with("paddock", json!(p.display().to_string()));
+    }
+    let report = run_checks(&opts, &registry()).unwrap().json();
+    let measured = report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["check"] == id && f["outcome"] == "not-measured");
+    assert!(
+        measured,
+        "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}"
+    );
+    let got = crate::recorded::scrub(shared_part(&report));
+    let want = crate::recorded::expect(case, &got);
+    assert_eq!(got, want, "{id} on {case}");
 }

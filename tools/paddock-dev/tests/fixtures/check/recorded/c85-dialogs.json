@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "app/src/app/generated/dialog-contracts.ts",
+   "line": 4,
+   "message": "dialog dialog:pw.only-rust maps to no feature (and is not [[unlisted]])",
+   "fix": "Add it to a feature's `surfaces`, or list it under [[unlisted]] with a reason."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "app/src/app/shell/contributions.ts",
+   "line": 2,
+   "message": "dialog:pw.extra is defined in app/src/app/shell/contributions.ts but app/src/app/generated/dialog-contracts.ts (generated from Rust) does not list it",
+   "fix": "Regenerate the contracts (PADDOCK_WRITE_TS=1 cargo test --test shell) or fix the id."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "app/src/app/generated/dialog-contracts.ts",
+   "line": 4,
+   "message": "dialog:pw.only-rust is in app/src/app/generated/dialog-contracts.ts but app/src/app/shell/contributions.ts does not define it (2 dialogs here, 2 there)",
+   "fix": "Define the dialog in contributions.ts or drop it from the Rust table."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 3
+}

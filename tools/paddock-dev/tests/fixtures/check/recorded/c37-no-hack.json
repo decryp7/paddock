@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C37"
+ ],
+ "findings": [
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/beta/Cargo.toml",
+   "line": 1,
+   "message": "beta does not depend on ws-hack, so it builds its dependencies with its own feature set",
+   "fix": "Run `cargo hakari generate && cargo hakari manage-deps` in the workspace."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

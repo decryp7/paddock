@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C136"
+ ],
+ "findings": [
+  {
+   "check": "C136",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/src/a.spec.ts",
+   "line": 2,
+   "message": "starts a live mock feed on the page's timers (`liveMs: 20`) and its call has no clock option and no useFakeTimers covers it",
+   "fix": "Run the feed on a clock the test moves: `new MockBackend({ liveMs, clock })` with a `ManualClock` and `await clock.advance(ms)` per tick (apps/debrief/app/src/testing/manual-clock.ts), or `vi.useFakeTimers()`."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

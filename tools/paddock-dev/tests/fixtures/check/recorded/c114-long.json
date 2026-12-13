@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": "a/.config/nextest.toml",
+   "line": 1,
+   "message": "a/.config/nextest.toml [profile.default] slow-timeout stops a test only after 300 s (more than 120 s): slow-timeout = { period = \"30s\", terminate-after = 10 }: a test that waits on something that never comes hangs the run",
+   "fix": "Add `[profile.default]` with `slow-timeout = { period = \"30s\", terminate-after = 4 }` (stops a hung test after 120 s) to the config, and give a test that needs longer a named `[[profile.default.overrides]]` with a `# waiver:` line saying why (see tools/paddock-dev/.config/nextest.toml); do not raise the default."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

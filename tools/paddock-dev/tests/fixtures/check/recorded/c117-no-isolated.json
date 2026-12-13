@@ -1,0 +1,22 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C117"
+ ],
+ "findings": [
+  {
+   "check": "C117",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/workflows",
+   "line": 1,
+   "message": "check broken: no job that uses build-jobs or job-isolation was found, so the check saw nothing it was built for",
+   "fix": "Fix the check (a renamed action?) or retire it.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

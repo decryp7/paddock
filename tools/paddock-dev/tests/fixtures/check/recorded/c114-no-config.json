@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": "a",
+   "line": 1,
+   "message": "Cargo workspace a has no nextest config (a/.config/nextest.toml), so its tests have no time bound",
+   "fix": "Create a/.config/nextest.toml (copy tools/throttle/.config/nextest.toml) or name a shared config in this app's paddock.ci.json `nextestConfig`. Add `[profile.default]` with `slow-timeout = { period = \"30s\", terminate-after = 4 }` (stops a hung test after 120 s) to the config, and give a test that needs longer a named `[[profile.default.overrides]]` with a `# waiver:` line saying why (see tools/paddock-dev/.config/nextest.toml); do not raise the default."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

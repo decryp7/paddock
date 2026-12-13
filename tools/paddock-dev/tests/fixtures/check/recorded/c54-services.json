@@ -1,0 +1,128 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C54"
+ ],
+ "findings": [
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_adaptive.plist",
+   "line": 4,
+   "message": "launchd ProcessType Adaptive without XPC: with no XPC request to raise it, an Adaptive service stays throttled like Background; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_args.plist",
+   "line": 6,
+   "message": "taskpolicy -b: macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_bg.plist",
+   "line": 4,
+   "message": "launchd ProcessType Background: launchd throttles the whole service like QoS BACKGROUND; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_lowbg.plist",
+   "line": 4,
+   "message": "launchd LowPriorityBackgroundIO: launchd throttles the service's disk I/O while it is in the background; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_lowio.plist",
+   "line": 4,
+   "message": "launchd LowPriorityIO: launchd throttles all of the service's disk I/O; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_shell.plist",
+   "line": 4,
+   "message": "ionice -c3: Linux ionice idle class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "a_shell.plist",
+   "line": 4,
+   "message": "taskpolicy -b: macOS taskpolicy -b (the process in background: efficiency cores only, throttled I/O and GPU); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "b_both.service",
+   "line": 2,
+   "message": "systemd IOSchedulingClass=idle: the service reads and writes the disk only when nothing else does; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "b_both.service",
+   "line": 3,
+   "message": "systemd CPUSchedulingPolicy=idle: the service runs only when nothing else does (SCHED_IDLE); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "b_exec.timer",
+   "line": 2,
+   "message": "ionice -c3: Linux ionice idle class (disk access only when nothing else uses it); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "b_exec.timer",
+   "line": 3,
+   "message": "chrt --idle: Linux chrt SCHED_IDLE (runs only when nothing else does); a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "b_io.service",
+   "line": 3,
+   "message": "systemd IOSchedulingClass=idle: the service reads and writes the disk only when nothing else does; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  },
+  {
+   "check": "C54",
+   "severity": "error",
+   "rule": 52,
+   "file": "c/systemd/x.conf",
+   "line": 2,
+   "message": "systemd IOSchedulingClass=idle: the service reads and writes the disk only when nothing else does; a caller waiting for this work waits as long as the machine is busy",
+   "fix": "Give the thread its rule 52 role: bulk work (long, with progress and Cancel) runs at `QOS_CLASS_UTILITY` on macOS, nice 10 on Linux, `THREAD_PRIORITY_BELOW_NORMAL` on Windows; live work (a person waits on it within a deadline or for a screen to fill) may use the first two but stays at the normal level on Windows; work nobody waits on carries a `conformance: background-qos — <why nobody waits on it>` comment."
+  }
+ ],
+ "waived": [],
+ "errors": 13,
+ "warnings": 0
+}

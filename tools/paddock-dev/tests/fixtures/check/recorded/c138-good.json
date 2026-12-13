@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C138"
+ ],
+ "findings": [
+  {
+   "check": "C138",
+   "severity": "warn",
+   "rule": 40,
+   "file": "apps/one/app/src/app/helper.ts",
+   "line": 3,
+   "message": "1 site waived by an owned-scroll comment: apps/one/app/src/app/helper.ts:3",
+   "fix": "Check that each reason still holds when the site changes."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

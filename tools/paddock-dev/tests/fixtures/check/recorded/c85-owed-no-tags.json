@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "error",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "not measured: no fixture-v* tag is known (no --paddock checkout given, git cannot list them, or the clone has no tags), so owed_until tags cannot be checked",
+   "fix": "Run with --paddock <repository root> in a clone that has the tags (fetch-depth 0).",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

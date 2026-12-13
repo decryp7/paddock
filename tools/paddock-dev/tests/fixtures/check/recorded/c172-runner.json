@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C172"
+ ],
+ "findings": [
+  {
+   "check": "C172",
+   "severity": "warn",
+   "rule": 55,
+   "file": "apps/a/scripts/s.sh",
+   "line": 1,
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)",
+   "fix": "Remove it: Linux checks are CI's Linux jobs on the Linux runner (docs/rules.md rule 101). A site that is fine carries `// conformance: no-local-vm — <why>`."
+  },
+  {
+   "check": "C172",
+   "severity": "warn",
+   "rule": 55,
+   "file": "tools/githooks/pre-push",
+   "line": 2,
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)",
+   "fix": "Remove it: Linux checks are CI's Linux jobs on the Linux runner (docs/rules.md rule 101). A site that is fine carries `// conformance: no-local-vm — <why>`."
+  },
+  {
+   "check": "C172",
+   "severity": "warn",
+   "rule": 55,
+   "file": "tools/paddock-dev/src/pre_push/gates.rs",
+   "line": 1,
+   "message": "starts a container or a VM in local gate code: no VM or container runs on this Mac (user, 2026-11-26)",
+   "fix": "Remove it: Linux checks are CI's Linux jobs on the Linux runner (docs/rules.md rule 101). A site that is fine carries `// conformance: no-local-vm — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 3
+}

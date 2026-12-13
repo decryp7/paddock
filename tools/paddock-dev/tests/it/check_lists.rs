@@ -105,6 +105,26 @@ fn a_new_check_file_reaches_the_registry_and_the_test_module_lines() {
     );
 }
 
+/// A check whose id keeps a leading zero (`C06`) is the file `c06.rs`: its module is `c06` and its struct `C06`, in id order by value
+/// (C06 before C39), and its test module `check_c06`. Read as a number it became `mod c6;`, a file that does not exist.
+#[test]
+fn a_zero_padded_check_file_keeps_its_name() {
+    let d = tempfile::tempdir().unwrap();
+    let (checks, tests) = (d.path().join("src/check"), d.path().join("tests/it"));
+    for f in ["c39.rs", "c06.rs", "c120.rs"] {
+        touch(&checks, f);
+    }
+    touch(&tests, "check_c06.rs");
+    let reg = scan::registry_source(&checks).unwrap();
+    assert!(
+        reg.contains("pub mod c06;") && reg.contains("Box::new(c06::C06)") && !reg.contains("c6;"),
+        "{reg}"
+    );
+    let at = |s: &str| reg.find(&format!("Box::new({s}")).unwrap();
+    assert!(at("c06::") < at("c39::") && at("c39::") < at("c120::"), "{reg}");
+    assert!(scan::test_mods_source(&tests).unwrap().contains("mod check_c06;"));
+}
+
 /// The same new check reaches the two committed lists through `generate` once it is in the registry; a check with a JavaScript module
 /// is not in `conformance.rust`.
 #[test]
@@ -121,11 +141,30 @@ fn a_new_check_declaration_reaches_conformance_rust_and_the_readme_table() {
         .map(|v| v.as_str().unwrap())
         .collect();
     assert_eq!(rust.last(), Some(&"C999"), "{rust:?}");
-    assert!(!rust.contains(&"C06"), "C06 has a JavaScript module: {rust:?}");
+    // The examples are picked from the lists at run time, never typed (user decision 396): a check that the JavaScript host runs
+    // (`conformance.only`, with its module) and one of the registry with no module.
+    let js = lists::js_module_ids(&repo_root()).unwrap();
+    let only: Vec<String> = serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(repo_root().join(CONTRACT)).unwrap())
+        .unwrap()["conformance"]["only"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect();
+    let with_module = only
+        .iter()
+        .find(|id| js.contains(id.as_str()))
+        .expect("a check of conformance.only with a JavaScript module");
     assert!(
-        rust.contains(&"C139"),
-        "C139 has had no JavaScript module since 2026-12-11: {rust:?}"
+        !rust.contains(&with_module.as_str()),
+        "{with_module} has a JavaScript module: {rust:?}"
     );
+    let without = registry
+        .iter()
+        .map(|c| c.id())
+        .find(|id| !js.contains(*id))
+        .expect("a registry check with no JavaScript module");
+    assert!(rust.contains(&without), "{without} has no JavaScript module: {rust:?}");
     let row = out[1]
         .1
         .lines()

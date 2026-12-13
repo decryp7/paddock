@@ -1,0 +1,56 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C71"
+ ],
+ "findings": [
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/src/bare.rs",
+   "line": 4,
+   "message": "a sleep in a test is a settle: wait on the event, a channel or the FakeClock (ER-12, rule 49): fn t() { sleep(d); x.sleep(d); a::sleep(d); }",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/src/lib.rs",
+   "line": 4,
+   "message": "a sleep in a test is a settle: wait on the event, a channel or the FakeClock (ER-12, rule 49): fn t() { std::thread::sleep(d); }",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/src/q_tests.rs",
+   "line": 1,
+   "message": "a sleep in a test is a settle: wait on the event, a channel or the FakeClock (ER-12, rule 49): fn t() { thread::sleep(d); }",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/s.rs",
+   "line": 2,
+   "message": "a sleep in a test is a settle: wait on the event, a channel or the FakeClock (ER-12, rule 49): std::thread::sleep(d);",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/s.rs",
+   "line": 3,
+   "message": "a sleep in a test is a settle: wait on the event, a channel or the FakeClock (ER-12, rule 49): tokio::time::sleep(d).await;",
+   "fix": "Wait on the condition (an event, `expect.poll`, a locator assertion, `useTestClock`/`frozenClock`, the FakeClock), or for a real bound add `// conformance: hang-guard — <why>, <bound of at least 10 s>` on the line."
+  }
+ ],
+ "waived": [],
+ "errors": 5,
+ "warnings": 0
+}

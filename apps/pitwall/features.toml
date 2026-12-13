@@ -1,4 +1,4 @@
-# Pitwall's features register (ADR 0052 §1.4, check C85, report-only for now; `conformance/src/checks/C85-features-register.mjs` says what the keys mean).
+# Pitwall's features register (ADR 0052 §1.4, check C85, report-only for now; `tools/paddock-dev/src/check/c85.rs` says what the keys mean).
 #
 # Amended 2026-11-12 (user, cut review): every `owed_until` is `pitwall-v1.2.0` (it was `pitwall-v1.1.0`); 1.1's test kit is one tauri-driver
 # smoke (plan B9b). C85 is report-only and never blocks a tag (ADR 0052 amendment), so until 1.1.0 is tagged each owed entry is a warning

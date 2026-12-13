@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C114"
+ ],
+ "findings": [
+  {
+   "check": "C114",
+   "severity": "error",
+   "rule": 5,
+   "file": "a/.config/nextest.toml",
+   "line": 1,
+   "message": "a/.config/nextest.toml: file is gone from the working tree but still listed by git, so its workspace's tests have no time bound",
+   "fix": "Restore it (`git checkout -- a/.config/nextest.toml`) or remove it from git (`git rm a/.config/nextest.toml`) together with the workspace it served."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -1,0 +1,65 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C30"
+ ],
+ "findings": [
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/bad.rs",
+   "line": 7,
+   "message": "asserts on the wall clock: assert!(t.elapsed() < Duration::from_millis(700));",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/c.rs",
+   "line": 4,
+   "message": "asserts that a call outlasted by load finished within its grace: assert!(b.close());",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/new.rs",
+   "line": 5,
+   "message": "asserts on the wall clock: assert!(t.elapsed() < Duration::from_millis(700));",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/new.rs",
+   "line": 7,
+   "message": "asserts on the wall clock: assert!(t.elapsed() < Duration::from_millis(700));",
+   "fix": "Use a FakeClock (paddock-testkit re-exports paddock_jobs::time::FakeClock) or count items; a hang guard of at least 10 s may carry `// conformance: hang-guard`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "conformance/c30-allow.json",
+   "line": 1,
+   "message": "stale allow entry (a/tests/none.rs: assert!(t.elapsed() < Duration::from_millis(700));) matches no site",
+   "fix": "Remove it from conformance/c30-allow.json."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "conformance/c30-allow.json",
+   "line": 1,
+   "message": "stale allow entry (a/tests/c.rs: assert!(t.elapsed() < Duration::from_millis(700));) matches no site",
+   "fix": "Remove it from conformance/c30-allow.json."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 5
+}

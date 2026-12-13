@@ -1,0 +1,20 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C117"
+ ],
+ "findings": [
+  {
+   "check": "C117",
+   "severity": "error",
+   "rule": 3,
+   "file": ".gitea/actions/gates/action.yml",
+   "line": 7,
+   "message": "action gates (used by an isolated job): this step runs after a failed step (!cancelled()) but not after the job's setup failed (no PADDOCK_JOB_ABORTED test)",
+   "fix": "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (conformance/ci/kit.sh job_setup sets it when the job's setup failed)."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

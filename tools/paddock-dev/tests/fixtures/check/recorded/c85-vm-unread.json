@@ -1,0 +1,22 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "error",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "not measured: scripts/vm-smoke/manifest.mjs was not read (no --paddock checkout given, or it has no manifest), so no vm step could be looked up",
+   "fix": "Run with --paddock <repository root>.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -69,7 +69,7 @@ export function indexText(mods) {
 /**
  * conformance/paddock.ci.json with `conformance.only` rewritten: every module's id in id order, less `conformance.skip`'s keys.
  * Throws when `skip` is missing, names a check that has no module, or gives no reason, and when `strict` names a check that
- * does not run.
+ * runs on neither host.
  */
 export function contractText(text, mods) {
   const json = JSON.parse(text);
@@ -79,14 +79,16 @@ export function contractText(text, mods) {
   if (!skip || typeof skip !== 'object' || Array.isArray(skip)) {
     throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` must be an object of check id to the reason Paddock does not run it`);
   }
-  const ids = new Set(mods.map((m) => m.id));
+  // A skipped id may be one the Rust host runs (`conformance.rust`): the Rust engine applies `skip` too, so it needs no JavaScript module.
+  const ids = new Set([...mods.map((m) => m.id), ...(c.rust ?? [])]);
   for (const [id, why] of Object.entries(skip)) {
-    if (!ids.has(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` names ${id}, which has no module in conformance/src/checks: remove the entry`);
+    if (!ids.has(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.skip\` names ${id}, which has no module in conformance/src/checks and is not in \`conformance.rust\`: remove the entry`);
     if (typeof why !== 'string' || !why.trim()) throw new Error(`${CONTRACT_PATH}: \`conformance.skip.${id}\` needs the reason Paddock does not run it`);
   }
   const only = mods.map((m) => m.id).filter((id) => !(id in skip));
+  // A strict id runs on the JavaScript host (`only`) or on the Rust host (`rust`, written by `./dev check lists`): `ci conformance-args` sends it to the one that runs it.
   for (const id of c.strict ?? []) {
-    if (!only.includes(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.strict\` names ${id}, which does not run (no module, or skipped)`);
+    if (!only.includes(id) && !(c.rust ?? []).includes(id)) throw new Error(`${CONTRACT_PATH}: \`conformance.strict\` names ${id}, which does not run (no module, or skipped)`);
   }
   c.only = only;
   return `${JSON.stringify(json, null, 2)}\n`;
