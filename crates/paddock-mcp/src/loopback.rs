@@ -1994,7 +1994,7 @@ mod tests {
     #[test]
     fn a_stop_returns_within_its_bound_and_names_a_thread_that_overran() {
         capture_logs();
-        let serving = serve_with(
+        let mut serving = serve_with(
             test_server(),
             Arc::new(crate::keys::KeyStore::new()),
             TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -2005,6 +2005,22 @@ mod tests {
             },
         )
         .unwrap();
+        // The real accept thread must not be the one that races the 100 ms bound: swap in one that has already ended, so
+        // only the stuck member can overrun. The real one is ended after the stop.
+        let real = serving
+            .accept
+            .replace(Member::spawn(
+                "the accept thread".into(),
+                Weak::new(),
+                || {},
+            ))
+            .unwrap();
+        paddock_testkit::wait_until_within("the stand-in accept thread to end", GUARD, || {
+            serving
+                .accept
+                .as_ref()
+                .is_some_and(|m| m.handle.is_finished())
+        });
         // A member that ends only when the test lets it (a stand-in for a thread stuck in a handler).
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         spawn_member(
@@ -2023,6 +2039,7 @@ mod tests {
         });
         let returned = stopped.recv_timeout(GUARD);
         drop(release);
+        let _ = real.end_within(Instant::now() + GUARD);
         assert!(
             returned.is_ok(),
             "stop waited past its bound for a thread that did not end"
@@ -2138,7 +2155,7 @@ mod tests {
             TcpListener::bind("127.0.0.1:0").unwrap(),
             4,
             Bounds {
-                stop: Duration::from_millis(300),
+                stop: GUARD,
                 ..Bounds::serving()
             },
         )
@@ -2155,11 +2172,12 @@ mod tests {
                     let _ = stuck.recv();
                 },
             );
+            // The member ends at once; the stop counts it only if it waited for it after the accept thread ended.
+            drop(release);
         });
         let real = serving.accept.replace(stand_in).unwrap();
         let port = serving.addr().port();
         serving.stop();
-        drop(release);
         // The real accept thread sees the stop at its backstop.
         let _ = real.end_within(Instant::now() + GUARD);
         let line = wait_for_line(
@@ -2168,7 +2186,7 @@ mod tests {
         )
         .expect("a line for the stop");
         assert!(
-            line.contains("1 overran (a connection accepted during the stop overran)"),
+            line.contains("2 thread(s) ended, 0 panicked, 0 overran"),
             "{line}"
         );
     }

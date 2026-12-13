@@ -728,7 +728,10 @@ fn explain_on(path: &str, e: std::io::Error, logon: &[i32], macos: bool) -> Sour
         )),
         ErrorKind::NotFound => SourceError::NotFound(format!("The folder {path} does not exist.")),
         ErrorKind::NotADirectory => SourceError::InvalidConfig(format!("{path} is a file, not a folder.")),
-        _ if is_network_path(path) => SourceError::Unreachable(format!("{path} is not reachable ({e}). {} Spotter will try again.", offline_hint(path))),
+        _ if is_network_path(path) => SourceError::Unreachable(format!(
+            "{path} is not reachable ({e}). {} Spotter will try again.",
+            offline_hint(path)
+        )),
         _ => SourceError::Failed(format!("{path} could not be read ({e}).")),
     }
 }
@@ -931,18 +934,20 @@ mod tests {
         touch(d.path(), "stable-1.zip", "done");
         touch(d.path(), "growing-2.zip", "a");
         let path = d.path().join("growing-2.zip");
-        let writer = std::thread::spawn(move || {
-            use std::io::Write;
-            for _ in 0..8 {
-                std::thread::sleep(Duration::from_millis(60));
+        // The copy goes on inside the settle wait: the sink runs on the scan thread on the first Settling report, after
+        // the listing and before the re-look, so no writer thread races the wait.
+        let appended = std::sync::atomic::AtomicBool::new(false);
+        let job = Job::new(Cancel::new(), move |p| {
+            if p.phase == Phase::Settling && !appended.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                use std::io::Write;
                 let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
                 f.write_all(b"more").unwrap();
             }
-        });
+        })
+        .with_interval(Duration::ZERO);
         let mut src = source(d.path(), &[]);
         src.limits.settle_secs = 1;
-        let first = scan(request(src.clone())).await.unwrap();
-        writer.join().unwrap();
+        let first = scan_job(request(src.clone()), &job).await.unwrap();
         assert_eq!(names(&first), ["stable-1.zip"], "{:?}", first.stats);
         assert_eq!(first.stats.settling, 1);
         assert!(
@@ -1321,27 +1326,26 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         touch(d.path(), "a-1.zip", "one");
         let src = source(d.path(), &[("settleSeconds", "30")]);
-        let (job, seen, cancel) = recording_job(Duration::ZERO);
-        let began = Instant::now();
-        let watcher = {
-            let seen = seen.clone();
-            tokio::spawn(async move {
-                loop {
-                    if seen.lock().unwrap().iter().any(|p| p.phase == Phase::Settling) {
-                        cancel.cancel();
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-        };
+        // Cancel from the sink on the first Settling report (it runs on the scan thread before the wait's first look).
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Cancel::new();
+        let (sink, stop) = (seen.clone(), cancel.clone());
+        let job = Job::new(cancel, move |p| {
+            if p.phase == Phase::Settling {
+                stop.cancel();
+            }
+            sink.lock().unwrap().push(p.clone());
+        })
+        .with_interval(Duration::ZERO);
         let e = scan_job(request(src), &job).await.unwrap_err();
-        watcher.await.unwrap();
         assert_eq!(e.message(), CANCELLED);
         assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "the 30 s wait did not run out: {:?}",
-            began.elapsed()
+            !seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|p| p.phase == Phase::Settling && Some(p.done) == p.total),
+            "the 30 s wait was ended by the cancel, not by running out"
         );
         let settling = seen.lock().unwrap().iter().find(|p| p.phase == Phase::Settling).cloned().unwrap();
         assert_eq!((settling.unit, settling.total), (Unit::Count, Some(30)));

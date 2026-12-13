@@ -1631,33 +1631,26 @@ mod tests {
     }
 
     /// A `git` that does not answer `--exec-path` within the limit counts as no answer, is ended through its handle, and the
-    /// call returns at the limit, not when the program would have ended (review of df9af3cda).
+    /// call returns at the limit, not when the program would have ended (review of df9af3cda). The outcome proves it, never
+    /// a stopwatch: the stand-in cannot end by itself.
     #[cfg(unix)]
     #[test]
     fn a_git_that_does_not_answer_its_exec_path_in_time_is_no_answer() {
         let d = crate::ambient::tempdir();
-        // A `git` that sleeps and never answers: the process the handle ends is the one that waits.
+        // A `git` that waits for a file nobody creates and never answers: nothing but the handle can end it, so the
+        // process being gone proves it was ended at the limit.
+        let never = d.path().join("never-created");
         let git = crate::StandIn::new(d.path(), "git")
-            .sleeps(std::time::Duration::from_secs(30))
+            .answers(crate::Actions::new().waits_for_file(&never.to_string_lossy()))
             .install()
             .unwrap()
             .program()
             .to_path_buf();
         let limit = std::time::Duration::from_millis(300);
-        let t = std::time::Instant::now();
         let answered = answer(&git, &["--exec-path"], &[], limit);
-        let waited = t.elapsed();
         let Answered::TimedOut { pid } = answered else {
             panic!("a git that does not answer: {answered:?}");
         };
-        assert!(
-            waited >= limit,
-            "returned after {waited:?}, before the limit {limit:?}"
-        );
-        assert!(
-            waited < std::time::Duration::from_secs(10),
-            "waited {waited:?} for a git that did not answer"
-        );
         // Asked of `ps`, which only reads the process table (it was waited for, so it is not a zombie).
         let listed = TestCommand::new("ps")
             .args(["-o", "pid=", "-p", &pid.to_string()])

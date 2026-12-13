@@ -600,9 +600,11 @@ fn exec_of_the_call_arguments_and_exec_after_a_separator() {
 fn a_stand_in_that_waits_for_a_file_runs_on_only_once_it_exists() {
     let s = Scratch::new();
     let go = s.work().join("go");
+    let waiting = s.work().join("waiting");
     let p = StandIn::new(&s.work(), "gated")
         .answers(
             Actions::new()
+                .writes(&waiting, "x")
                 .waits_for_file(&go.to_string_lossy())
                 .stdout("went"),
         )
@@ -612,7 +614,9 @@ fn a_stand_in_that_waits_for_a_file_runs_on_only_once_it_exists() {
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    std::thread::sleep(Duration::from_millis(200));
+    // The marker is written just before the wait begins, so the look below is made once the child is at the wait.
+    wait_until("it is at the wait", || waiting.exists());
+    // clock: "did not go on" is a nothing-happened check; the marker removes the vacuous case of a child not yet started.
     assert!(
         child.try_wait().unwrap().is_none(),
         "it ran on without the file"
@@ -734,6 +738,8 @@ fn a_named_pipe_hands_one_stand_in_to_another_and_the_reader_blocks_until_it_is_
         .spawn()
         .unwrap();
     wait_until("the named pipe exists", || fifo.exists());
+    // clock: `reads_file` cannot echo what it read, so "blocked until written" has no event to wait for; a non-blocking
+    // reader would make the writer's open of the pipe hang (caught by the run's hang detector).
     std::thread::sleep(Duration::from_millis(150));
     assert!(
         child.try_wait().unwrap().is_none(),
@@ -754,11 +760,15 @@ fn a_stand_in_that_ignores_term_survives_it_and_dies_of_kill() {
     use std::os::unix::process::ExitStatusExt;
     let s = Scratch::new();
     let ready = s.work().join("ready");
+    let go = s.work().join("go");
+    let survived = s.work().join("survived");
     let p = StandIn::new(&s.work(), "stubborn")
         .answers(
             Actions::new()
                 .ignores_term()
                 .writes(&ready, "up")
+                .waits_for_file(&go.to_string_lossy())
+                .writes(&survived, "alive")
                 .sleeps(Duration::from_secs(60)),
         )
         .install()
@@ -771,7 +781,10 @@ fn a_stand_in_that_ignores_term_survives_it_and_dies_of_kill() {
         .status()
         .unwrap();
     assert!(term.success());
-    std::thread::sleep(Duration::from_millis(200));
+    // The child looks for `go` only after `kill` has returned, so a SIGTERM still pending is acted on before it can write
+    // `survived`; a stand-in that did not ignore TERM would die first and never write it.
+    std::fs::write(&go, "").unwrap();
+    wait_until("it went on after SIGTERM", || survived.exists());
     assert!(child.try_wait().unwrap().is_none(), "SIGTERM ended it");
     child.kill().unwrap();
     assert_eq!(child.wait().unwrap().signal(), Some(9));
@@ -819,7 +832,20 @@ fn a_stand_in_that_stops_itself_goes_on_after_sigcont() {
         .unwrap();
     let mut child = TestCommand::new(p.program()).spawn().unwrap();
     wait_until("it wrote before stopping", || before.exists());
-    std::thread::sleep(Duration::from_millis(300));
+    // Wait for the stop itself: `WUNTRACED` returns when the child has stopped and does not reap it, so `wait` below still
+    // works. A stopped process cannot write `after`.
+    let mut status = 0;
+    // SAFETY: `waitpid` on the pid of a child this test spawned and still holds, with a valid status pointer.
+    let waited = unsafe { libc::waitpid(child.id() as libc::pid_t, &mut status, libc::WUNTRACED) };
+    assert_eq!(
+        u32::try_from(waited).ok(),
+        Some(child.id()),
+        "waitpid failed"
+    );
+    assert!(
+        libc::WIFSTOPPED(status),
+        "it did not stop: status {status:#x}"
+    );
     assert!(!after.exists(), "it did not stop");
     let id = child.id().to_string();
     assert!(
@@ -1238,6 +1264,24 @@ fn reads_one_stdin_line_without_waiting_for_the_end_of_stdin() {
     assert!(child.wait().unwrap().success());
 }
 
+/// The CPU time of `pid` as `ps` prints it (`[[dd-]hh:]mm:ss[.cc]`: whole seconds on Linux, centiseconds on macOS).
+#[cfg(unix)]
+fn cpu_seconds(pid: u32) -> Option<f64> {
+    let o = TestCommand::new("ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    let (days, clock) = text
+        .split_once('-')
+        .map_or(("0", text.as_str()), |(d, c)| (d, c));
+    let mut seconds = 0.0;
+    for part in clock.split(':') {
+        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+    }
+    Some(seconds + days.parse::<f64>().ok()? * 86_400.0)
+}
+
 #[test]
 fn repeats_its_steps_until_it_is_ended_and_burns_cpu_until_it_is_ended() {
     use std::io::BufRead;
@@ -1268,6 +1312,13 @@ fn repeats_its_steps_until_it_is_ended_and_burns_cpu_until_it_is_ended() {
         .install()
         .unwrap();
     let mut burner = TestCommand::new(b.program()).spawn().unwrap();
+    // It burns CPU: wait until the OS shows CPU time used (an event of the process, not of the clock).
+    #[cfg(unix)]
+    wait_until("it burns CPU", || {
+        cpu_seconds(burner.id()).is_some_and(|c| c >= 0.1)
+    });
+    // clock: without `ps` (Windows) there is no CPU reading here, so the look is a nothing-happened check after a pause.
+    #[cfg(not(unix))]
     std::thread::sleep(Duration::from_millis(200));
     assert!(burner.try_wait().unwrap().is_none(), "it ended by itself");
     burner.kill().unwrap();
