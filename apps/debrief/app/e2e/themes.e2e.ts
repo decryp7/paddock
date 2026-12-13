@@ -95,6 +95,7 @@ test('Precision draws bracket runs and barcode lanes, in the family font', async
   // One family on every OS and in every theme (user decision 354): Inter for the interface, JetBrains Mono for log text.
   const font = () => page.locator('debrief-status-bar').evaluate((el) => getComputedStyle(el).fontFamily);
   expect(await font()).toMatch(/^Inter\b/);
+  // Chromium serializes the family name quoted ("JetBrains Mono"), WebKit as the identifier it was written as (run 10269, CSSOM serialization).
   const time = gridRows(page).locator('.time').first();
-  expect(await time.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^"JetBrains Mono"/);
+  expect(await time.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^"?JetBrains Mono"?(,|$)/);
 });
