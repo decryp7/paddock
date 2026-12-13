@@ -48,6 +48,18 @@ static VITEST_STARTED: LazyLock<Regex> =
     LazyLock::new(|| re(r"^\s*RUN\s+v\d|^\s+[✓❯↓×]\s+(?:\S+\s+)?\S+\.(?:spec|test)\.[cm]?[jt]sx?\s+\(\d+ tests?"));
 static VITEST_FILES: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*Test Files\s+(?:(\d+) failed)?"));
 
+/// Whether `line` (already plain text) is one the Playwright or vitest readers of this file use: Playwright's `Running N tests`, its
+/// `N flaky|failed|interrupted` headers and the names listed under them, its final count, and vitest's `RUN` and `Test Files` lines.
+/// The recorder of replay fixtures ([`super::record::trim_log`]) keeps exactly these, so a recording is read as the whole log was.
+pub fn reads(line: &str) -> bool {
+    PW_RUNNING.is_match(line)
+        || PW_SECTION.is_match(line)
+        || PW_FINAL.is_match(line)
+        || VITEST_FILES.is_match(line)
+        || VITEST_STARTED.is_match(line)
+        || PW_ITEM.is_match(line)
+}
+
 /// A Playwright list being read: which list, how many names its header promised, how many were read.
 struct PwList {
     flaky: bool,

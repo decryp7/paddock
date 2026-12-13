@@ -113,6 +113,41 @@ fn record_zip(r: &Record) -> Vec<u8> {
 }
 
 #[test]
+fn a_record_keeps_the_plans_scope_line_and_is_read_as_before() {
+    // The plan job adds its scope line to the record (the log that holds it can be cut short, run 10253); the nightly's reader still
+    // parses the record, and the trial reader finds the line in the artifact.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("plan-record").join(RECORD_FILE);
+    save(&FileSink { path: file.clone() }, &rec(4, true)).unwrap();
+    let line = "plan scope: {\"v\":3}";
+    let with = crate::escape_ci::cmd::record_with_scope(&std::fs::read_to_string(&file).unwrap(), line).unwrap();
+    assert_eq!(
+        Record::parse(&with).unwrap(),
+        rec(4, true),
+        "an extra key changes nothing the nightly reads"
+    );
+    assert!(
+        crate::escape_ci::cmd::record_with_scope("[1]", line).is_err() && crate::escape_ci::cmd::record_with_scope("no", line).is_err()
+    );
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips
+        .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, with.as_bytes(), true));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
+    // A record from before the line was kept, and a run with no artifact: no scope, not an error.
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips.insert(format!("{API}/artifacts/9/zip"), record_zip(&rec(4, true)));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![]);
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+}
+
+#[test]
 fn a_record_round_trips_through_the_artifact_store() {
     // The writer: the plan job's file, exactly what the upload step sends.
     let dir = tempfile::tempdir().unwrap();

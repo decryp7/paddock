@@ -455,10 +455,74 @@ pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_s
 /// against that commit's first parent in the current clone: a commit this clone does not hold is not measured, never untouched.
 pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String], only_run: Option<u64>) -> Trial {
     let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    trial_touching(client, workflow, branch, member_sha, needs, only_run, &mut |client, run| {
-        let parents = client.commit_parents(&run.head_sha).ok().flatten()?;
-        green::plan_touched_range(&root, parents.first()?, &run.head_sha)
-    })
+    trial_with_own_workflows(
+        client,
+        workflow,
+        branch,
+        member_sha,
+        needs,
+        only_run,
+        &|app| own_workflow(&root, app),
+        &mut |client, run| {
+            let parents = client.commit_parents(&run.head_sha).ok().flatten()?;
+            green::plan_touched_range(&root, parents.first()?, &run.head_sha)
+        },
+    )
+}
+
+/// The workflow that carries an app's whole CI when it is not a leg of ci.yml: `workflow` of `apps/<app>/paddock.ci.json` read from `root`
+/// (Debrief's `debrief.yml`; ADR 0014's last amendment). `None` for an app that is a leg of ci.yml, or whose contract cannot be read.
+pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json"))).ok()?;
+    let contract: serde_json::Value = serde_json::from_str(&text).ok()?;
+    contract["workflow"]
+        .as_str()
+        .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
+        .map(str::to_string)
+}
+
+/// [`trial_touching`] for a member that needs apps: an app whose CI is its own workflow ([`own_workflow`]) has its leg there, so the
+/// trial of the same member in that workflow stands for it (decision 306); the rest are legs of `workflow`. The answer is the worst of
+/// the parts (red, not measured, running, no run, green), and green names the run of `workflow`.
+#[allow(clippy::too_many_arguments)]
+pub fn trial_with_own_workflows(
+    client: &mut Client,
+    workflow: &str,
+    branch: &str,
+    member_sha: &str,
+    needs: &[String],
+    only_run: Option<u64>,
+    own: &dyn Fn(&str) -> Option<String>,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
+    let (own_apps, ci_needs): (Vec<&String>, Vec<&String>) = needs.iter().partition(|a| own(a).is_some_and(|w| w != workflow));
+    let ci_needs: Vec<String> = ci_needs.into_iter().cloned().collect();
+    let mut parts = vec![trial_touching(client, workflow, branch, member_sha, &ci_needs, only_run, touched)];
+    let mut done = std::collections::BTreeSet::new();
+    for app in own_apps {
+        let Some(wf) = own(app) else { continue };
+        if done.insert(wf.clone()) {
+            // Each own workflow's trial of this member stands for the apps whose CI it is: its own plan job declares what it ran.
+            parts.push(trial_touching(client, &wf, branch, member_sha, &[], None, touched));
+        }
+    }
+    worst_of(parts)
+}
+
+/// The least good of several trial answers (red, not measured, running, no run, green); the first part, `ci.yml`'s, names a green run.
+fn worst_of(parts: Vec<Trial>) -> Trial {
+    let rank = |t: &Trial| match t {
+        Trial::Red { .. } => 0,
+        Trial::NotMeasured(_) => 1,
+        Trial::Running { .. } => 2,
+        Trial::NoRun => 3,
+        Trial::Green { .. } => 4,
+    };
+    let first_green = parts.iter().find(|t| matches!(t, Trial::Green { .. })).cloned();
+    match parts.into_iter().min_by_key(rank) {
+        Some(Trial::Green { .. }) | None => first_green.unwrap_or(Trial::NoRun),
+        Some(worst) => worst,
+    }
 }
 
 /// [`trial_needing`] reading one run (`only_run`, `ci trial-verdict --run`) or the newest of this head, with the change the trial
@@ -511,16 +575,25 @@ fn declared_of_run(
     let Some(plan) = jobs.iter().find(|j| crate::plan_since::is_plan_name(&j.name)) else {
         return Err("no plan job".into());
     };
-    let log = match client.log(plan.id) {
-        Ok(Some(log)) => log,
-        Ok(None) => return Err("the plan job has no log".into()),
-        Err(e) => return Err(format!("the plan job's log could not be read: {e}")),
+    // The scope line is in the plan job's log and, from the same plan, in its `plan-record` artifact: a log the server lost or cut short
+    // (run 10253 kept 7.8 KB) is read from the artifact before the scope is given up (ER-33: not measured only when both fail).
+    let from_log = match client.log(plan.id) {
+        Ok(Some(log)) => run_scope::read(&log).ok_or_else(|| format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+        Ok(None) => Err("the plan job has no log".to_string()),
+        Err(e) => Err(format!("the plan job's log could not be read: {e}")),
     };
-    let d = match run_scope::read(&log) {
-        Some(Ok(d)) if d.workflow == workflow => d,
-        Some(Ok(d)) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
-        Some(Err(e)) => return Err(e),
-        None => return Err(format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+    let read = match from_log {
+        Ok(read) => read,
+        Err(why) => match crate::escape_ci::artifact::scope_of_run(client, run_id) {
+            Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
+            Ok(None) => return Err(format!("{why}; and its plan record keeps no scope")),
+            Err(e) => return Err(format!("{why}; and its plan record could not be read: {e}")),
+        },
+    };
+    let d = match read {
+        Ok(d) if d.workflow == workflow => d,
+        Ok(d) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
+        Err(e) => return Err(e),
     };
     Ok((d, jobs))
 }
@@ -2371,6 +2444,48 @@ mod tests {
         let mut f = flaky_only_trial();
         let t = grade_trial(&mut f, None, None);
         assert!(matches!(t, Trial::NotMeasured(_)), "{t:?}");
+    }
+
+    /// A green trial `9` whose plan job's log was cut short by the server (the run 10253 shape: it ends after the checkout step).
+    fn green_trial_with_cut_plan_log() -> Fake {
+        let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "success")], &[(TRIAL_HEAD, MEMBER)]);
+        trial_scope(&mut f, 9, "Fetching the repository\n[command]/usr/bin/git fetch\n", "success");
+        f
+    }
+
+    #[test]
+    fn a_trial_whose_plan_log_was_cut_short_reads_its_scope_from_the_plan_record() {
+        // Run 10253: green, 32 jobs, but 7.8 KB of the plan job's log. The plan also keeps its scope line in the `plan-record`
+        // artifact (escape_ci::cmd::add_scope); the trial reads it there before giving up.
+        let mut f = green_trial_with_cut_plan_log();
+        let record = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {},
+                                        "scope": run_scope::TEST_COMPLETE.trim_end()});
+        f.json(
+            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
+        );
+        f.zip(
+            &format!("{API}/artifacts/77/zip"),
+            crate::ci_runs::testutil::zip_of("record.json", record.to_string().as_bytes(), true),
+        );
+        assert_eq!(grade_trial(&mut f, None, Some(Touched::default())), Trial::Green { run: 9 });
+        // Neither place has it: not measured, never green (ER-33).
+        let mut f = green_trial_with_cut_plan_log();
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(why) if why.contains("logged no")), "{t:?}");
+        // A record from before the scope was kept there is the same: not measured.
+        let mut f = green_trial_with_cut_plan_log();
+        let old = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {}});
+        f.json(
+            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
+        );
+        f.zip(
+            &format!("{API}/artifacts/77/zip"),
+            crate::ci_runs::testutil::zip_of("record.json", old.to_string().as_bytes(), true),
+        );
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(_)), "{t:?}");
     }
 
     #[test]

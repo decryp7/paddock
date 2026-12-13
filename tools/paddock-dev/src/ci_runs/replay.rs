@@ -73,6 +73,12 @@ enum T {
     NotMeasured(&'static str),
 }
 
+/// The apps a shape's trial must have tested (`--needs-apps`), by shape name; a shape not listed needs none.
+const TRIAL_NEEDS: &[(&str, &[&str])] = &[(
+    "trial-own-workflow-debrief",
+    &["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"],
+)];
+
 /// One recorded shape and what every reader must answer on it.
 struct Shape {
     /// The folder below `tests/fixtures/runs`.
@@ -351,6 +357,45 @@ const SHAPES: &[Shape] = &[
         reuse: None,
         trial: Some(T::Green),
         why: "the same run when the plan reaches nothing of dyno: FLAKY tests in untouched code are fix items, the trial is green, not red as before",
+    },
+    Shape {
+        name: "trial-playwright-flaky-e2e",
+        workflow: "ci.yml",
+        run: 10212,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "a trial whose dyno e2e job failed once in a Playwright test that passed its retry (`1 flaky`), and a Windows paddock-dev test that did too: both are test runners, the plan reaches neither test, so the trial is green; the tool's `command failed (exit N): ... npx playwright test` annotation was read as a step that is no test",
+    },
+    Shape {
+        name: "trial-plan-log-truncated",
+        workflow: "ci.yml",
+        run: 10253,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::NotMeasured("logged no \"plan scope: \" line")),
+        why: "a green trial whose plan job's log ended after the checkout step (the server kept 7.8 KB) and which saved no scope in its plan record: the scope cannot be read from either place, so not measured, never green (ER-33)",
+    },
+    Shape {
+        name: "trial-own-workflow-debrief",
+        workflow: "ci.yml",
+        run: 10255,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "a member that reaches debrief and six apps whose legs are ci.yml's: debrief's leg is its own workflow (`workflow` in apps/debrief/paddock.ci.json), so the debrief.yml trial of the same member (run 10258, green) is that app's leg and the trial is green",
     },
     Shape {
         name: "trial-flaky-spotter-render",
@@ -677,9 +722,22 @@ fn every_shape_is_answered_as_written_down() {
             let commit: Value = serde_json::from_slice(&commit).unwrap();
             let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
             let mut f = serve(s.name);
-            let got = verdict::trial_touching(&mut client(&mut f), s.workflow, &branch, &member, &[], None, &mut |_, _| {
-                s.touched.read()
-            });
+            let needs: Vec<String> = TRIAL_NEEDS
+                .iter()
+                .find(|(n, _)| *n == s.name)
+                .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
+                .unwrap_or_default();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let got = verdict::trial_with_own_workflows(
+                &mut client(&mut f),
+                s.workflow,
+                &branch,
+                &member,
+                &needs,
+                None,
+                &|app| verdict::own_workflow(&root, app),
+                &mut |_, _| s.touched.read(),
+            );
             let ok = match (&got, want) {
                 (verdict::Trial::Green { run }, T::Green) => *run == s.run,
                 (verdict::Trial::Red { run, reason }, T::Red(phrase)) => *run == s.run && reason.contains(phrase),

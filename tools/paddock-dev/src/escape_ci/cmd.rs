@@ -107,6 +107,40 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
     }
 }
 
+/// The key under which the plan job also keeps its scope line (`plan scope: {json}`) in the record: the log that holds it can be
+/// lost or cut short by the server (run 10253: 7.8 KB of the plan job's log), the artifact is not.
+pub const SCOPE_KEY: &str = "scope";
+
+/// `record` (the JSON [`save_ci`] wrote) with the scope `line` under [`SCOPE_KEY`]; every other field is kept, so [`crate::escape::Record::parse`]
+/// reads it as before.
+pub fn record_with_scope(record: &str, line: &str) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(record).map_err(|e| format!("not JSON: {e}"))?;
+    v.as_object_mut().ok_or("not an object")?.insert(SCOPE_KEY.into(), line.into());
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+/// Adds the plan's scope line to the record [`save_ci`] wrote, so a reader that finds the plan job's log cut short reads the same
+/// declaration from the artifact ([`super::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
+/// the record was not saved) it does nothing, and a record that cannot be rewritten is a `::warning::` (the log line is the other copy).
+pub fn add_scope(line: &str, log: &mut dyn FnMut(&str)) {
+    if !std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+        return;
+    }
+    let Some(file) = std::env::var_os(RECORD_FILE_ENV).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let file = std::path::PathBuf::from(file);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let rewritten = record_with_scope(&text, line).and_then(|t| std::fs::write(&file, t).map_err(|e| format!("{}: {e}", file.display())));
+    if let Err(e) = rewritten {
+        log(&format!(
+            "::warning::the plan's scope line was not added to its record ({e}); a reader that cannot read this job's log cannot read the scope either. Next: nothing; the log line is the other copy."
+        ));
+    }
+}
+
 /// The failures of a nightly's run, from its failed jobs: a job names its project (the run's scope line, or the leg's app) and its OS. A failed
 /// job that cannot be mapped is returned as a line: not measured, never dropped.
 pub fn failures_of(plan: &crate::plan_since::SincePlan) -> (Vec<Failure>, Vec<String>) {
