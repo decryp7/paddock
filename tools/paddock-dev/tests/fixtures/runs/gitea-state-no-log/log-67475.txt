@@ -1,0 +1,6 @@
+2026-12-11T15:54:56.4304553Z Job: app
+2026-12-11T15:56:06.8825764Z [32;1m    Starting[0m [1m2911[0m tests across [1m68[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-11T15:58:12.6073033Z [32;1m     Summary[0m [ 125.729s] [1m2911[0m tests run: [1m2911[0m [32;1mpassed[0m ([1m37[0m [33;1mleaky[0m), [1m16[0m [33;1mskipped[0m
+2026-12-11T15:58:50.4829470Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T15:58:50.4836042Z Cleaning up container for job app dyno (windows-latest)
+2026-12-11T15:58:59.9042709Z Job succeeded

@@ -71,7 +71,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C155 | hostTests exceptions agree with the OS placement derived from the code | root | gate | all | ported |
 | C173 | No new shell, PowerShell, Python or JavaScript tooling file outside the allow list and its shrink-only baseline | root | gate | all | born in Rust |
 | C174 | a test fixture that builds a git repository with many git starts uses paddock-testkit's git_fixture | root | report-only | all | born in Rust |
-| C175 | a PADDOCK_ variable is read through paddock-ci-config's settings, not by a string literal in the tools | root | report-only | all | born in Rust |
+| C175 | a PADDOCK_ variable is read through paddock-ci-config's settings, not by a string literal in the tools | root | gate | all | born in Rust |
 | C176 | a test builds its paths in a temp folder it owns, never by joining onto the shared temp parent | root | report-only | all | born in Rust |
 | C177 | a test does not read a register a tool writes as the live file: a fixture copy, or its shape through the accessor | root | report-only | all | born in Rust |
 | C178 | paddock-dev's modules refer only to their own layer or a layer it uses (tools/paddock-dev/layers.toml) | root | gate | all | born in Rust |
@@ -83,7 +83,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C184 | a composite action reads only the expression contexts an action gets (no vars, secrets or needs) | root | gate | all | born in Rust |
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | gate | all | born in Rust |
 | C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | gate | all | born in Rust |
-| C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | report-only | all | born in Rust |
+| C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | gate | all | born in Rust |
 | C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | report-only | all | born in Rust |
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
