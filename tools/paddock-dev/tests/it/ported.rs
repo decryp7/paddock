@@ -38,7 +38,7 @@ const JS_RUN: &str = r#"
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 const { runChecks } = await import(pathToFileURL(join(process.cwd(), 'conformance/src/runner.mjs')).href);
-const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main', paddock: process.env.PORT_PADDOCK || undefined } });
+const r = await runChecks({ root: process.env.PORT_ROOT, app: process.env.PORT_APP, only: [process.env.PORT_ID], options: { baseRef: 'origin/main', paddock: process.env.PORT_PADDOCK || undefined, ...JSON.parse(process.env.PORT_OPTIONS || '{}') } });
 process.stdout.write(JSON.stringify(r));
 "#;
 
@@ -49,6 +49,11 @@ pub(crate) fn js_answer(id: &str, root: &Path, app: &str) -> Value {
 
 /// [`js_answer`] with a Paddock checkout (`--paddock`), for a check that compares an app with it (C13).
 pub(crate) fn js_answer_with(id: &str, root: &Path, app: &str, paddock: Option<&Path>) -> Value {
+    js_answer_opts(id, root, app, paddock, &json!({}))
+}
+
+/// [`js_answer_with`] with more options of the JavaScript run (`{"graph": "off"}`, `{"scope": "apps/x"}`).
+pub(crate) fn js_answer_opts(id: &str, root: &Path, app: &str, paddock: Option<&Path>, options: &Value) -> Value {
     let out = node(
         JS_RUN,
         &[
@@ -56,6 +61,7 @@ pub(crate) fn js_answer_with(id: &str, root: &Path, app: &str, paddock: Option<&
             ("PORT_APP", app.to_string()),
             ("PORT_ID", id.to_string()),
             ("PORT_PADDOCK", paddock.map(|p| p.display().to_string()).unwrap_or_default()),
+            ("PORT_OPTIONS", options.to_string()),
         ],
     );
     shared_part(&serde_json::from_str(&out).unwrap())
@@ -113,6 +119,31 @@ pub(crate) fn hold_as(case: &str, id: &str, root: &Path, app: &str) {
     }
     let want = crate::recorded::expect(case, &got);
     assert_eq!(got["findings"], want["findings"], "{id} on {case}");
+    assert_eq!(got, want, "{id} on {case}");
+}
+
+/// [`hold_as`] with run settings both hosts take: `js` are the JavaScript run's options, `rust` the same settings as the Rust host's
+/// config keys, and `scope` the run's `--scope`.
+pub(crate) fn hold_set(case: &str, id: &str, root: &Path, js: &Value, rust: &[(&str, Value)], scope: Option<&str>) {
+    let mut opts = options(id, root, "fixture");
+    opts.scope = scope.map(str::to_string);
+    for (k, v) in rust {
+        opts.config = opts.config.clone().with(k, v.clone());
+    }
+    let got = crate::recorded::scrub(shared_part(&run_checks(&opts, &registry()).unwrap().json()));
+    if js_module_present(id) {
+        let mut js = js.clone();
+        if let Some(s) = scope {
+            js["scope"] = json!(s);
+        }
+        let js = crate::recorded::scrub(js_answer_opts(id, root, "fixture", None, &js));
+        assert_eq!(
+            got["findings"], js["findings"],
+            "{id} on {case}: the Rust and JavaScript checks differ"
+        );
+        assert_eq!(got, js, "{id} on {case}: the Rust and JavaScript checks differ");
+    }
+    let want = crate::recorded::expect(case, &got);
     assert_eq!(got, want, "{id} on {case}");
 }
 

@@ -9,7 +9,6 @@ import C79 from './C79-orphan-guard-hooks.mjs';
 import C85 from './C85-features-register.mjs';
 import C91 from './C91-per-machine.mjs';
 import C98 from './C98-read-retry-optouts.mjs';
-import C99 from './C99-no-keychain.mjs';
 import C104 from './C104-doc-links.mjs';
 import C110 from './C110-fixture-identity.mjs';
 import C111 from './C111-workflow-yaml.mjs';
@@ -22,4 +21,4 @@ import C169 from './C169-write-atomic.mjs';
 import C171 from './C171-abs-path-literals.mjs';
 
 /** Every check, in id order. A check is { id, title, rule, run(ctx) -> findings[] | Promise<findings[]> }. */
-export const checks = [C07, C08, C23, C24, C34, C79, C85, C91, C98, C99, C104, C110, C111, C113, C128, C135, C140, C143, C169, C171];
+export const checks = [C07, C08, C23, C24, C34, C79, C85, C91, C98, C104, C110, C111, C113, C128, C135, C140, C143, C169, C171];

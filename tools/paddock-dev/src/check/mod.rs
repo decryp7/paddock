@@ -883,12 +883,13 @@ pub fn run_checks_in_at(
     let checks_run: Vec<String> = selected.iter().map(|c| c.id().to_string()).collect();
     let scoped_set: Rc<Vec<String>> = scoped.clone();
     let narrowed = matches!(scope, Scope::Files(_));
-    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers.
+    // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers, or a C99 waiver outside the
+    // run's `--scope apps/<app>` (C99 reads only the app, crates/ and its UI projects there).
+    let app_scope = opts.scope.clone();
     let skip_unused = move |w: &waivers::Waiver| {
-        narrowed
-            && !scoped_set
-                .iter()
-                .any(|f| waivers::path_matches(w.path.as_deref().unwrap_or_default(), f))
+        let path = w.path.as_deref().unwrap_or_default();
+        (narrowed && !scoped_set.iter().any(|f| waivers::path_matches(path, f)))
+            || (w.check.as_deref() == Some("C99") && !util::scope::in_scope(app_scope.as_deref(), path))
     };
     let (kept, mut waived) = waivers::apply(waivers::Applying {
         findings,

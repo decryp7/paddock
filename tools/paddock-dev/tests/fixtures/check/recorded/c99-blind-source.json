@@ -1,0 +1,33 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C99"
+ ],
+ "findings": [
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": "src/gone.rs",
+   "line": 1,
+   "message": "not measured: src/gone.rs could not be read, so a Keychain use in it cannot be seen",
+   "fix": "Make the file readable (permissions, encoding) and run the check again.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  },
+  {
+   "check": "C99",
+   "severity": "error",
+   "rule": 72,
+   "file": ".",
+   "line": 1,
+   "message": "not measured: no paddock.ci.json names a Cargo workspace, so the macOS dependency graph was not probed",
+   "fix": "Name the workspace in the app's paddock.ci.json (`cargo`).",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

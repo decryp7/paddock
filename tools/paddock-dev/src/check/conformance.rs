@@ -201,6 +201,10 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
     if let Some(p) = paddock_dir(o.value("paddock")) {
         config = config.with("paddock", json!(p.display().to_string()));
     }
+    // `--no-graph`: C99 leaves its dependency graph layers out and says so (the JavaScript host's `graph: 'skipped'`).
+    if o.flag("no-graph") {
+        config = config.with("graph", json!("skipped"));
+    }
     // Paddock's own root run leaves out what its contract skips (`conformance.skip` of conformance/paddock.ci.json, each with its reason):
     // the engine applies it (`check::excluded`), so a check does not answer "not applicable" for where it runs.
     if config.app() == "paddock" {

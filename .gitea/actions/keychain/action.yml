@@ -5,7 +5,7 @@ inputs:
     description: "The app a release judges, as apps/<app> or any path below it (reduced to apps/<app>): its workspaces, crates/ and its UI projects only (ER-31), so another app's finding cannot block it. Empty: the whole repository (ci.yml)."
     default: ""
   paddock:
-    description: "Folder of the Paddock checkout that holds conformance/ (. in the monorepo, .paddock when the job checked it out there)."
+    description: "Folder of the Paddock checkout that holds ./dev (. in the monorepo, .paddock when the job checked it out there). The job runs setup-rust first (./dev needs the pinned toolchain)."
     default: "."
 runs:
   using: composite
@@ -19,7 +19,7 @@ runs:
       run: |
         set -euo pipefail
         echo "C99: the whole repository"
-        node "$PADDOCK/conformance/bin/paddock-conformance.mjs" --app paddock --root . --only C99 || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }
+        "$PADDOCK/dev" conformance --app paddock --root . --only C99 || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }
 
     # One app (a release path, ER-31): the scope is the app folder, so another app's finding cannot block it.
     - if: ${{ inputs.scope != '' }}
@@ -37,4 +37,4 @@ runs:
         # A workspace in a subfolder of the app (apps/<app>/app/src-tauri) is still the app's: the scope is the app folder.
         SCOPE=$(printf '%s' "$SCOPE" | sed -E 's#^(apps/[^/]+).*#\1#')
         echo "C99: scope $SCOPE"
-        node "$PADDOCK/conformance/bin/paddock-conformance.mjs" --app paddock --root . --only C99 --scope "$SCOPE" || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }
+        "$PADDOCK/dev" conformance --app paddock --root . --only C99 --scope "$SCOPE" || { echo '::error::C99 found a way to the macOS Keychain, or could not look (see the findings above). Fix the finding, or read "check broken" / "not measured" as a failed check, not a pass (ADR 0057 section 3).'; exit 1; }

@@ -3,6 +3,7 @@
 //! `rust-test-items` for C35, `shared-enum-matches`, `mini-toml` for C85) are ported with their check in a later batch.
 
 pub mod full_checkout;
+pub mod keychain_graph;
 pub mod md_tables;
 pub mod scope;
 pub mod version;

@@ -1394,6 +1394,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # ./dev conformance runs C99: setup-rust installs the pinned toolchain ./dev builds with.
+      - uses: ./.gitea/actions/setup-rust
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+
       - uses: ./.gitea/actions/keychain
         with:
           scope: apps/debrief

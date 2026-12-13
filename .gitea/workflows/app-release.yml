@@ -429,6 +429,9 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
+      PADDOCK_DEV_DOWNLOAD: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -437,6 +440,9 @@ jobs:
           repository: decryp7/paddock
           ref: ${{ inputs.paddock-ref }}
           path: .paddock
+
+      # ./dev conformance runs C99: setup-rust installs the pinned toolchain ./dev builds with.
+      - uses: ./.paddock/.gitea/actions/setup-rust
 
       - uses: ./.paddock/.gitea/actions/keychain
         with:

@@ -61,14 +61,16 @@ pub fn lint_levels<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<(String,
 }
 
 /// One table of a TOML text: its header as written (comment stripped, trimmed) and its lines, header first.
-struct Table<'a> {
-    header: String,
-    lines: Vec<&'a str>,
+pub(crate) struct Table<'a> {
+    /// The header line, its comment stripped and trimmed.
+    pub(crate) header: String,
+    /// The table's lines, the header first.
+    pub(crate) lines: Vec<&'a str>,
 }
 
 /// The tables of a TOML text by their header lines, the way `tomlTables` of the JavaScript host cut it (line based on purpose: the
 /// lint tables are read as the author wrote them).
-fn toml_tables(text: &str) -> Vec<Table<'_>> {
+pub(crate) fn toml_tables(text: &str) -> Vec<Table<'_>> {
     let mut tables: Vec<Table> = Vec::new();
     for l in text.split('\n') {
         if TABLE_HEAD.is_match(l) || ARRAY_HEAD.is_match(l) {
