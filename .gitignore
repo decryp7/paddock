@@ -48,3 +48,6 @@ node_modules
 /engineering-playbook/
 /.claude/hooks/__pycache__/
 /.claude/hooks/lib/__pycache__/
+
+# The devkit tool's local build folder.
+/tools/devkit/target/
