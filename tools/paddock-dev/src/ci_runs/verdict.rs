@@ -83,6 +83,16 @@ pub enum Verdict {
     NotMeasured(String),
 }
 
+impl Verdict {
+    /// The run that decided a green verdict (a complete run, with or without fix items); `None` for red and not measured.
+    pub fn counting_run(&self) -> Option<u64> {
+        match self {
+            Verdict::Green { run } | Verdict::GreenWithFixItems { run, .. } => Some(*run),
+            Verdict::Red { .. } | Verdict::NotMeasured(_) => None,
+        }
+    }
+}
+
 /// Whether one run was full, as far as it could be read.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
@@ -459,30 +469,63 @@ pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_s
     Trial::NoRun
 }
 
+/// The declared scope of run `run_id` of `workflow` and its jobs, read from its plan job's log; `Err` says what could not be read.
+fn declared_of_run(
+    client: &mut Client,
+    run_id: u64,
+    workflow: &str,
+) -> Result<(run_scope::Declared, Vec<crate::ci_runs::client::TimedJob>), String> {
+    let jobs = match client.timed_jobs(run_id) {
+        Ok(Some(j)) => j,
+        Ok(None) => return Err("the server has no job list for the run".into()),
+        Err(e) => return Err(format!("the jobs could not be listed: {e}")),
+    };
+    let Some(plan) = jobs.iter().find(|j| crate::plan_since::is_plan_name(&j.name)) else {
+        return Err("no plan job".into());
+    };
+    let log = match client.log(plan.id) {
+        Ok(Some(log)) => log,
+        Ok(None) => return Err("the plan job has no log".into()),
+        Err(e) => return Err(format!("the plan job's log could not be read: {e}")),
+    };
+    let d = match run_scope::read(&log) {
+        Some(Ok(d)) if d.workflow == workflow => d,
+        Some(Ok(d)) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
+        Some(Err(e)) => return Err(e),
+        None => return Err(format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+    };
+    Ok((d, jobs))
+}
+
+/// The apps whose `app <app> (...)` legs the declared scope of run `run_id` expects: the apps a run that ended green tested (the
+/// landing verdict has already checked that every expected job ran). `Err` when the scope cannot be read (ER-33: nothing is assumed).
+pub fn apps_tested_by(client: &mut Client, workflow: &str, run_id: u64) -> Result<std::collections::BTreeSet<String>, String> {
+    let (d, _) =
+        declared_of_run(client, run_id, workflow).map_err(|why| format!("run {run_id}: its declared scope cannot be read ({why})"))?;
+    Ok(apps_of(&d))
+}
+
+/// The apps with a leg (`app <app> (<os>)`) in a declared scope.
+pub fn apps_of(d: &run_scope::Declared) -> std::collections::BTreeSet<String> {
+    d.expected
+        .keys()
+        .filter_map(|name| {
+            name.strip_prefix("app ")
+                .and_then(|rest| rest.split_once(" ("))
+                .map(|(app, _)| app.to_string())
+        })
+        .collect()
+}
+
 /// A trial run that ended green counts when its OWN declared scope ran: the trial is narrowed by design (only the member's affected
 /// jobs), so every job its scope line expects must have run and passed (a skipped or missing one is red), never a full scope: that
 /// belongs to the landing verdict ([`verdict`]). A plan job with no readable scope line, or the scope of another workflow, is not
 /// measured (ER-33).
 fn declared_scope_of_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     let not_measured = |why: String| Trial::NotMeasured(format!("run {}: its declared scope cannot be read ({why})", run.id));
-    let jobs = match client.timed_jobs(run.id) {
-        Ok(Some(j)) => j,
-        Ok(None) => return not_measured("the server has no job list for the run".into()),
-        Err(e) => return not_measured(format!("the jobs could not be listed: {e}")),
-    };
-    let Some(plan) = jobs.iter().find(|j| crate::plan_since::is_plan_name(&j.name)) else {
-        return not_measured("no plan job".into());
-    };
-    let log = match client.log(plan.id) {
-        Ok(Some(log)) => log,
-        Ok(None) => return not_measured("the plan job has no log".into()),
-        Err(e) => return not_measured(format!("the plan job's log could not be read: {e}")),
-    };
-    let d = match run_scope::read(&log) {
-        Some(Ok(d)) if d.workflow == run.workflow() => d,
-        Some(Ok(d)) => return not_measured(format!("its plan job declared the scope of {}", d.workflow)),
-        Some(Err(e)) => return not_measured(e),
-        None => return not_measured(format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+    let (d, jobs) = match declared_of_run(client, run.id, run.workflow()) {
+        Ok(x) => x,
+        Err(why) => return not_measured(why),
     };
     if d.expected.is_empty() {
         return not_measured("its scope line expects no job, so nothing was measured".into());
@@ -1096,6 +1139,11 @@ mod tests {
                 .collect(),
         );
         let need = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            apps_of(&d).into_iter().collect::<Vec<_>>(),
+            need(&["dyno"]),
+            "one app, however many OS legs; no ui job"
+        );
         assert_eq!(apps_in_scope(&d, &need(&["dyno"])), Ok(()));
         assert_eq!(apps_in_scope(&d, &[]), Ok(()), "a plain trial needs no app");
         let e = apps_in_scope(&d, &need(&["dyno", "pitcrew", "pitwall"])).unwrap_err();

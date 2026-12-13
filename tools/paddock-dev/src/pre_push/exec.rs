@@ -13,6 +13,7 @@ use crate::pathfind::on_path;
 use crate::throttle::{
     CAP_GRACE, LOCK_TAKEN, QUEUE_STALL, ROW_CAP, WAIT_BACKSTOP, slot_wait, stall_line_holder, wait_status, with_agent_name,
 };
+use paddock_ci_config::settings::PADDOCK_HEAVY_AT_ONCE;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -708,7 +709,7 @@ pub fn run_all_with(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> Vec
 /// (`gate::step_threads`: cores divided by the steps in flight). [`workers`] is one at machine load 20 or more, so a loaded machine
 /// runs one at a time. `PADDOCK_HEAVY_AT_ONCE` (a number from 1) overrides it, for a measurement (1 is the earlier behaviour).
 pub fn heavy_limit(env: &std::collections::HashMap<String, String>, workers: usize) -> usize {
-    env.get("PADDOCK_HEAVY_AT_ONCE")
+    env.get(PADDOCK_HEAVY_AT_ONCE.name)
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n >= 1)
         .unwrap_or(workers.max(1))
