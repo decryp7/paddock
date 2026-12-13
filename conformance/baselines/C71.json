@@ -148,12 +148,12 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 708,
+   "line": 721,
    "hash": "1fa9f6f51d67343b"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 876,
+   "line": 892,
    "hash": "45ddea1acd767c2a"
   },
   {
@@ -548,12 +548,12 @@
   },
   {
    "file": "apps/debrief/app/src/app/metrics/metrics.spec.ts",
-   "line": 385,
+   "line": 315,
    "hash": "2aced7bcbd1ee581"
   },
   {
    "file": "apps/debrief/app/src/app/metrics/metrics.spec.ts",
-   "line": 418,
+   "line": 347,
    "hash": "7a49582c912ad22f"
   },
   {
@@ -1282,11 +1282,6 @@
    "hash": "af4d226ec4967c29"
   },
   {
-   "file": "apps/debrief/crates/debrief-store-worker/tests/it/parity.rs",
-   "line": 210,
-   "hash": "ad246e7f5236447e"
-  },
-  {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
    "line": 123,
    "hash": "c0f7df0977a37afe"
@@ -1323,17 +1318,12 @@
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 553,
-   "hash": "1f59029f9370b7f7"
-  },
-  {
-   "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 567,
+   "line": 568,
    "hash": "a101d0b50615fe0b"
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 671,
+   "line": 672,
    "hash": "8a7b239b74fa9163"
   },
   {
@@ -1438,32 +1428,32 @@
   },
   {
    "file": "apps/dyno/app/src/app/features/counters/counters-page.spec.ts",
-   "line": 37,
+   "line": 31,
    "hash": "fab39cd8206d4975"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 51,
+   "line": 47,
    "hash": "2120f4a78d7eaac1"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 52,
+   "line": 48,
    "hash": "e226e1510bfa8756"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 391,
+   "line": 387,
    "hash": "cc501dc96ff7a6de"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 402,
+   "line": 398,
    "hash": "cf9e622456b95bd5"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 412,
+   "line": 408,
    "hash": "cc501dc96ff7a6de"
   },
   {
@@ -1478,22 +1468,22 @@
   },
   {
    "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 40,
+   "line": 36,
    "hash": "2120f4a78d7eaac1"
   },
   {
    "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 41,
+   "line": 37,
    "hash": "e226e1510bfa8756"
   },
   {
    "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 142,
+   "line": 138,
    "hash": "cc501dc96ff7a6de"
   },
   {
    "file": "apps/dyno/app/src/app/features/issues/issues-page.spec.ts",
-   "line": 150,
+   "line": 146,
    "hash": "cf9e622456b95bd5"
   },
   {
@@ -1513,7 +1503,7 @@
   },
   {
    "file": "apps/dyno/app/src/app/features/recorder/recorder-page.spec.ts",
-   "line": 39,
+   "line": 35,
    "hash": "e226e1510bfa8756"
   },
   {
@@ -1768,17 +1758,17 @@
   },
   {
    "file": "apps/pitwall/app/src/app/features/dashboard/dashboard.spec.ts",
-   "line": 259,
+   "line": 240,
    "hash": "f1c0c2c8d8033d79"
   },
   {
    "file": "apps/pitwall/app/src/app/features/dashboard/dashboard.spec.ts",
-   "line": 264,
+   "line": 245,
    "hash": "f1c0c2c8d8033d79"
   },
   {
    "file": "apps/pitwall/app/src/app/features/dashboard/dashboard.spec.ts",
-   "line": 286,
+   "line": 267,
    "hash": "f1c0c2c8d8033d79"
   },
   {
@@ -2198,7 +2188,7 @@
   },
   {
    "file": "ui/e2e/shell-demo-theme.spec.ts",
-   "line": 90,
+   "line": 82,
    "hash": "7bba35e4f6072e4b"
   },
   {
@@ -2213,7 +2203,7 @@
   },
   {
    "file": "ui/projects/paddock-ui/chart/src/chart.spec.ts",
-   "line": 181,
+   "line": 149,
    "hash": "6460a11b205cdcd7"
   },
   {

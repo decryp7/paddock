@@ -107,11 +107,6 @@
    "hash": "8c652b5267e94a90"
   },
   {
-   "file": "apps/debrief/app/src-tauri/src/jobs/service.rs",
-   "line": 1090,
-   "hash": "95aab429f1af29ca"
-  },
-  {
    "file": "apps/debrief/app/src-tauri/src/jobs/tests.rs",
    "line": 44,
    "hash": "4e176cc84d34e8bd"
@@ -120,11 +115,6 @@
    "file": "apps/debrief/app/src-tauri/src/lib.rs",
    "line": 1266,
    "hash": "5e357144c042ec53"
-  },
-  {
-   "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 822,
-   "hash": "7013f0dc80f4f11f"
   },
   {
    "file": "apps/debrief/app/src/app/ai/folder-setup/folder-setup.store.spec.ts",
