@@ -19,6 +19,8 @@
 //!      `width`, `height` and `viewBox` may differ by up to [`ROOT_TOLERANCE`] px, and the whole drawing may be translated sideways
 //!      (every x coordinate by the same amount, at most [`ROOT_TOLERANCE`] px). `rgb(...)` and `#hex` colours are never numbers.
 //!
+//! `--list` exits 1 when a source has no committed export (the script printed the `::error::` and exited 0, ER-33).
+//!
 //! Differences from the script, kept on purpose: a bad argument is clap's usage error (exit 2, its own wording); a failed `git
 //! ls-files` or an unreadable file is one `::error::` line and exit 1 (the script threw, exit 1); the old `--write` of the generators'
 //! test fixture never existed in the script and is not added.
@@ -506,7 +508,8 @@ pub fn check(rt: &dyn Runtime, s: &Settings, out: &mut dyn FnMut(&str)) -> Exit 
         checked.len()
     ));
     if s.list {
-        return Exit::Ok;
+        // ER-33: a source whose export was not measured is not a clean list (the script exited 0 after printing the errors).
+        return if missing > 0 { Exit::Failure } else { Exit::Ok };
     }
     if checked.is_empty() {
         out(&err_line(

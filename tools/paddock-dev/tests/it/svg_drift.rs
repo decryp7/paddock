@@ -2,6 +2,7 @@
 //! `scripts/svg-drift.mjs` answered, recorded by running the script: `normalise` and `differs` over a corpus of SVG pairs (every case
 //! of its test file and more), and the whole check on small repositories with a fake draw.io (the stand-in the script's own test used:
 //! a program that writes an SVG in draw.io's shape from the `.drawio` text). The port must print the same lines and exit alike.
+//! Changed on purpose after the port (ER-33): `--list` exits 1 when it printed `::error::` for a source with no export (the script exited 0).
 //! Not compared on purpose: the scenario where the pin line is missing (the script threw a stack trace; the port prints one
 //! `::error::` line, exit 1 in both).
 #![allow(clippy::unwrap_used, clippy::expect_used)]

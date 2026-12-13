@@ -6,6 +6,8 @@
 //! and llvm-cov charges every region of it to the attribute's line, which reads "not covered" whenever one arm cannot be triggered from a
 //! test. The command's body, signature and arguments are separate lines and stay counted. Nothing else is skipped.
 //!
+//! A minimum that is not a finite number is a usage error (ER-33); the script printed `NaN` in its error line and exited 1.
+//!
 //! Differences from the script, kept on purpose and listed in the hand-off: an unreadable lcov file is one `::error::` line and exit 1
 //! (the script threw a stack trace, exit 1); ties in the crate table compare by byte order (the script used ICU `localeCompare`, equal
 //! for the lower-case hyphenated crate names); a minimum written as hex, octal or binary (`0x10`) is not a number here (the script
@@ -273,6 +275,14 @@ pub fn command(a: &CoverageGateArgs) -> Result<Report, CliError> {
     let Some(path) = &a.lcov else {
         return Err(CliError::usage("usage: dev coverage-gate <lcov.info> [minimum percent]"));
     };
+    // ER-33: a floor that cannot be read is refused here; the script judged against NaN and printed it.
+    let minimum = a.minimum.as_deref().unwrap_or(DEFAULT_MINIMUM);
+    if minimum.trim().is_empty() || !js_number(minimum).is_finite() {
+        return Err(CliError::usage(format!(
+            "coverage-gate: the minimum '{}' is not a number. Next step: pass a decimal percentage such as 90 (the default) or 66.5.",
+            minimum.trim()
+        )));
+    }
     let text = std::fs::read_to_string(path).map_err(|e| {
         CliError::failure(format!(
             "::error::coverage-gate: {} cannot be read: {e}. Next step: run the coverage step that writes it first.",
@@ -280,6 +290,6 @@ pub fn command(a: &CoverageGateArgs) -> Result<Report, CliError> {
         ))
     })?;
     let read = |p: &str| std::fs::read_to_string(p).ok();
-    let (exit, lines) = gate(&text, a.minimum.as_deref().unwrap_or(DEFAULT_MINIMUM), &read);
+    let (exit, lines) = gate(&text, minimum, &read);
     Ok(Report::new(json!({ "exit": exit.code(), "lines": lines }), lines.join("\n")).with_exit(exit))
 }

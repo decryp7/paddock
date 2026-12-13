@@ -149,14 +149,6 @@
   "stdout": "lines 1/32 = 3.13% (0 generated #[tauri::command] lines not counted)\ncrate   lines covered missing       %\nt          32       1      31    3.13\n::warning::security code: not measured (no file in the lcov matches /(?:^|\\/)paddock-env\\/src\\/private\\.rs$/, /(?:^|\\/)paddock-service\\/src\\/privileged\\/(?!trust_fake\\.rs$)/, /(?:^|\\/)paddock-ipc\\/src\\/(?:trust|identity)\\.rs$/). Next step: check SECURITY in scripts/coverage-gate.mjs and the llvm-cov ignore regex.\n"
  },
  {
-  "name": "a non-numeric minimum never passes",
-  "lcov": "SF:x/crates/paddock-a/src/a.rs\nDA:1,1\nDA:2,0\nDA:3,0\nend_of_record\nSF:x/crates/paddock-b/src/b.rs\nDA:1,1\nDA:2,1\nend_of_record",
-  "files": {},
-  "minimum": "abc",
-  "exit": 1,
-  "stdout": "lines 3/5 = 60.00% (0 generated #[tauri::command] lines not counted)\ncrate       lines covered missing       %\npaddock-a       3       1       2   33.33\npaddock-b       2       2       0  100.00\n::warning::security code: not measured (no file in the lcov matches /(?:^|\\/)paddock-env\\/src\\/private\\.rs$/, /(?:^|\\/)paddock-service\\/src\\/privileged\\/(?!trust_fake\\.rs$)/, /(?:^|\\/)paddock-ipc\\/src\\/(?:trust|identity)\\.rs$/). Next step: check SECURITY in scripts/coverage-gate.mjs and the llvm-cov ignore regex.\n::error::line coverage 60.00% is below the minimum NaN%: 2 lines uncovered, NaN more must be covered. Next step: add tests for the crates at the top of the table above.\n"
- },
- {
   "name": "a fractional minimum",
   "lcov": "SF:x/crates/paddock-a/src/a.rs\nDA:1,1\nDA:2,0\nDA:3,0\nend_of_record\nSF:x/crates/paddock-b/src/b.rs\nDA:1,1\nDA:2,1\nend_of_record",
   "files": {},

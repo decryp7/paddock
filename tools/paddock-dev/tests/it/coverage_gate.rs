@@ -133,3 +133,23 @@ fn js_show_prints_numbers_like_a_template_string() {
     assert_eq!(js_show(-0.0), "0");
     assert_eq!(js_show(f64::NAN), "NaN");
 }
+
+#[test]
+fn a_minimum_that_is_not_a_number_is_refused_with_the_next_step_not_judged_as_nan() {
+    // ER-33: the script printed `NaN` in an error line; a gate whose floor cannot be read says so and stops.
+    let d = tempfile::tempdir().unwrap();
+    let ok = lcov_in(d.path(), "SF:/nowhere/x.rs\nDA:1,1\nend_of_record\n");
+    for bad in ["abc", "", "  ", "NaN", "0x10", "1e999"] {
+        let e = coverage_gate::command(&CoverageGateArgs::new(Some(ok.clone()), Some(bad.into())))
+            .err()
+            .unwrap_or_else(|| panic!("{bad:?} was accepted"));
+        assert_eq!(e.exit, Exit::Usage, "{bad:?}");
+        assert!(
+            e.message.contains("minimum") && e.message.contains(bad.trim()),
+            "{bad:?}: {}",
+            e.message
+        );
+    }
+    // Positive control: a plain number still gates.
+    assert!(coverage_gate::command(&CoverageGateArgs::new(Some(ok), Some("66.5".into()))).is_ok());
+}

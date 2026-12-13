@@ -531,7 +531,7 @@
    "stderr": ""
   },
   {
-   "name": "list only",
+   "name": "list only: a source with no export is not measured, so the list exits 1 (ER-33; the script exited 0)",
    "files": {
     "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
     "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
@@ -548,7 +548,7 @@
     "--list"
    ],
    "display": true,
-   "exit": 0,
+   "exit": 1,
    "stdout": "::error file=apps/x/docs/diagrams/b.drawio::svg-drift: apps/x/docs/diagrams/b.drawio has no committed apps/x/docs/diagrams/svg/b.svg, so its export was not measured. Fix: (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams b) and commit the SVG, or, if the SVGs live elsewhere, declare the folder in EXPORT_DIRS (scripts/svg-drift.mjs); a source without an export on purpose goes in NO_EXPORT.\nsvg-drift: 2 .drawio sources, 1 with a committed SVG, 0 declared without one, 1 missing\n",
    "stderr": ""
   },
