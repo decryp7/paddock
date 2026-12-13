@@ -136,6 +136,7 @@ pub mod repo_root;
 pub mod rules_number;
 pub mod run_scope;
 pub mod safe_remove;
+pub mod scaffold;
 pub mod setup;
 pub mod slots;
 pub mod stop_signals;

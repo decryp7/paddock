@@ -3,7 +3,7 @@ use crate::{
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
     input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, port,
-    port_retire, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    port_retire, pr, pre_push, queue, release_isolation, rules_number, scaffold, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -38,6 +38,11 @@ enum Command {
     Port {
         #[command(subcommand)]
         command: PortCommand,
+    },
+    /// Scaffolding: every registration a new thing needs, written at once through each register's writer (user decision 400).
+    New {
+        #[command(subcommand)]
+        command: NewCommand,
     },
     /// Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops.
     Wait(wait::WaitArgs),
@@ -178,6 +183,56 @@ enum HookCommand {
 enum HooksCommand {
     /// Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use.
     Install(hook::install::InstallArgs),
+}
+
+#[derive(Subcommand)]
+enum NewCommand {
+    /// A paddock-dev module: its source file, `pub mod` in lib.rs, its layer entry (C178) and its test module with the path rule of C171.
+    Module {
+        /// The module name (lower case, `_`).
+        name: String,
+        /// The layer of tools/paddock-dev/layers.toml it belongs to.
+        #[arg(long, default_value = "repo")]
+        layer: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs and the
+    /// report-only gates.toml entry, then regenerates the lists with `check lists`.
+    Check {
+        /// What the check holds, one line (its title).
+        title: String,
+        /// The ER-21 class or reason, for the gates entry's `owner`.
+        #[arg(long)]
+        owner: String,
+        /// The branch that adds the check (default: the current branch).
+        #[arg(long)]
+        branch: Option<String>,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// A `PADDOCK_*` setting: its row and its constant in the sorted declaration table (C175).
+    Setting {
+        /// `PADDOCK_...`
+        name: String,
+        /// Text, Path, PathList, Number, Switch, Endpoint or Secret (as `Kind` spells it; `Sec` for a secret).
+        #[arg(long, default_value = "Text")]
+        kind: String,
+        /// Machine, Handoff, Repository, TestOnly (`Sc` for a repository secret).
+        #[arg(long, default_value = "Machine")]
+        scope: String,
+        /// The value when it is unset.
+        #[arg(long)]
+        default: Option<String>,
+        /// One sentence: what it controls.
+        #[arg(long)]
+        what: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1211,6 +1266,24 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Port {
             command: PortCommand::Claim { what, owner, root },
         } => port::claim_command(&what, owner, root),
+        Command::New {
+            command: NewCommand::Module { name, layer, root },
+        } => scaffold::new_module(root, &name, &layer),
+        Command::New {
+            command: NewCommand::Check { title, owner, branch, root },
+        } => scaffold::new_check(root, &title, &owner, branch),
+        Command::New {
+            command: NewCommand::Setting { name, kind, scope, default, what, root },
+        } => scaffold::new_setting(
+            root,
+            &scaffold::Setting {
+                name: &name,
+                kind: &kind,
+                scope: &scope,
+                default: default.as_deref(),
+                what: &what,
+            },
+        ),
         Command::Port {
             command: PortCommand::Guard { range, root },
         } => port::guard_command(&range, root),

@@ -95,6 +95,7 @@ modules = [
     "check_ids",
     "port",
     "port_retire",
+    "scaffold",
     "ci_run",
     "escape",
     "gates",
