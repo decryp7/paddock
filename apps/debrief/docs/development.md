@@ -238,7 +238,7 @@ the CI job's packages, and the x86 CI image only to confirm.
   (no console window on Windows; `clippy.toml` disallows `Command::new`), and every Tauri command that
   builds a window is `async` (a window built from a synchronous command stays white on Windows;
   `app/src-tauri/tests/it/window_commands.rs`).
-- **Commit messages** are checked against Conventional Commits by Paddock's shared lint (`conformance/src/commit-lint.mjs`: subject at most 100 characters, no co-author or AI attribution, a re-land names what it reverts). CI lints ranges through the root `commits` job and C23.
+- **Commit messages** are checked against Conventional Commits by Paddock's shared lint (`./dev conformance commit-lint`, `tools/paddock-dev/src/check/commit_lint.rs`: subject at most 100 characters, no co-author or AI attribution, a re-land names what it reverts). CI lints ranges through the root `commits` job and C23.
 - **Real-app smoke tests** drive the built Tauri app with WebdriverIO and `tauri-driver`
   (`cd app && npm run e2e:tauri:build && npm run e2e:tauri`; Windows and Linux). Checks that need a
   real desktop are in [docs/testing-manual.md](testing-manual.md).

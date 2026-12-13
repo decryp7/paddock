@@ -41,6 +41,16 @@ test('main: list --json and commands --json print JSON', async () => {
   assert.ok(!COMMANDS.includes('copies'), 'copies --check-register is planned (ADR 0034 WP-1), not built');
 });
 
+test('sync and commit-lint are named here but run in the Rust host: the command says where, exits 2 and runs nothing', async () => {
+  for (const cmd of ['sync', 'commit-lint']) {
+    const errs = [];
+    const out = [];
+    assert.equal(await main([cmd, '--subject', 'feat: x'], { log: (x) => out.push(x), err: (x) => errs.push(x) }), 2, cmd);
+    assert.match(errs.join('\n'), new RegExp(`runs in the Rust host\\. Fix: run \`\\./dev conformance ${cmd} \\.\\.\\.\``), cmd);
+    assert.deepEqual(out, [], cmd);
+  }
+});
+
 test('the printed report keeps its documented shape: the outcomes (with their times) decide the exit and are not printed', async () => {
   const root = makeApp({ 'paddock.waivers.toml': '' });
   const lines = [];

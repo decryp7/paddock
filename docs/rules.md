@@ -246,7 +246,7 @@ citation and sets the rule field of each check that names it (a check with an un
     (e) Branch runs use the affected plan (rule 3); the full gates run once on main or at release.
     (f) is reserved for the push check (ADR 0049 WP-1, D2).
     (g) Before landing a branch (a merge into main), the integrator lints its commits locally:
-    `node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..<branch>`. A push to main lints only what main
+    `./dev conformance commit-lint --range origin/main..<branch>`. A push to main lints only what main
     itself gets (`--first-parent`), so this is where a branch's own subjects and trailers are checked; C23 is the backstop.
     (h) Local checks and CI overlap; a local failure cancels the run (ER-53). Before dispatch, run the fast static gates locally,
     in parallel and bounded by the machine's load: `./dev check --pre-push` (the pre-push hook runs it): `cargo fmt --check`,
@@ -442,8 +442,8 @@ citation and sets the rule field of each check that names it (a check with an un
     with the user's approval, with the reason in the commit body.
     (e) No check enforces it (the copies check of ADR 0034 WP-1 was never built and left the gate register on 2026-12-07, user
     decision 299). What reads the register: the shape test `conformance/test/known-copies-register.test.mjs` (no repeated
-    mechanism id) and the `reland-rule` mechanism, whose two copies, `merge_check::reland` and `conformance/src/commit-lint.mjs`,
-    are tested against one case file. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
+    mechanism id). The `reland-rule` mechanism had two copies, `merge_check::reland` and the JavaScript commit-lint, tested
+    against one case file; commit-lint now uses the one in `merge_check`. A register-only change is docs-only and gets no CI run (rule 50), so the reviewer and the
     steward check the register by hand before it lands and before a tag.
     *Why:* launchd's job report existed four times. The shared one already skipped nested blocks; Dyno's copy did not
     and replaced its healthy agent at every login (Dyno 1.0 blocker B4). The Windows network-sandbox fix of the browser

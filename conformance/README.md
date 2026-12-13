@@ -7,7 +7,7 @@ Gitea API call of the tag preflight. Not published yet.
 node conformance/bin/paddock-conformance.mjs --app pitcrew [--root <app checkout>] [--only C06,C15] [--json] \
     [--out conformance.json] [--summary summary.md] [--artifacts <dir>] [--paddock <paddock checkout>]
 node conformance/bin/paddock-conformance.mjs --app pitcrew --preflight v1.2.3 --api https://host/api/v1 --repo owner/name
-node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..HEAD   # C23, part 1
+./dev conformance commit-lint --range origin/main..HEAD   # C23, part 1 (the Rust host: tools/paddock-dev/src/check/commit_lint.rs)
 node conformance/bin/paddock-conformance.mjs list
 ```
 
@@ -54,6 +54,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C13 | Rust lint preset: workspace lints, member opt-in and disallowed methods | apps | gate | rust | ported |
 | C15 | No installed Chrome in tests; the pinned test browser is required in CI | both | gate | all | ported |
 | C16 | No test or mock hard-codes the current app version | both | gate | all | ported |
+| C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all | ported |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all | ported |
 | C31 | ADR and rule numbers are unique | root | gate | all | ported |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all | ported |
@@ -119,7 +120,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 |---|---|---|---|---|
 | C07 | Release consistency and tag preflight | apps | gate | rust |
 | C08 | Shared release scripts used; release artifacts consistent | apps | gate | rust |
-| C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
 | C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |
 | C79 | Binaries that start supervised children call the orphan guardian | root | gate | all |
@@ -172,13 +172,13 @@ Notes per check (written by hand; the index above is the complete list):
 ## Sync (X27, X43)
 
 ```sh
-paddock-conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write]
+./dev conformance sync --app pitcrew [--root <app>] [--paddock <paddock checkout>] [--write] [--blocks-only]
 ```
 
-Shows what differs from Paddock's `templates/repo` (the retired check C28's baseline) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
+In the Rust host (tools/paddock-dev/src/check/sync). Shows what differs from Paddock's `templates/repo` (the retired check C28's baseline) and `docs/blocks` (C23); `--write` repairs it. A doc block sits
 between `<!-- paddock:block NAME rev=XXXXXXXX -->` and `<!-- /paddock:block NAME -->`; the section an app had under the
-same heading is replaced the first time, text outside the markers is never touched. The `rules` block is derived from
-`docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its
+same heading is replaced the first time, text outside the markers is never touched. The family rules are no block: an app's
+AGENTS.md links `docs/rules.md`. Change the text in Paddock first. Not every app section moves: put what is specific to the app in its
 own sections ("Design principles in Pitcrew").
 
 ## Third-party notices (X42)

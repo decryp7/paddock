@@ -1440,25 +1440,6 @@ status = "built"
   note = "`./dev audit` reads the same scripts/npm-audit-allow.json in Rust (parse_allow, Exception::live) so the nightly and the train audit honour the approved exceptions; the app jobs' plain audit is the script. scripts/npm-audit-fixtures.json holds the cases (reports and allow lists, valid and invalid, the 90-day cap, not-measured reports); scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs (every_shared_report_fixture_is_read_as_the_script_reads_it, every_shared_allow_fixture_is_read_as_the_script_reads_it) both read that one file, so the two readers cannot drift. Goes when the app jobs' audit moves onto `./dev audit` and the script is retired."
 
 # =====================================================================================================================
-# The re-land rule (what a re-land subject is, which body line names its revert)
-# =====================================================================================================================
-
-[[mechanism]]
-id = "reland-rule"
-title = "What a re-land subject is and which `This reverts commit <sha>` line names what it reverts"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/merge_check/reland.rs", "tools/paddock-dev/src/merge_check/reverted_base.rs"]
-symbols = ["item:is_reland_subject", "item:trailer_targets"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/commit-lint.mjs"]
-  symbols = ["item:isRelandSubject", "item:revertsTargets"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "The commit-msg hook, `commit-lint --range` and C23 run in Node before any binary is built. One case table, conformance/reland-cases.json, is read by both test suites (the Rust test the_shared_case_table_gives_the_same_answers_as_the_javascript_rule and the c23-commit-lint test 're-land rule'), so a case one side fails is a drift. Goes when commit-lint moves into `./dev` (docs/plans/ci-in-rust.md, WP-9)."
-
-# =====================================================================================================================
 # The conformance check host (ADR 0022 amendment 2026-11-19, pair P3 of docs/research/2026-11-18-tool-twin-pairs.md)
 # =====================================================================================================================
 
@@ -1480,10 +1461,13 @@ adr = "0022"
     "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
+    "conformance/src/sync/blocks.mjs",
+    "conformance/src/sync/baseline.mjs",
+    "conformance/src/sync/fill.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). A check named in `conformance.rust` of conformance/paddock.ci.json has no JavaScript module any more (decision 371 and its work packages; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25, and C28, C32, C33, C51, C61 and C62 on 2026-12-11): `./dev conformance` runs them and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). A check named in `conformance.rust` of conformance/paddock.ci.json has no JavaScript module any more (decision 371 and its work packages; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25, and C28, C32, C33, C51, C61 and C62 on 2026-12-11): `./dev conformance` runs them and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. The doc-block and baseline renderers (`sync/*.mjs`) stay for scripts/new-app.mjs, which writes a new app's AGENTS.md and baseline files with them; `./dev conformance sync` and C23 use tools/paddock-dev/src/check/sync, and tests/it/check_c23.rs builds its block fixtures with the Rust one while conformance/test/helpers.mjs builds the JavaScript tests' fixtures with the JavaScript one, so a drift between the two shows as a C23 finding on a new app. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)

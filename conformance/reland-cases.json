@@ -1,5 +1,5 @@
 {
-  "note": "One table for the re-land rule. conformance/src/commit-lint.mjs (isRelandSubject, revertsTargets) and tools/paddock-dev/src/merge_check (is_reland_subject, trailer_targets) both read it in their tests; a case that one side fails is a drift between them (docs/known-copies.toml, mechanism reland-rule, rule 55).",
+  "note": "The cases of the re-land rule: tools/paddock-dev/src/merge_check (is_reland_subject, trailer_targets), which commit-lint and C23 use (tools/paddock-dev/src/check/commit_lint.rs); its tests and tools/paddock-dev/tests/it/check_c23.rs read this table.",
   "subjects": [
     { "subject": "revert: reapply feat x", "reland": true },
     { "subject": "revert: reapplying x", "reland": true },

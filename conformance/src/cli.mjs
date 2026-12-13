@@ -1,26 +1,24 @@
-import { existsSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { commitLintMain } from './commit-lint.mjs';
 import { checks } from './checks/index.mjs';
 import { fullCheckoutProblem } from './util/full-checkout.mjs';
 import { formatText, writeOutputs } from './report.mjs';
 import { runChecks } from './runner.mjs';
 import { exitStatus } from './outcome.mjs';
 import { ownPaddock } from './sync/paddock-root.mjs';
-import { syncMain } from './sync/main.mjs';
 import { windowWeightMain } from './window-weight/cli.mjs';
 
 const USAGE = `usage: paddock-conformance --app <name> [--root <dir>] [--only C06,C15] [--json] [--out file] [--summary file]
                            [--strict C30,C36] [--no-graph] [--scope apps/<app>] [--artifacts <dir>] [--paddock <dir>] [--version vX.Y.Z] [--rules-md <file>]
                            [--preflight vX.Y.Z]
-       paddock-conformance commit-lint --subject <text> | --file <path> | --range <rev-range>
-       paddock-conformance sync --app <name> [--root <dir>] [--paddock <dir>] [--write] [--blocks-only]   # C28 baseline files and C23 doc blocks
+       paddock-conformance commit-lint ... | sync ...   # in the Rust host: ./dev conformance commit-lint | sync
        paddock-conformance window-weight [kind...] [--root <dir>] [--stats <file>] [--max <kB>] [--record]   # rule 35
        paddock-conformance list [--json]       # --json: id, scope, mode, needs, file of every check (ADR 0060)
        paddock-conformance commands --json      # the subcommands, for docs that name them (ADR 0060)`;
 
-/** The subcommands, in one place: USAGE, `commands --json` and the docs check read this list. */
+/** The subcommands, in one place: USAGE, `commands --json` and the docs check read this list. `sync` and `commit-lint` run in the Rust
+ * host (`./dev conformance sync | commit-lint`, tools/paddock-dev/src/check/sync and commit_lint.rs); this host names them and points there. */
 export const COMMANDS = ['list', 'commands', 'window-weight', 'sync', 'commit-lint'];
 
 const CHECKS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'checks');
@@ -93,18 +91,10 @@ export async function main(argv, { log = console.log, err = console.error, env =
       }
       return windowWeightMain(parseArgs(flags), kinds, { log, err });
     }
-    if (cmd === 'sync') {
-      const o = parseArgs(rest);
-      // In the monorepo `sync --write` from the root writes the per-repository template baseline (renovate.json, lefthook.yml, deny.toml,
-      // licences, ...) over the repository's own root files: it is for an app's folder (`--root apps/<app>`), never for the root.
-      const root = resolve(o.root ?? '.');
-      if (o.write && existsSync(join(root, 'apps')) && existsSync(join(root, '.gitea')) && existsSync(join(root, 'tools', 'paddock-dev'))) {
-        err(`paddock-conformance: sync --write would overwrite the monorepo's own root files with the per-repository baseline. Fix: run it for an app's folder, --root apps/<app>, (it rewrites only the shared blocks there), or edit the AGENTS.md blocks by hand (docs/blocks).`);
-        return 2;
-      }
-      return syncMain(o, { log, err });
+    if (cmd === 'sync' || cmd === 'commit-lint') {
+      err(`paddock-conformance: \`${cmd}\` runs in the Rust host. Fix: run \`./dev conformance ${cmd} ...\` with the same arguments.`);
+      return 2;
     }
-    if (cmd === 'commit-lint') return commitLintMain(rest, process.cwd(), err);
     const o = parseArgs(argv);
     const sparse = fullCheckoutProblem(resolve(o.root ?? '.'), env);
     if (sparse) {

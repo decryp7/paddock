@@ -58,7 +58,7 @@ pre-commit:
 commit-msg:
   commands:
     conventional:
-      run: node conformance/bin/paddock-conformance.mjs commit-lint --file {1}
+      run: ./dev conformance commit-lint --file {1}
 
 # pre-push is not here (user, 2026-11-29). lefthook 2.2.2 skips a whole pre-push hook ("no matching push files") whenever its own list of
 # pushed files (a diff of HEAD against the upstream) is empty, as it is for a sha pushed from a checkout that sits at its upstream; the
