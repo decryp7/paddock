@@ -1,0 +1,346 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 33,
+   "message": "features.toml: cannot read this line: broken line here",
+   "fix": "Fix the line; the reader supports strings, arrays, inline tables, integers and booleans."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 34,
+   "message": "features.toml: key: a value is not closed before the next header or key",
+   "fix": "Fix the line; the reader supports strings, arrays, inline tables, integers and booleans."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: surface \"screen:x\" is not written kind:name with a kind of route, dialog, settings, job, pane, tray, widget, http",
+   "fix": "Fix the spelling, or add the new kind to SURFACE_KINDS in C85 with its reader."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: wire \"wire-typo\" is not written kind:name with a kind of app-command, app-agent, agent-helper, plugin, privileged",
+   "fix": "Fix the spelling, or add the new kind to WIRE_KINDS in C85 with its reader."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: unknown platform \"beos\"",
+   "fix": "Use macos, windows, linux."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 8,
+   "message": "feature models.load: na \"tauri\" hides the real-engine test with no bound",
+   "fix": "Put \"tauri\" in `owed` with owed_why and owed_until (a bounded entry); na is for outcome and layout only."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: na \"other\" is not one of outcome, layout",
+   "fix": "Name the kind of test exactly."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load marks tests not applicable but gives no `na_why`",
+   "fix": "Say why the kind of test does not apply."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: tests.tauri names a test that does not exist: app/e2e-tauri/models.e2e.ts has no test titled \"no such test\"",
+   "fix": "Name an existing spec title, or move the entry to `owed` with a reason."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load names tests.tauri and also marks it not applicable",
+   "fix": "Keep one of the two."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: tests.outcome must be \"path#title\"",
+   "fix": "One string."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load has no tests.outcome: neither a test nor an `owed` entry for it",
+   "fix": "Add tests.outcome = \"path#title\", put \"outcome\" in `owed` with owed_why and owed_until, or in `na` with na_why."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: vm step \"bad step\" must be written os:step-id (os is macos, windows or linux)",
+   "fix": "e.g. windows:helper-smart"
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "feature models.load: supporting test does not exist: app/missing.ts does not exist",
+   "fix": "Remove it or fix the path#title; a row never names a test it does not have."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "a feature row has no valid id (lower case words joined by \".\" or \"-\"): Bad Id",
+   "fix": "Give the row an id like \"models.load\"."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id has no title",
+   "fix": "Add `title = \"...\"` (what the user sees it as)."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id names no surfaces",
+   "fix": "List where the user meets it: route:/x, dialog:id, settings:id, job:kind, or another surface."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id: owed \"nonsense\" is not one of tauri, outcome, layout, vm:macos, vm:windows, vm:linux",
+   "fix": "Name the missing test kind exactly."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id owes tests but gives no `owed_why`",
+   "fix": "Say why the test does not exist yet."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 17,
+   "message": "feature Bad Id owes tests and `owed_until` 2020-01-01 has passed",
+   "fix": "Name a release-line tag that does not exist yet (at most the next line) or a date within 60 days of writing the entry; moving it later needs the approval trailer of ADR 0052 §1.1. A due test is written, not moved."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id depends on a platform (a privileged wire) and has no vm-smoke step for windows",
+   "fix": "Add \"windows:<step-id>\" to tests.vm, or put \"vm:windows\" in `owed` with owed_why and owed_until. Windows is never left out."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 11,
+   "message": "feature Bad Id depends on a platform (a privileged wire) and has no vm-smoke step for linux",
+   "fix": "Add \"linux:<step-id>\" to tests.vm, or put \"vm:linux\" in `owed` with owed_why and owed_until."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature id models.load appears twice",
+   "fix": "Ids are unique."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load has no `wires` list",
+   "fix": "List the request kinds it sends, e.g. app-command:overview ([] only for a feature with none)."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load has no `platforms` list",
+   "fix": "Say which of macos, windows, linux it works on."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load: `tests` must be an inline table",
+   "fix": "tests = { tauri = \"path#title\", vm = [\"os:step\"] }"
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load has no tests.tauri: neither a test nor an `owed` entry for it",
+   "fix": "Add tests.tauri = \"path#title\", put \"tauri\" in `owed` with owed_why and owed_until, or in `na` with na_why."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load has no tests.outcome: neither a test nor an `owed` entry for it",
+   "fix": "Add tests.outcome = \"path#title\", put \"outcome\" in `owed` with owed_why and owed_until, or in `na` with na_why."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 19,
+   "message": "feature models.load has no tests.layout: neither a test nor an `owed` entry for it",
+   "fix": "Add tests.layout = \"path#title\", put \"layout\" in `owed` with owed_why and owed_until, or in `na` with na_why."
+  },
+  {
+   "check": "C85",
+   "severity": "error",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "not measured: scripts/vm-smoke/manifest.mjs was not read (no --paddock checkout given, or it has no manifest), so no vm step could be looked up",
+   "fix": "Run with --paddock <repository root>.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 30,
+   "message": "2 [[unlisted]] rows exceed the cap of 1",
+   "fix": "Give each surface a feature row; raising the cap needs an Escape-hatch trailer (ADR 0052 §1.1)."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 30,
+   "message": "[[unlisted]] needs `surface` and a non-empty `why`",
+   "fix": "unlisted = a surface that is deliberately not a feature, with the reason."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 4,
+   "message": "features.toml names route:/old, which app/src/app/shell/nav.ts does not have",
+   "fix": "Remove the stale name or fix its spelling."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "app/src-tauri/src/app_commands.rs",
+   "line": 2,
+   "message": "job job:install-service maps to no feature (and is not [[unlisted]])",
+   "fix": "Add it to a feature's `surfaces`, or list it under [[unlisted]] with a reason."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "app/src-tauri/src/app_commands.rs",
+   "line": 7,
+   "message": "job job:after-tests maps to no feature (and is not [[unlisted]])",
+   "fix": "Add it to a feature's `surfaces`, or list it under [[unlisted]] with a reason."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 4,
+   "message": "features.toml names job:gone, which app/src-tauri/src/app_commands.rs does not have",
+   "fix": "Remove the stale name or fix its spelling."
+  },
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 5,
+   "message": "features.toml names app-command:retired, which app/src/app/generated/app-commands.ts does not have",
+   "fix": "Remove the stale name or fix its spelling."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 36
+}

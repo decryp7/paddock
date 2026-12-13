@@ -1100,9 +1100,9 @@ fn graph_icons_conformance_scripts_ci_image_and_the_developer_tool_mark_what_the
     // Apps without a CI workflow yet (pacenotes, sighter) are not planned: every app that has one is.
     let got = names(&run(&["icons/tools/build.mjs"])["apps"]);
     assert!(got.len() >= 5 && got.iter().all(|a| apps().contains(a)), "{got:?}");
-    // A JavaScript check reaches the apps whose CI lines still run the JavaScript host (Pitwall's C85 line since C99 moved to `./dev`).
+    // A JavaScript check reaches no app: no app's CI line runs the JavaScript host any more (Pitwall's C85 moved to `./dev`).
     let got = names(&run(&["conformance/src/checks/C07-release-preflight.mjs"])["apps"]);
-    assert!(!got.is_empty() && got.iter().all(|a| apps().contains(a)), "{got:?}");
+    assert!(got.is_empty(), "{got:?}");
     assert_eq!(run(&["conformance/test/core.test.mjs"])["apps"], json!([]));
     let s = run(&["scripts/new-app.mjs"]);
     assert_eq!(

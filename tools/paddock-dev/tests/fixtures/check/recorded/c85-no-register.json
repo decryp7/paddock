@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 1,
+   "message": "fixture has no features.toml: none of its features says which real-engine test covers it (ADR 0052 §1.4)",
+   "fix": "Add apps/<app>/features.toml with one [[feature]] row per user-facing feature (see apps/pitwall/features.toml)."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

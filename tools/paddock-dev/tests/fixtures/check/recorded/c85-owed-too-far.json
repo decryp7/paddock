@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "warn",
+   "rule": 0,
+   "file": "features.toml",
+   "line": 10,
+   "message": "feature models.load owes tests and `owed_until` fixture-v1.2.0 is past the next release line (fixture-v1.1.0)",
+   "fix": "Name a release-line tag that does not exist yet (at most the next line) or a date within 60 days of writing the entry; moving it later needs the approval trailer of ADR 0052 §1.1. A due test is written, not moved."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

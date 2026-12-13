@@ -202,6 +202,14 @@ pub fn run(argv: &[String], out: &mut dyn Write, err: &mut dyn Write, env: &dyn 
         config = config.with("paddock", json!(p.display().to_string()));
     }
     // `--no-graph`: C99 leaves its dependency graph layers out and says so (the JavaScript host's `graph: 'skipped'`).
+    // `--version`: a release run (C85 says its owed findings were reported at the release; they stay warnings).
+    if let Some(v) = o.value("version") {
+        config = config.with("version", json!(v));
+    }
+    // The job summary file a check may add a line to (C85's owed count), as the JavaScript host's checks read GITHUB_STEP_SUMMARY.
+    if let Some(p) = env("GITHUB_STEP_SUMMARY").filter(|p| !p.is_empty()) {
+        config = config.with("stepSummary", json!(p));
+    }
     if o.flag("no-graph") {
         config = config.with("graph", json!("skipped"));
     }

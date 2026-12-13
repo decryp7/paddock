@@ -44,8 +44,8 @@ app	pitcrew	ubuntu-latest	apps/pitcrew/app	npm run lint:report
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng build
 app	pitcrew	ubuntu-latest	apps/pitcrew/app	npx ng test --watch=false --coverage
 app	pitwall	ubuntu-latest		./dev conformance --app pitwall --root apps/pitwall --only C13 --paddock .
+app	pitwall	ubuntu-latest		./dev conformance --app pitwall --root apps/pitwall --only C85 --paddock .
 app	pitwall	ubuntu-latest		git fetch --no-tags --depth=1 origin '+refs/tags/pitwall-v*:refs/tags/pitwall-v*'
-app	pitwall	ubuntu-latest		node conformance/bin/paddock-conformance.mjs --app pitwall --root apps/pitwall --only C85 --paddock .
 app	pitwall	ubuntu-latest		npm run build -w ui
 app	pitwall	ubuntu-latest		npm run build:e2e -w ui
 app	pitwall	ubuntu-latest	apps/pitwall	TZ=Pacific/Auckland cargo nextest run -p pitwall-core -p pitwall-server --profile ci

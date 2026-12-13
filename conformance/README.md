@@ -70,6 +70,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C57 | No tracked file is a symlink | root | gate | all | ported |
 | C59 | Every app that wires the shared updater says how it installs | both | gate | all | ported |
 | C71 | Tests do not settle on real time | both | gate | all | ported |
+| C85 | Every feature has a row with its real-engine test and VM steps (features.toml, report-only) | apps | report-only | all | ported |
 | C99 | No shipped process uses the macOS Keychain (rule 72) | root | gate | all | ported |
 | C112 | Markdown tables render as tables | root | gate | all | ported |
 | C114 | Every Cargo workspace bounds every test in nextest | root | gate | all | ported |
@@ -122,7 +123,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
 | C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |
 | C79 | Binaries that start supervised children call the orphan guardian | root | gate | all |
-| C85 | Every feature has a row with its real-engine test and VM steps (features.toml, report-only) | apps | report-only | all |
 | C91 | Per-machine installers use the shared include | apps | gate | rust |
 | C98 | temporary opt-outs of the read retry end on time | root | gate | all |
 | C104 | Relative links in rules and docs resolve | root | gate | all |

@@ -1,0 +1,33 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C85"
+ ],
+ "findings": [
+  {
+   "check": "C85",
+   "severity": "error",
+   "rule": 0,
+   "file": "app/src/app/shell/nav.ts",
+   "line": 1,
+   "message": "not measured: app/src/app/shell/nav.ts does not exist, so the app's routes were not checked against features.toml",
+   "fix": "Say where this app keeps them (a source reader for its layout); a missing source never passes.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  },
+  {
+   "check": "C85",
+   "severity": "error",
+   "rule": 0,
+   "file": "app/src/app/generated/app-commands.ts",
+   "line": 1,
+   "message": "check broken: no app-command was found in app/src/app/generated/app-commands.ts, so a app-command with no feature would not be seen",
+   "fix": "Fix the reader for app-command in tools/paddock-dev/src/check/c85.rs, or the file's shape.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}
