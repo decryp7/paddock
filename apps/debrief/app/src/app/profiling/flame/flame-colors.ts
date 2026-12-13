@@ -1,5 +1,7 @@
 import { FrameDto, FrameKind } from '../../core/api.types';
+import { inkFor as glyphInk } from '../../markers/glyph-model';
 import { FlameModel } from './flame-model';
+import { CHART_SURFACE_TOKEN, OTHER_HATCH } from '../../shared/colors';
 
 /** How rectangles are coloured. Identity is also in the labels and the legend, never colour alone. */
 export type ColorBy = 'kind' | 'module';
@@ -17,10 +19,12 @@ export interface FlamePalette {
   inkDark: string;
   inkLight: string;
   outline: string;
+  /** The surface the flame is drawn on: the stripes of Other's hatch. */
+  surface: string;
 }
 
 /** CSS tokens the palette reads (`resolvePalette`). */
-export const PALETTE_TOKENS = { slots: ['--s1', '--s2', '--s3', '--s4'], other: '--s-other', more: '--lvl-error', less: '--s1', neutral: '--s-other', outline: '--text' } as const;
+export const PALETTE_TOKENS = { slots: ['--s1', '--s2', '--s3', '--s4'], other: '--s-other', more: '--lvl-error', less: '--s1', neutral: '--s-other', outline: '--text', surface: `--${CHART_SURFACE_TOKEN}` } as const;
 
 /** Fallbacks (the dark theme's values) when tokens are unavailable, e.g. in tests. */
 export const FALLBACK_PALETTE: FlamePalette = {
@@ -29,9 +33,10 @@ export const FALLBACK_PALETTE: FlamePalette = {
   more: '#f2545b',
   less: '#1795fa',
   neutral: '#5b6478',
-  inkDark: '#0b0d12',
+  inkDark: '#000000',
   inkLight: '#ffffff',
   outline: '#e3e6ee',
+  surface: '#17181b',
 };
 
 export function resolvePalette(read: (token: string) => string): FlamePalette {
@@ -45,6 +50,7 @@ export function resolvePalette(read: (token: string) => string): FlamePalette {
     inkDark: FALLBACK_PALETTE.inkDark,
     inkLight: FALLBACK_PALETTE.inkLight,
     outline: get(PALETTE_TOKENS.outline, FALLBACK_PALETTE.outline),
+    surface: get(PALETTE_TOKENS.surface, FALLBACK_PALETTE.surface),
   };
 }
 
@@ -85,10 +91,32 @@ export function modulesByValue(model: FlameModel): string[] {
   return [...sums.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([m]) => m);
 }
 
+/** The colour slot of a frame (0 to 3), or null when it folds into the neutral "Other" (unknown kind, or a module without a slot). */
+function slotOf(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>): number | null {
+  if (!frame) return null;
+  return by === 'kind' ? KIND_SLOT[frame.kind] : frame.module !== null ? (slots.get(frame.module) ?? null) : null;
+}
+
 export function frameColor(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>, p: FlamePalette): string {
-  if (!frame) return p.other;
-  const slot = by === 'kind' ? KIND_SLOT[frame.kind] : frame.module !== null ? (slots.get(frame.module) ?? null) : null;
+  const slot = slotOf(frame, by, slots);
   return slot === null ? p.other : p.slots[slot] ?? p.other;
+}
+
+/**
+ * Whether a frame is drawn in the neutral Other colour. Such a frame also carries a second cue, Other's surface-coloured hatch
+ * (`drawFlame`), because the neutral can sit close to a series colour under colour-vision deficiency and a narrow frame has no label.
+ */
+export function isOtherFrame(frame: FrameDto | undefined, by: ColorBy, slots: ReadonlyMap<string, number>): boolean {
+  return slotOf(frame, by, slots) === null;
+}
+
+/**
+ * The legend key of Other: its fill with the same hatch the frames carry (`drawFlame`), as a CSS background, so the key repeats the mark.
+ * The stripes run from the upper left to the lower right, as on the canvas and in ECharts' decal.
+ */
+export function hatchedKey(p: FlamePalette): string {
+  const { stripePx, gapPx } = OTHER_HATCH;
+  return `repeating-linear-gradient(45deg, ${p.surface} 0 ${stripePx}px, ${p.other} ${stripePx}px ${stripePx + gapPx}px)`;
 }
 
 function parseHex(hex: string): [number, number, number] | null {
@@ -117,16 +145,13 @@ export function diffColor(delta: number | undefined, maxAbs: number, p: FlamePal
   return mix(p.neutral, delta > 0 ? p.more : p.less, Math.min(1, Math.abs(delta) / maxAbs));
 }
 
-/** Label ink with enough contrast on `bg` (relative luminance threshold). */
+/**
+ * The label ink with the higher contrast on `bg`: the marker glyphs' black-or-white rule (`inkFor` of the glyph model, 4.58:1 or more on
+ * every fill), mapped to the palette's inks. A fixed luminance threshold left a band of fills under 4.5:1 with either ink.
+ */
 export function inkFor(bg: string, p: FlamePalette): string {
-  const c = parseHex(bg);
-  if (!c) return p.inkLight;
-  const [r = 0, g = 0, b = 0] = c.map((v) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  });
-  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return lum > 0.25 ? p.inkDark : p.inkLight;
+  if (!parseHex(bg)) return p.inkLight;
+  return glyphInk(`#${bg.trim().replace(/^#/, '').toLowerCase()}`) === '#000000' ? p.inkDark : p.inkLight;
 }
 
 /** Largest |delta| of the visible rectangles (the legend's scale end). */

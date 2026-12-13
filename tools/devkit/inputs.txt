@@ -1,0 +1,12 @@
+# The files and folders that decide the devkit binary: the input hash is git's hash over `git ls-tree HEAD` of these paths plus the
+# compiler lines, as for paddock-dev (tools/paddock-dev/inputs.txt) and throttle (tools/throttle/inputs.txt). One path per line,
+# relative to the repository root.
+tools/devkit
+crates/Cargo.toml
+crates/paddock-cli
+crates/paddock-env
+crates/paddock-log
+crates/paddock-packs
+crates/paddock-proc
+crates/paddock-tool
+crates/paddock-workspace-hack

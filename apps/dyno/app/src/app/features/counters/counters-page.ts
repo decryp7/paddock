@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, injec
 import { ThemeService } from '../../core/theme';
 import type { CounterHit, CounterInfo, CounterUnit, TimelineEventKind } from '../../core/api.types';
 import { AsyncState } from '../../shared/async-state';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { Icon } from '../../shared/icon';
 import { Notifier } from '../../shared/notifier';
 import { formatAgo } from '../../shared/format';
@@ -30,7 +30,7 @@ import { MatMenuModule } from '@angular/material/menu';
  */
 @Component({
   selector: 'dy-counters-page',
-  imports: [AsyncState, Icon, Chart, PdTable, PdCell, PdActionTip, MatMenuModule, SearchField, FullTextTip, MatTooltip, SuSegmentedControl, PdSelect, MatFormField, MatInput, MatButton, MatIconButton],
+  imports: [AsyncState, Icon, PdChart, PdTable, PdCell, PdActionTip, MatMenuModule, SearchField, FullTextTip, MatTooltip, SuSegmentedControl, PdSelect, MatFormField, MatInput, MatButton, MatIconButton],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="page">
@@ -140,7 +140,7 @@ import { MatMenuModule } from '@angular/material/menu';
                 <div class="error" role="alert"><dy-icon name="alert" /><span class="truncate">{{ e.message }}</span><button type="button" matButton="text" (click)="store.tick()">Retry</button></div>
               }
               @if (chart(); as c) {
-                <dy-chart [options]="c.option" [label]="chartLabel()" style="--chart-h: 300px" />
+                <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="c.option" [label]="chartLabel()" style="--chart-h: 300px" />
                 @if (c.skipped.length) {
                   <p class="hint">The chart draws two kinds of unit at a time; {{ c.skipped.length }} {{ c.skipped.length === 1 ? 'counter is' : 'counters are' }} listed below but not drawn.</p>
                 }
@@ -255,7 +255,7 @@ import { MatMenuModule } from '@angular/material/menu';
     .blank strong { color: var(--text-1); font-size: 15px; font-weight: var(--fw-semibold); }
     .blank span { max-width: 460px; font-size: var(--fs-sm); }
     .error { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); color: var(--bad); font-size: var(--fs-sm); }
-    dy-chart { padding: 0 var(--sp-3); }
+    pd-chart { padding: 0 var(--sp-3); }
     .chart-skeleton { height: 300px; margin: var(--sp-3); }
     .legend { display: flex; flex-wrap: wrap; gap: var(--sp-2); padding: var(--sp-1) var(--sp-4) var(--sp-3); }
     .chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-pill); background: var(--surface-inset); color: var(--text-2); font-size: var(--fs-xs); }

@@ -159,7 +159,7 @@ fn with_rust_checks(js: &str, rust: &serde_json::Value) -> String {
     serde_json::Value::Array(all).to_string()
 }
 
-/// What the checks of the register's NEW `[[report_only]]` entries find on the real tree (rule NEW-checks-land-at-zero): one run of the
+/// What the checks of the register's NEW `[[report_only]]` entries find on the real tree (rule 127): one run of the
 /// Rust host, `./dev conformance --app paddock --only <id> --json`, which is the one reader of a check's findings, and the JavaScript host
 /// for an id only it has. Only the new entries run (one or two), never the old ones.
 pub fn new_entry_findings(

@@ -48,6 +48,8 @@ proc-macro2 = { version = "1", features = ["span-locations"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 paddock-approvals = { path = "../../crates/paddock-approvals" }
 paddock-ci-config = { path = "../../crates/paddock-ci-config" }
+# The tool cache and the runner store of a tool binary by input hash, shared with the other tools (WP-D2, ER-22).
+paddock-tool-store = { path = "../../crates/paddock-tool-store" }
 paddock-cli = { path = "../../crates/paddock-cli" }
 paddock-env = { path = "../../crates/paddock-env" }
 paddock-proc = { path = "../../crates/paddock-proc" }

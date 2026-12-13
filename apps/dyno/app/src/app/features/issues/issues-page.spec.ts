@@ -6,16 +6,20 @@ import { BACKEND } from '../../core/backend';
 import type { MockBackend } from '../../core/mock-backend';
 import { jobsProviders, mockWithJobs } from '../../../testing/job-test-support';
 import { provideIcons } from '../../shared/icons';
-import { Chart } from '../../shared/chart';
+import { PdChart } from '@decryp7/paddock-ui/chart';
 import { IssuesPage } from './issues-page';
 import { IssuesView } from './issues-view';
 import { Lookups } from '../lookup/lookups';
 import { UnusualView } from './unusual-view';
 
 /** ECharts needs a real canvas; the chart's own spec covers drawing. */
-@Component({ selector: 'dy-chart', template: '' })
+// eslint-disable-next-line @angular-eslint/component-selector -- stands in for pd-chart, whose selector belongs to the shared UI
+@Component({ selector: 'pd-chart', template: '' })
 class StubChart {
-  readonly options = input<unknown>(null);
+  readonly option = input<unknown>(null);
+  readonly showTitle = input(true);
+  readonly animation = input('always');
+  readonly height = input<number | null>(240);
   readonly label = input('');
 }
 
@@ -25,7 +29,7 @@ function render(fail: string[] = [], prepare: (mock: MockBackend) => void = () =
   const { mock, jobs } = mockWithJobs({ now: () => NOW, fail: new Set(fail) });
   prepare(mock);
   TestBed.configureTestingModule({ providers: [provideIcons(), provideRouter([]), jobsProviders(jobs), { provide: BACKEND, useValue: mock }] });
-  TestBed.overrideComponent(IssuesView, { remove: { imports: [Chart] }, add: { imports: [StubChart] } });
+  TestBed.overrideComponent(IssuesView, { remove: { imports: [PdChart] }, add: { imports: [StubChart] } });
   const f = TestBed.createComponent(IssuesPage);
   f.detectChanges();
   return { f, el: f.nativeElement as HTMLElement, mock };

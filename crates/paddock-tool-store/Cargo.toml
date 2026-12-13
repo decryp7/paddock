@@ -1,0 +1,29 @@
+[package]
+name = "paddock-tool-store"
+version = "0.1.0"
+description = "Where the developer tools keep their binaries by input hash: the per-user tool cache with run holds (identity-checked sweep), and the runner-local store of a tool binary with one writer, atomic entries, a size limit and least-recently-used eviction."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false # used by the tools (path dependency) with paddock-ci-config, which is not published; the tools are released as binaries
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
+[dependencies]
+# The settings register: the cache folder variable is declared there once (ER-22).
+paddock-ci-config = { path = "../paddock-ci-config" }
+paddock-env = { workspace = true }
+paddock-proc = { workspace = true }
+paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
+
+[target.'cfg(unix)'.dependencies]
+# The boot id and pid namespace of the holds (identity, rule 53).
+libc = "0.2"
+
+[dev-dependencies]
+paddock-testkit = { workspace = true }
+tempfile = "3"
+
+[package.metadata.paddock]
+test-reads = []

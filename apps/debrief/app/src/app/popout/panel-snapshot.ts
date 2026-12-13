@@ -132,6 +132,7 @@ export const canvasRaster: Rasterize = async (url, width, height, scale) => {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width * scale));
   canvas.height = Math.max(1, Math.round(height * scale));
+  // canvas-font: draws a decoded image of the panel; it measures and lays out no text of its own
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.scale(scale, scale);

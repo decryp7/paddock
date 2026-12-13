@@ -28,6 +28,8 @@ export interface ThemeTokens {
   borderStrong: string;
   chartGrid: string;
   focus: string;
+  /** A neutral bar (a day's score, a boot): paddock's `--pd-chart-neutral-bar`, 3:1 on the card. */
+  chartNeutral: string;
   chart: readonly string[];
 }
 
@@ -57,6 +59,7 @@ export const LIGHT: ThemeTokens = {
   borderStrong: '#cdced5',
   chartGrid: '#ececf0',
   focus: '#be3584',
+  chartNeutral: '#7a8391',
   chart: ['#0072b2', '#c77f00', '#007a5e', '#a8588c', '#c24e00', '#4c5bd4', '#8a7a00', '#6b7280'],
 };
 
@@ -86,5 +89,6 @@ export const DARK: ThemeTokens = {
   borderStrong: '#35363d',
   chartGrid: '#222327',
   focus: '#ef86be',
+  chartNeutral: '#6b7482',
   chart: ['#56b4e9', '#f0a030', '#5ad07f', '#d98bc0', '#f07d3a', '#8fa3ff', '#e8dc5a', '#a0a7b2'],
 };

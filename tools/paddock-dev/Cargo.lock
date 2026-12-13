@@ -2287,6 +2287,7 @@ dependencies = [
  "paddock-testkit",
  "paddock-testkit-start",
  "paddock-throttle",
+ "paddock-tool-store",
  "proc-macro2",
  "ra-ap-rustc_lexer",
  "regex",
@@ -2452,6 +2453,17 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "paddock-tool-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "paddock-ci-config",
+ "paddock-env",
+ "paddock-proc",
+ "paddock-workspace-hack",
 ]
 
 [[package]]

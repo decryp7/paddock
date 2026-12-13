@@ -412,6 +412,8 @@ jobs:
       app-id: pitcrew
       app-name: Pitcrew
       app-dir: apps/pitcrew/app
+      # Pitcrew's UI imports the shared chart (pd-chart) from ui/dist, which the app build (Tauri's beforeBuildCommand) needs.
+      prepare: npm run build -w ui
       cargo-dir: apps/pitcrew
       tag-prefix: pitcrew-
       latest-tag: pitcrew-latest

@@ -4,8 +4,6 @@ import { formatClock, formatDate, formatPercent } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
 import { coreOrder } from './core-layout';
 
-const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-
 /** One heatmap cell: [time index, row index, average, min, max]. */
 export type HeatCell = [number, number, number, number, number];
 
@@ -50,13 +48,15 @@ export function coreHeatmapOption(history: History, kinds: readonly CoreKind[], 
   const stamp = (at: number) => (short ? formatClock(at) : `${formatDate(at)} ${formatClock(at)}`);
   return {
     animation: false,
-    textStyle: { fontFamily: FONT },
-    grid: { left: 36, right: 16, top: 8, bottom: 64 },
+    grid: { left: 36, right: 16, top: 8, bottom: 64, containLabel: true },
+    // An item tooltip: the formatter reads the hovered cell (the paddock theme used to make it an axis tooltip, which handed it
+    // a list and drew nothing).
     tooltip: {
+      trigger: 'item',
       confine: true,
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: FONT, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (raw: unknown) => {
         const v = (raw as { value: HeatCell }).value;
         return `${labels[v[1]]} · ${stamp(times[v[0]] ?? 0)}<br/>Average <b>${formatPercent(v[2])}</b> · min ${formatPercent(v[3])} · max ${formatPercent(v[4])}`;
@@ -69,9 +69,9 @@ export function coreHeatmapOption(history: History, kinds: readonly CoreKind[], 
       axisLine: { lineStyle: { color: t.border } },
       axisTick: { show: false },
       // Round times only: every ten minutes in the hour, every three hours in the day, midnight in the week and the month.
-      axisLabel: { color: t.text3, fontFamily: FONT, fontSize: 11, hideOverlap: true, interval: (_i: number, label: string) => roundTick(history.range, label) },
+      axisLabel: { color: t.text3, fontSize: 11, hideOverlap: true, interval: (_i: number, label: string) => roundTick(history.range, label) },
     },
-    yAxis: { type: 'category', data: labels, inverse: true, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: t.text2, fontFamily: FONT, fontSize: 11 } },
+    yAxis: { type: 'category', data: labels, inverse: true, axisLine: { show: false }, axisTick: { show: false }, axisLabel: { color: t.text2, fontSize: 11 } },
     visualMap: {
       type: 'continuous',
       min: 0,
@@ -83,7 +83,7 @@ export function coreHeatmapOption(history: History, kinds: readonly CoreKind[], 
       itemWidth: 10,
       itemHeight: 160,
       text: ['100%', '0%'],
-      textStyle: { color: t.text3, fontFamily: FONT, fontSize: 11 },
+      textStyle: { color: t.text3, fontSize: 11 },
       inRange: { color: [t.surface3, t.accentSoft, t.accent] },
     },
     series: [

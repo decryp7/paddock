@@ -530,7 +530,7 @@ mat-icon.mat-icon {
   gap: 12px;
   background: var(--pd-bg, Canvas);
   color: var(--pd-text-subtle, GrayText);
-  font: 13px system-ui, sans-serif;
+  font: 13px var(--pd-font-sans, system-ui);
   opacity: 0;
   animation: pw-splash-in 200ms ease 400ms forwards;
 }

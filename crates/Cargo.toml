@@ -61,6 +61,8 @@ members = [
     "paddock-testkit-start",
     "paddock-testplan",
     "paddock-throttle",
+    "paddock-tool",
+    "paddock-tool-store",
     "paddock-updater",
     "paddock-view",
     "paddock-watch",
@@ -143,6 +145,7 @@ paddock-testkit = { path = "paddock-testkit", version = "0.1.0", registry = "dec
 paddock-testkit-start = { path = "paddock-testkit-start", version = "0.1.0", registry = "decryp7" }
 paddock-testplan = { path = "paddock-testplan", version = "0.1.0", registry = "decryp7" }
 paddock-throttle = { path = "paddock-throttle", version = "0.1.0", registry = "decryp7" }
+paddock-tool = { path = "paddock-tool", version = "0.1.0", registry = "decryp7" }
 paddock-updater = { path = "paddock-updater", version = "0.2.0", registry = "decryp7" }
 paddock-view = { path = "paddock-view", version = "0.1.0", registry = "decryp7" }
 paddock-watch = { path = "paddock-watch", version = "0.1.0", registry = "decryp7" }
