@@ -1,0 +1,4 @@
+2026-12-11T15:50:48.5463878Z Job: test-cache-shadow
+2026-12-11T15:51:23.4714882Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-11T15:51:23.4716323Z Cleaning up container for job test cache (shadow report)
+2026-12-11T15:51:24.1314232Z Job succeeded
