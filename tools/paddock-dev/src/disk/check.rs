@@ -7,6 +7,7 @@
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_proc::{Limits, command, run_bounded};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -132,7 +133,7 @@ fn largest(s: &Settings) -> Vec<String> {
 /// Runs the check; returns the exit code (0, or 1 when a disk is below the refusal level).
 pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let s = Settings::resolve(&a.common, env);
-    let df = env("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+    let df = env(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let paths = if a.paths.is_empty() {
         vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]
     } else {

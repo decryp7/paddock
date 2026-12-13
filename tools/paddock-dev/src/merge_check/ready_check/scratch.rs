@@ -23,6 +23,9 @@ use std::path::{Path, PathBuf};
 pub struct Lane {
     _lock: InstanceLock,
     path: PathBuf,
+    /// What this holder wrote about itself beside the lock (`lane-<k>.info`), removed with the lane if still ours.
+    info: PathBuf,
+    mine: String,
 }
 
 /// The first line of a failure, for one verdict line.
@@ -35,6 +38,26 @@ pub fn lane_name(k: usize) -> String {
     format!("ready-check-lane-{k}")
 }
 
+/// The file beside lane `k`'s lock in which its holder says who it is (decision 386: a run that waits names the run it waits behind, as
+/// `./dev wait` names its lock holder). Written after the claim and read only to name the holder; the lock decides, never this file.
+pub fn info_path(repo: &Repo, k: usize) -> PathBuf {
+    repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.info"))
+}
+
+/// Who holds lane `k` now, in words (`ready-check pid <pid>, <what it checks>`), when its holder wrote it; the caller has just found the
+/// lock held, so the file belongs to the holder (a free lane's file is removed with it).
+pub fn holder(repo: &Repo, k: usize) -> Option<String> {
+    let text = std::fs::read_to_string(info_path(repo, k)).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim();
+    let note = lines.next().unwrap_or("").trim();
+    Some(if note.is_empty() {
+        format!("ready-check pid {pid}")
+    } else {
+        format!("ready-check pid {pid} ({note})")
+    })
+}
+
 /// The lock file of lane `k`: under the repository's git folder, which every worktree shares.
 pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
     repo.common_dir.join("paddock").join("ready-check").join(format!("lane-{k}.lock"))
@@ -43,7 +66,7 @@ pub fn lock_path(repo: &Repo, k: usize) -> PathBuf {
 impl Lane {
     /// Takes lane `k`: `Ok(None)` when another run holds it. Makes the worktree (detached at `base_sha`) when the lane has none yet;
     /// a lane that exists is used as it is.
-    pub fn claim(repo: &Repo, root: &Path, k: usize, base_sha: &str) -> Result<Option<Lane>, String> {
+    pub fn claim(repo: &Repo, root: &Path, k: usize, base_sha: &str, note: &str) -> Result<Option<Lane>, String> {
         let name = lane_name(k);
         let lock = match InstanceLock::claim(&lock_path(repo, k)) {
             Ok(Claim::Acquired(l)) => l,
@@ -56,8 +79,17 @@ impl Lane {
             Err(e) => return Err(e.to_string()),
         };
         let wanted = root.join(&name);
+        let info = info_path(repo, k);
+        let mine = format!("{}\n{}\n", std::process::id(), note.lines().next().unwrap_or(""));
+        // Written whole and renamed in, so a reader sees the old holder's text or this one's, never half of it.
+        paddock_env::write_atomic(&info, mine.as_bytes(), false).map_err(|e| format!("{}: {e}", info.display()))?;
         if wanted.join(".git").exists() {
-            return Ok(Some(Lane { _lock: lock, path: wanted }));
+            return Ok(Some(Lane {
+                _lock: lock,
+                path: wanted,
+                info,
+                mine,
+            }));
         }
         let owner = format!("ready-check:{name}");
         let caller = Caller {
@@ -85,7 +117,12 @@ impl Lane {
             .as_str()
             .map(PathBuf::from)
             .ok_or_else(|| format!("the lane {name} was made but its path is unknown"))?;
-        Ok(Some(Lane { _lock: lock, path }))
+        Ok(Some(Lane {
+            _lock: lock,
+            path,
+            info,
+            mine,
+        }))
     }
 
     /// The checkout.
@@ -106,5 +143,14 @@ impl Lane {
         // conformance: scoped-cleanup — the checkout is this command's own lane worktree (made and held by it under its lock), never a shared one; `-ff` also removes a nested repository a row left
         git.text(&["clean", "-ffd"]).map_err(|e| fail("clean", e))?;
         Ok(())
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        // Only this holder's own description is removed; the lock file stays (removing it would split the lock in two).
+        if std::fs::read_to_string(&self.info).is_ok_and(|t| t == self.mine) {
+            let _ = std::fs::remove_file(&self.info);
+        }
     }
 }
