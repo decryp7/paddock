@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
-    ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
+    ci_setup_windows_tests, coverage_gate, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
     input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr,
-    pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    pre_push, queue, release_isolation, rules_number, slots, svg_drift, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -48,6 +48,10 @@ enum Command {
     /// The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk,
     /// vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable.
     Places(places::PlacesArgs),
+    /// The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only.
+    CoverageGate(coverage_gate::CoverageGateArgs),
+    /// The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts.
+    SvgDrift(svg_drift::SvgDriftArgs),
     /// C100 and the gate register (ADR 0060): is every check run somewhere?
     Gates {
         #[command(subcommand)]
@@ -1163,6 +1167,8 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::ThrottleInstall(a) => heavy_install::command(&a),
         Command::Load(a) => load::command(&a),
         Command::Places(a) => places::command(&a),
+        Command::CoverageGate(a) => coverage_gate::command(&a),
+        Command::SvgDrift(a) => svg_drift::command(&a),
         Command::Audit { command } => audit::command(command),
         Command::Mutants {
             command: MutantsCommand::Gate(a),

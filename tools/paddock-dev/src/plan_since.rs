@@ -69,7 +69,7 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
         &["Coverage (>= 90 % lines; 99 % security target report-only)"],
         false,
         StepFilter::Whole {
-            after: &["node ../scripts/coverage-gate.mjs"],
+            after: &["../dev coverage-gate", "node ../scripts/coverage-gate.mjs"],
         },
     ),
     (

@@ -69,11 +69,12 @@ fn graph_a_root_file_that_reaches_nothing_reaches_no_workspace() {
     }
 }
 
-/// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")`, derived from
+/// The files outside `tools/paddock-dev` that a test reads from the real repository through `repo_root().join("<literal>")` or the
+/// `repo().join("<literal>")` helper some test files define (`build_jobs.rs` reads `conformance/ci/build-jobs.sh` that way), derived from
 /// the test sources (a hand list would drift, ER-42).
 fn files_the_tests_read() -> Vec<String> {
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
-    let re = regex::Regex::new(r#"repo_root\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
+    let re = regex::Regex::new(r#"\b(?:repo_root|repo)\(\)\s*\.join\("([^"]+)"\)"#).unwrap();
     let mut out = std::collections::BTreeSet::new();
     for entry in std::fs::read_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it")).unwrap() {
         let path = entry.unwrap().path();
@@ -100,10 +101,15 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
         files.iter().any(|f| f == "dev"),
         "positive control: the derivation sees the `dev` the wrapper tests copy: {files:?}"
     );
+    assert!(
+        files.iter().any(|f| f == "conformance/ci/build-jobs.sh"),
+        "positive control: the derivation sees the script `build_jobs.rs` reads through its `repo()` helper: {files:?}"
+    );
     let root = crate::full_tree(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let history = GitHistory::new(&root, Duration::from_secs(60));
     let graph = read_graph(&root, &history).unwrap();
     let mut missed = Vec::new();
+    let mut refused: Vec<String> = Vec::new();
     for f in files.iter().filter(|f| !f.starts_with(".gitea/")) {
         let req = Request {
             files: vec![f.clone()],
@@ -113,12 +119,28 @@ fn graph_every_file_a_paddock_dev_test_reads_reaches_paddock_dev() {
             base: None,
             head: "HEAD".into(),
         };
-        let plan = planned_on_graph(&root, &history, &req, &graph).unwrap();
+        let plan = match planned_on_graph(&root, &history, &req, &graph) {
+            Ok(p) => p,
+            // Files mode refuses a committed traced script (its reach is read from a commit range, `./dev plan <base>`): the job
+            // edges reach paddock-dev for it, and the declared input `paddock-dev-reads` names the script folder besides.
+            Err(paddock_repo_graph::GraphError::CommittedPath { .. }) => {
+                refused.push(f.clone());
+                continue;
+            }
+            Err(e) => panic!("{f}: {e:?}"),
+        };
         if plan["paddockDev"] != true || reached_workspaces(&plan).members("tools/paddock-dev").is_none() {
             missed.push(f.clone());
         }
     }
     assert!(missed.is_empty(), "a change to these files plans no paddock-dev tests: {missed:?}");
+    let declared = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/repo-graph.toml")).unwrap();
+    assert!(
+        refused
+            .iter()
+            .all(|f| f.starts_with("conformance/ci/") && declared.contains("\"conformance/ci/*.sh\"")),
+        "a committed traced script a test reads is declared as a reader of paddock-dev (docs/repo-graph.toml, paddock-dev-reads): {refused:?}"
+    );
 }
 
 /// Decision 270 (2026-12-05, option B; ER-33, ER-52): every file a declared text audit reads reaches that audit in the plan (`textAudits`),
