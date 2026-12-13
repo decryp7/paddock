@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C16"
+ ],
+ "findings": [
+  {
+   "check": "C16",
+   "severity": "error",
+   "rule": 6,
+   "file": "app/src-tauri",
+   "line": 1,
+   "message": "cannot read the app version, so nothing can be compared",
+   "fix": "Write the version in tauri.conf.json or package.json."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

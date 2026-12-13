@@ -15,6 +15,7 @@
 
 use super::git::{Repo, WorktreeInfo, git_at, key, worktrees};
 use super::note::{Note, now_secs};
+use paddock_ci_config::settings::PADDOCK_SESSION_PID;
 use paddock_cli::CliError;
 use paddock_proc::{Presence, ProcessId};
 
@@ -129,7 +130,7 @@ pub fn life_now(note: Option<&Note>, lock_age: Option<u64>, head_age: Option<u64
 }
 
 /// The environment variable that names the session (`<pid>`), or turns the detection off (`none`).
-pub const SESSION_ENV: &str = "PADDOCK_SESSION_PID";
+pub const SESSION_ENV: &str = PADDOCK_SESSION_PID.name;
 
 /// Which of the caller's ancestors is the agent's session: the nearest whose program is `claude` (its own name, or the script a
 /// `node` runs). `chain` is the ancestors from the nearest, each with its command line. Pure, so its edges are tested.

@@ -61,6 +61,7 @@ use crate::throttle::ROW_CAP;
 use clap::Args;
 use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
 use gates::{Change, Facts};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::winpath;
 use paddock_repo_graph::GitHistory;
@@ -218,14 +219,14 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> u
 /// project's worktree root (the one `./dev worktree` uses: git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`). Never
 /// under the home folder (ER-14, as heavy.sh refuses a build folder there).
 fn work_base(main: &Path, env: &HashMap<String, String>) -> Result<PathBuf, CliError> {
-    let base = if let Some(v) = env.get("PADDOCK_PREPUSH_WORKTREES").filter(|v| !v.is_empty()) {
+    let base = if let Some(v) = env.get(PADDOCK_PREPUSH_WORKTREES.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v)
     } else if let Some(v) = git_text(main, &["config", "--get", "paddock.worktreeRoot"])
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
         PathBuf::from(v).join("pre-push")
-    } else if let Some(v) = env.get("PADDOCK_WORKTREE_ROOT").filter(|v| !v.is_empty()) {
+    } else if let Some(v) = env.get(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v).join("pre-push")
     } else {
         return Err(CliError::failure("There is no folder for the pre-push worktrees.").with_hint(
@@ -532,7 +533,7 @@ fn command_in(
         }
     };
     // A value of PADDOCK_GATE_WATCHDOG that is not one of the choices is an error before anything runs (a typo must not read as report-only).
-    let watchdog_mode = stall::Mode::from_env(env.get("PADDOCK_GATE_WATCHDOG").map(String::as_str))
+    let watchdog_mode = stall::Mode::from_env(env.get(PADDOCK_GATE_WATCHDOG.name).map(String::as_str))
         .map_err(|why| CliError::usage(why).with_hint("Set it to `enforce` or `report`, or unset it."))?;
     let real = RealExec {
         root: work.clone(),
@@ -961,7 +962,7 @@ fn extra_ref_rows(extra: &[String]) -> Vec<(String, Row)> {
 /// The override's ids: the option and the environment variable, comma separated, trimmed.
 fn accepted_ids(option: &[String], env: &HashMap<String, String>) -> Vec<String> {
     let from_env = env
-        .get("PADDOCK_ACCEPT_NOT_MEASURED")
+        .get(PADDOCK_ACCEPT_NOT_MEASURED.name)
         .map(|v| v.split(',').map(|w| w.trim().to_string()).collect::<Vec<_>>())
         .unwrap_or_default();
     option.iter().cloned().chain(from_env).filter(|w| !w.is_empty()).collect()

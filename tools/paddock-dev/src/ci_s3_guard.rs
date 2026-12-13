@@ -4,6 +4,7 @@
 //! its log to a file.
 
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_S3_GUARD_PORT;
 use paddock_net::stall_guard::{Guard, Limits, Log};
 use std::io::Write;
 use std::sync::Arc;
@@ -71,7 +72,7 @@ pub fn stop(port: u16) {
 /// `ci sccache-stats` and, as the net under it, by `ci isolation release`, the last step of every host job (`if: always()`), so a job
 /// whose stats step never ran still stops it. Does nothing, and runs nothing, when the S3 level was not on for this job; never fails.
 pub fn stop_job_cache(env: &std::collections::HashMap<String, String>, out: &mut dyn Write) {
-    let Some(port) = env.get("PADDOCK_S3_GUARD_PORT").and_then(|p| p.parse::<u16>().ok()) else {
+    let Some(port) = env.get(PADDOCK_S3_GUARD_PORT.name).and_then(|p| p.parse::<u16>().ok()) else {
         return;
     };
     stop(port);

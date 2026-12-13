@@ -2,6 +2,7 @@
 //! command and git's own words (ER-27), so a caller can turn it into "not measured" (ADR 0089) instead of an empty answer;
 //! [`git_text`] is the planner's lighter one (no answer on any failure) and [`state_dir`] finds the folder of a checkout's gate logs.
 
+use paddock_ci_config::settings::PADDOCK_PREPUSH_STATE;
 use paddock_proc::{Limits, run_bounded};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -559,7 +560,7 @@ pub fn git_text(root: &Path, args: &[&str]) -> Option<String> {
 /// `PADDOCK_PREPUSH_STATE` replaces it (a test's own folder, so it never waits for a build-folder lock a real gate of this checkout holds,
 /// ER-14, ER-51); the run, the test cache and the slow-row records all read it through here.
 pub fn state_dir(root: &Path) -> PathBuf {
-    if let Some(own) = state_override("PADDOCK_PREPUSH_STATE") {
+    if let Some(own) = state_override(PADDOCK_PREPUSH_STATE.name) {
         return own;
     }
     git_text(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])

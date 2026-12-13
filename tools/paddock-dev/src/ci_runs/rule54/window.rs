@@ -81,8 +81,8 @@ impl std::fmt::Debug for Quiet {
 
 /// UTC minute-of-day now (the real [`NowUtc`]).
 pub fn now_utc() -> u32 {
-    let t = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC);
-    u32::try_from(t.hour()).unwrap_or(0) * 60 + u32::try_from(t.minute()).unwrap_or(0)
+    use paddock_env::clock::Clock;
+    paddock_env::clock::SystemClock.utc_minute_of_day()
 }
 
 /// [`refusal`] for the real now.

@@ -3,6 +3,7 @@
 use super::home::{ci_home, slot, slot_number};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop};
+use paddock_ci_config::settings::{PADDOCK_BUILD_FOLDER, PADDOCK_JOB_TEMP};
 use regex::Regex;
 
 /// `port <name>`: the first port of this slot's block for `<name>` in `ports.txt`.
@@ -76,7 +77,7 @@ pub fn slot_anchored(pat: &str, kept: &Kept) -> bool {
 fn holder_matches(ctx: &Ctx, re: &str) -> bool {
     let Ok(re) = Regex::new(re) else { return false };
     let temp = ctx
-        .get("PADDOCK_JOB_TEMP")
+        .get(PADDOCK_JOB_TEMP.name)
         .or_else(|| ctx.get("RUNNER_TEMP"))
         .unwrap_or("/job-temp");
     let home = ci_home(ctx)
@@ -106,12 +107,12 @@ pub fn cmd_pattern(ctx: &Ctx, args: &[String], io: &mut Sinks<'_>) -> R<()> {
     let mut pat = given.to_string();
     let mut scoped = false;
     if pat.contains("{tmp}") {
-        let v = ctx.get("PADDOCK_JOB_TEMP").ok_or_else(refuse)?;
+        let v = ctx.get(PADDOCK_JOB_TEMP.name).ok_or_else(refuse)?;
         pat = pat.replace("{tmp}", &path_regex(v, windows));
         scoped = true;
     }
     if pat.contains("{build}") {
-        let v = ctx.get("PADDOCK_BUILD_FOLDER").ok_or_else(refuse)?;
+        let v = ctx.get(PADDOCK_BUILD_FOLDER.name).ok_or_else(refuse)?;
         pat = pat.replace("{build}", &path_regex(v, windows));
         scoped = true;
     }
