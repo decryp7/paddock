@@ -33,15 +33,18 @@ pub struct Pattern {
     pub matches: fn(&str) -> bool,
 }
 
-static ENV_PRIVATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|/)paddock-env/src/private\.rs$").expect("a fixed pattern"));
-static SERVICE_PRIVILEGED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|/)paddock-service/src/privileged/").expect("a fixed pattern"));
-static IPC_TRUST: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:^|/)paddock-ipc/src/(?:trust|identity)\.rs$").expect("a fixed pattern"));
-static GENERATED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s*#\[(::)?tauri::command(\([^\n\r\u{2028}\u{2029}]*\))?\]\s*$").expect("a fixed pattern"));
-static CRATES_FOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?:^|/)crates/([^/]+)/").expect("a fixed pattern"));
-static FIRST_FOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([^/]+)/").expect("a fixed pattern"));
+/// A pattern that is a literal of this file (its tests run every one).
+fn re(pattern: &str) -> Regex {
+    #[allow(clippy::expect_used)]
+    Regex::new(pattern).expect("a valid pattern")
+}
+
+static ENV_PRIVATE: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-env/src/private\.rs$"));
+static SERVICE_PRIVILEGED: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-service/src/privileged/"));
+static IPC_TRUST: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)paddock-ipc/src/(?:trust|identity)\.rs$"));
+static GENERATED: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*#\[(::)?tauri::command(\([^\n\r\u{2028}\u{2029}]*\))?\]\s*$"));
+static CRATES_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"(?:^|/)crates/([^/]+)/"));
+static FIRST_FOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"^([^/]+)/"));
 
 /// Security code that keeps the strict minimum: paddock-env's private module, paddock-service's privileged side (a test double
 /// `trust_fake.rs` is not security code), paddock-ipc's trust and identity.

@@ -25,11 +25,15 @@
 use crate::js_value::js_show;
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
+use paddock_proc::{Limits, Outcome, RunError, command as proc_command, run_bounded};
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The longest one draw.io call may run before it is ended (seconds).
+const EXPORT_LIMIT_SECS: u64 = 30 * 60;
 
 /// The most the root width/height/viewBox, and the sideways translation of a whole drawing, may differ between two exports of one
 /// diagram that differ only in the host's fonts. Measured 2026-11-12 over 143 committed SVGs against draw.io 32.6.10 on Linux amd64:
@@ -57,15 +61,20 @@ pub const EXPORT_DIRS: [(&str, &str); 2] = [
 /// Folders whose `.drawio` files are sources only and have no committed export on purpose.
 pub const NO_EXPORT: [&str; 1] = ["diagrams/templates"];
 
-static LABEL_COPY: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(</foreignObject>)<image [^>]*xlink:href="data:image/png;base64,[^"]*"[^>]*/>"#).expect("a fixed pattern")
-});
-static FALLBACK_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</foreignObject><text\b[^>]*>").expect("a fixed pattern"));
-static TAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("a fixed pattern"));
-static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("a fixed pattern"));
-static ROOT_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"ge-svg-[A-Za-z0-9_-]+").expect("a fixed pattern"));
-static PIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^ARG DRAWIO_VERSION=(\S+)$").expect("a fixed pattern"));
-static VERSION_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+\.\d+\.\d+$").expect("a fixed pattern"));
+/// A pattern that is a literal of this file (its tests run every one).
+fn re(pattern: &str) -> Regex {
+    #[allow(clippy::expect_used)]
+    Regex::new(pattern).expect("a valid pattern")
+}
+
+static LABEL_COPY: LazyLock<Regex> =
+    LazyLock::new(|| re(r#"(</foreignObject>)<image [^>]*xlink:href="data:image/png;base64,[^"]*"[^>]*/>"#));
+static FALLBACK_START: LazyLock<Regex> = LazyLock::new(|| re(r"</foreignObject><text\b[^>]*>"));
+static TAGS: LazyLock<Regex> = LazyLock::new(|| re(r"<[^>]*>"));
+static SPACE: LazyLock<Regex> = LazyLock::new(|| re(r"\s+"));
+static ROOT_ID: LazyLock<Regex> = LazyLock::new(|| re(r"ge-svg-[A-Za-z0-9_-]+"));
+static PIN: LazyLock<Regex> = LazyLock::new(|| re(r"(?m)^ARG DRAWIO_VERSION=(\S+)$"));
+static VERSION_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"^\d+\.\d+\.\d+$"));
 
 /// Drop what depends on the exporting host: the PNG copies of labels and the fallback text lines.
 pub fn normalise(svg: &str) -> String {
@@ -366,45 +375,49 @@ pub struct Real;
 
 impl Runtime for Real {
     fn tracked_files(&self, root: &Path) -> Result<String, String> {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["ls-files", "-z"])
-            .output()
-            .map_err(|e| format!("git cannot start: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git ls-files failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        let mut cmd = proc_command("git");
+        cmd.arg("-C").arg(root).args(["ls-files", "-z"]);
+        let out = run_bounded(cmd, Limits::new(Duration::from_secs(60)).max_output(1 << 28)).map_err(|e| format!("git cannot run: {e}"))?;
+        if !matches!(out.outcome, Outcome::Exited(s) if s.success()) {
+            return Err(format!("git ls-files failed: {}", out.stderr_text().trim()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(out.stdout_text())
     }
 
     fn has_xvfb(&self) -> bool {
-        std::process::Command::new("sh")
-            .args(["-c", "command -v xvfb-run"])
-            .output()
-            .is_ok_and(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+        let mut cmd = proc_command("sh");
+        cmd.args(["-c", "command -v xvfb-run"]);
+        run_bounded(cmd, Limits::new(Duration::from_secs(30))).is_ok_and(|o| !o.stdout_text().trim().is_empty())
     }
 
     fn run(&self, program: &str, args: &[String]) -> Ran {
         let started = Instant::now();
-        match std::process::Command::new(program).args(args).output() {
+        let mut cmd = proc_command(program);
+        cmd.args(args);
+        // A hang detector with a wide margin (ER-12), not a speed limit: one folder's export takes seconds to a minute.
+        let limits = Limits::new(Duration::from_secs(EXPORT_LIMIT_SECS)).max_output(1 << 28);
+        let ms = |s: Instant| s.elapsed().as_millis();
+        match run_bounded(cmd, limits) {
             Ok(o) => Ran {
-                code: o.status.code(),
-                stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                code: match o.outcome {
+                    Outcome::Exited(s) => s.code(),
+                    _ => None,
+                },
+                stdout: o.stdout_text(),
+                stderr: o.stderr_text(),
                 error: None,
-                ms: started.elapsed().as_millis(),
+                ms: ms(started),
             },
             Err(e) => Ran {
                 code: None,
                 stdout: String::new(),
                 stderr: String::new(),
-                error: Some(match e.kind() {
-                    std::io::ErrorKind::NotFound => "ENOENT".to_string(),
-                    std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
+                error: Some(match e {
+                    RunError::NotFound(_) => "ENOENT".to_string(),
+                    RunError::PermissionDenied(_) => "EACCES".to_string(),
                     other => other.to_string(),
                 }),
-                ms: started.elapsed().as_millis(),
+                ms: ms(started),
             },
         }
     }
@@ -422,7 +435,7 @@ pub struct Settings {
     pub keep: Option<PathBuf>,
     /// Whether `DISPLAY` is set.
     pub display: bool,
-    /// Where scratch folders go (`SVG_DRIFT_TMP`, else the temp folder).
+    /// Where scratch folders go (`SVG_DRIFT_TMP`, else the tool's own state folder of the repository).
     pub tmp: PathBuf,
 }
 
@@ -538,7 +551,12 @@ pub fn check(rt: &dyn Runtime, s: &Settings, out: &mut dyn FnMut(&str)) -> Exit 
         return Exit::Failure;
     }
 
-    let scratch = match tempfile::Builder::new().prefix("svg-drift-").tempdir_in(&s.tmp) {
+    let scratch = match std::fs::create_dir_all(&s.tmp).map_err(|e| e.to_string()).and_then(|()| {
+        tempfile::Builder::new()
+            .prefix("svg-drift-")
+            .tempdir_in(&s.tmp)
+            .map_err(|e| e.to_string())
+    }) {
         Ok(d) => d,
         Err(e) => {
             out(&err_line(
@@ -676,7 +694,7 @@ pub fn command(a: &SvgDriftArgs) -> Result<Report, CliError> {
     let tmp = std::env::var("SVG_DRIFT_TMP")
         .ok()
         .filter(|v| !v.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from);
+        .map_or_else(|| crate::git::state_dir(&root).join("svg-drift"), PathBuf::from);
     let settings = Settings {
         root,
         drawio,

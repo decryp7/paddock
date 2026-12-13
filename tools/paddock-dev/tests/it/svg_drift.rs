@@ -133,15 +133,16 @@ impl Runtime for Fake {
 }
 
 fn git(root: &Path, args: &[&str]) {
-    let ok = std::process::Command::new("git")
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+    let mut cmd = paddock_proc::command("git");
+    cmd.args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
         .args(args)
-        .current_dir(root)
-        .output()
-        .unwrap()
-        .status
-        .success();
-    assert!(ok, "git {args:?}");
+        .current_dir(root);
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(60))).unwrap();
+    assert!(
+        matches!(out.outcome, paddock_proc::Outcome::Exited(s) if s.success()),
+        "git {args:?}: {}",
+        out.stderr_text()
+    );
 }
 
 fn write_all(root: &Path, files: &Value) {
