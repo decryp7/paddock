@@ -204,6 +204,7 @@ pub fn serve_if_requested() {
     // An idle fake still quits when told to.
     std::thread::spawn(|| loop {
         apply_control();
+        // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
         std::thread::sleep(TICK);
     });
     let dir = std::fs::read_to_string(&args_file)
@@ -275,6 +276,7 @@ fn ready_for_polling(ws: &tungstenite::WebSocket<std::net::TcpStream>) {
 
 /// Nothing to read: wait one tick, and write what a send left queued (a send on a non-blocking socket may only queue).
 fn idle(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) {
+    // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
     std::thread::sleep(TICK);
     let _ = ws.flush();
 }
@@ -382,6 +384,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             record_call(&format!("held {method}"));
             while !ANSWERS_RELEASED.load(Ordering::SeqCst) {
                 apply_control();
+                // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
                 std::thread::sleep(TICK);
             }
         }

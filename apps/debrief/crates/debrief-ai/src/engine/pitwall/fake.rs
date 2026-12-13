@@ -133,6 +133,7 @@ impl FakePitwall {
                         let (s, st, r) = (s.clone(), st.clone(), r.clone());
                         std::thread::spawn(move || serve(conn, &s, &st, &r));
                     }
+                    // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
@@ -339,6 +340,7 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
             }
         }
         ("POST", "/v1/chat/completions") => {
+            // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
             std::thread::sleep(s.chat_delay);
             if let Some(gate) = &s.chat_hold {
                 // Held until the test opens the gate.
@@ -362,6 +364,7 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
                 return;
             }
             for p in pieces {
+                // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
                 std::thread::sleep(s.piece_delay);
                 if stop.load(Ordering::Relaxed) {
                     return;

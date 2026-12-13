@@ -114,6 +114,7 @@ async fn cancelling_check_all_stops_the_waiting_checks_quickly() {
     let canceller = tokio::spawn(async move {
         while !engine.list_watches().iter().any(|w| w.checking) {
             // pace: the poll of a flag that a check sets; the verdict is the outcome, not this loop's timing.
+            // clock: a 1 ms poll interval; the wait is on the checking flag, not on this sleep
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         cancel.cancel();

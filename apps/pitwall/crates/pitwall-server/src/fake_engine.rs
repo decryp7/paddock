@@ -66,6 +66,7 @@ pub async fn serve(port: u16, die_after_ms: Option<u64>, ready_when: Option<std:
     let l = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     if let Some(ms) = die_after_ms {
         tokio::spawn(async move {
+            // clock: the fake's scripted `die_after`, set by the test
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
             std::process::exit(3);
         });

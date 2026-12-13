@@ -91,6 +91,7 @@ fn job_secs(s: &std::collections::HashMap<String, String>, default: &str) -> Str
 /// Waits `spawn_delay_ms` before the job's process starts.
 fn spawn_delay(s: &std::collections::HashMap<String, String>) {
     if let Some(ms) = s.get("spawn_delay_ms").and_then(|v| v.parse().ok()) {
+        // clock: the fake's own scripted delay, set by the test through its environment
         std::thread::sleep(Duration::from_millis(ms));
     }
 }
@@ -179,6 +180,7 @@ fn main() {
         );
     }
     if mode == "exit" {
+        // clock: the fake's own scripted delay, set by the test through its environment
         std::thread::sleep(Duration::from_millis(200));
         std::process::exit(s.get("code").and_then(|c| c.parse().ok()).unwrap_or(3));
     }
@@ -211,6 +213,7 @@ fn main() {
         for _ in 0..count {
             let pid = lines.next().and_then(Result::ok).unwrap_or_default();
             while !exec_done(pid.trim()) {
+                // clock: the fake's own scripted delay, set by the test through its environment
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
@@ -273,6 +276,7 @@ fn main() {
                 child = None;
             }
         }
+        // clock: the fake's own scripted delay, set by the test through its environment
         std::thread::sleep(Duration::from_millis(100));
     }
 }

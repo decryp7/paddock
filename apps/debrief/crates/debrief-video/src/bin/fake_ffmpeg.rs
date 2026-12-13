@@ -130,6 +130,7 @@ fn arg_after<'a>(args: &'a [String], key: &str) -> Option<&'a str> {
 fn misbehave(mode: &str) {
     match mode {
         "hang" => loop {
+            // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
             std::thread::sleep(std::time::Duration::from_secs(1));
         },
         "memory" => {
@@ -140,6 +141,7 @@ fn misbehave(mode: &str) {
                     chunk[i] = 1;
                 }
                 hog.push(chunk);
+                // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
