@@ -5,7 +5,6 @@ use super::fake::{ChatScript, FakePitwall, FakeState, PairMode};
 use super::*;
 use crate::llm::{ChatMessage, ChatRequest, LlmProvider, StopReason, ToolSpec};
 use std::path::Path;
-use std::time::Instant;
 
 fn locator(dir: &Path) -> Locator {
     Locator {
