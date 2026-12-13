@@ -6,6 +6,7 @@ use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
 use super::procs;
 use crate::git::{Git, GitError};
+use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,10 @@ pub struct Agent {
 impl Caller {
     /// From the arguments, else from `PADDOCK_AGENT_ID` and `PADDOCK_AGENT_TYPE` (read through `env`).
     pub fn resolve(id: Option<&str>, kind: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Result<Caller, CliError> {
-        let id = id.map(str::to_string).or_else(|| env("PADDOCK_AGENT_ID")).filter(|s| !s.is_empty());
+        let id = id
+            .map(str::to_string)
+            .or_else(|| env(PADDOCK_AGENT_ID.name))
+            .filter(|s| !s.is_empty());
         let Some(id) = id else { return Ok(Caller::default()) };
         let ok = id.len() <= 128
             && id
@@ -39,7 +43,10 @@ impl Caller {
             return Err(CliError::usage(format!("The agent id `{id}` is not valid."))
                 .with_hint("Use the agent_id the hook reports: letters, digits and `._:@-`, at most 128 characters."));
         }
-        let kind = kind.map(str::to_string).or_else(|| env("PADDOCK_AGENT_TYPE")).unwrap_or_default();
+        let kind = kind
+            .map(str::to_string)
+            .or_else(|| env(PADDOCK_AGENT_TYPE.name))
+            .unwrap_or_default();
         let kind = kind
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
@@ -230,7 +237,7 @@ pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Optio
     {
         return Ok(v.trim().into());
     }
-    if let Some(v) = env("PADDOCK_WORKTREE_ROOT").filter(|v| !v.is_empty()) {
+    if let Some(v) = env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
         return Ok(v.into());
     }
     Err(CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")

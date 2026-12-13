@@ -32,9 +32,9 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 const DIRECT: &str = "pub fn home() -> Option<String> {\n    std::env::var(\"PADDOCK_CI_HOME\").ok()\n}\n";
 const THROUGH_SETTINGS: &str = "pub fn home(vars: &dyn Vars) -> Option<String> {\n    Settings::new(vars).get(PADDOCK_CI_HOME)\n}\n";
 
-/// Positive control for the fixture: a direct read is a warning at its line, never an error (report-only, ER-41).
+/// Positive control for the fixture: a direct read is an error at its line (blocking since decision 373).
 #[test]
-fn c175_reports_a_direct_read_as_a_warning_and_names_an_undeclared_one() {
+fn c175_reports_a_direct_read_as_an_error_and_names_an_undeclared_one() {
     let tree = tree_of(&[
         ("tools/paddock-dev/src/direct.rs", DIRECT),
         (
@@ -52,7 +52,7 @@ fn c175_reports_a_direct_read_as_a_warning_and_names_an_undeclared_one() {
     );
     assert!(r.findings[0].message.contains("read it through the settings"), "{:?}", r.findings);
     assert!(r.findings[1].message.contains("is not declared"), "{:?}", r.findings);
-    assert_eq!((r.errors(), r.warnings()), (0, 2));
+    assert_eq!((r.errors(), r.warnings()), (2, 0));
 }
 
 /// The same read through the settings stays green.
@@ -86,7 +86,7 @@ fn c175_without_a_rust_file_is_not_measured() {
     );
 }
 
-/// This working tree: the check runs over every source file and never fails the run (report-only); the count is what the register records.
+/// This working tree: the check runs over every source file and finds nothing: every PADDOCK_ name is declared and named by its declaration (decision 373).
 #[test]
 fn live_c175_the_real_tree_runs_and_blocks_nothing() {
     let root = repo_root();
@@ -97,5 +97,5 @@ fn live_c175_the_real_tree_runs_and_blocks_nothing() {
             run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
         }
     });
-    assert_eq!(r.errors(), 0, "report-only: {:?}", r.findings);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
 }
