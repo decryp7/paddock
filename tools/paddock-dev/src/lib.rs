@@ -50,7 +50,6 @@
 pub mod active_apps;
 pub mod append_driver;
 pub mod audit;
-pub mod npm_allow;
 pub mod base_ref;
 pub mod cargo_target;
 pub mod check;
@@ -109,6 +108,7 @@ pub mod log_text;
 pub mod merge_check;
 pub mod mutants_gate;
 pub mod nextest_log;
+pub mod npm_allow;
 pub mod os_placement;
 pub mod packages;
 pub mod pathfind;
