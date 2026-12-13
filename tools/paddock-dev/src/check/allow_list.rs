@@ -33,7 +33,7 @@ use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{CheckOutput, Ctx};
 use std::collections::HashSet;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const UNREAD_FIX: &str = "Make the file readable (permissions) and run the check again.";
 
@@ -199,7 +199,7 @@ pub struct AllowList {
     hits: Vec<usize>,
     scanned: HashSet<String>,
     unread: HashSet<String>,
-    renames: Rc<Renames>,
+    renames: Arc<Renames>,
 }
 
 impl AllowList {
@@ -212,12 +212,12 @@ impl AllowList {
             hits,
             scanned: HashSet::new(),
             unread: HashSet::new(),
-            renames: Rc::default(),
+            renames: Arc::default(),
         }
     }
 
     /// The list with its entries following the files `renames` says moved (old path to new).
-    pub fn following(mut self, renames: Rc<Renames>) -> AllowList {
+    pub fn following(mut self, renames: Arc<Renames>) -> AllowList {
         self.renames = renames;
         self
     }
@@ -229,7 +229,7 @@ impl AllowList {
 
     /// The text of `path`, a file the check looks at, or, when it cannot be read, a not-measured error at that file, which the check
     /// reports in its place (the file is then neither scanned nor a reason to call an entry stale).
-    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Rc<String>, Box<Finding>> {
+    pub fn read(&mut self, ctx: &Ctx, path: &str) -> Result<Arc<String>, Box<Finding>> {
         if let Some(text) = ctx.read(path) {
             self.scanned.insert(path.to_string());
             return Ok(text);
@@ -527,7 +527,7 @@ mod tests {
         // `a/b.rs` exists but is not among the run's files (a `--files` run over other files): nothing is said about its entry.
         let tree = Tree::in_memory(&[("a/b.rs", "needle")]);
         let config = Config::bare("fixture");
-        let ctx = Ctx::new(&tree, Rc::new(Vec::new()), None, &config, None, "2026-11-15".into());
+        let ctx = Ctx::new(&tree, Arc::new(Vec::new()), None, &config, None, "2026-11-15".into());
         assert!(list(&entry("")).warnings(&ctx).is_empty());
     }
 

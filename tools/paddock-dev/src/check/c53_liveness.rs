@@ -196,15 +196,19 @@ struct Site {
     hash: String,
 }
 
+/// One entry of a site baseline: the file, the line (for reading only) and the hash of the normalised line.
 #[derive(Clone)]
-struct Entry {
-    file: String,
-    line: Option<usize>,
-    hash: String,
+pub struct Entry {
+    /// The file.
+    pub file: String,
+    /// The line when the baseline was written.
+    pub line: Option<usize>,
+    /// The hash of the normalised line.
+    pub hash: String,
 }
 
 /// The baseline's entries, or `None` when the text is not JSON with a `sites` list (the run then fails closed).
-fn entries_of(raw: &str) -> Option<Vec<Entry>> {
+pub fn entries_of(raw: &str) -> Option<Vec<Entry>> {
     let v = serde_json::from_str::<Value>(raw).ok()?;
     let list = v.get("sites")?.as_array()?;
     Some(
@@ -219,11 +223,12 @@ fn entries_of(raw: &str) -> Option<Vec<Entry>> {
 }
 
 /// The key of a site or an entry: its file and the hash of its line; the loose key is the hash alone.
-fn exact_key(e: &Entry) -> String {
+pub fn exact_key(e: &Entry) -> String {
     format!("{}\u{0}{}", e.file, e.hash)
 }
 
-fn loose_key(e: &Entry) -> String {
+/// The loose key of an entry: the hash alone (a moved file keeps it).
+pub fn loose_key(e: &Entry) -> String {
     e.hash.clone()
 }
 

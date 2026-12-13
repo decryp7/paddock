@@ -3,6 +3,9 @@
 
 use super::{blank_ranges, keep_ranges};
 use ra_ap_rustc_lexer::{FrontmatterAllowed, LiteralKind, TokenKind, strip_shebang, tokenize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// One token of a Rust source, by byte offsets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +35,70 @@ pub enum TokKind {
     Other,
 }
 
+/// How many times a text was lexed in this process (a test counts them: one per distinct file of a run).
+static LEXES: AtomicUsize = AtomicUsize::new(0);
+
+/// The number of lexes made so far in this process.
+pub fn lex_count() -> usize {
+    LEXES.load(Ordering::Relaxed)
+}
+
+/// What a run keeps of each Rust file it has masked, so the checks that read one file lex it once, in whatever order or thread they
+/// run (ER-20). Keyed by the text's SHA-256 (the first 16 bytes), never by its name: a file two checks read through different
+/// paths is still one entry. Owner: the run that fills it ([`forget_memo`] empties it when the run ends); size limit: [`MEMO_LIMIT`]
+/// bytes of text, after which a text is lexed without being kept; eviction: none inside a run.
+#[derive(Default)]
+struct Memo {
+    masked: Slots<String>,
+    production: Slots<Vec<String>>,
+    kept: Mutex<usize>,
+}
+
+type Slots<T> = Mutex<HashMap<[u8; 16], Arc<OnceLock<Arc<T>>>>>;
+
+/// The most text a run keeps results for (a Rust file is lexed again past it). Measured: docs/benchmarks.md, "conformance in parallel".
+const MEMO_LIMIT: usize = 256 * 1024 * 1024;
+
+fn memo() -> &'static Memo {
+    static MEMO: OnceLock<Memo> = OnceLock::new();
+    MEMO.get_or_init(Memo::default)
+}
+
+/// Empties the memo: called when a run ends.
+pub fn forget_memo() {
+    let m = memo();
+    m.masked.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    m.production.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    *m.kept.lock().unwrap_or_else(|e| e.into_inner()) = 0;
+}
+
+fn memo_get<T>(slots: &Slots<T>, text: &str, make: impl FnOnce() -> T) -> Arc<T> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(text.as_bytes());
+    let mut key = [0u8; 16];
+    key.copy_from_slice(&digest[..16]);
+    let slot = {
+        let mut held = slots.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = held.get(&key) {
+            slot.clone()
+        } else {
+            let mut kept = memo().kept.lock().unwrap_or_else(|e| e.into_inner());
+            if *kept + text.len() > MEMO_LIMIT {
+                return Arc::new(make());
+            }
+            *kept += text.len();
+            let slot = Arc::new(OnceLock::new());
+            held.insert(key, slot.clone());
+            slot
+        }
+    };
+    // Outside the map's lock, so other texts go on; a second thread asking for this text waits for the first to finish it.
+    slot.get_or_init(|| Arc::new(make())).clone()
+}
+
 /// The tokens of `text` (frontmatter off, a shebang line one `Other` token).
 pub fn tokens(text: &str) -> Vec<Tok> {
+    LEXES.fetch_add(1, Ordering::Relaxed);
     let mut out = Vec::new();
     let mut pos = 0;
     if let Some(n) = strip_shebang(text) {
@@ -112,8 +177,13 @@ pub fn comments(text: &str) -> String {
     keep_ranges(text, &comment_ranges(text))
 }
 
-/// `text` with its comments and the insides of its literals blanked (newlines kept; one blank per UTF-16 unit).
+/// `text` with its comments and the insides of its literals blanked (newlines kept; one blank per UTF-16 unit). Made once per
+/// distinct text of a run ([`Memo`]): the checks that read the same Rust file share the one lex.
 pub fn mask(text: &str) -> String {
+    memo_get(&memo().masked, text, || mask_uncached(text)).as_ref().clone()
+}
+
+fn mask_uncached(text: &str) -> String {
     let mut blank: Vec<(usize, usize)> = Vec::new();
     for t in tokens(text) {
         match t.kind {
@@ -268,6 +338,12 @@ pub fn without_test_items(masked: &str) -> String {
 
 /// The lines of `text` with the lines of `#[cfg(test)]` items emptied (line numbers stay), for an audit of production code.
 pub fn production_lines(text: &str) -> Vec<String> {
+    memo_get(&memo().production, text, || production_lines_uncached(text))
+        .as_ref()
+        .clone()
+}
+
+fn production_lines_uncached(text: &str) -> Vec<String> {
     let masked = mask(text);
     let production = without_test_items(&masked);
     text.split('\n')

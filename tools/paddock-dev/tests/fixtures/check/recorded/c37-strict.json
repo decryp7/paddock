@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C37"
+ ],
+ "findings": [
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/alpha/Cargo.toml",
+   "line": 1,
+   "message": "alpha is a workspace member that no workflow tests",
+   "fix": "Add a CI step for it (`cargo nextest run -p alpha`, as the other members have)."
+  },
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/beta/Cargo.toml",
+   "line": 1,
+   "message": "beta is a workspace member that no workflow tests",
+   "fix": "Add a CI step for it (`cargo nextest run -p beta`, as the other members have)."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

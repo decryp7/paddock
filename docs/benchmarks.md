@@ -84,6 +84,36 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-11, conformance checks in parallel and one lex of each Rust file (perf/conformance-parallel)
+
+- **Commit:** A/B: base dbe601fbf (chore/port-conformance-1) -> change = that plus `perf/conformance-parallel`.
+- **Machine:** Mac mini, 14 cores, macOS 27.2; shared with other agents (1-minute load 21 to 27 during the runs, 80 earlier in the day).
+- **Build:** the tool's own build (`./dev`), both binaries from the wrapper's content-addressed cache.
+- **Corpus:** this repository's tree at the change commit (both binaries read it with `--root`), the 38 checks of the Rust host.
+- **Command:** `PADDOCK_BASE_REF=<origin/main sha> /usr/bin/time -l ./dev conformance --app paddock --root <tree> --json --out <file>`;
+  `PADDOCK_CHECK_THREADS=n` fixes the thread count.
+- **Runs:** 2 to 3 per row, the base run beside the change run, one after the other. Reported: wall and user (CPU) seconds.
+- **Numbers:**
+
+  | Measure | Base (sequential) | Change, 1 thread | 2 | 4 | 8 (default outside a gate row) |
+  |---|---|---|---|---|---|
+  | wall s | 12.5 | 12.0 to 12.8 | 6.7 to 8.4 | 4.8 to 5.2 | 3.2 to 3.5 |
+  | user s | 9.9 | 9.6 | 10.5 to 11.6 | 11.0 to 11.6 | 11.4 to 11.9 |
+  | sys s | 1.1 to 1.3 | 1.1 | 1.1 | 1.2 to 1.3 | 1.3 |
+  | peak memory | 347 MB | not measured | not measured | not measured | 470 MB |
+
+- **Report:** the JSON report of the change is byte-identical to the base's (`cmp`); a test holds the report of 1 and 4 threads equal on
+  this tree (`check_parallel::live_the_report_of_the_real_tree_is_the_same_on_one_thread_and_on_four`).
+- **Reading:** parallelism is the gain: wall time falls by 74% at 8 threads (the longest single check, C189, takes 1.6 s of CPU, so the
+  floor is about 2 s). The CPU cost of the run rises 15 to 20% (user 9.9 -> 11.5 s) from sharing a busy machine's caches and the locks
+  of the tree's file cache, and memory by 120 MB (the kept results of the lex memo plus eight threads' working sets). The memo (one lex
+  of each distinct Rust text, `lex::rust::Memo`, limit 256 MiB) saves about 3% of user time on one thread (9.9 -> 9.6 s): the lexing is
+  not where the time goes; each check's own scan is. It still guards the count: a test lexes six files for the four checks that
+  mask Rust and asserts one lex each (`a_run_lexes_each_rust_file_once_however_many_checks_read_it`).
+- **Bound (ER-20, ER-48):** CPU work, cores minus one, at most 8; 2 inside a gate row (`THROTTLE_ROW` set: the row's siblings run
+  beside it); `PADDOCK_CHECK_THREADS` overrides. Not measured: the gate row's own wall time with 2 threads in a full pre-push (the
+  queue in front of it was 30 to 40 minutes on the day), and the Windows host.
+
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
 - **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS

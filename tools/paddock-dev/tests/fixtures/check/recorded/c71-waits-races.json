@@ -1,0 +1,74 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C71"
+ ],
+ "findings": [
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/w.spec.ts",
+   "line": 1,
+   "message": "a fixed `timeout` under 40 s given to a wait: the host sets how long the thing needs (ER-12, rule 49): await vi.waitFor(() => x, { timeout: 5000 });",
+   "fix": "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/w.spec.ts",
+   "line": 3,
+   "message": "a fixed `timeout` under 40 s given to a wait: the host sets how long the thing needs (ER-12, rule 49): await expect(a).toPass({ timeout: 1_000 });",
+   "fix": "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/w.rs",
+   "line": 2,
+   "message": "a fixed Duration under 40 s given to a wait or a start setting: the host sets how long the thing needs (ER-12, rule 49): wait_until(Duration::from_secs(5), || ready());",
+   "fix": "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/w.rs",
+   "line": 4,
+   "message": "a fixed Duration under 40 s given to a wait or a start setting: the host sets how long the thing needs (ER-12, rule 49): wait_until(Duration::from_millis(900), || a());",
+   "fix": "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/w.rs",
+   "line": 5,
+   "message": "a fixed Duration under 40 s given to a wait or a start setting: the host sets how long the thing needs (ER-12, rule 49): let cfg = S { connect_timeout: Duration::from_secs(2), ready: 1 };",
+   "fix": "Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit's `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "app/e2e/r.spec.ts",
+   "line": 2,
+   "message": "a copy of the current status right after a timer or settle wait: it is whichever state the race left (ER-12, rule 49): const next = { ...store.status() };",
+   "fix": "Wait for the field the assertion reads (a second `wait_until` on it), or force the order the test needs; build a pushed status from scratch instead of copying the current one (lessons: \"A test that copies the current status inherits whichever state the race left\")."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "crates/c/tests/r.rs",
+   "line": 3,
+   "message": "an assertion on a field the wait before it did not read: the writer may not have written it yet (ER-12, rule 49): assert_eq!(h.state().port, 1);",
+   "fix": "Wait for the field the assertion reads (a second `wait_until` on it), or force the order the test needs; build a pushed status from scratch instead of copying the current one (lessons: \"A test that copies the current status inherits whichever state the race left\")."
+  }
+ ],
+ "waived": [],
+ "errors": 7,
+ "warnings": 0
+}

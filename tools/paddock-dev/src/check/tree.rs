@@ -1,10 +1,9 @@
 //! The inspected tree: the files under a root listed once and read on demand, as `openTree` in `conformance/src/util/fs.mjs`
 //! does (a file-system walk that skips build output and dependencies, not `git ls-files`: the two hosts see the same files).
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Folders no check looks into.
 const SKIP_DIRS: [&str; 8] = [
@@ -21,16 +20,16 @@ const SKIP_DIRS: [&str; 8] = [
 /// A read-only view of a checkout.
 pub struct Tree {
     root: PathBuf,
-    files: RefCell<Option<Rc<Vec<String>>>>,
-    cache: RefCell<HashMap<String, Option<Rc<String>>>>,
+    files: Mutex<Option<Arc<Vec<String>>>>,
+    cache: Mutex<HashMap<String, Option<Arc<String>>>>,
     /// Folders (relative POSIX paths, `.` for the root) whose entries the listing could not read: the tree is then not completely
     /// known.
-    unlisted: RefCell<Vec<String>>,
+    unlisted: Mutex<Vec<String>>,
     /// A tree held in memory (a check's positive control), instead of a folder.
     memory: Option<BTreeMap<String, String>>,
     /// Called once per file read from disk and once when the listing is done: how a whole-repository run on a slow disk shows
     /// it is still working (ADR 0071; a test judges it on progress, not on total time).
-    on_progress: Option<Box<dyn Fn()>>,
+    on_progress: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Tree {
@@ -38,9 +37,9 @@ impl Tree {
     pub fn open(root: &Path) -> Tree {
         Tree {
             root: root.to_path_buf(),
-            files: RefCell::new(None),
-            cache: RefCell::new(HashMap::new()),
-            unlisted: RefCell::new(Vec::new()),
+            files: Mutex::new(None),
+            cache: Mutex::new(HashMap::new()),
+            unlisted: Mutex::new(Vec::new()),
             memory: None,
             on_progress: None,
         }
@@ -48,7 +47,7 @@ impl Tree {
 
     /// The same tree reporting its work to `f` (see the `on_progress` field).
     #[must_use]
-    pub fn with_progress(mut self, f: impl Fn() + 'static) -> Tree {
+    pub fn with_progress(mut self, f: impl Fn() + Send + Sync + 'static) -> Tree {
         self.on_progress = Some(Box::new(f));
         self
     }
@@ -71,7 +70,7 @@ impl Tree {
     #[cfg(test)]
     pub fn in_memory_with_unlisted(files: &[(&str, &str)], unlisted: &[&str]) -> Tree {
         let t = Tree::in_memory(files);
-        *t.unlisted.borrow_mut() = unlisted.iter().map(|d| d.to_string()).collect();
+        *t.unlisted.lock().unwrap_or_else(|e| e.into_inner()) = unlisted.iter().map(|d| d.to_string()).collect();
         t
     }
 
@@ -83,7 +82,7 @@ impl Tree {
     /// The folders the listing could not read, sorted (empty when the listing is complete).
     pub fn unlisted(&self) -> Vec<String> {
         self.files();
-        let mut v = self.unlisted.borrow().clone();
+        let mut v = lock(&self.unlisted).clone();
         v.sort();
         v.dedup();
         v
@@ -100,8 +99,10 @@ impl Tree {
     }
 
     /// Every file (relative POSIX paths, sorted), listed once. Symbolic links are neither files nor folders here.
-    pub fn files(&self) -> Rc<Vec<String>> {
-        if let Some(f) = self.files.borrow().as_ref() {
+    pub fn files(&self) -> Arc<Vec<String>> {
+        // One listing, made under the lock: checks running at once wait for it instead of walking the folder each.
+        let mut held = lock(&self.files);
+        if let Some(f) = held.as_ref() {
             return f.clone();
         }
         let mut out = Vec::new();
@@ -110,8 +111,8 @@ impl Tree {
             None => walk(&self.root, "", &mut out, &self.unlisted),
         }
         out.sort();
-        let rc = Rc::new(out);
-        *self.files.borrow_mut() = Some(rc.clone());
+        let rc = Arc::new(out);
+        *held = Some(rc.clone());
         self.progressed();
         rc
     }
@@ -133,28 +134,35 @@ impl Tree {
     }
 
     /// The file's text (invalid UTF-8 becomes U+FFFD, as Node does), or `None` when it cannot be read.
-    pub fn read(&self, rel: &str) -> Option<Rc<String>> {
-        if let Some(hit) = self.cache.borrow().get(rel) {
+    pub fn read(&self, rel: &str) -> Option<Arc<String>> {
+        if let Some(hit) = lock(&self.cache).get(rel) {
             return hit.clone();
         }
         if let Some(m) = &self.memory {
-            return m.get(rel).map(|t| Rc::new(t.clone()));
+            return m.get(rel).map(|t| Arc::new(t.clone()));
         }
         let text = std::fs::read(self.root.join(rel))
             .ok()
-            .map(|b| Rc::new(String::from_utf8_lossy(&b).into_owned()));
-        self.cache.borrow_mut().insert(rel.to_string(), text.clone());
-        self.progressed();
-        text
+            .map(|b| Arc::new(String::from_utf8_lossy(&b).into_owned()));
+        // Two checks may read the same file at once: the first text stored is the one both get, and only it counts as a read.
+        let (stored, first) = match lock(&self.cache).entry(rel.to_string()) {
+            std::collections::hash_map::Entry::Occupied(e) => (e.get().clone(), false),
+            std::collections::hash_map::Entry::Vacant(v) => (v.insert(text).clone(), true),
+        };
+        if first {
+            self.progressed();
+        }
+        stored
     }
 }
 
-fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>, unlisted: &RefCell<Vec<String>>) {
-    let here = || {
-        unlisted
-            .borrow_mut()
-            .push(if prefix.is_empty() { ".".into() } else { prefix.to_string() })
-    };
+/// The guarded value of a lock a panicking check may have poisoned: a check's crash is its own record, never the tree's.
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>, unlisted: &Mutex<Vec<String>>) {
+    let here = || lock(unlisted).push(if prefix.is_empty() { ".".into() } else { prefix.to_string() });
     let Ok(entries) = std::fs::read_dir(dir) else {
         here();
         return;

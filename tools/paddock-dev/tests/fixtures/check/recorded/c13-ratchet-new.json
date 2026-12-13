@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "newcrate/Cargo.toml",
+   "line": 1,
+   "message": "newcrate/Cargo.toml does not opt in to the workspace lints",
+   "fix": "Add `[lints]` with `workspace = true`."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

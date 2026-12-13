@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C143"
+ ],
+ "findings": [
+  {
+   "check": "C143",
+   "severity": "error",
+   "rule": 21,
+   "file": "scripts/a.mjs",
+   "line": 3,
+   "message": "spawnSync(..) takes the program `join('.', 'dev')`: `join('.', 'x')` returns `'x'`, which is looked up on PATH, not in the folder",
+   "fix": "Use `resolve(..)` (absolute, from the process folder) or an absolute path as the program; `join` never adds the leading `./`."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

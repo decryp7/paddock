@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C59"
+ ],
+ "findings": [
+  {
+   "check": "C59",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/a/app/src-tauri/src/lib.rs",
+   "line": 2,
+   "message": "UpdatesBuilder::new(..) without .installer(..) or .no_install(): an update is downloaded but \"Restart to update\" fails with \"this build has no installer\"",
+   "fix": "Add `.installer(Arc::new(paddock_updater::tauri::PluginInstaller::new(app.clone(), key)))` (feature `install`), or `.no_install()` for a build that only notifies."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

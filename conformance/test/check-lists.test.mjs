@@ -69,6 +69,10 @@ test('contract: only is every module less skip; a stale, unreasoned or strict-bu
   assert.throws(() => contractText(contract({ C2: ' ' }), mods), /skip\.C2` needs the reason/);
   assert.throws(() => contractText(contract({ C2: 'x' }, { strict: ['C2'] }), mods), /strict` names C2, which does not run/);
   assert.throws(() => contractText(JSON.stringify({ conformance: { only: [] } }), mods), /`conformance\.skip` must be an object/);
+  // A strict id the Rust host runs (no module any more) is accepted; one in neither list is not.
+  const rust = JSON.stringify({ conformance: { skip: {}, strict: ['C36'], rust: ['C36'] } });
+  assert.deepEqual(JSON.parse(contractText(rust, mods)).conformance.only, ['C1', 'C2', 'C3']);
+  assert.throws(() => contractText(JSON.stringify({ conformance: { skip: {}, strict: ['C36'], rust: ['C39'] } }), mods), /strict` names C36/);
 });
 
 test('readme: the index between the markers is rewritten, the rest kept; a pipe in a title is escaped; no markers is refused', () => {

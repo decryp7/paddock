@@ -1,0 +1,33 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C135"
+ ],
+ "findings": [
+  {
+   "check": "C135",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/a/src/x.spec.ts",
+   "line": 1,
+   "message": "not measured: apps/a/src/x.spec.ts could not be read, so a leak detector opt-out in it cannot be seen",
+   "fix": "Make the file readable (permissions) and run the check again.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  },
+  {
+   "check": "C135",
+   "severity": "error",
+   "rule": 21,
+   "file": "",
+   "line": 1,
+   "message": "not measured: C135 it looked at no file on a whole-tree run",
+   "fix": "Fix the check or its input; a run that did not look is not a pass.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -1,0 +1,18 @@
+{
+ "findings": [
+  {
+   "check": "C140",
+   "severity": "error",
+   "rule": 21,
+   "file": "ui/bad.ts",
+   "line": 1,
+   "message": "not measured: ui/bad.ts could not be read, so a per-item opt-out in it cannot be seen",
+   "fix": "Make the file readable (permissions) and run the check again.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "errors": 1,
+ "warnings": 0,
+ "waived": []
+}

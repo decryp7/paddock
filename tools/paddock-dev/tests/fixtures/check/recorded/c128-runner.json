@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C128"
+ ],
+ "findings": [
+  {
+   "check": "C128",
+   "severity": "error",
+   "rule": 53,
+   "file": "crates/a/src/lib.rs",
+   "line": 4,
+   "message": "takes the identity of a pid read from a file or a child's output with `ProcessId::of`: a writer the code under test already ended reads as \"not yet\", and a handed-on pid as its new holder (rule 53, ER-14)",
+   "fix": "Read it with `paddock_testkit_start::recorded::read_pid_file` / `look_pid_file` (a pid file) or `printed` (a pid a child printed, with a `Stamp` taken before the spawn): they answer `Recorded::Ended` when the writer is gone, never \"not yet\" and never the process that got the pid next. A site that is fine carries `// conformance: recorded-pid — <why>`."
+  },
+  {
+   "check": "C128",
+   "severity": "error",
+   "rule": 53,
+   "file": "crates/a/tests/a.rs",
+   "line": 3,
+   "message": "takes the identity of a pid read from a file or a child's output with `ProcessId::of`: a writer the code under test already ended reads as \"not yet\", and a handed-on pid as its new holder (rule 53, ER-14)",
+   "fix": "Read it with `paddock_testkit_start::recorded::read_pid_file` / `look_pid_file` (a pid file) or `printed` (a pid a child printed, with a `Stamp` taken before the spawn): they answer `Recorded::Ended` when the writer is gone, never \"not yet\" and never the process that got the pid next. A site that is fine carries `// conformance: recorded-pid — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

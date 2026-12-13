@@ -1,0 +1,18 @@
+{
+ "findings": [
+  {
+   "check": "C135",
+   "severity": "warn",
+   "rule": 21,
+   "file": "conformance/c135-allow.json",
+   "line": 1,
+   "message": "the check cannot look: conformance/c135-allow.json",
+   "fix": "Restore conformance/c135-allow.json: {\"allow\": [{\"path\": \"...\", \"site\": \"mode: 'off'\", \"reason\": \"...\", \"count\": 1}]}.",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "errors": 0,
+ "warnings": 1,
+ "waived": []
+}
