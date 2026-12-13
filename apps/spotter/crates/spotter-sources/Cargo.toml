@@ -13,6 +13,7 @@ publish = false
 doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env" }
 spotter-core.workspace = true
 reqwest.workspace = true
 tokio.workspace = true

@@ -4762,6 +4762,7 @@ dependencies = [
 name = "spotter-sources"
 version = "1.0.0"
 dependencies = [
+ "paddock-env",
  "reqwest",
  "spotter-core",
  "tempfile",

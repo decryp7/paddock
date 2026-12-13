@@ -316,6 +316,7 @@ mod tests {
                 .collect();
             holders.contains(&me) && holders.contains(&kid)
         };
+        // conformance: hang-guard — 20 s bounds a wait on the OS listing both holders (a condition, not a speed); a loaded machine only lists them later
         let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !both() {
             assert!(std::time::Instant::now() < end, "the OS never listed the child as a holder");

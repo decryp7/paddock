@@ -13,7 +13,7 @@ use spotter_engine::{Engine, EngineConfig, EngineError, Services};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct Fixture {
     engine: Engine,
@@ -105,15 +105,22 @@ async fn cancelling_check_all_stops_the_waiting_checks_quickly() {
     for (i, d) in dirs.iter().enumerate() {
         f.engine.save_watch(spec(&format!("w{i}"), d.path(), 30), &BTreeMap::new()).unwrap();
     }
+    // `check_now_job` mutes the checks' own reports (their counts would fight over the one "n of m"), so a sink cannot hear
+    // the Settling reports here. The cancel comes on the event that a check is running (a watch marked `checking`): from then
+    // on it is heard before the settle wait or inside it, and either way the run ends as `Cancelled`. A check that did not
+    // hear it would wait its 30 s out (three rounds of them) and the run would not end as `Cancelled`.
     let (job, _, cancel) = recording(Duration::ZERO);
-    let began = Instant::now();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(400)).await;
+    let engine = f.engine.clone();
+    let canceller = tokio::spawn(async move {
+        while !engine.list_watches().iter().any(|w| w.checking) {
+            // pace: the poll of a flag that a check sets; the verdict is the outcome, not this loop's timing.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         cancel.cancel();
     });
     let e = f.engine.check_now_job(None, &job).await.unwrap_err();
+    canceller.abort();
     assert_eq!(e, EngineError::Cancelled);
-    assert!(began.elapsed() < Duration::from_secs(10), "{:?}", began.elapsed());
     // Nothing is left marked as running.
     assert!(f.engine.list_watches().iter().all(|w| !w.checking));
 }

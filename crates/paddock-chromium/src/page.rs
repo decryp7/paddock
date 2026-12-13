@@ -502,7 +502,7 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
         let mut previous: Option<Readiness> = None;
         loop {
             // At least one look is made, so a spent time still waits [`LOOK_GRACE`] for its answer.
-            let left = end.remaining().map_or(CALL, |r| r.max(LOOK_GRACE));
+            let left = look_budget(end.remaining());
             let snap = match (self.snapshot_within(selector, left), previous) {
                 (Err(Error::Timeout(_)), Some(last)) => return Ok(Outcome::TimedOut(last)),
                 (Err(Error::Timeout(_)), None) => return Err(Error::Timeout(READINESS_UNANSWERED)),
@@ -838,9 +838,27 @@ fn str_of(v: &Value, k: &str) -> Result<String> {
         .ok_or_else(|| Error::Protocol(format!("no {k} in the reply")))
 }
 
+/// How long one look in [`Page::wait_ready`] is waited for: the page's remaining time, at least [`LOOK_GRACE`]; the fixed
+/// [`CALL`] deadline only when the page has no time bound at all (`None`).
+fn look_budget(remaining: Option<Duration>) -> Duration {
+    remaining.map_or(CALL, |r| r.max(LOOK_GRACE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_is_bounded_by_the_pages_time_with_a_floor_and_never_the_fixed_deadline() {
+        assert_eq!(look_budget(Some(Duration::from_millis(300))), LOOK_GRACE);
+        assert_eq!(look_budget(Some(Duration::ZERO)), LOOK_GRACE);
+        assert_eq!(
+            look_budget(Some(Duration::from_secs(5))),
+            Duration::from_secs(5)
+        );
+        assert_eq!(look_budget(None), CALL);
+        assert_ne!(look_budget(Some(Duration::from_millis(300))), CALL);
+    }
 
     #[test]
     fn only_events_of_this_page_end_it() {
