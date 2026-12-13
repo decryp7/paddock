@@ -261,8 +261,8 @@ mod tests {
 
     #[test]
     fn write_turns_the_native_files_into_one_results_file_and_skips_a_missing_one() {
-        let dir = std::env::temp_dir().join(format!("results-write-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let junit = dir.join("junit.xml");
         std::fs::write(&junit, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
         let out = dir.join("out");
@@ -291,6 +291,5 @@ mod tests {
         };
         write(&none).unwrap();
         assert!(!dir.join("o2").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
