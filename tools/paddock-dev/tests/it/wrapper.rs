@@ -456,10 +456,6 @@ pub(crate) fn building(cargo: StandIn, builds: Actions) -> StandIn {
     cargo.when(&build_call(), builds)
 }
 
-/// The build folder of a stand-in `cargo` that has no folder rule (`dev ci tool-publish` passes `CARGO_TARGET_DIR`).
-#[cfg(unix)]
-pub(crate) const BUILD_FOLDER_ENV: &str = "{env:CARGO_TARGET_DIR}";
-
 /// The steps of a stand-in `cargo` that "builds" `tool` into the build folder `folder` (a template) after running `pre`.
 #[cfg(unix)]
 pub(crate) fn cargo_builds(folder: &str, pre: Actions, tool: &StandIn) -> Actions {
