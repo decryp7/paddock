@@ -346,14 +346,11 @@ fn the_register_does_not_grow_against_the_merge_base() {
                     if added == 1 { "y is" } else { "ies are" }
                 );
             }
-            // Created by this change (decision 395): every entry is growth against a base without the file, which is the one growth the
-            // user has approved. It is said, so a reviewer sees it; once the register is on the target branch this branch is silent.
-            paddock_testkit::not_measured::record(
-                env!("CARGO_PKG_NAME"),
-                &format!(
-                    "{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"
-                ),
-                "the register lands with the change that creates it; the next comparison is against it",
+            // Created by this change (decision 395): the base was read and does not have the file, so every entry is growth against it,
+            // the one growth the user approved. That is a measured answer, not a missing one: it is said, so a reviewer sees it, and once
+            // the register is on the target branch this branch compares against it.
+            println!(
+                "::notice::{REGISTER} is new against {base_ref}: its {added} entries are the sites that existed when it was made (user decision 395)"
             );
         }
     }
