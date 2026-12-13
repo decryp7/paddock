@@ -390,9 +390,11 @@ fn connection_refused_is_an_error_not_a_panic() {
 fn silent_server_times_out() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    // The server stays silent for exactly as long as the dispatcher waits: it drops the connection when the test has its answer.
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
     let hold = std::thread::spawn(move || {
         let conn = listener.accept();
-        std::thread::sleep(Duration::from_millis(1500));
+        let _ = done_rx.recv();
         drop(conn);
     });
     let d = Dispatcher::new(Settings {
@@ -403,6 +405,7 @@ fn silent_server_times_out() {
         one(d.dispatch(&msg("diskLow", Severity::Info), &MemorySecrets::new())),
         Err(SendError::Timeout)
     );
+    drop(done_tx);
     hold.join().unwrap();
 }
 

@@ -32,9 +32,16 @@ fn debrief_symbols_marker(x: u64) -> u64 {
 }
 
 #[inline(never)]
-fn debrief_symbols_spin(stop: &AtomicBool) -> u64 {
+fn debrief_symbols_spin(stop: &AtomicBool, entered: &std::sync::mpsc::Sender<u32>) -> u64 {
     let mut acc = 0u64;
+    let mut reported = false;
     while !stop.load(Ordering::Relaxed) {
+        if !reported {
+            // The thread's id is sent once, from inside this function, so when the test has it the spin frame is on the thread's stack.
+            // SAFETY: plain query of the calling thread.
+            let _ = entered.send(unsafe { GetCurrentThreadId() });
+            reported = true;
+        }
         acc = debrief_symbols_marker(acc.wrapping_add(1));
     }
     acc
@@ -72,13 +79,9 @@ fn walks_a_suspended_thread_of_this_process() {
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel();
     let s2 = stop.clone();
-    let worker = std::thread::spawn(move || {
-        // SAFETY: plain query of the calling thread.
-        tx.send(unsafe { GetCurrentThreadId() }).unwrap();
-        debrief_symbols_spin(&s2)
-    });
+    let worker = std::thread::spawn(move || debrief_symbols_spin(&s2, &tx));
+    // The spin function reports from inside its loop (an event, not a delay).
     let tid = rx.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
     // SAFETY: handles are closed below; the thread is resumed right after its context and stack are copied.
     let (process, thread) = unsafe {
         (

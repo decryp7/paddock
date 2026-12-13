@@ -93,6 +93,8 @@ impl Drop for Relay {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     fn progress(done: u64, total: u64) -> QueryProgress {
         QueryProgress {
@@ -147,25 +149,31 @@ mod tests {
     #[test]
     fn a_statement_cancelled_once_progress_shows_stops_with_the_relay_running() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("SET threads = 2; CREATE TABLE big AS SELECT range AS i FROM range(200000000)")
+        conn.execute_batch("SET threads = 2; CREATE TABLE big AS SELECT range AS i FROM range(60000000)")
             .unwrap();
         let control = QueryControl::new();
         let interrupt = conn.interrupt_handle();
         let _hook = control.on_cancel(Box::new(move || interrupt.interrupt()));
         let relay = Relay::start(&conn, control.clone(), Duration::from_millis(5)).unwrap();
-        // Cancels as soon as the relay has shown the statement's progress (a condition, not a delay).
+        // Cancels as soon as the relay has shown the statement's progress (an event, not a delay). The statement is a cross join that
+        // cannot end by itself, so a late relay or watcher never finds it already finished.
+        let seen = Arc::new(AtomicBool::new(false));
         let watcher = {
             let control = control.clone();
+            let seen = Arc::clone(&seen);
             std::thread::spawn(move || {
-                let started = std::time::Instant::now();
-                while control.progress().total == 0 && started.elapsed() < Duration::from_secs(60) {
-                    std::thread::yield_now();
-                }
+                seen.store(
+                    paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || control.progress().total > 0),
+                    Ordering::SeqCst,
+                );
                 control.cancel();
             })
         };
-        let r = conn.query_row("SELECT sum(hash(i) % 7) FROM big WHERE i % 3 <> 5", [], |r| r.get::<_, i64>(0));
+        let r = conn.query_row("SELECT sum(hash(a.i) % 7 + hash(b.i) % 5) FROM big a, big b", [], |r| {
+            r.get::<_, i64>(0)
+        });
         watcher.join().unwrap();
+        assert!(seen.load(Ordering::SeqCst), "the relay never showed the statement's progress");
         assert!(control.is_cancelled());
         assert!(r.is_err(), "the statement was interrupted");
         relay.finish(&conn);

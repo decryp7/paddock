@@ -483,7 +483,7 @@ fn kill(w: &StoreWorker) -> u32 {
 /// answer a call (a busy machine stretches that window), so a test that asks "which worker answers now?" waits here.
 /// `waitid` with `WNOWAIT` blocks until the child (the worker is this process's child) has exited and leaves it
 /// unreaped, so the supervisor still collects its exit status; `ECHILD` means the supervisor reaped it already.
-fn kill_and_wait(w: &StoreWorker) {
+fn kill_and_wait(w: &StoreWorker) -> u32 {
     let pid = kill(w);
     #[cfg(unix)]
     {
@@ -505,8 +505,7 @@ fn kill_and_wait(w: &StoreWorker) {
             }
         }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    pid
 }
 
 #[test]
@@ -522,7 +521,8 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     let session = store.open(std::slice::from_ref(&logs.0)).unwrap();
     // Kill once the import is under way (or already over): a condition on the session, not a guessed time.
     paddock_testkit::wait_until("the import to start", || session.is_finished() || session.progress().running);
-    let pid = kill(&w);
+    // The old worker must be gone before "which worker answers now?" is asked, or it can still answer.
+    let pid = kill_and_wait(&w);
     match session.wait() {
         Ok(_) => {} // finished before the kill landed
         Err(e) => assert!(e.is_retryable(), "{e}"),
@@ -532,6 +532,7 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     let summary = loop {
         match store.summary() {
             Ok(s) => break s,
+            // conformance: hang-guard: a retry poll of the restart, bounded by the 30 s deadline
             Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => panic!("{e}"),
         }
@@ -547,6 +548,8 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
         s2.patterns(&debrief_core::api::QueryRequest { query: Default::default() })
             .map(|_| ())
     });
+    // clock: the worker gives no event that its analysis is running, so this is a smoke check that accepts both outcomes (the
+    // call fails retryably or had finished); the deterministic mid-statement kill is the import above.
     std::thread::sleep(Duration::from_millis(30));
     kill(&w);
     match running.join().unwrap() {
@@ -560,6 +563,7 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
                 assert_eq!(s.total, total, "nothing lost");
                 break;
             }
+            // conformance: hang-guard: a retry poll of the restart, bounded by the 30 s deadline
             Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             Err(e) => panic!("{e}"),
         }

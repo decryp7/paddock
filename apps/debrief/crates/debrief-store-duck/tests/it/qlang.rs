@@ -119,6 +119,8 @@ fn programs_run_like_the_workspace() {
     let control = QueryControl::new();
     let c2 = control.clone();
     let canceller = std::thread::spawn(move || {
+        // clock: a smoke check that accepts both outcomes (the sample data ends in milliseconds, and no event says the statement runs); the
+        // deterministic mid-statement cancel is progress.rs and worker.rs `the_store_pane_reaches_the_worker`.
         std::thread::sleep(std::time::Duration::from_millis(5));
         c2.cancel();
     });
