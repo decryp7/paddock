@@ -2662,12 +2662,12 @@ mod tests {
                 assert_eq!(code(&v), 6);
             }
         }
-        // A log that shows the failure is never overridden by a record, and no artifact is read for it.
+        // A log that shows the failure is never overridden by a record, and no result record is read for it (its test results are, user decision 398).
         let log = "Job: conformance\nFailure - Main checks\nCleaning up container for job conformance\n";
         let mut f = failed_conformance(Some(log), Some(conf_record(5, "success", &[("tests", "success")])));
         let v = ask(&mut f);
         assert!(matches!(v, Verdict::Red { run: Some(5), .. }), "{v:?}");
-        assert!(f.requested().iter().all(|u| !u.contains("/artifacts")), "{:?}", f.requested());
+        assert!(f.requested().iter().all(|u| !u.contains("name=job-record")), "{:?}", f.requested());
     }
 
     #[test]
