@@ -166,6 +166,16 @@ impl std::fmt::Debug for Peer {
     }
 }
 
+impl paddock_env::in_flight::InFlight for Peer {
+    fn in_flight(&self) -> usize {
+        self.pending_calls()
+    }
+
+    fn begun(&self) -> usize {
+        usize::try_from(self.inner.next.load(Ordering::Relaxed) - 1).unwrap_or(usize::MAX)
+    }
+}
+
 impl Peer {
     /// Starts the reader and writer of a connection whose handshake is done, on `rt`.
     pub fn start(stream: impl Duplex, handler: Arc<dyn Handler>, opts: PeerOptions, rt: &tokio::runtime::Handle) -> Peer {
@@ -266,6 +276,11 @@ impl Peer {
             self.closed()
                 .unwrap_or_else(|| IpcError::Died(format!("the connection to {} is gone", self.label())))
         })
+    }
+
+    /// The calls this side sent that have no answer yet (streams included).
+    pub fn pending_calls(&self) -> usize {
+        lock(&self.inner.pending).len()
     }
 
     fn begin(&self, body: Vec<u8>, credit: u32) -> Result<(u64, std_mpsc::Receiver<Event>), IpcError> {

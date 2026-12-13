@@ -90,11 +90,23 @@ pub(crate) struct LiveSlot {
     /// Held for a whole refresh: two refreshes at once (the watcher, the follow-up flush, a manual one) would leave
     /// `flush_wanted` with the answer of whichever finished first, and a held event could wait for nothing.
     refreshing: Mutex<()>,
+    /// The refreshes begun and not ended, the one running and those waiting for it (the in-flight signal, decision 397).
+    in_flight: paddock_env::in_flight::InFlightCount,
     annotating: Mutex<(Option<debrief_core::plugin::annotate::RecordCursor>, Option<std::time::Instant>)>,
     /// What refreshes said the user should know (the store's notices), posted by the refresh's caller.
     notices: Mutex<Vec<String>>,
     /// A refresh found the events' time order incomplete: the refresh's caller starts the ordering job.
     order_wanted: AtomicBool,
+}
+
+impl paddock_env::in_flight::InFlight for LiveSlot {
+    fn in_flight(&self) -> usize {
+        self.in_flight.in_flight()
+    }
+
+    fn begun(&self) -> usize {
+        self.in_flight.begun()
+    }
 }
 
 impl LiveSlot {
@@ -441,6 +453,7 @@ fn tail_options(state: &WindowState) -> TailOptions {
 /// Reads what was appended to `paths` (the store writes new segments) and evaluates the live alerts; a failure is
 /// logged and reported as no change.
 pub(crate) fn apply_changes(state: &WindowState, paths: &[PathBuf]) -> TailReport {
+    let _in_flight = state.live.in_flight.begin();
     let _one_at_a_time = crate::sync::lock(&state.live.refreshing);
     let options = tail_options(state);
     let done = state.engine.store().map_err(|e| e.message).and_then(|store| {
@@ -817,16 +830,19 @@ mod tests {
             let _ = apply_changes(&other, &[]);
             tx.send(()).unwrap();
         });
-        assert!(
-            // clock: "nothing happened" check: no event says the thread is blocked on the lock without a production counter
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a refresh waits while another one runs"
-        );
+        // The refresh has begun (the live slot's in-flight signal) and the lock is held, so it cannot have ended.
+        paddock_testkit::wait_in_flight("the second refresh to begin", &win.live, 1);
+        assert!(rx.try_recv().is_err(), "a refresh waits while another one runs");
         drop(held);
         // conformance: hang-guard — ends only a refresh that never runs once the lock is free
         rx.recv_timeout(Duration::from_secs(60))
             .expect("the refresh ran once the other ended");
         t.join().unwrap();
+        assert_eq!(
+            paddock_env::in_flight::InFlight::in_flight(&win.live),
+            0,
+            "an ended refresh no longer counts"
+        );
     }
 
     /// Annotators run at most once a second while live tail appends. A refresh that has to wait for that keeps what

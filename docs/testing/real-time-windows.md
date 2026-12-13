@@ -37,7 +37,7 @@ real-time window** (user decisions 358 and 363: time only through the clock port
    - Wall-clock arithmetic on a time the test itself set, with no waiting: `paddock-env` `clock.rs`, `paddock-dev` `ci_dev_tool_store`, `heavy_tool`, `tool_cache` (the file
      time is set to now minus a day, the renewed time is compared). Not scheduling dependent; C30 still warns, the allow list may not grow.
    - **Negative windows** (the test sleeps and asserts that something did *not* happen): `paddock-testkit` `stand_in.rs` (5 sleeps, 150 to 300 ms), and the
-     `recv_timeout(..).is_err()` ones in `debrief` `after_first_paint.rs`, `jobs/service.rs`, `live.rs`, `dyno-agent` `jobs.rs`, `dyno-bench` `emit.rs`, `pitcrew`
+     `recv_timeout(..).is_err()` ones in `debrief` `after_first_paint.rs`, `dyno-agent` `jobs.rs`, `dyno-bench` `emit.rs`, `pitcrew`
      `notify-channels`. A loaded machine makes them pass more easily, never fail, so they do not flake; they can hide a bug (a false green). No scripted clock helps without
      a positive signal that the other side reached its wait; they stay unless their code gets a clock port.
    - **Product timeouts held by a gate** (the test gives the product a 1 ms deadline and holds the other side at a gate, so the order does not depend on timing):
@@ -61,7 +61,7 @@ Three read-only reviewers read all 75; the test-only conversions are on `chore/c
 ### Negative windows (the test asserts that nothing happened) kept, with the reason
 
 A loaded machine makes these pass more easily, never fail, so they do not flake. The one-line reason is in a `// clock:` comment at each.
-`jobs/service.rs` `wait_returns_only_once...` and `live.rs` `refreshes_run_one_at_a_time` (the claim "wait blocks" is only visible as a window; needs a lock-contention counter), `import_discovery.rs` `the_first_progress_is_finding...` (needs an observer hook on `ImportProgress`), `stand_in.rs` `..._waits_for_a_file...` (the "did not go on" half) and `a_named_pipe_hands_one_stand_in...` (`reads_file` cannot echo what it read), `qlang.rs` and `parity.rs` (sleep then cancel, both outcomes accepted: a smoke check), `output.rs` upper bound, `peer/tests.rs` polite pair (`elapsed() < CANCEL_GRACE`), `worker.rs` mid-query kill.
+`import_discovery.rs` `the_first_progress_is_finding...` (needs an observer hook on `ImportProgress`), `stand_in.rs` `..._waits_for_a_file...` (the "did not go on" half) and `a_named_pipe_hands_one_stand_in...` (`reads_file` cannot echo what it read), `qlang.rs` (sleep then cancel, both outcomes accepted: a smoke check), `output.rs` upper bound, `peer/tests.rs` polite pair (`elapsed() < CANCEL_GRACE`).
 
 ### Seams (user decision 395: test-only seams are allowed; all added, 2026-12-13)
 
@@ -81,7 +81,18 @@ A loaded machine makes these pass more easily, never fail, so they do not flake.
 | Spotter `folder.rs` settle | `settle` reads the clock port (`scan_job_on`); the public `scan_job` passes `SystemClock` |
 | Spotter `cancelling_check_all...` | converted: cancels when a watch reports `checking` (the check-all job mutes its checks' reports) |
 
-Still open: `parity.rs` (the client registers no hook and the worker reports progress only every 150 ms; it needs a client-side "call is in flight" accessor, or a worker signal: a design question), and the mid-query kill in `worker.rs` (a smoke check with no event).
+### The in-flight signal (user decision 397, 2026-12-13)
+
+`paddock_env::in_flight::InFlight` is the one read-only trait (`in_flight()`: begun and not ended, queued ones included; `begun()`: begun since the port was made, which never goes down). A port keeps an `InFlightCount`, takes a guard at the top of each operation and implements the trait by reading it; `paddock_testkit::wait_in_flight` and `wait_begun` are the waits on it. A test waits on `begun` for an operation that may already be over (a cancel or kill that accepts both outcomes) and on `in_flight` for one a held lock keeps alive.
+
+| Port | What it counts | Test that waits on it |
+| --- | --- | --- |
+| `debrief-ipc` `Peer` | calls sent and not answered, streams included | (the IPC layer's own signal) |
+| `debrief-store-client` `StoreWorker` | store calls (`call_with`, `call_controlled`) | `parity.rs` query cancel, `worker.rs` mid-query kill |
+| Debrief `LiveSlot` | refreshes running or waiting for the one that runs | `live.rs` `refreshes_run_one_at_a_time` |
+| Debrief `Jobs` | `JobHandle::wait` calls begun and not returned | `jobs/service.rs` `wait_returns_only_once...` |
+
+The four tests no longer sleep or wait out a window; the register held no line for them (their `// clock:` comments were the waivers, now removed). Not on the trait yet: ports with no test that needs it (a port adds `InFlightCount` when one does).
 
 ### Read and fine (no timing decides the verdict)
 

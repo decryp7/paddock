@@ -17,6 +17,7 @@ doctest = false # doctests are off (crates/README.md, "Doctests")
 test-support = []
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env" }
 debrief-core = { path = "../debrief-core" }
 debrief-ipc = { path = "../debrief-ipc" }
 debrief-plugin-api = { path = "../debrief-plugin-api" }

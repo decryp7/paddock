@@ -544,13 +544,14 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     assert!(total > 10_000 && total >= summary.total, "{total}");
     // Mid-query: a long analysis on another thread fails (retryable) or finishes; the next call works.
     let s2 = store.clone();
+    let begun = paddock_env::in_flight::InFlight::begun(&w);
     let running = std::thread::spawn(move || {
         s2.patterns(&debrief_core::api::QueryRequest { query: Default::default() })
             .map(|_| ())
     });
-    // clock: the worker gives no event that its analysis is running, so this is a smoke check that accepts both outcomes (the
-    // call fails retryably or had finished); the deterministic mid-statement kill is the import above.
-    std::thread::sleep(Duration::from_millis(30));
+    // The call is in flight once the client accepted it (the worker's in-flight signal, decision 397); the kill then lands on
+    // the call or after it ended, and both end the test the same way.
+    paddock_testkit::wait_begun("the analysis call to begin", &w, begun + 1);
     kill(&w);
     match running.join().unwrap() {
         Ok(()) => {}

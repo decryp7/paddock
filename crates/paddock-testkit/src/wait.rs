@@ -549,3 +549,15 @@ mod tests {
         guarded("a job", S(30), |_| panic!("boom"));
     }
 }
+
+/// Waits until `port` has at least `n` operations in flight (at most [`HANG_GUARD`]); panics naming `what` when it never does.
+/// The event a test waits on before it cancels, kills or inspects a running operation (user decision 397).
+pub fn wait_in_flight(what: &str, port: &impl paddock_env::in_flight::InFlight, n: usize) {
+    wait_until(what, || port.in_flight() >= n);
+}
+
+/// Waits until `port` has begun at least `n` operations since it was made (at most [`HANG_GUARD`]), ended ones included: for an
+/// operation that may already be over when the test looks, where [`wait_in_flight`] could miss it.
+pub fn wait_begun(what: &str, port: &impl paddock_env::in_flight::InFlight, n: usize) {
+    wait_until(what, || port.begun() >= n);
+}

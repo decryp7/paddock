@@ -22,6 +22,7 @@ test = false
 test-support = []
 
 [dependencies]
+paddock-env = { path = "../../../../crates/paddock-env" }
 log.workspace = true
 tempfile.workspace = true
 serde.workspace = true

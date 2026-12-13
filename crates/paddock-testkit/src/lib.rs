@@ -100,6 +100,6 @@ pub use stand_in::{
 };
 pub use wait::{
     HANG_GUARD, Look, Progress, StallGuard, guarded, poll_for, poll_until_within, recv,
-    recv_within, retry_within, wait_for, wait_for_within, wait_progressing, wait_until,
-    wait_until_within,
+    recv_within, retry_within, wait_begun, wait_for, wait_for_within, wait_in_flight,
+    wait_progressing, wait_until, wait_until_within,
 };

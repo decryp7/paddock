@@ -207,6 +207,7 @@ pub struct JobHandle<T, E> {
 impl<T, E> JobHandle<T, E> {
     /// Blocks until the job ended. A job cancelled while queued (or dropped at exit) gives `Stopped`.
     pub fn wait(self) -> Result<Result<T, E>, Stopped> {
+        let _in_flight = self.jobs.0.waits.begin();
         if let Ok(r) = self.rx.recv() {
             // The value is out before the job is recorded as ended: wait for that too, so the caller never sees its
             // finished job still running.
@@ -277,6 +278,8 @@ struct Shared {
     inner: Mutex<Inner>,
     /// Signalled (with `inner`) whenever a job is recorded as ended.
     ended: Condvar,
+    /// The `JobHandle::wait` calls begun and not returned (the in-flight signal, decision 397).
+    waits: paddock_env::in_flight::InFlightCount,
     clock: Arc<dyn Clock>,
     listeners: Mutex<Vec<Listener>>,
     retry: Mutex<HashMap<JobKind, RetryFn>>,
@@ -298,6 +301,17 @@ fn log_state(event: &str, job: &Job, now: i64) {
     crate::activity::domain_event(event, None, &[("Job", &id), ("Kind", kind), ("DurationMs", &ms)]);
 }
 
+/// The blocking calls of the service (`JobHandle::wait`) a test must see begin before it judges that they block.
+impl paddock_env::in_flight::InFlight for Jobs {
+    fn in_flight(&self) -> usize {
+        self.0.waits.in_flight()
+    }
+
+    fn begun(&self) -> usize {
+        self.0.waits.begun()
+    }
+}
+
 impl Jobs {
     pub fn new(clock: Arc<dyn Clock>) -> Jobs {
         Jobs::with_tick(clock, TICK)
@@ -313,6 +327,7 @@ impl Jobs {
                 quick: std::collections::VecDeque::new(),
             }),
             ended: Condvar::new(),
+            waits: Default::default(),
             clock,
             listeners: Mutex::new(Vec::new()),
             retry: Mutex::new(HashMap::new()),
@@ -1084,10 +1099,10 @@ pub(crate) mod tests {
             let _ = returned.send(());
             r
         });
+        // The waiter has begun (the service's in-flight signal) and the state lock is held, so `wait` cannot have returned.
+        paddock_testkit::wait_in_flight("the waiter to begin", &jobs, 1);
         assert!(
-            // clock: "nothing happened" check: only a window shows that `wait` blocks while the state lock is held; a late
-            // waiter makes it pass vacuously and the final `state_of` check is deterministic
-            was_returned.recv_timeout(Duration::from_millis(300)).is_err(),
+            was_returned.try_recv().is_err(),
             "wait returned while the job was still recorded as running"
         );
         drop(held);
