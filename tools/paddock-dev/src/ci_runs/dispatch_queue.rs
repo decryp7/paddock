@@ -40,6 +40,8 @@ use super::rule54::window::{self, Quiet};
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration, wait_for};
+use paddock_ci_config::settings::declared::PADDOCK_CI_QUEUE_ROOT;
+use paddock_ci_config::settings::{EnvFn, Settings};
 use paddock_proc::{ProcessId, StartTime};
 use std::fs::File;
 use std::io::Write;
@@ -54,7 +56,8 @@ const SUFFIX: &str = ".ticket";
 
 /// What `PADDOCK_CI_QUEUE_ROOT` names, else `ci-dispatch-queue` beside the train reservation's folder.
 pub fn queue_root() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PADDOCK_CI_QUEUE_ROOT") {
+    let env = |k: &str| std::env::var(k).ok();
+    if let Some(p) = Settings::new(&EnvFn(&env)).get(PADDOCK_CI_QUEUE_ROOT) {
         return Some(PathBuf::from(p));
     }
     super::reservation::lock_root()?.parent().map(|p| p.join("ci-dispatch-queue"))
