@@ -27,7 +27,7 @@ citation and sets the rule field of each check that names it (a check with an un
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
-   check starts report-only, with zero findings on the real tree (rule NEW-checks-land-at-zero), and blocks only after its first green run on the real tree, recorded by run id where the
+   check starts report-only, with zero findings on the real tree (rule 118), and blocks only after its first green run on the real tree, recorded by run id where the
    gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
@@ -779,7 +779,7 @@ tree-sitter-bash and Rust with syn; a status read in another function and a `set
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
 
-NEW-checks-land-at-zero. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
+118. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
 for what the check finds go in the same branch as the check, or land before it (user decision 375, 2026-12-11; ER-41, ER-44, ER-46).
 Report-only stays allowed for the first green run on the real tree (rule 5), but only at zero. C100 (`./dev gates check`) enforces it: a
 `[[report_only]]` entry that the register at the merge base lacks is refused when its check reports any finding over the whole tree, and when
@@ -789,9 +789,9 @@ C174/C175 each reached the end of their report-only phase with the findings they
 and no fixes. Status: in force.
 
 ## Production code reads the time through the clock port (user decision 358, 2026-12-10)
-NEW-clock-port. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
+119. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
 one file, `crates/paddock-env/src/clock.rs`, and a test passes `ManualClock`** (user decision 358, 2026-12-10; ER-21, ER-12, ER-22). A true use
 that no test needs to set (a hang detector, a log's elapsed time, a unique name) says why at its line with `// conformance: clock — <why>`.
 A check for it (user decisions 358 and 363; not built yet) follows once the remaining reads are migrated, in area branches, and lands as a blocking check with zero findings
-(rule NEW-checks-land-at-zero, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
+(rule 118, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
 21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.

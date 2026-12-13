@@ -5345,7 +5345,7 @@ never whether that someone still exists, and no cleanup may remove a locked work
 only when that identity is proven gone and the work is pushed, clean, unstashed and unused; unknown owners wait 7 days. The kept folders that
 serve worktrees carry a cap with least-recently-used eviction that spares live ones (`gen-check`, 200 GiB). Tests: `tests/it/worktree/expiry.rs`.
 
-## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule NEW-checks-land-at-zero)
+## Report-only phases ended with their findings untouched (2026-12-11, decision 375, rule 118)
 
 C172, C176/C177, C179 and C174/C175 were each registered report-only with findings on the real tree and reached their review date (14 days, then
 the user's one extension) with those findings still open, so the phase gave a date and no fixes. Class: a **gate that is allowed to start
@@ -5386,7 +5386,7 @@ read the real clock through `jiff::Timestamp::now()` inside the window code. The
 port. The class is wider: production code in `crates/` and `tools/` holds about 330 reads of the OS clock, five crates keep their own `Clock`
 trait, and a test that depends on any of them depends on the hour it runs in. One port now exists, `paddock_env::clock::Clock` (the real clock in
 `crates/paddock-env/src/clock.rs` only, `ManualClock` for tests), and a check (to land at zero after the migration) will list each remaining read; a true use that no test needs
-to set carries `// conformance: clock — <why>`. Rule NEW-clock-port.
+to set carries `// conformance: clock — <why>`. Rule 119.
 
 ## gen check counted the queue against the run's hang guard (2026-12-10, fix/gen-check-cap-run-time-only, ER-12, ER-43, ER-44)
 
