@@ -27,7 +27,7 @@ static ACTION: LazyLock<Regex> = LazyLock::new(|| rx(r"^\.gitea/actions/((?:.+/)
 static SETUP_USES: LazyLock<Regex> = LazyLock::new(|| rx(r"^\./\.gitea/actions/(?:build-jobs|job-isolation)/?$"));
 static LOCAL_USES: LazyLock<Regex> = LazyLock::new(|| rx(r"^\./\.gitea/actions/(.+?)/?$"));
 
-const GUARD: &str = "PADDOCK_JOB_ABORTED";
+const GUARD: &str = paddock_ci_config::settings::PADDOCK_JOB_ABORTED.name;
 const RULE: u32 = 3;
 const NEXT: &str = "Add `&& env.PADDOCK_JOB_ABORTED != '1'` after `!cancelled()` in this step's `if:` (conformance/ci/kit.sh job_setup sets it when the job's setup failed).";
 
