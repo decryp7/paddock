@@ -217,6 +217,17 @@ pub fn serve_record(f: &mut Fake, api: &str, id: u64, record: &crate::ci_runs::j
     );
 }
 
+/// Serves `text` as the `results.jsonl` artifact of job `job` in attempt 1 of `run` (id `id`) under `api`.
+pub fn serve_results(f: &mut Fake, api: &str, run: u64, job: &str, id: u64, text: &str) {
+    use crate::ci_runs::results::{RESULTS_FILE, artifact_name};
+    let name = artifact_name(job, 1);
+    f.json(
+        &format!("{api}/runs/{run}/artifacts?name={name}"),
+        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    );
+    f.zip(&format!("{api}/artifacts/{id}/zip"), zip_of(RESULTS_FILE, text.as_bytes(), true));
+}
+
 impl Http for Fake {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
         assert!(!token.is_empty(), "the client must send its token");
