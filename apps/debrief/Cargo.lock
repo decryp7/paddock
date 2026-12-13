@@ -2245,6 +2245,7 @@ dependencies = [
  "debrief-store-duck",
  "insta",
  "libc",
+ "paddock-testkit",
  "proptest",
  "serde_json",
  "sha2 0.11.1",
