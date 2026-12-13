@@ -193,9 +193,19 @@ enum PortCommand {
         #[arg(long)]
         root: Option<PathBuf>,
     },
+    /// The push row `port-claims` (decision 402): every JavaScript or shell tooling file the commit range deletes needs a claim on origin
+    /// (`port claim`). Not measured (exit 6) when origin cannot be read; a deleted file with no claim exits 5.
+    Guard {
+        /// The commit range of the push (`<base>..<head>`).
+        #[arg(long)]
+        range: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
     /// Everything a port leaves behind, in one pass through each register's own reader (decisions 379, 399): drops the entries of
     /// the retired files from tooling-files.json, the conformance/c*-allow.json lists and checkout-profiles `mention` lines, lists
-    /// every other register, contract, golden and doc that names them, adds the golden `mention`, and drops the claim.
+    /// every other register, contract, golden and doc that names them, and adds the golden `mention`; `--drop-claim` also drops the claim.
     Retire {
         /// Old files or check ids (`C06`: its module and test).
         #[arg(required = true)]
@@ -206,9 +216,9 @@ enum PortCommand {
         /// Only list what would change.
         #[arg(long)]
         list: bool,
-        /// Keep the claim on origin.
+        /// Drop the claim on origin (the integrator, once the port landed); until then the push row `port guard` needs it.
         #[arg(long)]
-        no_claim: bool,
+        drop_claim: bool,
         /// The repository root (default: the folder containing .git).
         #[arg(long)]
         root: Option<PathBuf>,
@@ -1202,8 +1212,11 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: PortCommand::Claim { what, owner, root },
         } => port::claim_command(&what, owner, root),
         Command::Port {
-            command: PortCommand::Retire { what, golden, list, no_claim, root },
-        } => port_retire::command(&what, &golden, list, no_claim, root),
+            command: PortCommand::Guard { range, root },
+        } => port::guard_command(&range, root),
+        Command::Port {
+            command: PortCommand::Retire { what, golden, list, drop_claim, root },
+        } => port_retire::command(&what, &golden, list, drop_claim, root),
         Command::Wait(a) => wait::command(&a),
         Command::Throttle(a) => heavy_cmd::command(&a),
         Command::ThrottleInstall(a) => heavy_install::command(&a),

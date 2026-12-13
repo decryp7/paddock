@@ -1,5 +1,6 @@
 //! `./dev port retire <old file | C-id>...` (user decisions 379, 399 and 402): everything a port leaves behind, found in one pass
-//! through each register's own reader, and the claim dropped at landing. It extends the harvest helper
+//! through each register's own reader, and, with `--drop-claim` (the integrator, at landing), the claim dropped. The claim stays while the port's branch is pushed: the push row
+//! `port guard` needs it there. It extends the harvest helper
 //! (`tests/fixtures/check/harvest/retire.mjs`, now deleted): the same two rewrites (the `conformance/tooling-files.json` entries of
 //! the retired files, which C173 calls stale; the `checkout-profiles.txt` `mention` a golden needs) plus the other registers that
 //! name a path.
@@ -422,7 +423,13 @@ pub fn retire_tree(t: &dyn Tree, whats: &[String], goldens_given: &[String], app
 }
 
 /// `./dev port retire`.
-pub fn command(whats: &[String], goldens_given: &[String], list: bool, no_claim: bool, root: Option<PathBuf>) -> Result<Report, CliError> {
+pub fn command(
+    whats: &[String],
+    goldens_given: &[String],
+    list: bool,
+    drop_claim: bool,
+    root: Option<PathBuf>,
+) -> Result<Report, CliError> {
     let root = match root {
         Some(r) => r,
         None => {
@@ -448,7 +455,7 @@ pub fn command(whats: &[String], goldens_given: &[String], list: bool, no_claim:
             .iter()
             .map(|(g, t)| format!("{g}: mention added to {PROFILES} (names {t})")),
     );
-    if !list && !no_claim {
+    if !list && drop_claim {
         for w in whats {
             lines.push(port::release(&Real, &root, w)?.text);
         }

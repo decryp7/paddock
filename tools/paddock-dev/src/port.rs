@@ -113,6 +113,93 @@ pub fn claim_command(what: &str, owner: Option<String>, root: Option<PathBuf>) -
     claim(&Real, &root, what, &owner, &crate::check::today_utc())
 }
 
+/// The claim key of a deleted file when it is JavaScript or shell tooling (the files C173 counts): a check module is its id, any other
+/// file its path slug. Test and fixture files are not claimed.
+pub fn key_of_deleted(path: &str) -> Option<String> {
+    use crate::check::c173::is_tooling_file;
+    if !is_tooling_file(path) || path.contains("/test/") || path.ends_with(".test.mjs") {
+        return None;
+    }
+    if let Some(rest) = path.strip_prefix("conformance/src/checks/C")
+        && let Some((n, _)) = rest.split_once('-')
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        return Some(format!("C{n}"));
+    }
+    key_of(path).ok()
+}
+
+/// The deleted tooling files of `files` that no claim in `claims` (the key list `ls-remote` printed) covers: `(key, path)`.
+pub fn unclaimed(files: &[String], claims: &[String]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .filter_map(|f| Some((key_of_deleted(f)?, f.clone())))
+        .filter(|(k, _)| !claims.contains(k))
+        .collect()
+}
+
+/// The keys of the claims on origin now: one `git ls-remote`. A remote that cannot be read is not measured (ER-33), never a pass.
+pub fn claims(exec: &dyn Exec, root: &Path) -> Result<Vec<String>, CliError> {
+    let pattern = format!("{CLAIM_REFS}/*");
+    let out = exec.run("git", &["ls-remote", "origin", &pattern], root, None).map_err(|e| {
+        CliError::new(
+            paddock_cli::Exit::NotMeasured,
+            format!("::error::port guard: the claims on origin could not be read (git ls-remote origin {pattern}): {e}"),
+        )
+        .with_hint("Check the network and `git remote -v`; this is not a finding in your change.")
+    })?;
+    Ok(out
+        .lines()
+        .filter_map(|l| {
+            l.split_once('\t')?
+                .1
+                .trim()
+                .strip_prefix(CLAIM_REFS)?
+                .strip_prefix('/')
+                .map(String::from)
+        })
+        .collect())
+}
+
+/// The push row: every tooling file `range` deletes has a claim on origin.
+pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliError> {
+    let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", range], root, None)?;
+    let files: Vec<String> = out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
+    let candidates: Vec<(String, String)> = files.iter().filter_map(|f| Some((key_of_deleted(f)?, f.clone()))).collect();
+    if candidates.is_empty() {
+        return Ok(Report::new(
+            json!({ "deleted": 0 }),
+            "no JavaScript or shell tooling file is deleted",
+        ));
+    }
+    let missing = unclaimed(&files, &claims(exec, root)?);
+    if missing.is_empty() {
+        return Ok(Report::new(
+            json!({ "deleted": candidates.len() }),
+            format!("{} deleted tooling file(s), each claimed", candidates.len()),
+        ));
+    }
+    let lines: Vec<String> = missing
+        .iter()
+        .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
+        .collect();
+    Err(CliError::refused(lines.join("\n"))
+        .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."))
+}
+
+/// `./dev port guard`.
+pub fn guard_command(range: &str, root: Option<PathBuf>) -> Result<Report, CliError> {
+    let root = match root {
+        Some(r) => r,
+        None => {
+            let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
+            PathBuf::from(Real.run("git", &["rev-parse", "--show-toplevel"], &cwd, None)?.trim())
+        }
+    };
+    guard(&Real, &root, range)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +295,90 @@ mod tests {
         assert!(format!("{e:?}{e}").contains("already retired"));
         assert!(origin.0.lock().unwrap().is_empty(), "a refused claim takes nothing");
         assert_eq!(release(&origin, tree.path(), "C06").unwrap().json()["released"], false);
+    }
+
+    #[test]
+    fn a_deleted_tooling_file_needs_its_claim_and_a_test_or_fixture_does_not() {
+        let files: Vec<String> = [
+            "conformance/src/checks/C06-key-strip.mjs",
+            "scripts/old.mjs",
+            "conformance/test/c06-key-strip.test.mjs",
+            "tools/x/tests/fixtures/a.mjs",
+            "docs/note.md",
+        ]
+        .map(String::from)
+        .into();
+        let all = unclaimed(&files, &[]);
+        assert_eq!(
+            all,
+            vec![("C06".into(), files[0].clone()), ("scripts-old.mjs".into(), files[1].clone())]
+        );
+        assert_eq!(unclaimed(&files, &["C06".into()]).len(), 1);
+        assert!(unclaimed(&files, &["C06".into(), "scripts-old.mjs".into()]).is_empty());
+    }
+
+    /// The guard through a fake git: a deletion with no claim is refused; with the claim it passes; an unreadable origin is not measured.
+    #[test]
+    fn the_guard_refuses_an_unclaimed_deletion_and_is_not_measured_without_origin() {
+        struct G {
+            deleted: &'static str,
+            claims: Option<&'static str>,
+        }
+        impl Exec for G {
+            fn run(&self, _p: &str, args: &[&str], _c: &Path, _s: Option<&[u8]>) -> Result<String, CliError> {
+                match args {
+                    ["diff", ..] => Ok(self.deleted.into()),
+                    ["ls-remote", ..] => self.claims.map(String::from).ok_or_else(|| CliError::failure("no network")),
+                    o => Err(CliError::failure(format!("unexpected {o:?}"))),
+                }
+            }
+        }
+        let d = Path::new(".");
+        let del = "scripts/old.mjs\0docs/a.md\0";
+        let e = guard(
+            &G {
+                deleted: del,
+                claims: Some(""),
+            },
+            d,
+            "a..b",
+        )
+        .err()
+        .unwrap();
+        assert!(format!("{e:?}{e}").contains("scripts-old.mjs has no claim"));
+        let ok = guard(
+            &G {
+                deleted: del,
+                claims: Some("sha\trefs/paddock/ports/scripts-old.mjs\n"),
+            },
+            d,
+            "a..b",
+        )
+        .unwrap();
+        assert_eq!(ok.json()["deleted"], 1);
+        let nm = guard(
+            &G {
+                deleted: del,
+                claims: None,
+            },
+            d,
+            "a..b",
+        )
+        .err()
+        .unwrap();
+        assert_eq!(nm.exit, paddock_cli::Exit::NotMeasured);
+        // Nothing deleted needs no network at all.
+        assert!(
+            guard(
+                &G {
+                    deleted: "docs/a.md\0",
+                    claims: None
+                },
+                d,
+                "a..b"
+            )
+            .is_ok()
+        );
     }
 
     /// A claim on a file path works on any file that exists.
