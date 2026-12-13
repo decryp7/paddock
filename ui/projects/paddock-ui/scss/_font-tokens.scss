@@ -1,0 +1,8 @@
+// The family's fonts (user decision 354): Inter for the interface and charts, JetBrains Mono for code and numbers, both bundled as local
+// @font-face assets (css/fonts.css, written by ui/scripts/build-css.mjs). The one definition of the two tokens: tokens.css and
+// fonts.css both emit it, so an app that loads only fonts.css (Debrief keeps its own colour tokens) has them too. The generic families
+// after them are only fallbacks, for a glyph the Latin faces lack.
+@mixin declarations {
+  --pd-font-sans: Inter, system-ui;
+  --pd-font-mono: 'JetBrains Mono', monospace;
+}

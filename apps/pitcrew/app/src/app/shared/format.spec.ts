@@ -51,6 +51,12 @@ describe('formatDuration', () => {
 });
 
 describe('formatAxisDuration', () => {
+  it('keeps the seconds of a minute count, so neighbouring ticks stay distinct', () => {
+    const ticks = [20_000, 40_000, 60_000, 80_000, 100_000].map(formatAxisDuration);
+    expect(ticks).toEqual(['20s', '40s', '1 min', '1 min 20s', '1 min 40s']);
+    expect(new Set(ticks).size).toBe(ticks.length);
+  });
+
   it('rounds to seconds, minutes or hours', () => {
     expect(formatAxisDuration(45_000)).toBe('45s');
     expect(formatAxisDuration(480_000)).toBe('8 min');

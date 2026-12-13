@@ -50,9 +50,6 @@ describe('shared UI state of a window group', () => {
     expect(store.theme()).toBe('precision');
     apply('theme', null);
     expect(store.theme()).toBeNull();
-    apply('uiFont', 'theme');
-    apply('uiFont', 'comic');
-    expect(read('uiFont')).toBe('theme');
     apply('timezone', 'local');
     expect(read('timezone')).toBe('local');
     apply('lifecycle', false);
@@ -107,13 +104,13 @@ describe('shared UI state of a window group', () => {
 
     it('display: only the preference stores, no workspace, cursor, follow or live tail', () => {
       const { keys, tokens } = asked('display');
-      expect(keys).toEqual(['theme', 'scheme', 'uiFont', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors']);
+      expect(keys).toEqual(['theme', 'scheme', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors']);
       for (const heavy of [WorkspaceStore, TimeCursor, LiveFollow, LiveTail]) expect(tokens).not.toContain(heavy);
     });
 
     it('summary: adds the data version through the data store, still no workspace facade', () => {
       const { keys, tokens } = asked('summary');
-      expect(keys).toEqual(['theme', 'scheme', 'uiFont', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors', 'data']);
+      expect(keys).toEqual(['theme', 'scheme', 'timezone', 'lifecycle', 'dateFormat', 'density', 'sourceColors', 'data']);
       for (const heavy of [WorkspaceStore, TimeCursor, LiveFollow, LiveTail]) expect(tokens).not.toContain(heavy);
     });
 

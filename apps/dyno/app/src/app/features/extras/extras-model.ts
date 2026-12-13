@@ -3,6 +3,7 @@ import type { AppUsageRow, BootRow, Change, ChangeKind, Prevents, SoftwareItem }
 import { formatDate, formatDayTime, formatDuration, formatSeconds } from '../../shared/format';
 import type { ThemeTokens } from '../../shared/tokens';
 import { dayLabel } from '../issues/issues-model';
+import { BAR } from '../../shared/chart-marks';
 
 /** The tabs of the Extras page, in order. */
 export type ExtrasTab = 'changes' | 'sleep' | 'boot' | 'apps' | 'gpu' | 'files' | 'inventory' | 'maintenance';
@@ -103,19 +104,20 @@ export const bootSecs = (secs: number | null): string => formatSeconds(secs);
  * colour and every other bar neutral.
  */
 export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCoreOption {
-  const font = 'system-ui, -apple-system, "Segoe UI", sans-serif';
-  const text = { color: t.text3, fontFamily: font, fontSize: 11 };
+  const text = { color: t.text3, fontSize: 11 };
   const rows = boots.filter((b) => b.bootSecs !== null).slice(0, 12).reverse();
   const last = rows.length - 1;
   return {
     animation: false,
-    grid: { left: 44, right: 8, top: 16, bottom: 24 },
+    // Room above the plot for the axis name "seconds" (containLabel keeps the tick labels in, not the name: it sat above the chart).
+    grid: { left: 44, right: 8, top: 22, bottom: 24, containLabel: true },
     tooltip: {
       trigger: 'axis',
+      confine: true,
       axisPointer: { type: 'shadow' },
       backgroundColor: t.overlay,
       borderColor: t.border,
-      textStyle: { color: t.text1, fontFamily: font, fontSize: 12 },
+      textStyle: { color: t.text1, fontSize: 12 },
       formatter: (params: unknown) => {
         const p = (params as { dataIndex: number }[])[0];
         const b = p ? rows[p.dataIndex] : undefined;
@@ -133,16 +135,18 @@ export function bootOption(boots: readonly BootRow[], t: ThemeTokens): EChartsCo
       type: 'value',
       min: 0,
       name: 'seconds',
+      nameGap: 8,
       nameTextStyle: { ...text, align: 'right' },
       axisLabel: text,
       splitLine: { lineStyle: { color: t.chartGrid } },
     },
     series: [
       {
+        ...BAR,
         type: 'bar',
         barMaxWidth: 24,
-        label: { show: true, position: 'top', color: t.text2, fontFamily: font, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
-        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.borderStrong, borderRadius: [2, 2, 0, 0] } })),
+        label: { show: true, position: 'top', color: t.text2, fontSize: 11, formatter: (p: { value: number }) => `${Math.round(p.value)}` },
+        data: rows.map((b, i) => ({ value: b.bootSecs ?? 0, itemStyle: { color: i === last ? t.accent : t.chartNeutral, borderRadius: [2, 2, 0, 0] } })),
       },
     ],
   };

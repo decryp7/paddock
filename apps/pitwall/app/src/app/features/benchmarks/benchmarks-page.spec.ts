@@ -29,13 +29,13 @@ describe('BenchmarksPage', () => {
     const { fixture, el } = await render(BenchmarksPage, mock());
     await wait(40);
     await settle(fixture);
-    expect(el.querySelector('pw-echart')).not.toBeNull();
-    expect(el.querySelector('pw-echart')!.getAttribute('aria-label')).toContain('tokens per second');
+    expect(el.querySelector('pd-chart')).not.toBeNull();
+    expect(el.querySelector('pd-chart [role=img]')!.getAttribute('aria-label')).toContain('tokens per second');
     const chart = FakeChart.all.at(-1)!;
     const option = chart.options.at(-1)!.option as any;
     expect(option.series[0].data).toHaveLength(7);
     expect(option.yAxis[0].data.at(-1)).toContain('Qwen3.5 2B');
-    expect(el.querySelector('pw-echart')!.getAttribute('style')).toContain('362px');
+    expect(el.querySelector('pd-chart')!.getAttribute('style')).toContain('362px');
   });
 
   it('shows empty states when nothing was measured and models say never run', async () => {
@@ -46,7 +46,7 @@ describe('BenchmarksPage', () => {
     expect(el.textContent).toContain('No runs yet');
     expect(el.textContent).toContain('never run');
     expect(el.textContent).toContain('GGUF');
-    expect(el.querySelector('pw-echart')).toBeNull();
+    expect(el.querySelector('pd-chart')).toBeNull();
   });
 
   it('says there are no chat models to benchmark', async () => {
@@ -59,7 +59,7 @@ describe('BenchmarksPage', () => {
   it('shows the load error in each panel', async () => {
     const { el } = await render(BenchmarksPage, mock({ failing: ['benchmarks'] }));
     expect(el.textContent).toContain('not responding');
-    expect(el.querySelector('pw-echart')).toBeNull();
+    expect(el.querySelector('pd-chart')).toBeNull();
   });
 
   it('runs a benchmark from the list: disables the button while running, then shows the new result', async () => {

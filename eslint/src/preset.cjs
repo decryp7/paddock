@@ -7,8 +7,10 @@ const { bulkCalls, bulkFromEnv } = require('./bulk.cjs');
 /** A peer dependency, resolved from the app being linted first (so a preset linked from a sibling folder works), then from here. */
 function peer(name) {
   try {
+    // planner-import: a peer dependency of the linted app, resolved from its folder
     return require(require.resolve(name, { paths: [process.cwd()] }));
   } catch {
+    // planner-import: the same peer, from this package
     return require(name);
   }
 }
@@ -74,6 +76,22 @@ function preset(options) {
       ignores: ['**/paddock-ui/shell/platform/src/platform.ts', '**/paddock-e2e/src/keyboard.ts'],
       plugins: { paddock: plugin },
       rules: { 'paddock/no-navigator-platform': bulkFromEnv() },
+    },
+    {
+      // User decision 365: an import() or require() the repository planner cannot read fails the file (rule file:
+      // src/rules/planner-resolvable-import.cjs; the planner's own case list in tools/paddock-dev/src/repo_model/ts/). Every source kind the
+      // planner reads. Blocking: its first run over the whole tree found none (recorded in the rule's commit and docs/rules.md).
+      files: ['**/*.ts', '**/*.mts', '**/*.cts', '**/*.js', '**/*.mjs', '**/*.cjs'],
+      plugins: { paddock: plugin },
+      rules: { 'paddock/planner-resolvable-import': 'error' },
+    },
+    {
+      // User decision 326: every chart canvas draws after `chartFontReady` (one wait for its fonts). Blocks since its first green run on
+      // the real tree (ER-41, recorded in src/rules/canvas-after-fonts.cjs). Specs and the e2e helpers draw no chart.
+      files: ['**/*.ts'],
+      ignores: ['**/*.spec.ts', '**/e2e/**', '**/paddock-e2e/**', '**/testing/**'],
+      plugins: { paddock: plugin },
+      rules: { 'paddock/canvas-after-fonts': 'error' },
     },
     {
       // Rule 31: a store is changed only through its own methods, so `patchState` is imported in `*.store.ts` files, the
