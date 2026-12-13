@@ -163,6 +163,12 @@ impl JobRecord {
 /// The artifact a job's record is uploaded as: the prefix, the job's name as a slug and the attempt. The record carries the exact name,
 /// which the reader checks, so two names with one slug can never be mistaken for each other.
 pub fn artifact_name(job: &str, attempt: u64) -> String {
+    format!("{ARTIFACT_PREFIX}-{}-a{attempt}", slug(job))
+}
+
+/// A job's name as the slug of its artifacts' names (`test-results-<slug>-a<attempt>` too, [`super::results`]): lower-case letters
+/// and digits, one `-` for each run of other characters, at most 80 characters.
+pub fn slug(job: &str) -> String {
     let mut slug = String::new();
     for c in job.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_alphanumeric() {
@@ -172,7 +178,7 @@ pub fn artifact_name(job: &str, attempt: u64) -> String {
         }
     }
     let slug: String = slug.trim_matches('-').chars().take(80).collect();
-    format!("{ARTIFACT_PREFIX}-{}-a{attempt}", slug.trim_end_matches('-'))
+    slug.trim_end_matches('-').to_string()
 }
 
 /// The steps of the workflow's `steps` context (`toJSON(steps)`): each step by its id or number, with its `outcome`.

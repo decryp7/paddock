@@ -27,7 +27,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::job_record::{self, Lost};
-use super::logfind;
+use super::results;
 use super::verdict::{self, Earlier, Mode};
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
@@ -416,6 +416,8 @@ pub struct FailedJob {
     pub failed_steps: Vec<String>,
     /// Its log, `None` when it could not be read.
     pub log: Option<String>,
+    /// Its test results ([`results::fetch`], user decision 398): the reading of its tests; the log is read only for a tool with none.
+    pub results: results::Fetched,
 }
 
 /// Grades the failed jobs of a finished complete run of `workflow`. A job is test-only when every failed step is a test step
@@ -434,13 +436,21 @@ pub fn grade_failures(
     let mut touch: Option<Option<Touched>> = None;
     for job in jobs {
         let FailedJob {
-            name, failed_steps, log, ..
+            name,
+            failed_steps,
+            log,
+            results,
+            ..
         } = job;
         let Some(log) = log else {
             unread.push(format!("job {name:?} has no log"));
             continue;
         };
-        let f = logfind::read(log);
+        let read = results::read_job(results, Some(log));
+        for note in &read.notes {
+            notice(&format!("test results of job {name:?}: {note}"));
+        }
+        let f = read.findings;
         if let Some(why) = f.broken {
             unread.push(format!("the test report of job {name:?} cannot be read: {why}"));
             continue;
@@ -557,6 +567,8 @@ pub fn read_failures(
                 url: j.html_url.clone(),
                 failed_steps: j.failed_steps.clone(),
                 log: read.ok().flatten(),
+                // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
+                results: results::fetch(client, run.id, attempt, &j.name),
             }),
         }
     }

@@ -19,7 +19,7 @@ fn re(pattern: &str) -> Regex {
 }
 
 /// What one log shows.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Findings {
     /// Tests the runner marked flaky (nextest `FLAKY`/`FLKY-*`, or a retry that passed; Playwright's flaky list).
     pub flaky: BTreeSet<String>,
@@ -70,6 +70,14 @@ struct PwList {
 /// Reads a job log.
 pub fn read(log: &str) -> Findings {
     let mut f = Findings::default();
+    read_nextest(log, &mut f);
+    read_playwright(log, &mut f);
+    read_vitest(log, &mut f);
+    f
+}
+
+/// The nextest part of a log (the tool's own results file is [`super::results`]).
+pub fn read_nextest(log: &str, f: &mut Findings) {
     match nextest_log::read(log) {
         Ok(n) => {
             f.failed.extend(n.failed.into_iter().map(|(b, t)| format!("{b} {t}")));
@@ -80,12 +88,10 @@ pub fn read(log: &str) -> Findings {
             f.broken.get_or_insert(why);
         }
     }
-    read_playwright(log, &mut f);
-    read_vitest(log, &mut f);
-    f
 }
 
-fn read_playwright(log: &str, f: &mut Findings) {
+/// The Playwright part of a log.
+pub fn read_playwright(log: &str, f: &mut Findings) {
     let (mut running, mut finished) = (false, false);
     let mut pw: Option<PwList> = None;
     let close = |f: &mut Findings, pw: &mut Option<PwList>| {
@@ -138,7 +144,8 @@ fn read_playwright(log: &str, f: &mut Findings) {
     }
 }
 
-fn read_vitest(log: &str, f: &mut Findings) {
+/// The vitest part of a log.
+pub fn read_vitest(log: &str, f: &mut Findings) {
     let (mut started, mut files_line) = (false, None::<usize>);
     for raw in log.lines() {
         let l = plain(raw);

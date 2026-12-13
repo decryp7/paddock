@@ -31,6 +31,8 @@ pub mod record;
 #[cfg(test)]
 mod replay;
 pub mod reservation;
+pub mod results;
+pub mod results_adapt;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;

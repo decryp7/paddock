@@ -752,6 +752,77 @@ fn every_shape_is_answered_as_written_down() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Run 10212's trial with the log of its dyno e2e job (69281) cut to what a lost log leaves: no Playwright lines. `results` is the
+/// job's `results.jsonl` (user decision 398), served as its artifact, or none.
+fn trial_10212_with_cut_log(results: Option<&str>) -> verdict::Trial {
+    let name = "trial-playwright-flaky-e2e";
+    let s = SHAPES.iter().find(|s| s.name == name).unwrap();
+    let mut f = serve(name);
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let log = std::fs::read_to_string(dir_of(name).join("log-69281.txt")).unwrap();
+    let kept: Vec<&str> = log
+        .lines()
+        .filter(|l| !super::logfind::reads(&super::super::log_text::plain(l)))
+        .collect();
+    assert!(kept.len() < log.lines().count(), "the cut log must have lost the Playwright lines");
+    f.log(69281, &kept.join("\n"));
+    if let Some(text) = results {
+        super::testutil::serve_results(&mut f, api, 10212, "app dyno (ubuntu-latest, e2e-1)", 990_001, text);
+    }
+    let run = run_json(name, s.run);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit: Value =
+        serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
+            .unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(&mut f),
+        s.workflow,
+        &branch,
+        &member,
+        &[],
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| s.touched.read(),
+    )
+}
+
+fn pw_lines(outcome: &str, end: bool) -> String {
+    let mut t = format!(
+        "{{\"v\":1,\"kind\":\"test\",\"tool\":\"playwright\",\"id\":\"[chromium] › e2e/layout.spec.ts:271:7 › no button label wraps\",\"outcome\":\"{outcome}\"}}\n"
+    );
+    if end {
+        t.push_str("{\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":1}\n");
+    }
+    t
+}
+
+#[test]
+fn a_trial_whose_log_lost_its_playwright_lines_is_read_from_the_results_file() {
+    // Before the results files the cut log showed no flaky test, so the failed e2e step was "not a test" and the trial was red.
+    assert!(matches!(
+        trial_10212_with_cut_log(None),
+        verdict::Trial::Red { .. } | verdict::Trial::NotMeasured(_)
+    ));
+    let green = trial_10212_with_cut_log(Some(&pw_lines("flaky", true)));
+    assert!(matches!(green, verdict::Trial::Green { run: 10212 }), "{green:?}");
+    let red = trial_10212_with_cut_log(Some(&pw_lines("failed", true)));
+    assert!(
+        matches!(&red, verdict::Trial::Red { reason, .. } if reason.contains("failed both tries")),
+        "{red:?}"
+    );
+}
+
+#[test]
+fn a_results_file_cut_before_its_end_line_is_not_measured() {
+    let cut = trial_10212_with_cut_log(Some(&pw_lines("flaky", false)));
+    assert!(
+        matches!(&cut, verdict::Trial::NotMeasured(why) if why.contains("incomplete")),
+        "{cut:?}"
+    );
+}
+
 #[test]
 fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
     let mut folders: Vec<String> = std::fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs"))
@@ -996,6 +1067,7 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -1055,6 +1127,7 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -1131,6 +1204,7 @@ fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -1210,6 +1284,7 @@ fn recorded_failed_job(shape: &str, run: u64) -> (super::green::FailedJob, crate
     let failed = super::green::FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()

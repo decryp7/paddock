@@ -85,3 +85,15 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `trial-plan-log-truncated` | 10253 | a green trial whose plan job's log the server kept only to the checkout step (7.8 KB) and whose plan record has no scope line | not measured: the scope line is read from the log, then from the plan record's artifact (`escape_ci::cmd::add_scope`); a run that has neither is never green (ER-33) |
 | `trial-own-workflow-debrief` | 10255 + 10258 | a member needing debrief and six apps whose legs are ci.yml's: ci.yml trial 10255 has no debrief leg, debrief.yml trial 10258 of the same member is green | green: an app whose `workflow` in `apps/<app>/paddock.ci.json` is not ci.yml has its leg in that workflow's trial of the same member (`verdict::trial_with_own_workflows`) |
 | `first-error-compile-error` | 9846 | pitcrew-release on train bb's throwaway ref: a Windows compile error in the app-gates step | the step's compiler line `error[E0433]: ...` (`FIRST_ERROR_SHAPES`) |
+
+## Test result files (user decision 398, 2026-12-13)
+
+A graded job uploads `results.jsonl` as the artifact `test-results-<job>-a<attempt>`: versioned JSON Lines (`v`, one object a line)
+with one line per test result, per CI step result and per plan record, written from each runner's native report by
+`./dev ci test-results write` (`ci_runs/results.rs` defines the schema once, `results_adapt.rs` holds the adapters). The verdict, trial,
+landing and fix-item readers read a job's tests through `results::read_job`: the file for each tool that has lines in it, the log for a
+tool that has none, and every log reading prints `read from log: ...` (ER-33). `record-fixture` records every artifact of a run, so a
+recording of a run that has one carries it and the replay serves it by name. Until a real run carries one, the replays
+`a_trial_whose_log_lost_its_playwright_lines_is_read_from_the_results_file` and `a_results_file_cut_before_its_end_line_is_not_measured`
+(in `ci_runs/replay.rs`) derive it from run 10212 (`trial-playwright-flaky-e2e`): its dyno e2e log without the Playwright lines plus a
+`results.jsonl` served beside it.
