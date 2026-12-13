@@ -478,10 +478,8 @@ mod tests {
             Published::Present
         ));
         let renewed = fs::metadata(store.join(H1)).unwrap().modified().unwrap();
-        assert!(
-            renewed > old + Duration::from_secs(1800),
-            "the folder keeps its old time: {renewed:?}"
-        );
+        let is_renewed = renewed > old + Duration::from_secs(1800);
+        assert!(is_renewed, "the folder keeps its old time: {renewed:?}");
     }
 
     #[test]

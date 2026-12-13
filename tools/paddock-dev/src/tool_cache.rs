@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(unix)]
 use paddock_tool_store::held::link;
 pub use paddock_tool_store::held::{FOREIGN_HOLD_MAX_AGE_MS, Held, SweepReport, exe, hold, home, own_namespace, sweep_holds, touch};
 

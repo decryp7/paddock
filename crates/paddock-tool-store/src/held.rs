@@ -699,10 +699,8 @@ mod tests {
         paddock_testkit::file_time::set_folder_time(dir.path(), old);
         touch(dir.path());
         let renewed = std::fs::metadata(dir.path()).unwrap().modified().unwrap();
-        assert!(
-            renewed > old + Duration::from_secs(24 * 3600),
-            "the folder keeps its old time: {renewed:?}"
-        );
+        let is_renewed = renewed > old + Duration::from_secs(24 * 3600);
+        assert!(is_renewed, "the folder keeps its old time: {renewed:?}");
     }
 
     fn touch_all(dir: &Path, names: &[&String]) {
