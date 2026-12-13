@@ -5166,6 +5166,25 @@ fn the_rows_that_judge_approvals_carry_the_stage_of_the_run() {
     }
 }
 
+/// The host test rows judge approvals too (the real-time-window register's growth test reads the user's record through the shared
+/// reader): they carry the stage of the run, so a missing record is a warning at a developer's push and an error at the member gate.
+#[test]
+fn the_host_test_rows_carry_the_stage_of_the_run() {
+    for (member_gate, want) in [(false, "branch-push"), (true, "member-gate")] {
+        let mut f = Facts { member_gate, ..facts() };
+        f.test_filters.insert("tools/paddock-dev".into(), String::new());
+        let whole = json!({"conformance": false, "apps": [], "packages": {"tools/paddock-dev": []}});
+        let planned = plan_gates(&whole, &change(&["tools/paddock-dev/src/lib.rs"]), &f);
+        let row = run_gates(&planned)
+            .into_iter()
+            .find(|g| g.id == "tests tools/paddock-dev")
+            .cloned()
+            .unwrap_or_else(|| panic!("no tests row: {:?}", ids(&planned)));
+        let stage = row.env.iter().find(|(k, _)| k == crate::check::growth_approval::STAGE_ENV).map(|(_, v)| v.as_str());
+        assert_eq!(stage, Some(want), "member_gate={member_gate}");
+    }
+}
+
 // ---- the overlap-tests row of `merge sync-member` (ER-21: green alone, broken with main) ----
 
 fn with_overlap(o: super::overlap::Overlap) -> Facts {
