@@ -1,5 +1,9 @@
 [
  [
+  "C30",
+  "conformance/c30-allow.json"
+ ],
+ [
   "C131",
   "conformance/c131-allow.json"
  ],

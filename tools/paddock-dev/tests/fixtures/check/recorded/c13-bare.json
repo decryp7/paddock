@@ -1,0 +1,56 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "Cargo.toml",
+   "line": 1,
+   "message": "[workspace.lints.rust] lacks unsafe_code = \"deny\"",
+   "fix": "Add unsafe_code = \"deny\" to [workspace.lints.rust] (paddock/lint/workspace-lints.toml)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "Cargo.toml",
+   "line": 1,
+   "message": "[workspace.lints.rust] lacks missing_docs = \"warn\"",
+   "fix": "Add missing_docs = \"warn\" to [workspace.lints.rust] (paddock/lint/workspace-lints.toml)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "Cargo.toml",
+   "line": 1,
+   "message": "[workspace.lints.clippy] lacks unwrap_used = \"warn\"",
+   "fix": "Add unwrap_used = \"warn\" to [workspace.lints.clippy] (paddock/lint/workspace-lints.toml)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "Cargo.toml",
+   "line": 1,
+   "message": "[workspace.lints.clippy] lacks expect_used = \"warn\"",
+   "fix": "Add expect_used = \"warn\" to [workspace.lints.clippy] (paddock/lint/workspace-lints.toml)."
+  },
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "fuzz/Cargo.toml",
+   "line": 1,
+   "message": "fuzz/Cargo.toml does not opt in to the workspace lints",
+   "fix": "Add `[lints]` with `workspace = true`."
+  }
+ ],
+ "waived": [],
+ "errors": 5,
+ "warnings": 0
+}

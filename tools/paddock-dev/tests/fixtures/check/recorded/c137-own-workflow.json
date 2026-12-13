@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C137"
+ ],
+ "findings": [
+  {
+   "check": "C137",
+   "severity": "error",
+   "rule": 21,
+   "file": "apps/debrief/app/e2e/dock.e2e.ts",
+   "line": 1,
+   "message": "imports @decryp7/paddock-e2e by package name, which resolves to ui/dist, but debrief's declared CI never runs `build:e2e`: every shard fails with \"Cannot find module\"",
+   "fix": "Import the source by a relative path (`../../../../ui/projects/paddock-e2e/src/<file>.ts`, as e2e/test.ts does), or add the `npm run build:e2e -w ui` step to the app's workflow."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

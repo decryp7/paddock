@@ -1,0 +1,110 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C30"
+ ],
+ "findings": [
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/close.rs",
+   "line": 4,
+   "message": "asserts that a call outlasted by load finished within its grace: assert!(b.close(), \"ends by itself\");",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/close.rs",
+   "line": 5,
+   "message": "asserts that a call outlasted by load finished within its grace: assert!(b.close_gracefully(Duration::from_secs(5)));",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/close.rs",
+   "line": 7,
+   "message": "asserts that a call outlasted by load finished within its grace: assert!(b.close());",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/close.rs",
+   "line": 9,
+   "message": "asserts that a call outlasted by load finished within its grace: assert!(b.close());",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "a/tests/close.rs",
+   "line": 10,
+   "message": "asserts that a call outlasted by load finished within its grace: assert_eq!(store.close(), Ok(()));",
+   "fix": "Wait for the exit on the condition with a hang guard (`close_gracefully(Duration::from_secs(40))` with `// conformance: hang-guard`: over three times the slowest exit measured under load, 11.7 s, and under CI's 60 s test kill), assert the mechanism, not the budget, or, when the thing has ended already, say so with `// conformance: grace-free — <why>` (lesson \"Chromium tests compared a loaded machine with a product timeout\")."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/sleep.rs",
+   "line": 5,
+   "message": "sleeps in a test that uses threads: thread::sleep(Duration::from_millis(50));",
+   "fix": "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/sleep.rs",
+   "line": 8,
+   "message": "sleeps in a test that uses threads: std::thread::sleep(Duration::from_millis(5));",
+   "fix": "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/sleep.rs",
+   "line": 10,
+   "message": "the sleep's waiver gives no reason: thread::sleep(Duration::from_millis(5));",
+   "fix": "Write `// conformance: hang-guard — <why this sleep is needed>`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/sleep.rs",
+   "line": 11,
+   "message": "the sleep's waiver gives no reason: thread::sleep(Duration::from_millis(5)); // conformance: hang-guard - ok",
+   "fix": "Write `// conformance: hang-guard — <why this sleep is needed>`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/usesleep.rs",
+   "line": 3,
+   "message": "sleeps in a test that uses threads: fn t() { let (tx, rx) = std::sync::mpsc::channel(); sleep(d); }",
+   "fix": "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`."
+  },
+  {
+   "check": "C30",
+   "severity": "warn",
+   "rule": 40,
+   "file": "a/tests/é😀.rs",
+   "line": 5,
+   "message": "sleeps in a test that uses threads: thread::sleep(Duration::from_millis(5)); // é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 é😀 ",
+   "fix": "Wait for the event (a channel, a gate, `FakeClock::wait_for_waiters`) instead of a sleep; a deliberate sleep carries `// conformance: hang-guard — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 5,
+ "warnings": 6
+}

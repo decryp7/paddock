@@ -4,8 +4,8 @@
 //! `$GITHUB_ENV` (appended) and to standard output; it never fails the job.
 //!
 //! `tests/it/build_env.rs` runs the script and this command on the same inputs. The script stays for tag, release and rule 54 runs
-//! (`conformance/ci/kit.sh build-env`) and for conformance check C56, which reads the names from it, until the conformance engine
-//! and the release path are ported (WP-10, WP-11).
+//! (`conformance/ci/kit.sh build-env`) until the release path is ported (WP-11); conformance check C56 reads the names from
+//! `build_env_names`.
 
 use crate::ci_tool::ToolCall;
 use clap::Args;

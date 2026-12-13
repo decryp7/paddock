@@ -154,6 +154,10 @@ impl Check for C145 {
 
     fn run(&self, ctx: &Ctx) -> CheckOutput {
         let in_run = ctx.files().iter().any(|f| f == LESSONS);
+        if !in_run {
+            // Not in the listing: a narrowed run, or a sparse checkout that left the file out (then the run is not measured).
+            ctx.checkout_gap(LESSONS);
+        }
         let text = if in_run { ctx.read(LESSONS) } else { None };
         let mut findings = Vec::new();
         let mut probes = 0;

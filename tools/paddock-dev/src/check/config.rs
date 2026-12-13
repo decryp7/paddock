@@ -53,6 +53,12 @@ impl Config {
         }
     }
 
+    /// This config with `key` set to `value`: how a check's positive control turns on an opt-in setting.
+    pub fn with(mut self, key: &str, value: Value) -> Config {
+        self.values.insert(key.to_string(), value);
+        self
+    }
+
     /// Reads `paddock.conformance.json` under `root` over the defaults; `app` (from `--app`) wins over the file's. An error names
     /// the file or says the app name is needed.
     pub fn load(root: &Path, app: Option<&str>) -> Result<Config, String> {
@@ -79,6 +85,22 @@ impl Config {
             .ok_or_else(|| format!("the app name is needed: --app <name> or \"app\" in {FILE}"))?
             .to_string();
         Ok(Config { app, values })
+    }
+
+    /// The inputs of this run that the command line names (`--preflight`, `--artifacts`, `--version`, `--paddock`), kept under
+    /// `runInputs` so a check reads them through [`Config::run_input`]: they belong to the run, not to `paddock.conformance.json`.
+    #[must_use]
+    pub fn with_run_input(mut self, key: &str, value: &str) -> Config {
+        let inputs = self.values.entry("runInputs").or_insert_with(|| json!({}));
+        if let Some(m) = inputs.as_object_mut() {
+            m.insert(key.to_string(), json!(value));
+        }
+        self
+    }
+
+    /// A command-line input of this run ([`Config::with_run_input`]), or `None` when the run was not given it.
+    pub fn run_input(&self, key: &str) -> Option<&str> {
+        self.values.get("runInputs")?.get(key)?.as_str()
     }
 
     /// The app name.

@@ -37,6 +37,8 @@ pub struct RunRecord {
     pub crash: Option<String>,
     /// The folders the listing could not read (empty: the tree is completely known).
     pub unlisted: Vec<String>,
+    /// The paths it asked for that the commit has and a sparse checkout left out (it could not look; empty in a full checkout).
+    pub not_checked_out: Vec<String>,
     /// What its input had to be for the run to mean anything, and whether it was.
     pub precondition: Precondition,
     /// Its built-in positive control saw what it is built to see.
@@ -176,6 +178,7 @@ impl RunRecord {
             "completed": self.completed,
             "listingComplete": self.listing_complete(),
             "unlisted": self.unlisted,
+            "notCheckedOut": self.not_checked_out,
             "precondition": {"met": self.precondition.met, "detail": self.precondition.detail},
             "control": self.control,
             "probes": self.probes,
@@ -200,6 +203,7 @@ mod tests {
             completed: true,
             crash: None,
             unlisted: vec![],
+            not_checked_out: vec![],
             precondition: Precondition {
                 met: true,
                 detail: "the tree lists files".into(),

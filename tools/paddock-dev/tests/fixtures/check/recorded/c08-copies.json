@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C08"
+ ],
+ "findings": [
+  {
+   "check": "C08",
+   "severity": "error",
+   "rule": 25,
+   "file": "apps/c/release/publish.mjs",
+   "line": 1,
+   "message": "apps/c/release/publish.mjs differs from the shared publish.mjs",
+   "fix": "Delete the copy and use conformance/release/publish.mjs unmodified."
+  },
+  {
+   "check": "C08",
+   "severity": "error",
+   "rule": 25,
+   "file": "apps/c/release/latest-json.mjs",
+   "line": 1,
+   "message": "apps/c/release/latest-json.mjs differs from the shared latest-json.mjs",
+   "fix": "Delete the copy and use conformance/release/latest-json.mjs unmodified."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

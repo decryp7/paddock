@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C37"
+ ],
+ "findings": [
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "paddock.conformance.json",
+   "line": 1,
+   "message": "ownTestBinaries lists crates/alpha/tests/installed.rs without a reason",
+   "fix": "Say why it needs a test binary of its own (a feature it needs, a process-wide log or hook, no test harness)."
+  },
+  {
+   "check": "C37",
+   "severity": "warn",
+   "rule": 40,
+   "file": "paddock.conformance.json",
+   "line": 1,
+   "message": "ownTestBinaries lists crates/alpha/tests/gone.rs, which does not exist",
+   "fix": "Remove the entry."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 1
+}

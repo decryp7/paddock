@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "warn",
+   "rule": 40,
+   "file": "lint",
+   "line": 1,
+   "message": "no Paddock checkout with lint/ (--paddock): the Rust lint preset was not compared",
+   "fix": "Run with --paddock <checkout of paddock>."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

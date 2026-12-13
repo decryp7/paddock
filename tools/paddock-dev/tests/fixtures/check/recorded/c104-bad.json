@@ -1,0 +1,164 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C104"
+ ],
+ "findings": [
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/deep/x.md",
+   "line": 1,
+   "message": "docs/deep/x.md:1: the link target `../nope.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 3,
+   "message": "docs/rules.md:3: the link target `gone.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 3,
+   "message": "docs/rules.md:3: the link target `../../outside.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 3,
+   "message": "docs/rules.md:3: the link target `PLAN.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "RULES.md:1: the link target `skills/none.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "RULES.md:1: the link target `../x.md` does not exist in this tree",
+   "fix": "Fix the path, build the file the text names, or reword the sentence so it does not name a file that is not there (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md:1: `./dev missing-too` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "AGENTS.md",
+   "line": 1,
+   "message": "AGENTS.md:1: `scripts/rules-script.sh` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 5,
+   "message": "docs/rules.md:5: `scripts/none.sh` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 5,
+   "message": "docs/rules.md:5: `C777` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 7,
+   "message": "docs/rules.md:7: `.claude/hooks/missing.py` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "RULES.md:1: `./dev nothing-here` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "error",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "RULES.md:1: `scripts/rules-script.sh` is named but does not exist in this tree and its clause does not say \"planned\"",
+   "fix": "Build it, correct the name, or write \"planned\" in the same clause (the baseline only shrinks)."
+  },
+  {
+   "check": "C104",
+   "severity": "warn",
+   "rule": 40,
+   "file": "RULES.md",
+   "line": 1,
+   "message": "conformance/baselines/C104.json lists `./dev kept` as named but missing, and it now exists or is gone; the baseline may only shrink",
+   "fix": "Remove the entry from the baseline."
+  },
+  {
+   "check": "C104",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 1,
+   "message": "conformance/baselines/C104.json lists a dead link to `healed.md` that now works or is gone; the baseline may only shrink",
+   "fix": "Remove the entry from the baseline."
+  },
+  {
+   "check": "C104",
+   "severity": "warn",
+   "rule": 40,
+   "file": "conformance/baselines/C104.json",
+   "line": 1,
+   "message": "the baseline's shrink-only rule is not enforced here: no merge base (Command failed: git rev-parse HEAD)",
+   "fix": "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with."
+  },
+  {
+   "check": "C104",
+   "severity": "warn",
+   "rule": 40,
+   "file": "conformance/baselines/C104.json",
+   "line": 1,
+   "message": "the baseline's shrink-only rule is not enforced here: no merge base (Command failed: git rev-parse HEAD)",
+   "fix": "Fetch the target branch (`git fetch origin main`, full history), or set PADDOCK_BASE_REF to the ref to compare with."
+  }
+ ],
+ "waived": [],
+ "errors": 13,
+ "warnings": 4
+}

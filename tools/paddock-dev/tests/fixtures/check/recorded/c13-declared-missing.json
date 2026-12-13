@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C13"
+ ],
+ "findings": [
+  {
+   "check": "C13",
+   "severity": "error",
+   "rule": 40,
+   "file": "src-tauri/Cargo.toml",
+   "line": 1,
+   "message": "there is no workspace Cargo.toml at the repository root of src-tauri/",
+   "fix": "Add the workspace manifest with the [workspace.lints] tables from paddock/lint/workspace-lints.toml."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

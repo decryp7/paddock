@@ -1,0 +1,92 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C35"
+ ],
+ "findings": [
+  {
+   "check": "C35",
+   "severity": "warn",
+   "rule": 12,
+   "file": "app/src/b.tsx",
+   "line": 1,
+   "message": "the untimed list is not a literal array of method names, so it cannot be checked",
+   "fix": "Write untimed: [\"method\", ...] with string literals."
+  },
+  {
+   "check": "C35",
+   "severity": "error",
+   "rule": 12,
+   "file": "paddock.conformance.json",
+   "line": 1,
+   "message": "untimedCommands.num needs a reason (why the call is never timed out)",
+   "fix": "Write what the command does: starts a job, waits for the user, ..."
+  },
+  {
+   "check": "C35",
+   "severity": "error",
+   "rule": 12,
+   "file": "app/src/ipc.ts",
+   "line": 2,
+   "message": "missing is untimed but not declared in \"untimedCommands\" of paddock.conformance.json",
+   "fix": "Declare it with the reason (it starts a job that reports through events, or it waits for the user); if it only takes long, give it a limit instead."
+  },
+  {
+   "check": "C35",
+   "severity": "warn",
+   "rule": 12,
+   "file": "app/src/ipc.ts",
+   "line": 3,
+   "message": "the untimed list is not a literal array of method names, so it cannot be checked",
+   "fix": "Write untimed: [\"method\", ...] with string literals."
+  },
+  {
+   "check": "C35",
+   "severity": "error",
+   "rule": 12,
+   "file": "app/src/ipc.ts",
+   "line": 4,
+   "message": "a is untimed but not declared in \"untimedCommands\" of paddock.conformance.json",
+   "fix": "Declare it with the reason (it starts a job that reports through events, or it waits for the user); if it only takes long, give it a limit instead."
+  },
+  {
+   "check": "C35",
+   "severity": "error",
+   "rule": 12,
+   "file": "app/src/ipc.ts",
+   "line": 4,
+   "message": "b is untimed but not declared in \"untimedCommands\" of paddock.conformance.json",
+   "fix": "Declare it with the reason (it starts a job that reports through events, or it waits for the user); if it only takes long, give it a limit instead."
+  },
+  {
+   "check": "C35",
+   "severity": "warn",
+   "rule": 12,
+   "file": "app/src/ipc.ts",
+   "line": 9,
+   "message": "the untimed list is not a literal array of method names, so it cannot be checked",
+   "fix": "Write untimed: [\"method\", ...] with string literals."
+  },
+  {
+   "check": "C35",
+   "severity": "warn",
+   "rule": 12,
+   "file": "paddock.conformance.json",
+   "line": 1,
+   "message": "untimedCommands.stale one is declared but no withCallTimeout policy lists it",
+   "fix": "Remove the stale entry."
+  },
+  {
+   "check": "C35",
+   "severity": "warn",
+   "rule": 12,
+   "file": "paddock.conformance.json",
+   "line": 1,
+   "message": "untimedCommands.gone is declared but no withCallTimeout policy lists it",
+   "fix": "Remove the stale entry."
+  }
+ ],
+ "waived": [],
+ "errors": 4,
+ "warnings": 5
+}

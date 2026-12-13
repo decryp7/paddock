@@ -1,0 +1,10 @@
+{
+ "app": "paddock",
+ "checks": [
+  "C111"
+ ],
+ "findings": [],
+ "waived": [],
+ "errors": 0,
+ "warnings": 0
+}

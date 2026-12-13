@@ -1,0 +1,74 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C169"
+ ],
+ "findings": [
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "apps/x/src-tauri/src/save.rs",
+   "line": 1,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 2,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 3,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 4,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 5,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 6,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  },
+  {
+   "check": "C169",
+   "severity": "error",
+   "rule": 55,
+   "file": "crates/a/src/lib.rs",
+   "line": 7,
+   "message": "renames a temporary file over its target by hand: writers that share the temporary name lose data (Spotter avatar, the pre-push reuse store)",
+   "fix": "Write the bytes with `paddock_env::write_atomic(path, bytes, private)` (a temporary name of its own per write, flushed, renamed, removed on failure), or `paddock_env::write_atomic_created` when the file needs a mode or a security descriptor; `From<EnvError> for std::io::Error` keeps an io::Result. A site that is fine carries `// conformance: write-atomic — <why>`."
+  }
+ ],
+ "waived": [],
+ "errors": 7,
+ "warnings": 0
+}

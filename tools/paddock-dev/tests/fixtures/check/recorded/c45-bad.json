@@ -1,0 +1,47 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C45"
+ ],
+ "findings": [
+  {
+   "check": "C45",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/x/src-tauri/src/dialogs.rs",
+   "line": 1,
+   "message": "__command(..) is called outside paddock-commands",
+   "fix": "Name the command by its marker: `commands::dialog_callable::<name>` (declared with `#[dialog_callable]` on the command), `prefix(..)` or `plugin(..)` from `paddock_commands`."
+  },
+  {
+   "check": "C45",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/x/src-tauri/src/dialogs.rs",
+   "line": 1,
+   "message": "__prefix(..) is called outside paddock-commands",
+   "fix": "Name the command by its marker: `commands::dialog_callable::<name>` (declared with `#[dialog_callable]` on the command), `prefix(..)` or `plugin(..)` from `paddock_commands`."
+  },
+  {
+   "check": "C45",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/paddock-dialogs/src/table.rs",
+   "line": 1,
+   "message": "__command(..) is called outside paddock-commands",
+   "fix": "Name the command by its marker: `commands::dialog_callable::<name>` (declared with `#[dialog_callable]` on the command), `prefix(..)` or `plugin(..)` from `paddock_commands`."
+  },
+  {
+   "check": "C45",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/paddock-dialogs/src/table.rs",
+   "line": 1,
+   "message": "__prefix(..) is called outside paddock-commands",
+   "fix": "Name the command by its marker: `commands::dialog_callable::<name>` (declared with `#[dialog_callable]` on the command), `prefix(..)` or `plugin(..)` from `paddock_commands`."
+  }
+ ],
+ "waived": [],
+ "errors": 4,
+ "warnings": 0
+}

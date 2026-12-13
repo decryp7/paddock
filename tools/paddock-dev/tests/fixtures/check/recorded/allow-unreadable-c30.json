@@ -1,0 +1,18 @@
+{
+ "findings": [
+  {
+   "check": "C30",
+   "severity": "error",
+   "rule": 40,
+   "file": "x/slow.rs",
+   "line": 1,
+   "message": "not measured: x/slow.rs could not be read, so a wall-clock assertion in it cannot be seen",
+   "fix": "Make the file readable (permissions) and run the check again.",
+   "unwaivable": true,
+   "outcome": "not-measured"
+  }
+ ],
+ "errors": 1,
+ "warnings": 0,
+ "waived": []
+}

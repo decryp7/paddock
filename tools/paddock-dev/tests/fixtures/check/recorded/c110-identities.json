@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C110"
+ ],
+ "findings": [
+  {
+   "check": "C110",
+   "severity": "error",
+   "rule": 40,
+   "file": "apps/a/fixtures/h.json",
+   "line": 1,
+   "message": "apps/a/fixtures/h.json has 1 real-looking value(s) under hostname (first at .hostname)",
+   "fix": "Re-record it with `./dev ci record-fixture` (it scrubs identities), or replace the values with placeholders: user, example, runner-1, a@example.com."
+  },
+  {
+   "check": "C110",
+   "severity": "error",
+   "rule": 40,
+   "file": "tools/x/tests/bad/run.json",
+   "line": 1,
+   "message": "tools/x/tests/bad/run.json has 3 real-looking value(s) under full_name, email, runner_name (first at .actor.full_name)",
+   "fix": "Re-record it with `./dev ci record-fixture` (it scrubs identities), or replace the values with placeholders: user, example, runner-1, a@example.com."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

@@ -1,0 +1,56 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C91"
+ ],
+ "findings": [
+  {
+   "check": "C91",
+   "severity": "error",
+   "rule": 42,
+   "file": "app/src-tauri/windows/hooks.nsh",
+   "line": 1,
+   "message": "app/src-tauri/windows/hooks.nsh does not include paddock-per-machine.nsh",
+   "fix": "!include \"${__FILEDIR__}\\paddock-per-machine.nsh\" (and the generated stop list before it)."
+  },
+  {
+   "check": "C91",
+   "severity": "error",
+   "rule": 42,
+   "file": "app/src-tauri/windows/paddock-per-machine.nsh",
+   "line": 1,
+   "message": "app/src-tauri/windows/paddock-per-machine.nsh is missing",
+   "fix": "Run `PADDOCK_WRITE_TS=1 cargo test -p paddock-service --lib per_machine` (the include copy and the stop list); per-machine.json holds the exclusions and the forced-end statements."
+  },
+  {
+   "check": "C91",
+   "severity": "error",
+   "rule": 42,
+   "file": "app/src-tauri/windows/paddock-per-machine.generated.nsh",
+   "line": 1,
+   "message": "app/src-tauri/windows/paddock-per-machine.generated.nsh is missing",
+   "fix": "Run `PADDOCK_WRITE_TS=1 cargo test -p paddock-service --lib per_machine` (the include copy and the stop list); per-machine.json holds the exclusions and the forced-end statements."
+  },
+  {
+   "check": "C91",
+   "severity": "error",
+   "rule": 42,
+   "file": "app/src-tauri/windows/per-machine.json",
+   "line": 1,
+   "message": "app/src-tauri/windows/per-machine.json is missing",
+   "fix": "Run `PADDOCK_WRITE_TS=1 cargo test -p paddock-service --lib per_machine` (the include copy and the stop list); per-machine.json holds the exclusions and the forced-end statements."
+  },
+  {
+   "check": "C91",
+   "severity": "error",
+   "rule": 42,
+   "file": ".gitea/workflows/fixture-release.yml",
+   "line": 1,
+   "message": "the fixture release workflow does not stage paddock-setup.exe before the bundle (stage-paddock-setup)",
+   "fix": "Pass windows-pre-bundle: node scripts/stage-paddock-setup.mjs --app <app> to app-release.yml."
+  }
+ ],
+ "waived": [],
+ "errors": 5,
+ "warnings": 0
+}

@@ -1,0 +1,29 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C71"
+ ],
+ "findings": [
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "a/playwright.config.ts",
+   "line": 2,
+   "message": "`retries` can be above 0 without `failOnFlakyTests` (ER-12): a flaky test would pass its job unseen",
+   "fix": "Add `failOnFlakyTests: true` next to `retries` (Playwright 1.50+), so a test that needed its retry fails the run."
+  },
+  {
+   "check": "C71",
+   "severity": "error",
+   "rule": 49,
+   "file": "d/playwright.gallery.config.mjs",
+   "line": 1,
+   "message": "`retries` can be above 0 without `failOnFlakyTests` (ER-12): a flaky test would pass its job unseen",
+   "fix": "Add `failOnFlakyTests: true` next to `retries` (Playwright 1.50+), so a test that needed its retry fails the run."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

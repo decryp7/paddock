@@ -9,11 +9,15 @@
 //! - a run record per check ([`record`]): ran, completed, precondition, control, probe count, scope and OS, so `not measured` is
 //!   told from `clean` (ER-33). A check whose control fails or which read nothing on a whole-tree run is an error no waiver covers.
 //!
+//! A check is `Sync` from the start: the host runs the checks on several threads over one `Ctx`, so a check keeps no `Rc`, `Cell` or
+//! `RefCell` of its own across `run` (a per-run cache goes through `Ctx` or a lock); a file it needs is read with `Ctx::read_needed`.
+//!
 //! Shadow running: until the JavaScript host drops C39 and C53 (RT-5 retirement), both run in the conformance job and
 //! `tests/it/check.rs` diffs them on the tree and on `tests/fixtures/check`. The wiring is listed in the RT-5 hand-off, not done here.
 
 pub mod allow_list;
 pub mod baseline;
+pub mod baseline_tool;
 pub mod c53_liveness;
 pub mod c53_parents;
 pub mod config;
@@ -29,6 +33,7 @@ pub mod outcome;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod site_baseline;
 pub mod tree;
 pub mod util;
 pub mod waivers;
@@ -44,36 +49,41 @@ use outcome::Outcome;
 use paddock_cli::{CliError, Exit, Report};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
-use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::OnceLock;
 use tree::Tree;
+
+thread_local! {
+    /// The inputs the check running on this thread could not read ([`Ctx::read_needed`]); the host empties it around each check.
+    static UNREAD: std::cell::RefCell<Vec<outcome::NotMeasured>> = const { std::cell::RefCell::new(Vec::new()) };
+}
 
 /// What a check sees: the tree, narrowed to the run's files, and the run's inputs.
 pub struct Ctx<'a> {
     tree: &'a Tree,
-    scoped: Rc<Vec<String>>,
+    scoped: Arc<Vec<String>>,
     /// The files git tracks, or `None` when every file counts (a tree of memory, a folder that is not a work tree).
-    tracked: Option<Rc<HashSet<String>>>,
-    files: OnceCell<Rc<Vec<String>>>,
-    tree_files: OnceCell<Rc<Vec<String>>>,
+    tracked: Option<Arc<HashSet<String>>>,
+    files: OnceLock<Arc<Vec<String>>>,
+    tree_files: OnceLock<Arc<Vec<String>>>,
     base_ref: Option<String>,
     config: &'a Config,
     scope: Option<String>,
     today: String,
     ci: bool,
     stage: paddock_approvals::Stage,
-    workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
-    renames: OnceCell<Rc<baseline::Renames>>,
-    moves: OnceCell<Result<Rc<Vec<crate::git::Moved>>, String>>,
+    workflows: OnceLock<(Arc<Vec<util::workflows::Workflow>>, Vec<outcome::NotMeasured>)>,
+    renames: OnceLock<Arc<baseline::Renames>>,
+    moves: OnceLock<Result<Arc<Vec<crate::git::Moved>>, String>>,
 }
 
 impl<'a> Ctx<'a> {
     /// A context over `tree` for the files `scoped`, with the run's config, `--scope` and today's date.
     pub fn new(
         tree: &'a Tree,
-        scoped: Rc<Vec<String>>,
+        scoped: Arc<Vec<String>>,
         base_ref: Option<String>,
         config: &'a Config,
         scope: Option<String>,
@@ -83,17 +93,17 @@ impl<'a> Ctx<'a> {
             tree,
             scoped,
             tracked: None,
-            files: OnceCell::new(),
-            tree_files: OnceCell::new(),
+            files: OnceLock::new(),
+            tree_files: OnceLock::new(),
             base_ref,
             config,
             scope,
             today,
             ci: false,
             stage: paddock_approvals::Stage::Landing,
-            workflows: OnceCell::new(),
-            renames: OnceCell::new(),
-            moves: OnceCell::new(),
+            workflows: OnceLock::new(),
+            renames: OnceLock::new(),
+            moves: OnceLock::new(),
         }
     }
 
@@ -122,21 +132,21 @@ impl<'a> Ctx<'a> {
     /// The files git tracks, which the run looks at: the checks read this list, so a file a machine adds to its checkout and git ignores
     /// (a CI host's `.cargo/ci.toml` names that machine's disk, nightly 9555) is not judged. Sorted. A `--files` run also reads the files
     /// it names, tracked or not. A check whose input is a file git does not track asks [`Ctx::files_on_disk`].
-    pub fn files(&self) -> Rc<Vec<String>> {
+    pub fn files(&self) -> Arc<Vec<String>> {
         self.files.get_or_init(|| self.tracked_of(&self.scoped)).clone()
     }
 
     /// The files this run looks at on disk, tracked or not (the walk's list: ignored and untracked files too). Only a check whose input is
     /// such a file asks for it, by this name.
-    pub fn files_on_disk(&self) -> Rc<Vec<String>> {
+    pub fn files_on_disk(&self) -> Arc<Vec<String>> {
         self.scoped.clone()
     }
 
     /// `list` narrowed to the tracked files.
-    fn tracked_of(&self, list: &Rc<Vec<String>>) -> Rc<Vec<String>> {
+    fn tracked_of(&self, list: &Arc<Vec<String>>) -> Arc<Vec<String>> {
         match &self.tracked {
             None => list.clone(),
-            Some(t) => Rc::new(list.iter().filter(|f| t.contains(f.as_str())).cloned().collect()),
+            Some(t) => Arc::new(list.iter().filter(|f| t.contains(f.as_str())).cloned().collect()),
         }
     }
 
@@ -144,7 +154,7 @@ impl<'a> Ctx<'a> {
     /// only those.
     #[must_use]
     pub fn with_tracked(mut self, tracked: HashSet<String>) -> Ctx<'a> {
-        self.tracked = Some(Rc::new(tracked));
+        self.tracked = Some(Arc::new(tracked));
         self
     }
 
@@ -171,18 +181,59 @@ impl<'a> Ctx<'a> {
     }
 
     /// Every tracked file of the tree, whatever the scope (for a precondition): [`Ctx::files`] without the run's narrowing.
-    pub fn tree_files(&self) -> Rc<Vec<String>> {
+    pub fn tree_files(&self) -> Arc<Vec<String>> {
         self.tree_files.get_or_init(|| self.tracked_of(&self.tree.files())).clone()
     }
 
-    /// A file's text, or `None` when it cannot be read.
-    pub fn read(&self, rel: &str) -> Option<Rc<String>> {
-        self.tree.read(rel)
+    /// A file's text, or `None` when it cannot be read. A file the commit has and a sparse checkout left out is also `None`, and is
+    /// remembered as not measured ([`Ctx::checkout_gap`]): a check cannot take it for absent.
+    pub fn read(&self, rel: &str) -> Option<Arc<String>> {
+        let text = self.tree.read(rel);
+        if text.is_none() {
+            self.checkout_gap(rel);
+        }
+        text
+    }
+
+    /// Whether `rel` is in this commit but not checked out here (a sparse checkout). When it is, the host remembers it for the check
+    /// running on this thread: its run is `not measured` ("not checked out", an error no waiver covers), never a pass. [`Ctx::read`],
+    /// [`Ctx::read_needed`] and [`Ctx::exists`] ask it on a miss; a check that would report the path as dead or absent asks it too, so it
+    /// does not report what it could not see.
+    pub fn checkout_gap(&self, rel: &str) -> bool {
+        let gap = self.tree.checkout_gap(rel);
+        if gap {
+            let nm = outcome::NotMeasured::not_checked_out(rel);
+            UNREAD.with(|u| {
+                let mut u = u.borrow_mut();
+                if !u.contains(&nm) {
+                    u.push(nm);
+                }
+            });
+        }
+        gap
+    }
+
+    /// The text of a file the check needs. A file that cannot be read is a [`outcome::NotMeasured`] the host remembers for this check:
+    /// whatever the check returns next, its run is `not measured` (an error no waiver covers), never a pass. Read what a verdict depends
+    /// on through this, and what is optional through [`Ctx::read`].
+    pub fn read_needed(&self, rel: &str) -> Result<Arc<String>, outcome::NotMeasured> {
+        self.read(rel).ok_or_else(|| {
+            if self.tree.checkout_gap(rel) {
+                return outcome::NotMeasured::not_checked_out(rel);
+            }
+            let missing = outcome::NotMeasured::unreadable(rel);
+            UNREAD.with(|u| u.borrow_mut().push(missing.clone()));
+            missing
+        })
     }
 
     /// Whether the path exists in the tree.
     pub fn exists(&self, rel: &str) -> bool {
-        self.tree.exists(rel)
+        let there = self.tree.exists(rel);
+        if !there {
+            self.checkout_gap(rel);
+        }
+        there
     }
 
     /// Whether the path is a folder of the tree.
@@ -207,13 +258,13 @@ impl<'a> Ctx<'a> {
 
     /// The files git sees renamed between the run's merge base and the tree (old path to new), read once; empty for a tree in memory, a
     /// folder that is no work tree, or a target git cannot resolve (a register then gets no help: the stricter reading, never a pass).
-    pub fn renames(&self) -> Rc<baseline::Renames> {
+    pub fn renames(&self) -> Arc<baseline::Renames> {
         self.renames
             .get_or_init(|| {
                 if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
-                    return Rc::new(baseline::Renames::new());
+                    return Arc::new(baseline::Renames::new());
                 }
-                Rc::new(
+                Arc::new(
                     baseline::merge_base(self.root(), &self.base_ref())
                         .map(|b| baseline::renames(self.root(), &b))
                         .unwrap_or_default(),
@@ -225,7 +276,7 @@ impl<'a> Ctx<'a> {
     /// The files git sees renamed or deleted between the run's merge base and the tree, read once through the shared reader
     /// ([`crate::git::Git::moves`]), or why that could not be read (an in-memory tree, a folder that is no work tree, a target git cannot
     /// resolve): a check that needs the list reports "not measured" then, never an empty answer (ER-33).
-    pub fn moves(&self) -> Result<Rc<Vec<crate::git::Moved>>, String> {
+    pub fn moves(&self) -> Result<Arc<Vec<crate::git::Moved>>, String> {
         self.moves
             .get_or_init(|| {
                 if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
@@ -235,30 +286,40 @@ impl<'a> Ctx<'a> {
                     .map_err(|(msg, why)| format!("no merge base with {}: {} {}", self.base_ref(), msg, why.trim()))?;
                 crate::git::Git::new(self.root())
                     .moves(&[&base])
-                    .map(Rc::new)
+                    .map(Arc::new)
                     .map_err(|e| e.to_string())
             })
             .clone()
     }
 
     /// The workflow files (`<workflowsDir>/*.yml|yaml`) with their jobs and steps, read once.
-    pub fn workflows(&self) -> Rc<Vec<util::workflows::Workflow>> {
-        self.workflows
-            .get_or_init(|| {
-                let dir = format!("{}/", self.config.str("workflowsDir"));
-                Rc::new(
-                    self.tree
-                        .files()
-                        .iter()
-                        .filter(|f| f.starts_with(&dir) && (f.ends_with(".yml") || f.ends_with(".yaml")))
-                        .map(|f| {
-                            let text = self.tree.read(f).map(|t| t.to_string()).unwrap_or_default();
-                            util::workflows::read(f, &text)
-                        })
-                        .collect(),
-                )
-            })
-            .clone()
+    pub fn workflows(&self) -> Arc<Vec<util::workflows::Workflow>> {
+        let (list, unread) = self.workflows.get_or_init(|| {
+            let dir = format!("{}/", self.config.str("workflowsDir"));
+            let mut unread = Vec::new();
+            let list = self
+                .tree
+                .files()
+                .iter()
+                .filter(|f| f.starts_with(&dir) && (f.ends_with(".yml") || f.ends_with(".yaml")))
+                .map(|f| {
+                    // A listed workflow that cannot be read is not an empty one: every check that uses the list is not measured.
+                    let text = match self.tree.read(f) {
+                        Some(t) => t.to_string(),
+                        None => {
+                            unread.push(outcome::NotMeasured::unreadable(f));
+                            String::new()
+                        }
+                    };
+                    util::workflows::read(f, &text)
+                })
+                .collect();
+            (Arc::new(list), unread)
+        });
+        for u in unread {
+            UNREAD.with(|r| r.borrow_mut().push(u.clone()));
+        }
+        list.clone()
     }
 }
 
@@ -288,6 +349,35 @@ impl CheckOutput {
             },
         }
     }
+
+    /// The answer of a check that could not read everything it meant to (ER-33): the findings it did reach stay, but the run is not
+    /// complete and its precondition is not met, so the host reports "not measured", never a pass. `unread` names the files it could not
+    /// read; none leaves the output as it is.
+    #[must_use]
+    pub fn unless_unread(self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        let mut names: Vec<&str> = unread.iter().map(String::as_str).collect();
+        names.sort_unstable();
+        names.dedup();
+        let shown: Vec<&str> = names.iter().take(5).copied().collect();
+        self.not_measured(format!(
+            "{} listed file(s) could not be read ({}{}); next step: fix their access and run again",
+            names.len(),
+            shown.join(", "),
+            if names.len() > shown.len() { ", ..." } else { "" }
+        ))
+    }
+
+    /// The findings stay, the run is not complete and its precondition is not met with `detail` (the cause and the next step): the
+    /// host reports "not measured" (ER-33).
+    #[must_use]
+    pub fn not_measured(mut self, detail: String) -> CheckOutput {
+        self.completed = false;
+        self.precondition = Precondition { met: false, detail };
+        self
+    }
 }
 
 /// A check's positive control (ER-33): a small tree and the findings the check must report on it, as `(file, line)`. The host runs
@@ -300,7 +390,7 @@ pub struct Control {
 }
 
 /// A repository check.
-pub trait Check {
+pub trait Check: Sync {
     /// `C39`.
     fn id(&self) -> &'static str;
     /// The rule it enforces.
@@ -309,8 +399,23 @@ pub trait Check {
     fn title(&self) -> &'static str;
     /// Runs over the context.
     fn run(&self, ctx: &Ctx) -> CheckOutput;
+    /// The file of this check's own source, `tools/paddock-dev/src/check/c<n>.rs`.
+    fn own_source(&self) -> String {
+        format!("tools/paddock-dev/src/check/{}.rs", self.id().to_ascii_lowercase())
+    }
+    /// Whether the engine leaves out the findings the check makes in [`Check::own_source`]. A check whose source names the very patterns
+    /// it reports (a table of command names, a lexer's tokens) says so here, once, instead of an inline waiver at each name; the engine
+    /// counts what it left out in the run's record. Off by default: a check that reports its own file on purpose (C183's registers) keeps it.
+    fn own_source_is_not_judged(&self) -> bool {
+        false
+    }
     /// Its positive control.
     fn control(&self) -> Control;
+    /// The settings its positive control runs with, over the bare defaults (a check that is off unless the repository opts in names the
+    /// opt-in here, so its control can see what it is built to see).
+    fn control_config(&self) -> Vec<(&'static str, serde_json::Value)> {
+        Vec::new()
+    }
     /// Where it runs: the repository root, the apps, or both (`scope` of `listChecks`).
     fn scope(&self) -> CheckScope {
         CheckScope::Both
@@ -573,18 +678,76 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "panic".into())
 }
 
+/// How many checks run at once: `PADDOCK_CHECK_THREADS` when set, else 2 inside a gate row (`THROTTLE_ROW`: the row's siblings
+/// already run in parallel, ER-48), else the cores minus one, at most 8 (checks are CPU work, ER-20); never more than the jobs.
+fn check_threads(jobs: usize) -> usize {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    threads_for(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()), cores, jobs)
+}
+
+/// [`check_threads`] on a given environment and core count.
+fn threads_for(env: &dyn Fn(&str) -> Option<String>, cores: usize, jobs: usize) -> usize {
+    let set = env("PADDOCK_CHECK_THREADS")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n >= 1);
+    let cap = set.unwrap_or_else(|| {
+        if env("THROTTLE_ROW").is_some() {
+            2
+        } else {
+            cores.saturating_sub(1).clamp(1, 8)
+        }
+    });
+    cap.min(jobs).max(1)
+}
+
+/// `f` over `items` on up to `threads` threads, the results in the order of `items`. A thread takes the next unclaimed item, so a long
+/// check does not hold up the short ones behind it. The threads have the stack of the main one: the checks parse source text.
+fn parallel_map<T: Sync, R: Send>(items: &[T], threads: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if threads <= 1 || items.len() <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<std::sync::Mutex<Option<R>>> = items.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for n in 0..threads {
+            let worker = || loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                let r = f(item);
+                *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            };
+            // A thread that cannot start leaves its share to the others (the sequential fallback below finishes any item left).
+            let _ = std::thread::Builder::new()
+                .name(format!("check-{n}"))
+                .stack_size(8 << 20)
+                .spawn_scoped(scope, worker);
+        }
+    });
+    items
+        .iter()
+        .zip(slots)
+        .map(|(item, slot)| slot.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| f(item)))
+        .collect()
+}
+
 /// Runs the check over its own control tree: it must report exactly the expected findings, read at least one file and complete.
 fn control_holds(check: &dyn Check) -> bool {
     let c = check.control();
     let tree = Tree::in_memory(&c.files);
-    let config = Config::bare("paddock");
+    let config = check
+        .control_config()
+        .into_iter()
+        .fold(Config::bare("paddock"), |c, (k, v)| c.with(k, v));
     let ctx = Ctx::new(&tree, tree.files(), None, &config, None, String::new());
     let Ok(out) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))) else {
         return false;
     };
+    let own = check.own_source();
+    let leave_out = check.own_source_is_not_judged();
     let mut got: Vec<(String, usize)> = out
         .findings
         .iter()
+        .filter(|f| !(leave_out && f.file == own) || f.unwaivable)
         .filter(|f| f.inline_waiver.is_none() || f.unwaivable)
         .map(|f| (f.file.clone(), f.line))
         .collect();
@@ -592,6 +755,49 @@ fn control_holds(check: &dyn Check) -> bool {
     let mut want: Vec<(String, usize)> = c.expect.iter().map(|(f, l)| (f.to_string(), *l)).collect();
     want.sort();
     out.completed && out.precondition.met && out.probes > 0 && got == want
+}
+
+/// What a run is: the monorepo's own root, or an app (or a fixture) checked as its own tree. The app name `paddock` is the root
+/// ([`Config::app`], the same name the report carries).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RunKind {
+    /// Paddock's own root: only the checks whose scope is [`CheckScope::Root`] or [`CheckScope::Both`] run.
+    Root,
+    /// An app or any other tree.
+    App,
+}
+
+impl RunKind {
+    /// The kind of the run `config` describes.
+    pub fn of(config: &Config) -> RunKind {
+        if config.app() == "paddock" { RunKind::Root } else { RunKind::App }
+    }
+}
+
+/// The checks `conformance.skip` of the Paddock contract names, with their reasons (config key `skip`, an object of id to reason; the
+/// host reads it from `conformance/paddock.ci.json` for the root run).
+fn skipped_by_config(config: &Config) -> std::collections::BTreeMap<String, String> {
+    config
+        .get("skip")
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .map(|(id, why)| (id.clone(), why.as_str().unwrap_or("").to_string()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Why the engine leaves `check` out of a run, or `None` when it runs: the one place that applies a check's declared `scope` and the
+/// contract's `skip` to the Rust host (a check no longer returns "not applicable" for where it runs).
+fn excluded(check: &dyn Check, kind: RunKind, skipped: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    if let Some(why) = skipped.get(check.id()) {
+        return Some(format!("skipped here (conformance.skip): {why}"));
+    }
+    if kind == RunKind::Root && check.scope() == CheckScope::Apps {
+        return Some("an apps check does not run on Paddock's own root (its scope is `apps`)".to_string());
+    }
+    None
 }
 
 /// Runs the selected checks of `registry` over the tree. A check that panics, did not complete, failed its control, had no
@@ -617,6 +823,17 @@ pub fn run_checks_in_at(
     registry: &[Box<dyn Check>],
     stage: paddock_approvals::Stage,
 ) -> Result<RunResult, UnknownCheck> {
+    run_checks_with_threads(tree, opts, registry, stage, None)
+}
+
+/// [`run_checks_in_at`] on `threads` threads (`None`: [`check_threads`]); the report is the same for every count (a test compares).
+pub fn run_checks_with_threads(
+    tree: &Tree,
+    opts: &RunOptions,
+    registry: &[Box<dyn Check>],
+    stage: paddock_approvals::Stage,
+    threads: Option<usize>,
+) -> Result<RunResult, UnknownCheck> {
     let only = opts.only.clone().unwrap_or_default();
     let unknown: Vec<String> = only
         .iter()
@@ -637,7 +854,7 @@ pub fn run_checks_in_at(
             let set: BTreeSet<String> = wanted.iter().map(|f| norm(f)).collect();
             let known: Vec<String> = tree.files().iter().filter(|f| set.contains(f.as_str())).cloned().collect();
             let unknown: Vec<String> = wanted.iter().filter(|f| !known.contains(&norm(f))).cloned().collect();
-            (Rc::new(known.clone()), Scope::Files(known), unknown)
+            (Arc::new(known.clone()), Scope::Files(known), unknown)
         }
     };
     let ctx = Ctx::new(
@@ -691,15 +908,37 @@ pub fn run_checks_in_at(
     }));
     let mut runs = Vec::new();
     let mut inline_waived: Vec<Waived> = Vec::new();
-    for check in &selected {
-        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx)));
-        let control = control_holds(check.as_ref());
+    let kind = RunKind::of(&opts.config);
+    let skipped = skipped_by_config(&opts.config);
+    // The checks run at once over the one tree and context (ER-20), their results kept in the order of `selected`, so the report is
+    // what a sequential run would print. `unlisted` is read after the first listing, which `tree.files()` above has made.
+    let outcomes = parallel_map(
+        &selected,
+        threads.map_or_else(|| check_threads(selected.len()), |n| n.max(1)),
+        |check| {
+            UNREAD.with(|u| u.borrow_mut().clear());
+            let attempt = match excluded(check.as_ref(), kind, &skipped) {
+                // Not run, and said so: a check the engine leaves out answers "not applicable" with its reason, never silence (ER-33).
+                Some(why) => Ok(CheckOutput::not_applicable(&why)),
+                None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))).map_err(|p| panic_text(p.as_ref())),
+            };
+            let unread = UNREAD.with(|u| std::mem::take(&mut *u.borrow_mut()));
+            (attempt, control_holds(check.as_ref()), unread)
+        },
+    );
+    lex::rust::forget_memo();
+    for (check, (attempt, control, unread)) in selected.iter().zip(outcomes) {
         let mut record = RunRecord {
             check: check.id().into(),
             ran: true,
             completed: false,
             crash: None,
             unlisted: tree.unlisted(),
+            not_checked_out: unread
+                .iter()
+                .filter(|u| u.kind == outcome::NotMeasuredKind::NotCheckedOut)
+                .map(|u| u.cause.split(" is in this commit").next().unwrap_or_default().to_string())
+                .collect(),
             precondition: Precondition {
                 met: true,
                 detail: String::new(),
@@ -715,10 +954,29 @@ pub fn run_checks_in_at(
                 record.completed = out.completed;
                 record.precondition = out.precondition;
                 record.probes = out.probes;
-                out.findings
+                // ER-33: a needed input that could not be read decides the run, whatever the check went on to return.
+                if !unread.is_empty() {
+                    record.completed = false;
+                    record.precondition = Precondition {
+                        met: false,
+                        detail: unread.iter().map(|u| u.to_string()).collect::<Vec<_>>().join("; "),
+                    };
+                }
+                let own = check.own_source();
+                let leave_out = check.own_source_is_not_judged();
+                let (mine, rest): (Vec<Finding>, Vec<Finding>) =
+                    out.findings.into_iter().partition(|f| leave_out && f.file == own && !f.unwaivable);
+                if !mine.is_empty() {
+                    record.precondition.detail = format!(
+                        "{} ({} finding(s) in the check's own source {own} left out: it names what it reports)",
+                        record.precondition.detail,
+                        mine.len()
+                    );
+                }
+                rest
             }
-            Err(p) => {
-                record.crash = Some(panic_text(p.as_ref()));
+            Err(text) => {
+                record.crash = Some(text);
                 Vec::new()
             }
         };
@@ -766,7 +1024,7 @@ pub fn run_checks_in_at(
     let waiver_text = tree.read(waivers::FILE);
     let (parsed, problems) = waiver_text.as_ref().map_or((Vec::new(), Vec::new()), |t| waivers::parse(t));
     let checks_run: Vec<String> = selected.iter().map(|c| c.id().to_string()).collect();
-    let scoped_set: Rc<Vec<String>> = scoped.clone();
+    let scoped_set: Arc<Vec<String>> = scoped.clone();
     let narrowed = matches!(scope, Scope::Files(_));
     // A waiver the run could not have used: a scoped run that did not scan any file the waiver covers.
     let skip_unused = move |w: &waivers::Waiver| {
@@ -943,5 +1201,52 @@ mod tests {
         assert_eq!(broken.len(), 1, "{:?}", r.findings);
         let m = &broken[0].message;
         assert!(m.contains("elsewhere") && m.contains("outside the scoped files"), "{m}");
+    }
+}
+
+#[cfg(test)]
+mod thread_tests {
+    use super::{parallel_map, threads_for};
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn threads_are_the_cores_minus_one_at_most_eight_and_two_inside_a_gate_row() {
+        assert_eq!(threads_for(&env(&[]), 14, 38), 8, "cores minus one, capped at 8");
+        assert_eq!(threads_for(&env(&[]), 4, 38), 3);
+        assert_eq!(threads_for(&env(&[]), 1, 38), 1, "one core: sequential");
+        assert_eq!(
+            threads_for(&env(&[("THROTTLE_ROW", "conformance")]), 14, 38),
+            2,
+            "a gate row's siblings run beside it"
+        );
+        assert_eq!(
+            threads_for(&env(&[("PADDOCK_CHECK_THREADS", "5"), ("THROTTLE_ROW", "x")]), 14, 38),
+            5,
+            "the variable wins"
+        );
+        assert_eq!(
+            threads_for(&env(&[("PADDOCK_CHECK_THREADS", "0")]), 14, 38),
+            8,
+            "0 or a non-number is ignored"
+        );
+        assert_eq!(
+            threads_for(&env(&[("PADDOCK_CHECK_THREADS", "x")]), 14, 3),
+            3,
+            "never more threads than jobs"
+        );
+    }
+
+    #[test]
+    fn parallel_map_keeps_the_order_of_the_items_on_any_thread_count() {
+        let items: Vec<usize> = (0..50).collect();
+        for threads in [1, 2, 7, 64] {
+            assert_eq!(
+                parallel_map(&items, threads, |n| n * 2),
+                items.iter().map(|n| n * 2).collect::<Vec<_>>()
+            );
+        }
     }
 }

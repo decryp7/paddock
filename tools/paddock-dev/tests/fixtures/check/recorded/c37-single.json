@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C37"
+ ],
+ "findings": [
+  {
+   "check": "C37",
+   "severity": "error",
+   "rule": 40,
+   "file": "tests/one.rs",
+   "line": 1,
+   "message": "tests/one.rs is a test binary of its own: a crate's integration tests are modules of tests/it/main.rs",
+   "fix": "Move it to tests/it/ and add a `mod` line to main.rs; if it needs a process of its own, list it in ownTestBinaries of paddock.conformance.json with the reason."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

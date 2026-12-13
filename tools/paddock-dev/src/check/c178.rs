@@ -265,6 +265,20 @@ pub fn edges(text: &str) -> Vec<Edge> {
     c.edges
 }
 
+/// The `.rs` files of [`SRC`] that are in the work tree, not ignored and not tracked by git (a new module before `git add`), sorted. Empty
+/// for a tree made of memory, a folder that is no git checkout, or when git cannot say (the engine reports a listing it cannot read).
+fn untracked_sources(ctx: &Ctx) -> Vec<String> {
+    if ctx.is_in_memory() {
+        return Vec::new();
+    }
+    let Ok(out) = super::baseline::git(ctx.root(), &["ls-files", "--others", "--exclude-standard", "-z", "--", SRC]) else {
+        return Vec::new();
+    };
+    let mut v: Vec<String> = out.split('\0').filter(|p| p.ends_with(".rs")).map(str::to_string).collect();
+    v.sort();
+    v
+}
+
 /// The check.
 pub struct C178;
 
@@ -342,12 +356,17 @@ impl Check for C178 {
             Ok(l) => l,
             Err(e) => return unmet(e),
         };
-        let files: Vec<String> = ctx
+        let mut files: Vec<String> = ctx
             .files()
             .iter()
             .filter(|f| f.starts_with(SRC) && f.ends_with(".rs"))
             .cloned()
             .collect();
+        // A new module not yet added to git is a module of the work tree: it is read from there, so the table is never reported "missing" a
+        // module that exists; and the run is not measured (it judges what will be committed only once the file is added), with the next step.
+        let untracked = untracked_sources(ctx);
+        files.extend(untracked.iter().filter(|f| !files.contains(f)).cloned().collect::<Vec<_>>());
+        files.sort();
         // Every module of src/, test files included: a module that holds only tests is still a module.
         let mut modules: BTreeMap<String, String> = BTreeMap::new();
         for f in &files {
@@ -414,7 +433,7 @@ impl Check for C178 {
                 }
             }
         }
-        CheckOutput {
+        let out = CheckOutput {
             findings,
             probes,
             completed: true,
@@ -426,6 +445,16 @@ impl Check for C178 {
                     layers.names.len()
                 ),
             },
+        };
+        if untracked.is_empty() {
+            return out;
         }
+        let shown: Vec<&str> = untracked.iter().take(5).map(String::as_str).collect();
+        out.not_measured(format!(
+            "{} file(s) of {SRC} are not tracked by git ({}{}); next step: `git add` them (or delete them), then run again, so the table is judged against what will be committed",
+            untracked.len(),
+            shown.join(", "),
+            if untracked.len() > shown.len() { ", ..." } else { "" }
+        ))
     }
 }

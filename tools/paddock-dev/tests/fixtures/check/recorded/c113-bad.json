@@ -1,0 +1,83 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C113"
+ ],
+ "findings": [
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/second.yaml",
+   "line": 4,
+   "message": "timing job `bench` is not ordered with heavy job `installer-x` (both run on linux): its budget would measure the other job's load",
+   "fix": "Add `installer-x` to the needs of `bench` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 22,
+   "message": "job `nameless`: the paddock-timing-job declaration needs classes and a reason",
+   "fix": "Write `# paddock-timing-job: macos — <why this job gates on time>` (classes: any, or linux, windows, macos)."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 5,
+   "message": "timing job `bench` is not ordered with heavy job `bundle` (both run on macos): its budget would measure the other job's load",
+   "fix": "Add `bundle` to the needs of `bench` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 8,
+   "message": "timing job `matrix-bench` is not ordered with heavy job `rust-test-x` (both run on linux): its budget would measure the other job's load",
+   "fix": "Add `rust-test-x` to the needs of `matrix-bench` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 8,
+   "message": "timing job `matrix-bench` is not ordered with heavy job `marked` (both run on windows): its budget would measure the other job's load",
+   "fix": "Add `marked` to the needs of `matrix-bench` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 16,
+   "message": "timing job `call` is not ordered with heavy job `bundle` (both run on macos): its budget would measure the other job's load",
+   "fix": "Add `bundle` to the needs of `call` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 16,
+   "message": "timing job `call` is not ordered with heavy job `rust-test-x` (both run on linux): its budget would measure the other job's load",
+   "fix": "Add `rust-test-x` to the needs of `call` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  },
+  {
+   "check": "C113",
+   "severity": "error",
+   "rule": 12,
+   "file": ".gitea/workflows/w.yml",
+   "line": 16,
+   "message": "timing job `call` is not ordered with heavy job `marked` (both run on windows): its budget would measure the other job's load",
+   "fix": "Add `marked` to the needs of `call` (with `if: ${{ !cancelled() && ... }}` so a failed heavy job does not skip it), or the reverse. If a platform limit forbids it, say so with `# paddock-timing-overlap: <reason>` in the job."
+  }
+ ],
+ "waived": [],
+ "errors": 8,
+ "warnings": 0
+}
