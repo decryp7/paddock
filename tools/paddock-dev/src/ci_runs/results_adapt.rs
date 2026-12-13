@@ -4,7 +4,7 @@
 //! through a parser (roxmltree, serde_json), never a text match (ER-42). A report that cannot be read whole becomes a `problem` line
 //! with its tool's `end` line, so the readers say not measured (ER-33); a tool with no report writes no lines (its log is the fallback).
 
-use super::results::{Line, Outcome, RESULTS_FILE, Tool, write_lines};
+use super::results::{Line, Outcome, RESULTS_FILE, Tool, artifact_name, write_lines};
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
@@ -188,7 +188,13 @@ pub struct WriteArgs {
     /// The folder `results.jsonl` is written to.
     #[arg(long)]
     pub dir: PathBuf,
-    /// The step outputs file (`$GITHUB_OUTPUT`): `path` is appended, empty when no report existed.
+    /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
+    #[arg(long)]
+    pub job_name: Option<String>,
+    /// The run attempt.
+    #[arg(long)]
+    pub attempt: Option<u64>,
+    /// The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended.
     #[arg(long)]
     pub output: Option<PathBuf>,
 }
@@ -238,7 +244,14 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             .append(true)
             .create(true)
             .open(out)
-            .and_then(|mut f| f.write_all(format!("results-path={shown}\n").as_bytes()))
+            .and_then(|mut f| {
+                let name = a
+                    .job_name
+                    .as_ref()
+                    .map(|j| artifact_name(j, a.attempt.unwrap_or(1)))
+                    .unwrap_or_default();
+                f.write_all(format!("path={shown}\nname={name}\n").as_bytes())
+            })
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
     let text = if lines.is_empty() {
@@ -259,6 +272,44 @@ mod tests {
     use super::*;
     use crate::ci_runs::results::{Parsed, findings_of, parse_lines};
 
+    /// A real report of @playwright/test 1.64 (`playwright test --list` of dyno's chromium project, cut to its first file): every test is
+    /// `skipped`, there are no errors; the adapter names each test by project, file, position and titles.
+    #[test]
+    fn a_real_playwright_json_report_is_read() {
+        let lines = adapt(Tool::Playwright, include_str!("../../tests/ci-runs/playwright-json-list.json"));
+        let (f, present) = findings_of(&Parsed {
+            lines: lines.clone(),
+            cut: None,
+        });
+        assert_eq!(present, vec![Tool::Playwright]);
+        assert!(f.broken.is_none() && !f.any(), "{f:?}");
+        let tests: Vec<&Line> = lines.iter().filter(|l| matches!(l, Line::Test { .. })).collect();
+        assert!(!tests.is_empty());
+        assert!(
+            tests
+                .iter()
+                .all(|l| matches!(l, Line::Test { id, outcome: Outcome::Skipped, .. } if id.starts_with("[chromium] › axe.spec.ts:"))),
+            "{tests:?}"
+        );
+    }
+
+    /// A real report of vitest 5.0.5 through `ng test` (`--reporters=json`), workbench-demo's one spec file, times zeroed and the path made
+    /// relative to ui/.
+    #[test]
+    fn a_real_vitest_json_report_is_read() {
+        let lines = adapt(Tool::Vitest, include_str!("../../tests/ci-runs/vitest-json-passed.json"));
+        let (f, present) = findings_of(&Parsed {
+            lines: lines.clone(),
+            cut: None,
+        });
+        assert_eq!(present, vec![Tool::Vitest]);
+        assert!(f.broken.is_none() && !f.any(), "{f:?}");
+        assert!(
+            matches!(&lines[0], Line::Test { id, outcome: Outcome::Passed, .. } if id == "projects/workbench-demo/src/app/demo.contributions.spec.ts"),
+            "{lines:?}"
+        );
+    }
+
     #[test]
     fn write_turns_the_native_files_into_one_results_file_and_skips_a_missing_one() {
         let tmp = tempfile::tempdir().unwrap();
@@ -272,6 +323,8 @@ mod tests {
             playwright: vec![dir.join("none.json")],
             vitest: vec![],
             dir: out.clone(),
+            job_name: Some("ui (ubuntu-latest)".into()),
+            attempt: Some(2),
             output: Some(outputs.clone()),
         };
         write(&a).unwrap();
@@ -280,13 +333,19 @@ mod tests {
         let (f, present) = findings_of(&p);
         assert_eq!(present, vec![Tool::Nextest], "a tool with no report writes no lines");
         assert!(f.broken.is_none() && f.failed.len() == 1 && f.flaky.len() == 1, "{f:?}");
-        assert!(std::fs::read_to_string(&outputs).unwrap().contains("results-path="));
+        let outs = std::fs::read_to_string(&outputs).unwrap();
+        assert!(
+            outs.contains("path=") && outs.contains("name=test-results-ui-ubuntu-latest-a2"),
+            "{outs}"
+        );
         // No report at all: no file, an empty output.
         let none = WriteArgs {
             nextest: vec![],
             playwright: vec![],
             vitest: vec![],
             dir: dir.join("o2"),
+            job_name: Some("ui (ubuntu-latest)".into()),
+            attempt: Some(2),
             output: Some(outputs.clone()),
         };
         write(&none).unwrap();

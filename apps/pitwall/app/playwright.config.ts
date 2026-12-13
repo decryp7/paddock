@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { appBuildGuard } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockTrace } from '../../../ui/projects/paddock-e2e/src/trace.ts';
 import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
-import { e2ePortOrCiDefault } from '../../../ui/projects/paddock-e2e/src/env.ts';
+import { e2ePortOrCiDefault, resultsReporters } from '../../../ui/projects/paddock-e2e/src/env.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
 appBuildGuard(resolve(__dirname, './'), resolve(__dirname, '../../../ui'));
@@ -28,7 +28,7 @@ export default defineConfig({
   retries: 0,
   workers: 1,
   outputDir: './.angular/playwright-results',
-  reporter: [['list']],
+  reporter: [['list'], ...resultsReporters()],
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',

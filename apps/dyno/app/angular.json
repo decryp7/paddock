@@ -90,6 +90,7 @@
             "tsConfig": "tsconfig.spec.json",
             "buildTarget": "::development",
             "runner": "vitest",
+            "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-dyno-app.json" }]],
             "coverageReporters": [
               "text-summary",
               "lcov"

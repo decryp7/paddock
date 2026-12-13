@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { appBuildGuard } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockTrace } from '../../../ui/projects/paddock-e2e/src/trace.ts';
 import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
-import { e2ePortOrCiDefault, e2eWorkers } from '../../../ui/projects/paddock-e2e/src/env.ts';
+import { e2ePortOrCiDefault, e2eWorkers, resultsReporters } from '../../../ui/projects/paddock-e2e/src/env.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
 appBuildGuard(resolve(__dirname, './'), resolve(__dirname, '../../../ui'));
@@ -41,7 +41,7 @@ export default defineConfig({
   timeout: CI ? 60_000 : 30_000,
   // Two on CI: each shard's container shares a runner host with other jobs; three made WebKit tests time out.
   workers: e2eWorkers(CI ? 2 : undefined),
-  reporter: [['html', { open: 'never' }], ['list'], ['./e2e/retried-reporter.mjs']],
+  reporter: [['html', { open: 'never' }], ['list'], ['./e2e/retried-reporter.mjs'], ...resultsReporters()],
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',

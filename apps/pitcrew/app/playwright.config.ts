@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { resolve } from 'node:path';
 import { appBuildGuard, reuseServer } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
-import { e2ePortOrCiDefault } from '../../../ui/projects/paddock-e2e/src/env.ts';
+import { e2ePortOrCiDefault, resultsReporters } from '../../../ui/projects/paddock-e2e/src/env.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
 appBuildGuard(resolve(__dirname, './'), resolve(__dirname, '../../../ui'));
@@ -22,7 +22,7 @@ export default defineConfig({
   // ER-12: a test that needed its one retry fails the run (the report marks it flaky), so a retry never turns red into green.
   retries: process.env['CI'] ? 1 : 0,
   failOnFlakyTests: !!process.env['CI'],
-  reporter: 'list',
+  reporter: [['list'], ...resultsReporters()],
   timeout: 60_000,
   use: {
     baseURL: `http://localhost:${PORT}`,

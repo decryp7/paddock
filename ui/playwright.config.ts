@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { assertChromeForTesting, e2ePort, isOn, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
+import { assertChromeForTesting, e2ePort, isOn, paddockServers, paddockTrace, resultsReporters, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
 
 /**
  * Browser checks of the reference apps (`npx playwright test`): the gallery (`ng serve gallery`) and the shell demo
@@ -35,7 +35,7 @@ export default assertChromeForTesting(
     workers: 1,
     // A flake is fixed, not retried (rule 5, ER-12): a retry hides it and runs the test twice on every CI failure.
     retries: 0,
-    reporter: [['list']],
+    reporter: [['list'], ...resultsReporters()],
     timeout: 120_000,
     use: {
       ...devices['Desktop Chrome'],
