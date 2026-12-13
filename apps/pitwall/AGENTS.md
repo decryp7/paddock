@@ -120,7 +120,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - **Every robustness behaviour has a test that triggers the failure** (crashing or hanging engines, corrupt model or
   archive, checksum mismatch, failed self-test and roll back, damaged settings, full queue).
 
-<!-- paddock:block working-in-parallel rev=516dcb44 -->
+<!-- paddock:block working-in-parallel rev=509af0b8 -->
 ## Working in parallel (agents)
 
 - Each task owns an explicit set of files; don't edit outside it. Shared integration points (`lib.rs` files, the
@@ -128,7 +128,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
   declared line.
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
-- Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
+- Before committing, check the subject: `./dev conformance commit-lint --subject "<subject>"` (at
   most 100 characters; detail goes in the body). A rejected commit commits nothing and leaves your staged files as they are:
   shorten the subject and commit again, never amend an earlier commit.
 - Commit only complete, owned work. Never commit a workspace `Cargo.toml` listing crates whose sources aren't
@@ -177,7 +177,7 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Updating the pinned llama.cpp release (`crates/pitwall-core/src/runtimes/llama-runtimes.json`) is a reviewed change
   that must pass the end-to-end test.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
-  generated (`cliff.toml`); the shared `conformance/src/commit-lint.mjs` checks them (`paddock-conformance commit-lint`). Releases are `pitwall-v*` tags following semver
+  generated (`cliff.toml`); the shared commit-lint checks them (`./dev conformance commit-lint`). Releases are `pitwall-v*` tags following semver
   (`docs/releasing.md`). Never add Co-Authored-By or AI attribution lines.
 - Record significant architecture decisions as ADRs in `docs/adr/` (numbered, with status, context, decision,
   consequences).
@@ -196,9 +196,10 @@ Pitwall runs native engines on untrusted model files and answers requests from o
 - Status colours always come with words; validate colours for contrast and colour-vision deficiency.
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=e2d59cd6 -->
+<!-- paddock:block working-practices rev=937281fb -->
 ## Working practices
 
+- Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of

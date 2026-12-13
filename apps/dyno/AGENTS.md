@@ -119,7 +119,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   lock, or the check is made by the one thread that orders the work. A review asks it of every new read-then-act, and a new one has
   a seam test (`scan_with` style) that runs the other caller in between and fails without the fix.
 
-<!-- paddock:block working-in-parallel rev=516dcb44 -->
+<!-- paddock:block working-in-parallel rev=509af0b8 -->
 ## Working in parallel (agents)
 
 - Each task owns an explicit set of files; don't edit outside it. Shared integration points (`lib.rs` files, the
@@ -127,7 +127,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   declared line.
 - Don't run `cargo fmt --all` / `cargo clippy --fix` across the workspace while others are editing; format your own
   files (`rustfmt <files>`). Use a private build folder, passed as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`).
-- Before committing, check the subject: `node conformance/bin/paddock-conformance.mjs commit-lint --subject "<subject>"` (at
+- Before committing, check the subject: `./dev conformance commit-lint --subject "<subject>"` (at
   most 100 characters; detail goes in the body). A rejected commit commits nothing and leaves your staged files as they are:
   shorten the subject and commit again, never amend an earlier commit.
 - Commit only complete, owned work. Never commit a workspace `Cargo.toml` listing crates whose sources aren't
@@ -173,7 +173,7 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
   licences). Commit `Cargo.lock` and `package-lock.json`; install with `npm ci` in CI.
 - Renovate updates dependencies and pins CI actions to commit digests. Gitea Actions needs the v3 artifact actions.
 - Use Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `ci:`, `chore:`) so changelogs can be
-  generated (`cliff.toml`); `paddock-conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
+  generated (`cliff.toml`); `./dev conformance commit-lint` checks them (the push gate, and C23 in CI's conformance job). Never add Co-Authored-By or AI attribution
   trailers. Releases are `dyno-v*` tags following semver (`docs/releasing.md`).
 - Record significant architecture decisions as ADRs in `docs/adr/` (numbered, with status, context, decision,
   consequences).
@@ -192,9 +192,10 @@ Dyno reads untrusted data (process names, command lines, file names, plugin outp
 - Status colours always come with words; validate colours for contrast and colour-vision deficiency.
 <!-- /paddock:block style -->
 
-<!-- paddock:block working-practices rev=e2d59cd6 -->
+<!-- paddock:block working-practices rev=937281fb -->
 ## Working practices
 
+- Flaky or platform-dependent failures cite the vendor's documentation in the commit (ER-28; the bug-fix skill has the steps).
 - Research official sources before choosing libraries or relying on another program's behaviour, and record what you
   found and when in the ADR or doc comment. Prefer well-maintained, permissively licensed dependencies.
 - Navigate code with Serena's symbol tools (find symbol, references, overview) when they are available instead of
