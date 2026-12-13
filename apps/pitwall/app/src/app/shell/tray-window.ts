@@ -4,7 +4,6 @@ import { providePaddockMaterial } from '@decryp7/paddock-ui/material';
 import { BACKEND } from '../core/backend';
 import { createBackend } from '../core/backend-factory';
 import { TrayPopover } from '../features/tray/tray-popover';
-import { providePitwallEcharts } from '../shared/charts/echarts-loader';
 import { provideIcons } from '../shared/icons';
 import { providePitwallAppearance } from './appearance';
 
@@ -33,7 +32,6 @@ export function bootTrayWindow(): Promise<unknown> {
   return bootstrapApplication(TrayRoot, {
     providers: [
       provideIcons(),
-        providePitwallEcharts(),
       providePaddockMaterial(),
       providePitwallAppearance(),
       { provide: BACKEND, useFactory: createBackend },

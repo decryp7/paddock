@@ -24,8 +24,6 @@ export {
 export { SuSegmentedControl, type SuSegment } from './lib/segmented-control';
 export { SuTrayPopover, type SuTrayMenuEntry, type SuTrayMenuItem, type SuTrayMenuSeparator, type SuTrayPlatform } from './lib/tray-popover';
 export {
-  bundledFontFamilies,
-  chartFontStack,
   parseCssColor,
   mixColors,
   readPaddockTokens,
@@ -39,8 +37,6 @@ export {
   PADDOCK_THEME_LIGHT,
   areaGradient,
   createEchartsTheme,
-  PD_AXIS_TOOLTIP,
-  PD_LEGEND_LAYOUT,
   eventLaneFragment,
   registerPaddockTheme,
   type AreaGradient,
