@@ -146,8 +146,8 @@ pub fn scan_shell(script: &str) -> Scan {
     error_regions(root, &mut errors);
     let lines: Vec<&str> = script.split('\n').collect();
     for (first, last) in errors {
-        for row in first..=last.min(lines.len().saturating_sub(1)) {
-            let line = lines[row].split('#').next().unwrap_or("");
+        for (row, raw) in lines.iter().enumerate().skip(first).take(last + 1 - first) {
+            let line = raw.split('#').next().unwrap_or("");
             let discards =
                 line.contains("2>/dev/null") || line.contains("2>>/dev/null") || line.contains("&>/dev/null") || line.contains("2>&-");
             if discards && line.split_whitespace().any(is_tool) {
