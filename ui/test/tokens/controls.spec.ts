@@ -14,8 +14,7 @@ const controls = compiled('entry-controls.scss');
 /** The bridge alone (our rules, every value a --pd-* token) and the whole sheet apps load (Material's own `mat.theme` first). */
 const material = compileString("@use 'material';", { style: 'expanded', loadPaths: [scss] }).css;
 const materialEntry = compiled('entry-material.scss');
-/** The compiled token sheet: a token included from a partial (the font tokens, decision 354) is defined there too, not only in `_tokens.scss`'s text. */
-const tokens = compiled('entry-tokens.scss');
+const tokens = readFileSync(join(scss, '_tokens.scss'), 'utf8');
 const rules = readRules();
 
 /** Every --pd-* custom property a stylesheet reads. */

@@ -1,6 +1,6 @@
 import { Provider } from '@angular/core';
 import type { Mock } from 'vitest';
-import { PD_ECHARTS, fakeEchartsLoader, type PdChartInstance } from '@decryp7/paddock-ui/chart';
+import { ECHARTS_INIT, EChartsInit } from '../app/metrics/echarts-init';
 
 /** A recorded chart instance created by `FakeECharts`. */
 export interface FakeChart {
@@ -9,8 +9,6 @@ export interface FakeChart {
   readonly dispatchAction: Mock;
   readonly resize: Mock;
   readonly dispose: Mock;
-  /** ECharts 6's theme switch on the live instance (`pd-chart` re-themes with it). */
-  readonly setTheme: Mock;
   /** zrender's handlers (`getZr().on`), e.g. a right-click anywhere on the canvas. */
   readonly zrHandlers: Record<string, (e: unknown) => void>;
   /** Whether a pixel is in the plot (defaults to yes). */
@@ -23,7 +21,7 @@ export interface FakeChart {
 
 /**
  * Stands in for ECharts in component tests: records every instance `EChart` creates. Provided through the
- * `PD_ECHARTS` token, so it works regardless of which spec files ran before in the same worker.
+ * `ECHARTS_INIT` token, so it works regardless of which spec files ran before in the same worker.
  */
 export class FakeECharts {
   readonly instances: FakeChart[] = [];
@@ -34,7 +32,6 @@ export class FakeECharts {
       dispatchAction: vi.fn(),
       resize: vi.fn(),
       dispose: vi.fn(),
-      setTheme: vi.fn(),
       zrHandlers: {},
       containPixel: vi.fn(() => true),
       convertFromPixel: vi.fn((_finder: unknown, [x, y]: number[]) => [(x ?? 0) * 1000, y ?? 0]),
@@ -53,9 +50,9 @@ export class FakeECharts {
     return c;
   });
 
-  /** The provider that makes `pd-chart` (and so `EChart`) use this fake. */
+  /** The provider that makes `EChart` use this fake. */
   get provider(): Provider {
-    return { provide: PD_ECHARTS, useValue: fakeEchartsLoader(this.init as unknown as () => PdChartInstance) };
+    return { provide: ECHARTS_INIT, useValue: this.init as unknown as EChartsInit };
   }
 
   reset(): void {
