@@ -4270,3 +4270,26 @@ read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a c
   | Debrief | 177.2 | 12.7 |
 
 - **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+## The build-jobs step on the Mac and Windows release legs: `fleet_load` no longer builds `./dev` (2026-12-13)
+
+Found while measuring rule 54's `./dev` step ("Rule 54's `./dev` step: before and after WP-C", on `ci/rule54-not-a-release`): the shell route of
+`conformance/ci/build-jobs.sh` read the fleet layout with `bash ./dev ci fleet` and its error stream discarded, which builds the tool from source on a host
+that has none (the Mac and Windows legs on the shell path): 59 s on the Mac and 158 s on Windows in run 10233, with no log line.
+Fix: `fleet_read` in the same script reads `docs/ci-fleet.toml` directly, logs what it read and how long it took, and names the cause when it cannot;
+`tests/it/ci_fleet.rs` holds it equal to `dev ci fleet` for every class.
+
+Measured by one dispatch of `workbench-demo-release.yml` on `fix/fleet-load-no-build` (run 10241, green; head 9f2b787bd; ancestry checked with
+`git merge-base --is-ancestor 9f2b787bd origin/fix/fleet-load-no-build`: the change is in the run's head). The step is "Run ./.gitea/actions/build-jobs",
+from the runs API; the run before the change is 10233 (head 075ebd160, which carries `fleet_load` as it was):
+
+| leg | step before (10233) | step after (10241) | log line of the read |
+|---|---|---|---|
+| bundle (macOS) | 59 s | 0 s | `fleet layout of class macOS read from ... in 0 s (not through ./dev ...)`, then `CARGO_BUILD_JOBS=3` |
+| bundle (Windows) | 158 s | 2 s | `fleet layout of class Windows read ... in 0 s`, then `CARGO_BUILD_JOBS=5` |
+| bundle (Linux) | 11 s | 0 s | |
+| gates (Linux) | 52 s | 0 s | |
+
+Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
+bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
+not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
