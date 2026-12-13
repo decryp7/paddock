@@ -58,11 +58,15 @@ impl Check for Probe {
 }
 
 fn options(root: &Path, config: Config) -> RunOptions {
+    options_only(root, config, Some(vec!["C997".into()]))
+}
+
+fn options_only(root: &Path, config: Config, only: Option<Vec<String>>) -> RunOptions {
     RunOptions {
         root: root.to_path_buf(),
         config,
         scope: None,
-        only: Some(vec!["C997".into()]),
+        only,
         files: None,
         today: "2026-12-12".into(),
         base_ref: Some("origin/main".into()),
@@ -122,21 +126,50 @@ fn root_and_both_scope_checks_run_on_the_root() {
     }
 }
 
+/// The probe check run with `only` as the selection (`None`: the whole registry, as a run that names no check).
+fn run_selected(only: Option<Vec<String>>, config: Config) -> serde_json::Value {
+    let d = tree();
+    let reg: Vec<Box<dyn Check>> = vec![Box::new(Probe {
+        scope: CheckScope::Both,
+        in_own_source: false,
+        leaves_it_out: false,
+    })];
+    run_checks(&options_only(d.path(), config, only), &reg).unwrap().json()
+}
+
 #[test]
 fn a_check_the_contract_skips_is_not_run_and_says_why() {
     let skipped = Config::bare("paddock").with("skip", json!({"C997": "an app-only check"}));
-    let r = run(CheckScope::Both, false, skipped);
+    let r = run_selected(None, skipped);
     assert!(found(&r).is_empty(), "{r}");
     assert!(
         r["runs"].to_string().contains("skipped here (conformance.skip): an app-only check"),
         "{r}"
     );
     // The same check without the entry runs.
-    let r = run(CheckScope::Both, false, Config::bare("paddock"));
+    let r = run_selected(None, Config::bare("paddock"));
     assert_eq!(found(&r).len(), 1, "{r}");
     // A skip entry for another id leaves it alone.
     let other = Config::bare("paddock").with("skip", json!({"C996": "x"}));
-    assert_eq!(found(&run(CheckScope::Both, false, other)).len(), 1);
+    assert_eq!(found(&run_selected(None, other)).len(), 1);
+}
+
+#[test]
+fn a_check_the_contract_skips_runs_when_only_names_it() {
+    // `conformance.skip` shapes the default selection, as it shaped the JavaScript host's `conformance.only`: a run that names
+    // the check runs it (the keychain action runs C99, which Paddock's conformance job skips, with `--only C99`).
+    let skipped = || Config::bare("paddock").with("skip", json!({"C997": "runs as its own job"}));
+    let named = run_selected(Some(vec!["C997".into()]), skipped());
+    assert_eq!(found(&named), vec![("a.txt".to_string(), 1)], "{named}");
+    // The positive control: the same contract, the check not named (a run of the whole registry), leaves it out with its reason.
+    let unnamed = run_selected(None, skipped());
+    assert!(found(&unnamed).is_empty(), "{unnamed}");
+    assert!(
+        unnamed["runs"]
+            .to_string()
+            .contains("skipped here (conformance.skip): runs as its own job"),
+        "{unnamed}"
+    );
 }
 
 #[test]

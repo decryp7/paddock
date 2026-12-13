@@ -678,9 +678,11 @@ fn skipped_by_config(config: &Config) -> std::collections::BTreeMap<String, Stri
 }
 
 /// Why the engine leaves `check` out of a run, or `None` when it runs: the one place that applies a check's declared `scope` and the
-/// contract's `skip` to the Rust host (a check no longer returns "not applicable" for where it runs).
-fn excluded(check: &dyn Check, kind: RunKind, skipped: &std::collections::BTreeMap<String, String>) -> Option<String> {
-    if let Some(why) = skipped.get(check.id()) {
+/// contract's `skip` to the Rust host (a check no longer returns "not applicable" for where it runs). `skip` shapes the default
+/// selection, as it shaped the JavaScript host's `conformance.only`: a check the run names (`named`, by `--only`) runs anyway, which is
+/// how the keychain action runs C99 on Paddock's root while the conformance job skips it.
+fn excluded(check: &dyn Check, kind: RunKind, skipped: &std::collections::BTreeMap<String, String>, named: bool) -> Option<String> {
+    if let Some(why) = skipped.get(check.id()).filter(|_| !named) {
         return Some(format!("skipped here (conformance.skip): {why}"));
     }
     if kind == RunKind::Root && check.scope() == CheckScope::Apps {
@@ -789,7 +791,8 @@ pub fn run_checks_in_at(
     let kind = RunKind::of(&opts.config);
     let skipped = skipped_by_config(&opts.config);
     for check in &selected {
-        let attempt = match excluded(check.as_ref(), kind, &skipped) {
+        let named = opts.only.as_ref().is_some_and(|only| only.iter().any(|id| id == check.id()));
+        let attempt = match excluded(check.as_ref(), kind, &skipped, named) {
             // Not run, and said so: a check the engine leaves out answers "not applicable" with its reason, never silence (ER-33).
             Some(why) => Ok(CheckOutput::not_applicable(&why)),
             None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check.run(&ctx))),
