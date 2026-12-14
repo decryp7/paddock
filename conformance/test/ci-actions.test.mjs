@@ -1783,8 +1783,8 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 });
 
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
-  // Exempt, with the reason: a job that checks nothing out and writes no file.
-  const exempt = new Map([['debrief-runner-check.yml:host', 'prints the host tools\' versions; no checkout, no files']]);
+  // Exempt, with the reason: a job that checks nothing out and writes no file (none now).
+  const exempt = new Map();
   // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
   // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
   // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
