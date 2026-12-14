@@ -74,16 +74,3 @@ test('flags tokens nothing defines, and knows theme keys, declarations, bindings
   assert.deepEqual(unknownTokens(files).map((p) => [p.file, p.line, p.text]), [['app/y.ts', 3, '--txt']]);
   assert.deepEqual([...definedProperties('app/theme/themes/a.theme.ts', files[0].source)].sort(), ['bg-1', 'fs-sm']);
 });
-
-test('a --pd-* token the shared paddock-ui styles define is known; one nothing defines is not', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'lint-styles-'));
-  const shared = mkdtempSync(join(tmpdir(), 'lint-styles-shared-'));
-  writeFileSync(join(shared, '_font-tokens.scss'), '@mixin declarations {\n  --pd-font-sans: Inter, system-ui;\n}\n');
-  writeFileSync(join(dir, 'styles.scss'), ':root { --font-sans: var(--pd-font-sans); --x: var(--pd-nothing); }');
-  assert.deepEqual(lint(dir, shared).map((p) => p.text), ['--pd-nothing']);
-  assert.deepEqual(lint(dir, join(shared, 'missing')).map((p) => p.text).sort(), ['--pd-font-sans', '--pd-nothing']);
-});
-
-test('the real Debrief styles use no token that is defined nowhere (the shared tokens count)', () => {
-  assert.deepEqual(lint(new URL('../src', import.meta.url).pathname), []);
-});

@@ -1,5 +1,5 @@
 import { ChartData, ChartRequest, ChartSeries } from '../../../core/api.types';
-import { MONITOR_METRICS } from '../monitor-metrics';
+import { MONITOR_METRICS } from '../monitor-charts-model';
 
 /** How the mock behaves: `mock-monitor-charts=empty` (no samples yet) or `fail` (the first panel load fails). */
 export type MockMonitorChartsMode = 'data' | 'empty' | 'fail';

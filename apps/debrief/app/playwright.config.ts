@@ -44,7 +44,7 @@ export default defineConfig({
   expect: { timeout: E2E_EXPECT_LIMIT_MS },
   // Two on CI: each shard's container shares a runner host with other jobs; three made WebKit tests time out.
   workers: e2eWorkers(CI ? 2 : undefined),
-  reporter: [['html', { open: 'never' }], ['list'], ['../../../ui/projects/paddock-e2e/src/retried-reporter.ts']],
+  reporter: [['html', { open: 'never' }], ['list'], ['./e2e/retried-reporter.mjs']],
   use: {
     baseURL: `http://localhost:${PORT}`,
     trace: 'retain-on-failure',

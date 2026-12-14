@@ -22,7 +22,7 @@ const RULES = [
   { id: 'colour function', re: /\b(rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/ },
   { id: 'named colour', re: new RegExp(`:\\s*[^;{}]*\\b(${NAMED})\\b`, 'i') },
   { id: 'font size', re: /font-size\s*:\s*-?[\d.]+(px|pt|rem)\b/ },
-  { id: 'font family', re: /font-family\s*:\s*(?!\s*(var\(--(pd-)?font-|inherit\b))/ },
+  { id: 'font family', re: /font-family\s*:\s*(?!\s*(var\(--font-|inherit\b))/ },
   // The size in a `font:` shorthand (a line height after `/` may be a length).
   { id: 'font shorthand', re: /(^|[\s;{])font\s*:[^;]*(?<![/\d.])[\d.]+(px|pt|rem)\b/ },
 ];
@@ -110,8 +110,8 @@ export function usedProperties(css) {
 }
 
 /** Style values that read a custom property nobody defines (a typo, or a token that was removed). */
-export function unknownTokens(files, sharedDefined = new Set()) {
-  const defined = new Set(sharedDefined);
+export function unknownTokens(files) {
+  const defined = new Set();
   for (const { rel, source } of files) for (const n of definedProperties(rel, source)) defined.add(n);
   const out = [];
   for (const { rel, source } of files) {
@@ -128,23 +128,7 @@ export function unknownTokens(files, sharedDefined = new Set()) {
   return out;
 }
 
-/** The stylesheets of @decryp7/paddock-ui, the one source of the family's `--pd-*` tokens (fonts, colours, spacing). */
-const SHARED_SCSS = fileURLToPath(new URL('../../../../ui/projects/paddock-ui/scss', import.meta.url));
-
-/** The custom properties the shared stylesheets define (none when the folder is missing: the tokens then count as unknown). */
-export function sharedProperties(dir) {
-  const names = new Set();
-  let entries = [];
-  try {
-    entries = readdirSync(dir).filter((f) => /\.s?css$/.test(f));
-  } catch {
-    return names;
-  }
-  for (const f of entries) for (const n of definedProperties(f, readFileSync(join(dir, f), 'utf8'))) names.add(n);
-  return names;
-}
-
-export function lint(srcDir, sharedDir = SHARED_SCSS) {
+export function lint(srcDir) {
   const out = [];
   const files = [];
   for (const file of walk(srcDir)) {
@@ -153,7 +137,7 @@ export function lint(srcDir, sharedDir = SHARED_SCSS) {
     files.push({ rel, source });
     out.push(...fileProblems(rel, source));
   }
-  return [...out, ...unknownTokens(files, sharedProperties(sharedDir))];
+  return [...out, ...unknownTokens(files)];
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

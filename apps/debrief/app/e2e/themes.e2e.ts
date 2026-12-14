@@ -86,16 +86,20 @@ test('switching the theme restyles the timeline: runs, lane fill and surface fol
   expect(await edge.evaluate((el) => getComputedStyle(el).stroke)).not.toBe('none');
 });
 
-test('Precision draws bracket runs and barcode lanes, in the family font', async ({ page }) => {
+test('Precision draws bracket runs and barcode lanes; the interface font follows the Appearance setting', async ({ page }) => {
   await openThemed(page, 'precision', 'light');
   const html = page.locator('html');
   await expect(html).toHaveAttribute('data-runs', 'bracket');
   await expect(html).toHaveAttribute('data-lane-fill', 'barcode');
   await expect(page.locator('debrief-timeline-panel .lane .density .bars').first()).toBeVisible();
-  // One family on every OS and in every theme (user decision 354): Inter for the interface, JetBrains Mono for log text.
+  // The operating system's font by default (native feel, ADR 0028), log text in the theme's mono face.
   const font = () => page.locator('debrief-status-bar').evaluate((el) => getComputedStyle(el).fontFamily);
-  expect(await font()).toMatch(/^Inter\b/);
-  // Chromium serializes the family name quoted ("JetBrains Mono"), WebKit as the identifier it was written as (run 10269, CSSOM serialization).
+  expect(await font()).toContain('Segoe UI');
   const time = gridRows(page).locator('.time').first();
-  expect(await time.evaluate((el) => getComputedStyle(el).fontFamily)).toMatch(/^"?JetBrains Mono"?(,|$)/);
+  expect(await time.evaluate((el) => getComputedStyle(el).fontFamily)).toContain('IBM Plex Mono');
+  // Keeping the theme's font (Settings ▸ Appearance ▸ Interface font) brings IBM Plex Sans to the interface.
+  const themed = await page.context().newPage();
+  await themed.addInitScript(() => localStorage.setItem('debrief.prefs.v1', JSON.stringify({ theme: 'precision', scheme: 'light', uiFont: 'theme' })));
+  await openApp(themed);
+  expect(await themed.locator('debrief-status-bar').evaluate((el) => getComputedStyle(el).fontFamily)).toContain('IBM Plex Sans');
 });

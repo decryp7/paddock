@@ -2,7 +2,7 @@ import { defineConfig, devices } from '@playwright/test';
 import { resolve } from 'node:path';
 import { appBuildGuard, reuseServer } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockTrace } from '../../../ui/projects/paddock-e2e/src/trace.ts';
-import { ngServeArgs, paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
+import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
 import { e2ePortOrCiDefault } from '../../../ui/projects/paddock-e2e/src/env.ts';
 import { E2E_EXPECT_LIMIT_MS } from '../../../ui/projects/paddock-e2e/src/limits.ts';
 
@@ -63,7 +63,7 @@ export default defineConfig({
   updateSnapshots: 'none',
   ...paddockServers([
     {
-      command: `npx ng serve --port ${PORT} --poll 1500${ngServeArgs()}`,
+      command: `npx ng serve --port ${PORT} --poll 1500`,
       url: `http://localhost:${PORT}`,
       reuseExisting: reuseServer(),
       timeoutMs: 180_000,
