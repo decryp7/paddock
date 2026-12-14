@@ -275,6 +275,11 @@ enum MergeCommand {
     /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place.
     /// Take a train merge by this command, never by hand (user decision 100, 2026-11-27).
     Member(MemberArgs),
+    /// Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the
+    /// reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and
+    /// its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and
+    /// named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch.
+    Reland(RelandArgs),
     /// Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged
     /// two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0;
     /// the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges.
@@ -354,6 +359,18 @@ struct MemberArgs {
     /// Emergency override of the old-base block, handed to the merge check (see `merge check --old-base-anyway`).
     #[arg(long, value_name = "REASON")]
     old_base_anyway: Option<String>,
+}
+
+#[derive(Args)]
+struct RelandArgs {
+    /// The branch the train pulled; it must be checked out in the worktree.
+    branch: String,
+    /// The target that holds the revert (default: origin/main).
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// The branch's worktree (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1331,6 +1348,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 old_base_anyway: a.old_base_anyway.as_deref(),
             },
         ),
+        Command::Merge {
+            command: MergeCommand::Reland(a),
+        } => merge_check::reland_branch::command(a.root.as_deref(), &a.branch, &a.base),
         Command::Merge {
             command: MergeCommand::IntakeReverts(a),
         } => merge_check::merged_intake::command(a.root.as_deref(), &a.range),
