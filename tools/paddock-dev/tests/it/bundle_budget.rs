@@ -4,8 +4,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_dev::pre_push::bundle_budget::CHECK_SCRIPT;
 use paddock_dev::pre_push::ts_rows::sh;
+use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Output;
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
@@ -30,11 +31,10 @@ fn fixture(main_kb: u64, budget_kb: u64) -> tempfile::TempDir {
     dir
 }
 
-// The test starts the very program a row starts, in a fixture folder, and waits for it.
-#[allow(clippy::disallowed_methods)]
+/// The test starts the very program a row starts, in a fixture folder, from the testkit's curated environment (ER-14), and waits for it.
 fn run(dir: &Path) -> Output {
     let args = sh(CHECK_SCRIPT, &[repo().to_string_lossy().into_owned(), "fixture".into()]);
-    Command::new("sh")
+    TestCommand::new("sh")
         .args(args)
         .current_dir(dir.join("app"))
         .output()
@@ -47,7 +47,7 @@ fn text(o: &Output) -> String {
 
 #[test]
 fn an_over_budget_window_goes_red_and_one_under_budget_goes_green() {
-    if Command::new("node").arg("--version").output().is_err() {
+    if TestCommand::new("node").arg("--version").output().is_err() {
         paddock_testkit::not_measured!("node is not installed");
     }
     let over = run(fixture(2000, 1355).path());
@@ -63,7 +63,7 @@ fn an_over_budget_window_goes_red_and_one_under_budget_goes_green() {
 
 #[test]
 fn stats_that_are_missing_are_an_error_never_a_pass() {
-    if Command::new("node").arg("--version").output().is_err() {
+    if TestCommand::new("node").arg("--version").output().is_err() {
         paddock_testkit::not_measured!("node is not installed");
     }
     let dir = fixture(1000, 1355);
