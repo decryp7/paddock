@@ -1,0 +1,10 @@
+2026-12-12T08:24:56.8218603Z Job: app
+2026-12-12T08:27:58.9383935Z Running 227 tests using 1 worker, shard 2 of 2
+2026-12-12T08:40:29.6358380Z   4 skipped
+2026-12-12T08:40:29.6358516Z   223 passed (12.8m)
+2026-12-12T08:40:32.2043212Z Success - Post Angular build cache
+2026-12-12T08:40:34.2585515Z Success - Post npm download cache
+2026-12-12T08:40:34.2929379Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T08:40:34.6594404Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:40:34.6596951Z Cleaning up container for job app dyno (ubuntu-latest, e2e-2)
+2026-12-12T08:40:39.5234751Z Job succeeded

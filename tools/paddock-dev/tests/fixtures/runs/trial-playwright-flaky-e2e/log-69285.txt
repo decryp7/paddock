@@ -1,0 +1,9 @@
+2026-12-12T08:26:23.1551540Z Job: app
+2026-12-12T08:28:27.5962231Z Running 166 tests using 1 worker, shard 1 of 2
+2026-12-12T08:33:38.4651493Z   166 passed (5.2m)
+2026-12-12T08:33:42.0446071Z Success - Post Angular build cache
+2026-12-12T08:33:42.4206648Z Success - Post npm download cache
+2026-12-12T08:33:42.4696846Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T08:33:42.9783445Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:33:42.9787839Z Cleaning up container for job app pitwall (ubuntu-latest, e2e-1)
+2026-12-12T08:33:44.9063265Z Job succeeded
