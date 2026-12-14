@@ -920,10 +920,13 @@ fn findings_print_one_line_each_and_json_keeps_them_structured() {
     assert!(
         lines
             .iter()
-            .filter(|l| l.contains("[backwards]"))
+            .filter(|l| l.trim_start().starts_with("[backwards]")) // message-filter: this test checks the printed layout (finding lines are indented), not a finding
             .all(|l| l.starts_with("  [backwards] ")),
         "{out}"
     );
+    // The one `::error::` line (what an annotation keeps) names the finding too: kind and path, not only a count (ER-27).
+    let error = lines.iter().find(|l| l.starts_with("::error::")).expect("an error line");
+    assert!(error.contains("[backwards] src/a.txt"), "{out}");
     let (code, out) = r.check(&["HEAD", "--json"]);
     assert_eq!(code, 5, "{out}");
     let json = out.lines().find(|l| l.starts_with('{')).unwrap();
