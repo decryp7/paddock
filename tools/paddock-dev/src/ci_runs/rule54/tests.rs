@@ -1235,6 +1235,28 @@ fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() 
 }
 
 #[test]
+fn no_gates_and_the_default_plan_agree_on_the_apps_the_counting_run_tested() {
+    // The six apps of the real case: inactive at the tip, tested by its counting ci.yml run.
+    let six = ["dyno", "pitwall", "shell-demo", "spotter", "workbench-demo", "pitcrew"];
+    let targets: Vec<Target> = six.iter().map(|a| target(a, true).1).collect();
+    let (active, tested) = (required(&[]), required(&six));
+    assert!(!gates_on(&targets, &tested, false, false), "the default plan sets gates off");
+    assert!(
+        no_gates_refused(&targets, &active, &tested).is_empty(),
+        "--no-gates must not refuse what the default plan allows"
+    );
+    // Positive control: an inactive app the counting run did not test is still refused.
+    assert_eq!(
+        no_gates_refused(&targets, &active, &required(&six[..5])),
+        vec!["pitcrew".to_string()]
+    );
+    assert!(
+        no_gates_refused(&targets, &required(&six), &required(&[])).is_empty(),
+        "active apps stay allowed"
+    );
+}
+
+#[test]
 fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
     let targets: Vec<Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true).1).collect();
     let tested = |apps: &[&str]| required(apps);
