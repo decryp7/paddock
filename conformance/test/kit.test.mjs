@@ -51,13 +51,13 @@ test('the kit picks Rust off the release path and the shell on it', () => {
     assert.equal(c.run(['which']).stdout.trim(), 'dev', 'a branch run');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/heads/main' }).stdout.trim(), 'dev');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/tags/debrief-v1.2.0' }).stdout.trim(), 'shell', 'a tag run');
-    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release and rule 54 jobs never download the tool');
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release jobs never download the tool');
   } finally {
     c.done();
   }
 });
 
-test('release-path is the one definition of a release, rule 54 or tag run, and names its trigger', () => {
+test('release-path is the one definition of a release or tag run, and names its trigger', () => {
   const c = checkout();
   try {
     const ask = (env) => { const r = c.run(['release-path'], env); return { out: r.stdout.trim(), why: r.stderr }; };
@@ -66,7 +66,7 @@ test('release-path is the one definition of a release, rule 54 or tag run, and n
     for (const [env, named] of [
       [{ GITHUB_REF: 'refs/tags/dyno-v1.2.0' }, /a tag run/],
       [{ PADDOCK_TAG_REHEARSAL: '1' }, /a tag rehearsal/],
-      [{ PADDOCK_DEV_DOWNLOAD: '0' }, /PADDOCK_DEV_DOWNLOAD=0 \(a release or rule 54 run\)/],
+      [{ PADDOCK_DEV_DOWNLOAD: '0' }, /PADDOCK_DEV_DOWNLOAD=0 \(a release run\)/],
     ]) {
       const r = ask(env);
       assert.equal(r.out, 'true', JSON.stringify(env));
@@ -118,12 +118,12 @@ test('build-jobs: Rust with a core limit for the tool\'s own first build, the sc
     assert.match(r.log, /^dev ci build-jobs 3 .* jobs=4 /m, r.log);
     r = c.run(['build-jobs'], { CARGO_BUILD_JOBS: '7', GITHUB_TOKEN: 't' });
     assert.match(r.log, /jobs=7 /, 'a value set earlier in the job is kept for the tool\'s build');
-    // The script asks `./dev ci fleet` for the layout (user decision 175), so the tool gets its set-up first: its folder under the CI
-    // home, the core limit for its first build (4), no compiler wrapper.
+    // The script reads docs/ci-fleet.toml itself and starts no tool, so the shell route sets none up: no tool home, no core limit for a
+    // first build (the tool's build in that step cost +60 s on the Mac and +160 s on Windows, run 10233).
     r = c.run(['build-jobs', '2'], { PADDOCK_DEV_DOWNLOAD: '0' });
-    assert.match(r.log, /^build-jobs\.sh 2 home=\S+\/tools\/paddock-dev target=\S+ dl=0 jobs=4 /m, r.log);
+    assert.match(r.log, /^build-jobs\.sh 2 home= target= dl=0 jobs= /m, r.log);
     r = c.run(['build-jobs'], { GITHUB_REF: 'refs/tags/x-v1' });
-    assert.match(r.log, /^build-jobs\.sh .*jobs=4 /m, r.log);
+    assert.match(r.log, /^build-jobs\.sh .*home= .*jobs= /m, r.log);
   } finally {
     c.done();
   }

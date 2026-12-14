@@ -1,0 +1,23 @@
+2026-12-12T10:16:54.6205716Z Job: app
+2026-12-12T10:18:18.7884892Z [32;1m    Starting[0m [1m2911[0m tests across [1m68[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-12T10:20:20.2334478Z [35;1m  TRY 1 FAIL[0m [  11.866s] (─────────) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1man_unreadable_usb_drive_does_not_hide_the_internal_ssd_and_is_explained_truthfully[0m
+2026-12-12T10:20:20.2490790Z [35;1m  TRY 1 FAIL[0m [  11.915s] (─────────) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_copy_installed_after_the_reader_was_made_is_found_without_a_restart[0m
+2026-12-12T10:20:20.2490790Z [35;1m  TRY 1 FAIL[0m [  11.909s] (─────────) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_drive_that_prints_nothing_is_explained[0m
+2026-12-12T10:20:20.2490790Z [35;1m  TRY 1 FAIL[0m [  11.873s] (─────────) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1mapple_silicon_scan_with_three_long_names_gives_one_ssd_once[0m
+2026-12-12T10:20:20.5194462Z [31;1m  TRY 2 PASS[0m [   0.256s] (2469/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_drive_that_prints_nothing_is_explained[0m
+2026-12-12T10:20:20.5848075Z [31;1m  TRY 2 PASS[0m [   0.322s] (2471/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_copy_installed_after_the_reader_was_made_is_found_without_a_restart[0m
+2026-12-12T10:20:20.6749410Z [31;1m  TRY 2 PASS[0m [   0.423s] (2472/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1mapple_silicon_scan_with_three_long_names_gives_one_ssd_once[0m
+2026-12-12T10:20:20.9422838Z [31;1m  TRY 2 PASS[0m [   0.694s] (2477/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1man_unreadable_usb_drive_does_not_hide_the_internal_ssd_and_is_explained_truthfully[0m
+2026-12-12T10:20:38.9969399Z [31;1m     Summary[0m [ 140.217s] [1m2911[0m tests run: [1m2907[0m [32;1mpassed[0m ([1m45[0m [33;1mleaky[0m), [1m4[0m [31;1mfailed[0m, [1m16[0m [33;1mskipped[0m
+2026-12-12T10:20:38.9969399Z [31;1m FLKY-FL 2/2[0m [   0.256s] (2469/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_drive_that_prints_nothing_is_explained[0m
+2026-12-12T10:20:38.9969399Z [31;1m FLKY-FL 2/2[0m [   0.322s] (2471/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1ma_copy_installed_after_the_reader_was_made_is_found_without_a_restart[0m
+2026-12-12T10:20:38.9969399Z [31;1m FLKY-FL 2/2[0m [   0.423s] (2472/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1mapple_silicon_scan_with_three_long_names_gives_one_ssd_once[0m
+2026-12-12T10:20:38.9969399Z [31;1m FLKY-FL 2/2[0m [   0.694s] (2477/2911) [35;1mdyno-platform[0m [36mhardware::tests[0m[36m::[0m[34;1man_unreadable_usb_drive_does_not_hide_the_internal_ssd_and_is_explained_truthfully[0m
+2026-12-12T10:20:39.4075807Z ::error::failed (exit 100): cargo nextest run -p dyno-agent -p dyno-app -p dyno-bench -p dyno-bench-gpu -p dyno-cli -p dyno-core -p dyno-helper -p dyno-helper-service -p dyno-platform -p dyno-plugin-host --profile ci
+2026-12-12T10:20:39.4712019Z ::endgroup::
+2026-12-12T10:20:39.4854548Z ##[error]Process completed with exit code 1.
+2026-12-12T10:20:47.9510977Z ci run dyno hostRustChecks: 1 command(s), 0 failed, 3.6 s
+2026-12-12T10:20:48.0263664Z ##[error]Process completed with exit code 1.
+2026-12-12T10:21:17.0631168Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T10:21:17.0638450Z Cleaning up container for job app dyno (windows-latest)
+2026-12-12T10:21:23.1052031Z Job failed

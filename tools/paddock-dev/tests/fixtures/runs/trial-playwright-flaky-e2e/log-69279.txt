@@ -1,0 +1,6 @@
+2026-12-12T08:27:28.2530072Z Job: app
+2026-12-12T08:30:15.1741438Z [32;1m    Starting[0m [1m351[0m tests across [1m22[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-12T08:32:07.9931560Z [32;1m     Summary[0m [ 112.822s] [1m351[0m tests run: [1m351[0m [32;1mpassed[0m, [1m1[0m [33;1mskipped[0m
+2026-12-12T08:32:40.3290395Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:32:40.3298077Z Cleaning up container for job app spotter (windows-latest)
+2026-12-12T08:32:42.3608230Z Job succeeded
