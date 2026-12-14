@@ -90,6 +90,7 @@
             "buildTarget": "::development",
             "runner": "vitest",
             "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-app.json" }]],
+            "runnerConfig": "vitest-base.config.mts",
             "coverageReporters": [
               "text-summary",
               "lcov",

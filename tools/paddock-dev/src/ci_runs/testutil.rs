@@ -18,7 +18,7 @@ pub struct Fake {
 
 impl Fake {
     /// The replies recorded in a folder: `runs-1.json` (page 1 of the run list), `run-<id>.json` (one run), `jobs-<run>.json` (page 1 of a run's jobs) and
-    /// `log-<job>.txt`, `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
+    /// `log-<job>.txt`, `runners.json` (the server's runners), `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
     /// `https://gitea.invalid`. Anything else is a 404.
     pub fn from_dir(dir: &std::path::Path, repo: &str) -> Fake {
         let api = format!("https://gitea.invalid/api/v1/repos/{repo}/actions");
@@ -84,6 +84,12 @@ impl Fake {
             } else if let Some(id) = n.strip_prefix("artifact-").and_then(|r| r.strip_suffix(".zip.hex")) {
                 let zip = crate::ci_runs::record::unhex(&std::fs::read_to_string(&path).unwrap()).unwrap();
                 f.bytes.insert(format!("{api}/artifacts/{id}/zip"), zip);
+            } else if n == "runners.json" {
+                // The server's runners (`GET /api/v1/admin/actions/runners`), for a shape that has a runner go away.
+                f.json(
+                    "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
             } else if let Some(id) = n.strip_prefix("log-").and_then(|r| r.strip_suffix(".txt")) {
                 f.log(id.parse().unwrap(), &std::fs::read_to_string(&path).unwrap());
             }

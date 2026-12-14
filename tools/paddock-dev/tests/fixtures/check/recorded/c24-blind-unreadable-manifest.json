@@ -1,0 +1,34 @@
+{
+  "reason": "A hashes.json that is there but cannot be read: the JavaScript check reported it as missing (a false statement); the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C24"
+    ],
+    "findings": [
+      {
+        "check": "C24",
+        "severity": "error",
+        "file": "docs/screenshots/hashes.json",
+        "line": 1,
+        "message": "missing: the screenshots have no recorded hashes"
+      },
+      {
+        "check": "C24",
+        "severity": "error",
+        "file": "docs/screenshots/dark/a.png",
+        "line": 1,
+        "message": "has no entry in hashes.json"
+      },
+      {
+        "check": "C24",
+        "severity": "error",
+        "file": "docs/screenshots/light/b.png",
+        "line": 1,
+        "message": "has no entry in hashes.json"
+      }
+    ],
+    "errors": 3,
+    "warnings": 0
+  }
+}
