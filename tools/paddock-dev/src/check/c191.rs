@@ -79,7 +79,7 @@ struct Waiver {
     alone: bool,
 }
 
-fn text_of<'a>(n: Node, src: &'a str) -> &'a str {
+pub(super) fn text_of<'a>(n: Node, src: &'a str) -> &'a str {
     &src[n.start_byte()..n.end_byte()]
 }
 
@@ -104,13 +104,13 @@ fn discards_stderr(redirect: Node, src: &str) -> bool {
 }
 
 /// The statement a redirect belongs to: its `command`, or the `redirected_statement` around a compound one.
-fn host_of(redirect: Node) -> Option<Node> {
+pub(super) fn host_of(redirect: Node) -> Option<Node> {
     let p = redirect.parent()?;
     matches!(p.kind(), "command" | "redirected_statement").then_some(p)
 }
 
 /// The command a host runs (its body for a `redirected_statement`).
-fn command_of(host: Node) -> Node {
+pub(super) fn command_of(host: Node) -> Node {
     if host.kind() == "redirected_statement"
         && let Some(b) = host.child_by_field_name("body")
     {
@@ -205,7 +205,7 @@ fn in_probe_function(node: Node, src: &str) -> bool {
     false
 }
 
-fn walk<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
+pub(super) fn walk<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>) {
     if node.kind() == "file_redirect" || node.kind() == "comment" {
         out.push(node);
     }

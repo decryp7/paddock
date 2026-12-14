@@ -12,14 +12,10 @@
       "C99": "runs as its own job (ci.yml c99, the keychain action) and on every release path (ADR 0057)"
     },
     "only": [
-      "C06",
       "C23",
-      "C24",
-      "C34",
       "C43",
       "C45",
       "C48",
-      "C79",
       "C104",
       "C110",
       "C111",
@@ -85,7 +81,13 @@
       "C189",
       "C190",
       "C191",
-      "C192"
+      "C192",
+      "C06",
+      "C24",
+      "C34",
+      "C79",
+      "C194",
+      "C195"
     ],
     "strict": [
       "C36"

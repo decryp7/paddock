@@ -29,7 +29,7 @@
 //! checkouts and merges in flight, not the CPU; the rows' own parallelism is throttle's. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
-mod scratch;
+pub mod scratch;
 #[cfg(test)]
 mod tests;
 
@@ -44,11 +44,11 @@ use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
 use scratch::Lane;
 use serde_json::json;
-use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The most branches checked at once. Each lane holds one scratch checkout and one waiting or running `check --pre-push`; throttle
 /// admits the heavy rows by load and memory, so this bounds disk and merges, not CPU (ER-48). A setting of the tool, not a measured limit.
@@ -120,10 +120,96 @@ impl Verdict {
 pub struct Item {
     /// The name as given.
     pub branch: String,
-    /// The commit it resolved to, when it did.
+    /// The commit it resolved to, when it did: origin's pushed head ([`super::member_commit`], decision 364).
     pub sha: Option<String>,
+    /// A local branch of the same name that differs from origin's head: the line naming both commits and the fix.
+    pub stale_local: Option<String>,
     /// What it came to.
     pub verdict: Verdict,
+    /// The apps whose apps-on trial this run starts for it (decision 387): set only for a branch that reaches release apps and has no
+    /// trial of its head at all.
+    pub start_trial: Option<Vec<String>>,
+}
+
+/// Starts the apps-on trial of a pushed branch (decision 387): the one function `merge sync-member` dispatches its trial through
+/// ([`super::trial_dispatch::start`]), so a trial made here and one made there are the same command.
+pub trait TrialStarter {
+    /// `ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps>`; the run id, or why it was not started.
+    fn start(&self, root: &Path, branch: &str, apps: &[String]) -> Result<u64, String>;
+}
+
+/// The real starter: the dispatch child of `sync-member`, through its runner-busy wait, at most `max` (`--trial-max`).
+pub struct RealStarter<'a> {
+    /// The longest the dispatch waits for a busy runner.
+    pub max: &'a str,
+}
+
+impl TrialStarter for RealStarter<'_> {
+    fn start(&self, root: &Path, branch: &str, apps: &[String]) -> Result<u64, String> {
+        let dir = super::trial_dispatch::trial_dir(root)?;
+        let step = super::trial_dispatch::start(
+            &super::trial_dispatch::Real,
+            root,
+            &dir,
+            branch,
+            "origin/main",
+            self.max,
+            &super::trial_dispatch::Extra {
+                relands: &[],
+                activate: apps,
+            },
+        );
+        step.data["run"]
+            .as_u64()
+            .ok_or_else(|| step.data["why"].as_str().unwrap_or("`ci dispatch` printed no run id").to_string())
+    }
+}
+
+/// The line said before a run starts when `GITEA_TOKEN` is not set (train bk: three branches read "not measured (run null)" because the
+/// trial reader answers `not-measured` without it): every branch that reaches a release app is then not measured, and a trial cannot be
+/// dispatched either.
+pub fn token_warning(token: Option<&str>) -> Option<String> {
+    if token.is_some_and(|t| !t.is_empty()) {
+        return None;
+    }
+    Some("::warning::merge ready-check: GITEA_TOKEN is not set, so no trial can be read or dispatched: every branch that reaches a release app will be not measured. Next step: source the token (the shell profile that sets it) and run this again.".to_string())
+}
+
+/// What a run adds to the seams (decisions 386 and 387): the trial starter, how long to wait for a lane, how often to look and to say
+/// where it is, and where the lines go.
+pub struct Extras<'a> {
+    /// Starts the apps-on trial of a branch that has none; `None`: only the command is named.
+    pub starter: Option<&'a (dyn TrialStarter + Sync)>,
+    /// The longest a lane is waited for when every one is held by another run (`--max`); zero: not at all.
+    pub lane_wait: Duration,
+    /// How often a held lane is tried again, and how often the heartbeat looks at its clock.
+    pub poll: Duration,
+    /// How often a waiting run, and a branch still in its rows, say so.
+    pub heartbeat: Duration,
+    /// Where those lines and each branch's result line go as they happen (standard error in the command).
+    pub say: &'a (dyn Fn(&str) + Sync),
+    /// The size limit of each lane build folder, cut to when the lane is done ([`scratch::CAP_BYTES`] in the command; the tests', smaller).
+    pub cap: u64,
+    /// The dev-targets folder (`places::dev_targets`), where the lanes' kept build folders outside their checkouts are found to be capped;
+    /// unknown: only the folders inside the lanes are capped.
+    pub dev_targets: Option<&'a Path>,
+}
+
+fn say_nothing(_: &str) {}
+
+impl Extras<'static> {
+    /// No starter, no wait, no lines: what the tests of the older behaviour ask for.
+    pub fn quiet() -> Self {
+        Extras {
+            starter: None,
+            lane_wait: Duration::ZERO,
+            poll: Duration::from_millis(250),
+            heartbeat: Duration::from_secs(60),
+            say: &say_nothing,
+            cap: scratch::CAP_BYTES,
+            dev_targets: None,
+        }
+    }
 }
 
 /// The git starts this command made itself (the worktree tool's own are not counted: its steps are its own budget).
@@ -143,6 +229,12 @@ pub struct Options<'a> {
     pub list: Option<&'a Path>,
     /// `--base`: what the branches are merged into (default `origin/main`).
     pub base: &'a str,
+    /// `--priority`: `train` when an integrator runs it (decision 386), so its rows go before normal waiters in the queue.
+    pub priority: Priority,
+    /// `--max`: the longest a lane is waited for when every one is held by another run.
+    pub max: &'a str,
+    /// `--trial-max`: the longest a trial's dispatch waits for a busy runner.
+    pub trial_max: &'a str,
 }
 
 /// The branch names of a list file: the first word of each line; blank lines and `#` comments are skipped.
@@ -172,8 +264,28 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
     }
     let stop = Arc::new(AtomicBool::new(false));
     crate::stop_signals::stop_on_signals(&stop);
-    let rows = static_rows::RealIn(Priority::Normal);
-    run(
+    let lane_wait = crate::wait::parse_duration(opts.max)
+        .map_err(|e| CliError::usage(format!("--max {:?} is not a duration: {e}.", opts.max)).with_hint("Give one such as 30m or 2h."))?;
+    let rows = static_rows::RealIn(opts.priority);
+    let starter = RealStarter { max: opts.trial_max };
+    let say = |l: &str| eprintln!("{l}");
+    // The dev-targets folder through its one resolver: where the lanes' kept build folders are found to be capped. Unknown: only the
+    // folders inside the lanes are capped, and the run says so.
+    let repo_root = crate::repo_root::repo_root(root)?;
+    let dev_targets = match crate::places::dev_targets(&repo_root, &|n| std::env::var(n).ok()) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            say(&format!(
+                "::warning::merge ready-check: the dev-targets folder is unknown ({}), so the lanes' build folders outside their checkouts are not capped",
+                e.message
+            ));
+            None
+        }
+    };
+    if let Some(w) = token_warning(std::env::var("GITEA_TOKEN").ok().as_deref()) {
+        say(&w);
+    }
+    run_with(
         root,
         &names,
         opts.base,
@@ -182,25 +294,23 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
         &sync_member::RealReady,
         MAX_LANES,
         &stop,
+        &Extras {
+            starter: Some(&starter),
+            lane_wait,
+            poll: Duration::from_secs(5),
+            heartbeat: Duration::from_secs(60),
+            say: &say,
+            cap: scratch::CAP_BYTES,
+            dev_targets: dev_targets.as_deref(),
+        },
     )
     .map(|(report, _)| report)
 }
 
-/// The commit a name stands for among the refs read once: a local branch, else the remote's copy (as `merge member` does), else a
-/// remote-tracking name as given.
-fn resolve<'a>(refs: &'a HashMap<String, String>, name: &str) -> Option<&'a String> {
-    [
-        format!("refs/heads/{name}"),
-        format!("refs/remotes/origin/{name}"),
-        format!("refs/remotes/{name}"),
-    ]
-    .iter()
-    .find_map(|r| refs.get(r))
-}
-
-/// The refs and the base are read once; the branches run in `lanes` threads; the answer is in the order of `names`.
+/// [`run_with`] with no starter, no wait and no lines: the behaviour before decisions 386 and 387.
 // `rows`, `look` and `ready` are the three seams the tests replace (the static rows, the rule 54 reader, the readiness step).
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn run(
     root: Option<&Path>,
     names: &[String],
@@ -210,6 +320,24 @@ fn run(
     ready: &(dyn Readiness + Sync),
     lanes: usize,
     stop: &AtomicBool,
+) -> Result<(Report, Spawns), CliError> {
+    run_with(root, names, base, rows, look, ready, lanes, stop, &Extras::quiet())
+}
+
+/// The refs and the base are read once; the branches run in `lanes` threads (each waits for a free lane at most `extras.lane_wait`),
+/// say their result line as they end and a heartbeat while they are in their rows; the branches that need their apps-on trial then get
+/// it dispatched, one after another (the runner takes one run at a time); the answer is in the order of `names`.
+#[allow(clippy::too_many_arguments)]
+fn run_with(
+    root: Option<&Path>,
+    names: &[String],
+    base: &str,
+    rows: &(dyn StaticGates + Sync),
+    look: &(dyn Look + Sync),
+    ready: &(dyn Readiness + Sync),
+    lanes: usize,
+    stop: &AtomicBool,
+    extras: &Extras<'_>,
 ) -> Result<(Report, Spawns), CliError> {
     let root = crate::repo_root::repo_root(root)?;
     let step = |why: String, next: &str| CliError::failure(format!("::error::merge ready-check: {why}. Next step: {next}"));
@@ -226,15 +354,9 @@ fn run(
                 "run `git fetch origin`, or name another --base",
             )
         })?;
-    // One read of every branch: the names are looked up here, not asked of git one by one (rule 85).
-    let listing = shared
-        .text(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/remotes"])
-        .map_err(|e| step(e.to_string(), "run `git status` to see what is wrong with the clone"))?;
-    let refs: HashMap<String, String> = listing
-        .lines()
-        .filter_map(|l| l.split_once(' '))
-        .map(|(r, s)| (r.to_string(), s.trim().to_string()))
-        .collect();
+    // One read of every branch: the names are looked up here, not asked of git one by one (rule 85), through the one resolver of a
+    // member's commit (decision 364: origin's pushed head, never a local copy).
+    let refs = super::member_commit::read_refs(&shared).map_err(|e| step(e, "run `git status` to see what is wrong with the clone"))?;
     let spawns_shared = shared.starts();
 
     let cx = Cx {
@@ -246,31 +368,60 @@ fn run(
         root: &root,
         ready,
         stop,
+        extras,
+        base,
+        in_rows: Mutex::new(Vec::new()),
+        last_said: Mutex::new(Instant::now()),
+        note: format!("branches: {}", names.join(", ")),
     };
-    let work: Vec<(usize, &String, Option<&String>)> = names.iter().enumerate().map(|(i, n)| (i, n, resolve(&refs, n))).collect();
+    let resolved: Vec<Result<super::member_commit::Resolved, super::member_commit::Unresolved>> =
+        names.iter().map(|n| super::member_commit::resolve_in(&refs, n)).collect();
+    let work: Vec<(
+        usize,
+        &String,
+        &Result<super::member_commit::Resolved, super::member_commit::Unresolved>,
+    )> = names.iter().zip(&resolved).enumerate().map(|(i, (n, r))| (i, n, r)).collect();
     let slots: Mutex<Vec<Option<(Item, usize)>>> = Mutex::new(vec![None; names.len()]);
     let no_lane: Mutex<Option<String>> = Mutex::new(None);
     let next = AtomicUsize::new(0);
+    let finished = AtomicBool::new(false);
+    let lane_threads = lanes.clamp(1, MAX_LANES.min(names.len().max(1)));
+    let ended = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..lanes.clamp(1, MAX_LANES.min(names.len().max(1))) {
+        // The heartbeat: while a branch is in its rows (queued for a slot or running) the run says so, so a queue with no end is seen.
+        s.spawn(|| heartbeat(&cx, &finished, names.len(), &next));
+        for _ in 0..lane_threads {
             s.spawn(|| {
                 // One lane per thread, held for the thread's whole life: the lock is taken before the first branch and kept until the last.
-                let lane = match claim_any(&cx) {
+                let lane = match claim_wait(&cx) {
                     Ok(l) => l,
                     Err(why) => {
                         if let Ok(mut first) = no_lane.lock() {
                             first.get_or_insert(why);
+                        }
+                        if ended.fetch_add(1, Ordering::SeqCst) + 1 == lane_threads {
+                            finished.store(true, Ordering::SeqCst);
                         }
                         return;
                     }
                 };
                 loop {
                     let at = next.fetch_add(1, Ordering::SeqCst);
-                    let Some((i, name, sha)) = work.get(at).copied() else { break };
-                    let done = branch(&cx, &lane, i, name, sha);
+                    let Some((i, name, resolved)) = work.get(at).copied() else { break };
+                    cx.begin(name);
+                    let done = branch(&cx, &lane, i, name, resolved);
+                    cx.end(name);
+                    (extras.say)(&format!("merge ready-check: {}  {}", name, done.0.verdict.line(base)));
                     if let Ok(mut all) = slots.lock() {
                         all[i] = Some(done);
                     }
+                }
+                // The lane is done and still ours: its build folders are cut to their cap before the lock goes (user decision 368).
+                for line in lane.cap_builds(extras.cap, extras.dev_targets) {
+                    (extras.say)(&line);
+                }
+                if ended.fetch_add(1, Ordering::SeqCst) + 1 == lane_threads {
+                    finished.store(true, Ordering::SeqCst);
                 }
             });
         }
@@ -285,7 +436,7 @@ fn run(
         shared: spawns_shared,
         per_branch: Vec::new(),
     };
-    let items: Vec<Item> = names
+    let mut items: Vec<Item> = names
         .iter()
         .zip(done)
         .map(|(name, d)| {
@@ -294,7 +445,9 @@ fn run(
                     Item {
                         branch: name.clone(),
                         sha: None,
+                        stale_local: None,
                         verdict: Verdict::NotMeasured { why: unreached.clone() },
+                        start_trial: None,
                     },
                     0,
                 )
@@ -303,7 +456,60 @@ fn run(
             item
         })
         .collect();
+    start_trials(&cx, &mut items);
     Ok((report(&items, base, &base_sha, stop.load(Ordering::SeqCst), &spawns), spawns))
+}
+
+/// Decision 387: each branch that reaches a release app and has no trial of its head at all gets its apps-on trial dispatched, through
+/// the starter (the function `merge sync-member` dispatches through), one after another; the verdict is then `waiting: trial <id>`. A
+/// dispatch that failed is `not measured` with its cause and the command. Never `ok`: the trial is not green yet.
+fn start_trials(cx: &Cx, items: &mut [Item]) {
+    let Some(starter) = cx.extras.starter else { return };
+    // per-item: one dispatch per branch that has no trial of its head (the runner takes one run at a time, so they cannot batch)
+    for item in items.iter_mut() {
+        let Some(apps) = item.start_trial.take() else { continue };
+        if cx.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        item.verdict = match starter.start(cx.root, &item.branch, &apps) {
+            Ok(id) => not_measured(format!(
+                "waiting: trial {id} ({} switched on); read it with `./dev ci trial-verdict --branch {} --member-sha <head>` or run this again once it ends",
+                apps.join(", "),
+                item.branch
+            )),
+            Err(why) => not_measured(format!(
+                "{}: the trial was NOT dispatched: {}. Next: {}",
+                Reach::needed_line(&apps, "no trial of this head ran with them switched on"),
+                why.trim(),
+                member_rule54::trial_command(&item.branch, &apps)
+            )),
+        };
+        (cx.extras.say)(&format!("merge ready-check: {}  {}", item.branch, item.verdict.line(cx.base)));
+    }
+}
+
+/// Says, every `heartbeat`, which branches are in their rows and for how long (queued for a slot counts: the row's own queue is inside).
+fn heartbeat(cx: &Cx, finished: &AtomicBool, total: usize, next: &AtomicUsize) {
+    let mut since = Instant::now();
+    while !finished.load(Ordering::SeqCst) {
+        std::thread::sleep(cx.extras.poll.min(cx.extras.heartbeat).max(Duration::from_millis(1)));
+        if since.elapsed() < cx.extras.heartbeat {
+            continue;
+        }
+        since = Instant::now();
+        let busy: Vec<String> = cx
+            .in_rows
+            .lock()
+            .map(|v| v.iter().map(|(n, t)| format!("{n} ({}s)", t.elapsed().as_secs())).collect())
+            .unwrap_or_default();
+        if !busy.is_empty() {
+            (cx.extras.say)(&format!(
+                "merge ready-check: still checking {} ({} of {total} started; rows may be queued for a slot)",
+                busy.join(", "),
+                next.load(Ordering::SeqCst).min(total)
+            ));
+        }
+    }
 }
 
 /// What every lane shares.
@@ -317,32 +523,109 @@ struct Cx<'a> {
     root: &'a Path,
     ready: &'a (dyn Readiness + Sync),
     stop: &'a AtomicBool,
+    extras: &'a Extras<'a>,
+    /// The base as named (`--base`), for the lines.
+    base: &'a str,
+    /// The branches in their rows now, with when each began.
+    in_rows: Mutex<Vec<(String, Instant)>>,
+    /// When a waiting lane last said so, so that the lanes of one run say it once per heartbeat.
+    last_said: Mutex<Instant>,
+    /// What this run writes beside each lane it holds, for another run that waits to name it.
+    note: String,
 }
 
-/// The first lane no other run holds; an error says why none could be taken.
-fn claim_any(cx: &Cx) -> Result<Lane, String> {
-    // per-item: one lock attempt per lane index (at most MAX_LANES), each a file open and a try-lock, not a process
-    for k in 0..MAX_LANES {
-        if let Some(lane) = Lane::claim(cx.repo, cx.worktrees, k, cx.base_sha)? {
-            return Ok(lane);
+impl Cx<'_> {
+    fn begin(&self, name: &str) {
+        if let Ok(mut v) = self.in_rows.lock() {
+            v.push((name.to_string(), Instant::now()));
         }
     }
-    Err(format!(
-        "every one of the {MAX_LANES} lanes is held by another `merge ready-check` run; run it again when that one has ended"
-    ))
+
+    fn end(&self, name: &str) {
+        if let Ok(mut v) = self.in_rows.lock() {
+            v.retain(|(n, _)| n != name);
+        }
+    }
+}
+
+/// The first lane no other run holds, if any (`Ok(None)`: every one is held); an error says why a lane could not be taken at all.
+fn claim_any(cx: &Cx) -> Result<Option<Lane>, String> {
+    // per-item: one lock attempt per lane index (at most MAX_LANES), each a file open and a try-lock, not a process
+    for k in 0..MAX_LANES {
+        if let Some(lane) = Lane::claim(cx.repo, cx.worktrees, k, cx.base_sha, &cx.note)? {
+            return Ok(Some(lane));
+        }
+    }
+    Ok(None)
+}
+
+/// A lane, waiting for one at most `lane_wait` when every one is held by another run (decision 386: a second ready-check queues instead
+/// of returning `not measured` at once). While it waits it says, once per heartbeat, whose lanes it is behind.
+fn claim_wait(cx: &Cx) -> Result<Lane, String> {
+    let began = Instant::now();
+    loop {
+        if let Some(lane) = claim_any(cx)? {
+            return Ok(lane);
+        }
+        let waited = began.elapsed();
+        if waited >= cx.extras.lane_wait || cx.stop.load(Ordering::SeqCst) {
+            return Err(format!(
+                "every one of the {MAX_LANES} lanes is held by another `merge ready-check` run (waited {}s of --max {}s); run it again when that one has ended, or with a longer --max{}",
+                waited.as_secs(),
+                cx.extras.lane_wait.as_secs(),
+                holders(cx).map_or(String::new(), |h| format!(" (held by {h})"))
+            ));
+        }
+        let say_now = cx.last_said.lock().map(|mut t| {
+            let due = t.elapsed() >= cx.extras.heartbeat || waited < cx.extras.poll;
+            if due {
+                *t = Instant::now();
+            }
+            due
+        });
+        if say_now.unwrap_or(false) {
+            (cx.extras.say)(&format!(
+                "merge ready-check: waiting for a free lane ({}s of --max {}s): all {MAX_LANES} are held by {}",
+                waited.as_secs(),
+                cx.extras.lane_wait.as_secs(),
+                holders(cx).unwrap_or_else(|| "another run (it wrote no note)".into())
+            ));
+        }
+        std::thread::sleep(
+            cx.extras
+                .poll
+                .min(cx.extras.lane_wait.saturating_sub(waited))
+                .max(Duration::from_millis(1)),
+        );
+    }
+}
+
+/// The holders of the lanes, each named once (`ready-check pid <pid> (branches: ...)`), as they wrote it.
+fn holders(cx: &Cx) -> Option<String> {
+    let mut names: Vec<String> = (0..MAX_LANES).filter_map(|k| scratch::holder(cx.repo, k)).collect();
+    names.dedup();
+    if names.is_empty() { None } else { Some(names.join("; ")) }
 }
 
 /// One branch, contained: a panic in it is that branch's `not measured`, not the command's, and the lane (reset before its next
 /// branch) is still ours.
-fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> (Item, usize) {
+fn branch(
+    cx: &Cx,
+    lane: &Lane,
+    _n: usize,
+    name: &str,
+    resolved: &Result<super::member_commit::Resolved, super::member_commit::Unresolved>,
+) -> (Item, usize) {
     let item = |verdict: Verdict| Item {
         branch: name.to_string(),
-        sha: sha.cloned(),
+        sha: resolved.as_ref().ok().map(|r| r.sha.clone()),
+        stale_local: resolved.as_ref().ok().and_then(|r| r.stale_local.clone()),
         verdict,
+        start_trial: None,
     };
-    let Some(sha) = sha else {
-        let why = format!("no branch or ref named {name}; run `git fetch origin` and give the branch's name");
-        return (item(Verdict::NotMeasured { why }), 0);
+    let sha = match resolved {
+        Ok(r) => &r.sha,
+        Err(why) => return (item(Verdict::NotMeasured { why: why.0.clone() }), 0),
     };
     if cx.stop.load(Ordering::SeqCst) {
         return (
@@ -356,7 +639,13 @@ fn branch(cx: &Cx, lane: &Lane, _n: usize, name: &str, sha: Option<&String>) -> 
     let ran = catch_unwind(AssertUnwindSafe(|| rule54_of(cx, name, sha, check_branch(cx, lane, sha, &starts))));
     let starts = starts.load(Ordering::SeqCst);
     match ran {
-        Ok(verdict) => (item(verdict), starts),
+        Ok((verdict, start_trial)) => (
+            Item {
+                start_trial,
+                ..item(verdict)
+            },
+            starts,
+        ),
         Err(panic) => {
             let what = panic
                 .downcast_ref::<&str>()
@@ -398,14 +687,34 @@ fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdic
 /// apps-on trial): when it reaches a release app through a shared crate or an inactive app and holds no green apps-on trial of its head
 /// (`trial/<branch>`, read through the one trial reader), it is `not measured: rule54: needed (<apps>)` with the command that makes the trial,
 /// never `ok`. A branch that conflicts or is red keeps that verdict.
-fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> Verdict {
+///
+/// With a starter (decision 387) a branch that has no trial of its head at all is handed back with the apps to start it for, and a
+/// trial that is running is `waiting: trial <id>`; neither is `ok`.
+fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Verdict, Option<Vec<String>>) {
     if !matches!(verdict, Verdict::Ok { already_in_base: false }) {
-        return verdict;
+        return (verdict, None);
     }
     match cx.look.reach(cx.root, name, sha, &[cx.base_sha.to_string()]) {
-        Ok(Reach::Needed { apps, why, next }) => not_measured(format!("{}. Next: {next}", Reach::needed_line(&apps, &why))),
-        Ok(Reach::NotApplicable | Reach::Held(_)) => verdict,
-        Err(why) => not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
+        Ok(Reach::Unstarted { apps, why, next }) if cx.extras.starter.is_some() => {
+            let _ = (why, next);
+            (not_measured("waiting: its apps-on trial is about to be dispatched"), Some(apps))
+        }
+        Ok(Reach::Unstarted { apps, why, next } | Reach::Needed { apps, why, next }) => {
+            (not_measured(format!("{}. Next: {next}", Reach::needed_line(&apps, &why))), None)
+        }
+        Ok(Reach::Running { run, apps }) => (
+            not_measured(format!(
+                "waiting: trial {} ({} switched on) is still running; run this again once it ends",
+                run.map_or("(its run is not named yet)".to_string(), |r| r.to_string()),
+                apps.join(", ")
+            )),
+            None,
+        ),
+        Ok(Reach::NotApplicable | Reach::Held(_)) => (verdict, None),
+        Err(why) => (
+            not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
+            None,
+        ),
     }
 }
 
@@ -508,7 +817,9 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
         short(base_sha)
     )];
     for i in items {
-        text.push(format!("{:<width$}  {}", i.branch, i.verdict.line(base)));
+        // The branch's one line also names a differing local copy (decision 364): both commits and the fix.
+        let stale = i.stale_local.as_ref().map_or(String::new(), |s| format!("; {s}"));
+        text.push(format!("{:<width$}  {}{stale}", i.branch, i.verdict.line(base)));
     }
     let count = |f: &dyn Fn(&Verdict) -> bool| items.iter().filter(|i| f(&i.verdict)).count();
     let (conflicts, red, unmeasured) = (
@@ -542,6 +853,9 @@ fn report(items: &[Item], base: &str, base_sha: &str, stopped: bool, spawns: &Sp
         .iter()
         .map(|i| {
             let mut o = json!({"branch": i.branch, "sha": i.sha, "verdict": i.verdict.name()});
+            if let Some(stale) = &i.stale_local {
+                o["stale_local"] = json!(stale);
+            }
             match &i.verdict {
                 Verdict::Ok { already_in_base } => o["already_in_base"] = json!(already_in_base),
                 Verdict::Conflict { paths } => o["paths"] = json!(paths),

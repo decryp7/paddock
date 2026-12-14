@@ -378,6 +378,8 @@ pub use super::infra::Fault;
 /// A failed job, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedJob {
+    /// The job's id (its handle: a rerun of this job alone names it).
+    pub id: u64,
     /// The job's name.
     pub name: String,
     /// Its failed steps.
@@ -454,19 +456,24 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
     }
     // A job that only reports another job's failure follows that job's fault: when the run's other failed jobs are infra, it is infra too
     // (run 9859: the release verdict after a bundle job's upload timed out), so the one rerun applies. Beside any real failure it stays real.
-    let any_infra = read_jobs
+    // The one classifier asks the runners at most once, only for a job no shape above explains (user decision 393).
+    let mut classifier = super::infra::Classifier::default();
+    let faults: Vec<Fault> = read_jobs
         .iter()
-        .any(|(j, log, _)| matches!(super::infra::classify(j, log.as_deref()), Fault::Infra(_)));
+        .map(|(j, log, _)| classifier.classify(client, j, log.as_deref()))
+        .collect();
+    let any_infra = faults.iter().any(Fault::is_infra);
     let mut failed = Vec::new();
-    for (j, log, note) in read_jobs {
+    for ((j, log, note), classified) in read_jobs.into_iter().zip(faults) {
         let nextest = log.as_deref().and_then(|l| crate::nextest_log::read(l).ok());
         let flaky = nextest.as_ref().is_some_and(|n| !n.flaky.is_empty());
         let tests = nextest.map(|n| n.failed.into_iter().collect::<Vec<_>>());
-        let mut fault = super::infra::classify(j, log.as_deref());
+        let mut fault = classified;
         if fault == Fault::Real && any_infra && super::infra::follows(j, log.as_deref()) {
             fault = Fault::Infra(super::infra::FOLLOW_ON_WHAT);
         }
         failed.push(FailedJob {
+            id: j.id,
             name: j.name.clone(),
             steps: j.failed_steps.clone(),
             tests,
@@ -620,7 +627,7 @@ pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today
 /// Whether a red of this read is worth one rerun: it has a failed job no register entry accepts, and every such job is an infra fault.
 pub fn infra_only(read: &RunRead, app: &str, register: &Register) -> bool {
     let open: Vec<&FailedJob> = read.failed.iter().filter(|j| register.accepts_job(app, j).is_none()).collect();
-    !open.is_empty() && read.unread == 0 && open.iter().all(|j| matches!(j.fault, Fault::Infra(_)))
+    !open.is_empty() && read.unread == 0 && open.iter().all(|j| j.fault.is_infra())
 }
 
 // ---- the run of the whole command ----
@@ -724,8 +731,9 @@ pub trait Ports {
     /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
     /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
     fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
-    /// Reruns the failed jobs of `run` (after attempt `after_attempt`) and returns once the next attempt has started.
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String>;
+    /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
+    /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
+    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
 }
 
 /// Runs the targets one after the other: dispatch, hold the run id, wait, read, and at most one rerun of an infra fault.
@@ -792,17 +800,21 @@ pub fn execute(
                 let why = read
                     .failed
                     .iter()
-                    .find_map(|j| match &j.fault {
-                        Fault::Infra(w) => Some((*w).to_string()),
-                        Fault::Real => None,
-                    })
+                    .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
                     .unwrap_or_default();
+                // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
+                // other infra fault reruns the run's failed jobs, all of them infra.
+                let alone = match read.failed.as_slice() {
+                    [j] if j.fault.reruns_alone() => Some(j.id),
+                    _ => None,
+                };
+                let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
                 let _ = writeln!(
                     log,
-                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning its failed jobs once",
+                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
                     t.app
                 );
-                if let Err(e) = ports.rerun_failed(run, read.attempt) {
+                if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
                     break Verdict::NotMeasured(format!(
                         "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
                     ));
