@@ -567,8 +567,8 @@ path and the path holds Playwright's revision), and for `pitcrew-service` (CI ru
 
 On 2026-12-14 the runner lost its access to `/Volumes/vault-dev` in the middle of a job: `Operation not permitted`, even in the
 runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (Removable Volumes), not code. The first step of every
-macOS job, the `acquire` of the `job-isolation` action, now runs `conformance/ci/volume-access.sh`: it reads and writes the work
-folder, the job temp folder and the CI home, and when it cannot it fails at once with one line, `::error::Removable Volumes access lost
+macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
+home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
 for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
 it (Removable Volumes, and Full Disk Access for the runner), rerun the job. Playwright's browsers already have one fixed folder on the
 boot disk (`conformance/ci/playwright-browsers.sh`, see the table above), so a browser update never creates a new process identity on

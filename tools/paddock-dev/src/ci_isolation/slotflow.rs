@@ -329,6 +329,15 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     let out = ctx.need("GITHUB_ENV", "GITHUB_ENV is not set")?.to_string();
     let temp = job_temp(ctx)?;
+    // First of all, before any message about a missing folder: a lost volume grant makes folders look missing (the home is checked again below).
+    super::volume::check(
+        ctx,
+        &[
+            ctx.get("GITHUB_WORKSPACE").unwrap_or(""),
+            &temp,
+            ctx.get("PADDOCK_CI_HOME").unwrap_or(""),
+        ],
+    )?;
     if !Path::new(&temp).is_dir() {
         return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
     }
@@ -338,6 +347,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         return Ok(());
     }
     let home = ci_home(ctx)?;
+    super::volume::check(ctx, &[&home])?;
     let kept = ctx.kept()?;
     let wait: u32 = ctx
         .digits(PADDOCK_SLOT_WAIT_TRIES.name)
