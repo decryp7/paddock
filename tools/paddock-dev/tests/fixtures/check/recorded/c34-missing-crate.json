@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C34"
+ ],
+ "findings": [
+  {
+   "check": "C34",
+   "severity": "warn",
+   "rule": 23,
+   "file": "app/src-tauri/tauri.conf.json",
+   "line": 1,
+   "message": "cannot find the crate that builds svc, so its --self-test is unchecked",
+   "fix": "Build sidecars from crates of the workspace (a [[bin]] or a package named like the sidecar)."
+  }
+ ],
+ "waived": [],
+ "errors": 0,
+ "warnings": 1
+}

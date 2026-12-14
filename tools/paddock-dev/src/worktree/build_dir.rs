@@ -7,6 +7,7 @@
 
 use super::git::{Repo, git_at, key};
 use super::ops::{check_name, dev_targets, git_failure};
+use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -39,7 +40,7 @@ pub fn folder(repo: &Repo, workspace: &str, env: &dyn Fn(&str) -> Option<String>
     let worktree = worktree_of(repo, &cwd)?;
     let targets = dev_targets(repo, env)?;
     let dir = folder_for(&targets, &worktree, workspace);
-    let owner = env("PADDOCK_AGENT_ID")
+    let owner = env(PADDOCK_AGENT_ID.name)
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "worktree-build".to_string());
     crate::kept_folders::record_owner(&dir, &owner, &worktree)

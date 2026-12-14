@@ -31,6 +31,8 @@ pub mod record;
 #[cfg(test)]
 mod replay;
 pub mod reservation;
+pub mod results;
+pub mod results_adapt;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
@@ -351,6 +353,17 @@ pub struct DispatchArgs {
     audits_anyway: Option<String>,
 }
 
+/// The one URL a rerun posts to (ER-51: this run's own handle on the configured server, never "the newest run"): the job `job` alone
+/// (Gitea's per-job rerun, which also reruns the jobs that need it and starts the next attempt; user decision 388), or every failed job
+/// of the run.
+pub fn rerun_url(server: &str, repo: &str, run: u64, job: Option<u64>) -> String {
+    let base = format!("{}/api/v1/repos/{repo}/actions/runs/{run}", server.trim_end_matches('/'));
+    match job {
+        Some(job) => format!("{base}/jobs/{job}/rerun"),
+        None => format!("{base}/rerun-failed-jobs"),
+    }
+}
+
 /// Arguments of `ci rerun-check`: guard 3 of the failed-only rounds (ER-10, ER-33).
 #[derive(Args)]
 pub struct RerunCheckArgs {
@@ -532,6 +545,9 @@ pub struct TrialVerdictArgs {
     /// A green trial that has no leg of one of them is not measured.
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     needs_apps: Vec<String>,
+    /// Read this run of the trial instead of the newest one (it must be a trial merge of `--member-sha`).
+    #[arg(long, value_name = "RUN")]
+    run: Option<u64>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -555,7 +571,7 @@ pub fn trial_verdict(a: &TrialVerdictArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::trial_needing(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps)
+            verdict::trial_run(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps, a.run)
         }
     };
     Ok(trial_report(&t, &a.branch))
@@ -591,7 +607,13 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             Exit::NotMeasured,
         ),
     };
-    Report::new(serde_json::json!({"state": state, "run": run, "branch": branch}), text).with_exit(exit)
+    let mut data = serde_json::json!({"state": state, "run": run, "branch": branch});
+    // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire (`merge ready-check`) must not be left
+    // with a bare `not-measured` and no cause (train bk: the token was not set).
+    if let Trial::NotMeasured(why) = t {
+        data["why"] = serde_json::json!(why);
+    }
+    Report::new(data, text).with_exit(exit)
 }
 
 /// Arguments of `ci fix-items`.
@@ -1146,18 +1168,6 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         .root
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
-    // User decision 298: the same landing step files the gates-register review dates a week or less away (once per entry and
-    // date); push gates and the nightly only warn.
-    match fix_items::record_review_ahead(&root, crate::gates::register::Date::today()) {
-        Ok(0) => {}
-        Ok(n) => eprintln!(
-            "{n} gates-register review date(s) near their end added to {}",
-            crate::registers::LESSONS
-        ),
-        Err(e) => {
-            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
-        }
-    }
     let v = match token() {
         Err(_) => verdict::Verdict::NotMeasured("GITEA_TOKEN is not set, so the runs cannot be read".into()),
         Ok(token) => {
@@ -1166,9 +1176,25 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
             verdict::verdict_landing_at(&mut client, workflow, sha, &root)
         }
     };
+    record_landing(&root, workflow, sha, crate::gates::register::Date::today(), v)
+}
+
+/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: for a green one the fix items and the
+/// gates-register review dates near `today` ([`file_review_dates`]); for a red or not-measured one nothing.
+fn record_landing(
+    root: &std::path::Path,
+    workflow: &str,
+    sha: &str,
+    today: crate::gates::register::Date,
+    v: verdict::Verdict,
+) -> Result<Report, CliError> {
+    // ER-45 and the doc above: a red or not-measured verdict writes nothing, the review dates included.
+    if v.counting_run().is_some() {
+        file_review_dates(root, today);
+    }
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
-            let done = fix_items::record(&root, workflow, run, sha, &items).map_err(|e| {
+            let done = fix_items::record(root, workflow, run, sha, &items).map_err(|e| {
                 CliError::failure(format!("the fix items of run {run} could not be recorded: {e}"))
                     .with_hint("Run it in a checkout of the repository (--root).")
             })?;
@@ -1196,6 +1222,21 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
         }
         verdict::Verdict::NotMeasured(why) => {
             Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
+        }
+    }
+}
+
+/// User decision 298: the landing step files the gates-register review dates a week or less away (once per entry and date); push
+/// gates and the nightly only warn. Called only for a green landing verdict.
+fn file_review_dates(root: &std::path::Path, today: crate::gates::register::Date) {
+    match fix_items::record_review_ahead(root, today) {
+        Ok(0) => {}
+        Ok(n) => eprintln!(
+            "{n} gates-register review date(s) near their end added to {}",
+            crate::registers::LESSONS
+        ),
+        Err(e) => {
+            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
         }
     }
 }
@@ -1476,6 +1517,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
             None,
         ) {
             Ok(Ok(_)) => {}
+            Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
+                return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                    .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
+            }
             Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
                 return Err(CliError::failure(format!("not dispatched: {last}."))
                     .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
@@ -1618,6 +1663,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
                     .with_hint("Do not dispatch again: find the run in Gitea's Actions list by `[dispatch <id>]` in its title."))
                 }
             }
+        }
+        Ok(dispatch::Dispatched::RunnerOffline { runners }) => {
+            Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."))
         }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
@@ -1830,6 +1879,41 @@ pub fn triage(a: &TriageArgs) -> Result<Report, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ci fix-items` writes nothing for a red or not-measured landing verdict, as its doc says (ER-45): the gates-register review
+    /// dates (user decision 298) are filed only with a green one. Positive control: the same checkout with a green verdict files them.
+    #[test]
+    fn fix_items_writes_nothing_for_a_red_or_unmeasured_verdict() {
+        let today = crate::gates::register::Date::parse("2026-12-07").unwrap();
+        let sha = "b3c254a2d0000000000000000000000000000000";
+        let checkout = || {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+            std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
+            std::fs::write(dir.path().join(fix_items::REGISTER), fix_items::NEAR_REGISTER).unwrap();
+            dir
+        };
+        let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
+        for v in [
+            verdict::Verdict::Red {
+                run: Some(10272),
+                reason: "job x failed".into(),
+            },
+            verdict::Verdict::NotMeasured("the run list cannot be read".into()),
+        ] {
+            let dir = checkout();
+            let shown = format!("{v:?}");
+            record_landing(dir.path(), "ci.yml", sha, today, v).unwrap();
+            assert_eq!(lessons(&dir), "# Lessons\n", "{shown} wrote to the lessons file");
+        }
+        let dir = checkout();
+        record_landing(dir.path(), "ci.yml", sha, today, verdict::Verdict::Green { run: 10272 }).unwrap();
+        assert!(
+            lessons(&dir).contains("review_by 2026-12-13"),
+            "a green landing files the near review date: {}",
+            lessons(&dir)
+        );
+    }
 
     fn run(args: &[&str]) -> (i32, String, String) {
         let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
