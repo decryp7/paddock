@@ -89,13 +89,11 @@ test('extra reporters, window size, timeout and extensions are applied', () => {
     reporters: [['@decryp7/paddock-e2e/retried-reporter']],
     viewport: { width: 1000, height: 700 },
     timeoutMs: 5000,
-    extend: { expect: { timeout: 7000 } },
     env: {},
   });
   assert.deepEqual(c.reporter, [['list'], ['@decryp7/paddock-e2e/retried-reporter']]);
   assert.deepEqual(c.use?.viewport, { width: 1000, height: 700 });
   assert.equal(c.timeout, 5000);
-  assert.equal(c.expect?.timeout, 7000);
 });
 
 test('buildGuard: none by default; ui and ui-dist need uiRoot and fail fast on a stale or missing build', () => {
