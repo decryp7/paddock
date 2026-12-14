@@ -20,7 +20,7 @@ disallowed-methods = [
     # allow-invalid: a crate that does not depend on paddock-proc cannot resolve the path.
     { path = "paddock_proc::runstate::run_state", allow-invalid = true, reason = "a state read at one instant races the OS: wait with paddock_testkit_start::wait_state / wait_exited, or read once after the event with state_after / still_running_after; a production read or a justified site carries #[expect]" },
     # Bulk-API redesign G3: every start is made by the one constructor, so a budget test's count (paddock_env::starts) sees it.
-    { path = "std::process::Command::new", reason = "build it with paddock_env::command::command (paddock_proc::command), or attached_command for a child that shares this console: no console window on Windows, and counted for budget tests (paddock_env::starts)" },
+    { path = "std::process::Command::new", reason = "build it with paddock_env::command::command (paddock_proc::command), or attached_command for a child that shares this console: no console window on Windows, and counted for budget tests (paddock_env::starts); a test that starts ./dev, cargo or node uses paddock_testkit::TestCommand::new (C123)" },
     { path = "tokio::process::Command::new", allow-invalid = true, reason = "build a std Command with paddock_env::command::command and convert it (tokio::process::Command::from): counted for budget tests" },
     { path = "std::env::vars", reason = "panics on a variable that is not valid Unicode: read the environment through paddock_env::vars (skips and names it)" },
     # ER-47 / rule 84 (ADR 0100): clearing a child's environment strips the variables that restrict it (a download ban, an install ban,

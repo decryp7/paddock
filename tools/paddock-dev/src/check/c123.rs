@@ -335,7 +335,7 @@ impl Check for C123 {
                     f,
                     s.line,
                     format!(
-                        "a test starts `{}` without paddock_testkit::TestCommand{bare} (ER-14: the child inherits the machine's environment)",
+                        "a test starts `{}` without paddock_testkit::TestCommand{bare} (ER-14: the child inherits the machine's environment); use `paddock_testkit::TestCommand::new(<program>)`",
                         s.what
                     ),
                     FIX,

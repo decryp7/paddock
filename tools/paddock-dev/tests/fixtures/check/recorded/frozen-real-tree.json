@@ -320,7 +320,7 @@
    "rule": 3,
    "file": "tools/paddock-dev/src/pre_push/tests.rs",
    "line": 1311,
-   "message": "a test starts `\"sh\"` without paddock_testkit::TestCommand (ER-14: the child inherits the machine's environment)",
+   "message": "a test starts `\"sh\"` without paddock_testkit::TestCommand (ER-14: the child inherits the machine's environment); use `paddock_testkit::TestCommand::new(<program>)`",
    "fix": "Start the child with `paddock_testkit::TestCommand::new(..)` (an empty environment plus the listed one, a private HOME and TMPDIR); add what the test needs with `.env(\"NAME\", value)`. A justified case carries `// conformance: test-env — <why>`."
   },
   {

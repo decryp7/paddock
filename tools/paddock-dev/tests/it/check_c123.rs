@@ -102,3 +102,43 @@ fn tree_this_working_tree_run_is_sound() {
     let root = repo();
     crate::recorded::assert_live_tree_sound("c123", &full(&root));
 }
+
+/// A red C123 and a red Clippy `disallowed_methods` on `Command::new` both name the replacement a test must use (decision 400's
+/// way for C178: the message carries the fix, so a new test costs no second push).
+const HELPER: &str = "paddock_testkit::TestCommand::new";
+
+#[test]
+fn the_finding_names_the_helper_that_replaces_the_plain_command() {
+    let d = tree(&[("crates/a/tests/bad.rs", "fn t() {\n    Command::new(\"cargo\").output();\n}\n")]);
+    let r = full(d.path());
+    let findings = r["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{r}");
+    let message = findings[0]["message"].as_str().unwrap();
+    assert!(message.contains(HELPER), "the message does not name {HELPER}: {message}");
+}
+
+#[test]
+fn every_clippy_config_names_the_helper_on_the_plain_command_entry() {
+    let root = repo();
+    let mut files = vec![root.join("crates/clippy.toml"), root.join("lint/clippy.toml")];
+    for dir in ["apps", "tools"] {
+        for e in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
+            let f = e.path().join("clippy.toml");
+            if f.is_file() {
+                files.push(f);
+            }
+        }
+    }
+    assert!(files.len() >= 9, "found only {files:?}: the probe cannot see the configs");
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        let table: toml::Table = text.parse().unwrap();
+        let entries = table["disallowed-methods"].as_array().unwrap();
+        let entry = entries
+            .iter()
+            .find(|e| e.get("path").and_then(toml::Value::as_str) == Some("std::process::Command::new"))
+            .unwrap_or_else(|| panic!("{} has no std::process::Command::new entry", f.display()));
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(reason.contains(HELPER), "{}: the reason does not name {HELPER}: {reason}", f.display());
+    }
+}

@@ -17,7 +17,7 @@ disallowed-methods = [
     # machine built the wrong one). `helper_os::host` is the one real detection; its callers are the OS glue and carry an #[allow] with why.
     { path = "dyno_platform::hardware::this_host", reason = "pass the host being composed for; only helper_os::host asks the build OS" },
     { path = "dyno_agent::helper_os::host", reason = "pass the host being composed for; only the helper OS glue and the report ask the build OS" },
-    { path = "std::process::Command::new", reason = "use dyno_platform::process::command: no console window on Windows, always bounded" },
+    { path = "std::process::Command::new", reason = "use dyno_platform::process::command: no console window on Windows, always bounded; a test that starts ./dev, cargo or node uses paddock_testkit::TestCommand::new (C123)" },
     { path = "tokio::process::Command::new", allow-invalid = true, reason = "use the app's process helper (paddock-proc): no console window on Windows, always bounded" },
     { path = "std::env::temp_dir", reason = "tests use a scratch folder from the test kit and production code uses paddock-env: nothing is left in the shared temp folder" },
     # ADR 0092 / 0078: a plain temp folder takes the access list of the temp folder it is made in, and a CI runner's (under C:\\) is open to
