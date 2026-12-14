@@ -43,6 +43,7 @@ include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 use config::Config;
 use finding::{Finding, Severity, Waived};
 use outcome::Outcome;
+use paddock_ci_config::settings::PADDOCK_CHECK_THREADS;
 use paddock_cli::{CliError, Exit, Report};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
@@ -652,7 +653,7 @@ fn check_threads(jobs: usize) -> usize {
 
 /// [`check_threads`] on a given environment and core count.
 fn threads_for(env: &dyn Fn(&str) -> Option<String>, cores: usize, jobs: usize) -> usize {
-    let set = env("PADDOCK_CHECK_THREADS")
+    let set = env(PADDOCK_CHECK_THREADS.name)
         .and_then(|v| v.trim().parse::<usize>().ok())
         .filter(|n| *n >= 1);
     let cap = set.unwrap_or_else(|| {

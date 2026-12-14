@@ -542,7 +542,7 @@ fn tree_every_phase_the_workflows_call_exists_in_its_contract() {
 fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let args = contract::conformance_args_at(&root).unwrap();
-    assert!(args.iter().any(|a| a.starts_with("C06,")), "{args:?}");
+    assert!(args.iter().any(|a| a.starts_with("C23,")), "{args:?}");
     // A strict id goes to the host that runs it: C36 runs on the Rust host.
     let rust = contract::conformance_rust_args_at(&root).unwrap();
     assert!(
