@@ -927,29 +927,37 @@ fn a_file_found_only_by_the_moved_test_search_that_does_not_parse_is_skipped_not
 #[test]
 fn findings_print_one_line_each_and_json_keeps_them_structured() {
     let r = stale_tree_merge("Merge feature");
-    let (code, out) = r.check(&["HEAD"]);
-    assert_eq!(code, 5, "{out}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("error: merge check: "), "{out}");
-    assert!(
-        lines
-            .iter()
-            .filter(|l| l.contains("[backwards]") && !l.starts_with("::error::")) // the printed finding lines, not the annotation line
-            .all(|l| l.starts_with("  [backwards] ")),
-        "{out}"
-    );
-    // The one `::error::` line (what an annotation keeps) names the finding too: kind and path, not only a count (ER-27).
-    let error = lines.iter().find(|l| l.starts_with("::error::")).expect("an error line");
-    assert!(error.contains("[backwards] src/a.txt"), "{out}");
+    // The findings themselves, typed: their kind, subject and detail come from the structured answer.
     let (code, out) = r.check(&["HEAD", "--json"]);
     assert_eq!(code, 5, "{out}");
     let json = out.lines().find(|l| l.starts_with('{')).unwrap();
     let v: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(v["ok"], false);
     assert_eq!(v["kind"], "findings");
-    assert_eq!(v["findings"][0]["kind"], "backwards");
-    assert_eq!(v["findings"][0]["subject"], "src/a.txt");
-    assert!(v["findings"][0]["detail"].as_str().is_some());
+    let found = v["findings"].as_array().unwrap();
+    assert_eq!(found[0]["kind"], "backwards");
+    assert_eq!(found[0]["subject"], "src/a.txt");
+    assert!(found[0]["detail"].as_str().is_some());
+    // The printed answer is only those findings formatted: one indented line each, and the same text in the one `::error::` line, which
+    // names kind, path and reason and not only a count (ER-27). Each expected line is built from the typed fields and compared whole.
+    let (code, out) = r.check(&["HEAD"]);
+    assert_eq!(code, 5, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("error: merge check: "), "{out}");
+    let error = lines.iter().find(|l| l.starts_with("::error::")).expect("an error line");
+    for f in found {
+        let cause = format!(
+            "[{}] {}: {}",
+            f["kind"].as_str().unwrap(),
+            f["subject"].as_str().unwrap(),
+            f["detail"].as_str().unwrap()
+        );
+        assert!(
+            lines.contains(&format!("  {cause}").as_str()),
+            "{cause} is printed as one indented line: {out}"
+        );
+        assert!(error.contains(&cause), "{cause} is in the error line: {out}");
+    }
 }
 
 #[test]
