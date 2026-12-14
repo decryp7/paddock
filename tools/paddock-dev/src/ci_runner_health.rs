@@ -211,24 +211,27 @@ pub struct Osascript;
 
 impl Notifier for Osascript {
     fn notify(&mut self, title: &str, text: &str) -> Result<(), String> {
-        let out = std::process::Command::new("osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "display notification (item 1 of argv) with title (item 2 of argv)",
-                "-e",
-                "end run",
-                "--",
-                text,
-                title,
-            ])
-            .output()
-            .map_err(|e| format!("osascript did not start: {e}"))?;
-        if out.status.success() {
+        let mut cmd = paddock_proc::command("/usr/bin/osascript");
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            "--",
+            text,
+            title,
+        ]);
+        let out = paddock_proc::run_bounded(
+            cmd,
+            paddock_proc::Limits::new(std::time::Duration::from_secs(30)).max_output(1 << 16),
+        )
+        .map_err(|e| format!("osascript did not run: {e}"))?;
+        if out.success() {
             Ok(())
         } else {
-            Err(format!("osascript failed: {}", String::from_utf8_lossy(&out.stderr).trim()))
+            Err(format!("osascript failed: {}", out.stderr_text().trim()))
         }
     }
 }
@@ -259,14 +262,10 @@ pub fn load_state(path: &Path) -> (State, Option<String>) {
     }
 }
 
-/// Writes the state through a rename in its own folder.
+/// Writes the state atomically (its folder is made).
 pub fn save_state(path: &Path, state: &State) -> Result<(), String> {
-    let dir = path.parent().ok_or("the state path has no folder")?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let text = serde_json::to_string_pretty(&state.to_json()).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))
+    paddock_env::write_atomic(path, text.as_bytes(), false).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// One probe: read, decide, notify, save. Returns the report lines and whether a runner (or the API) is offline past the threshold.
