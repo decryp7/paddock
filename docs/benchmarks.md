@@ -4494,3 +4494,28 @@ So the waiting-parent case is closed for the gate and for `./dev ci run`. What w
 `child_env::PASS`, which goes when the `HEAVY_*` aliases are retired; `PASS` names `THROTTLE_HELD` now, and a test (`a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in`)
 fails without it. Not the cause of today's long waits: the shared queue had 1 slot busy and 1 free while 5 to 6 steps queued (5-minute load 16 to 20 against the
 11.9 limit of a second slot), so the waits are the load rule and the cost of the steps in front, which the light lane takes the light ones out of.
+
+### The second slot follows the 5-minute load: how long rows waited with the machine idle (2026-12-14)
+
+Source: the throttle log of the day (`throttle.2026-12-14.log`, UTC), every `throttle.admit` event of the slot lane (761 admissions) and every "waiting: the lock is held" line. The rule in tools/throttle/README.md, "Slots follow the load" (`gate::allowed_slots`): a second slot needs the **5-minute** load under 0.85 of the cores (11.9 on 14 cores) and memory for it; the 15-minute load is not read by the slot rule (it is read by nothing in admission; only the quick lane reads the 1-minute load). So the lag that holds rows is the 5-minute average, not the 15-minute one.
+
+| measure | value |
+|---|---|
+| slot admissions that day | 761, 665,839 s of queue wait in all |
+| admitted while only 1 of the 2 slots was allowed | 561 admissions, 551,727 s (83 % of all queue time) |
+| of those, 1-minute load under 8 and CPU idle at least 50 % when admitted | 86 admissions, 92,152 s waited; the longest 3,783 s (1-minute load 7.5, 5-minute 12.7, CPU idle 85 %, 57 GiB available) |
+| admissions that waited 10 minutes or more | 330; 201 of them with a 1-minute load under 12 |
+| wait lines that said "1 running, 1 of at most 2 allowed" | 1,605; in 1,073 (67 %) the CPU was at least 50 % idle with over 20 GiB available (5-minute load under 16 in 379, 16 to 30 in 605, 30 and over in 89) |
+
+Reading: most of the day the second slot was closed by the 5-minute average while the CPU was half idle and the memory free; the queue then ran one step at a time. Caveats: the figures are read at admission or at a wait line, not integrated over time; the 5-minute load includes the steps throttle itself admitted and short bursts of the other agents' non-throttle work (tests that spawn their own workers), which is what the limit is meant to see; whether two steps would have finished the day faster is not measured here (the README measured that three at once finished fewer rows than two).
+
+### Proposal (not changed): admit by free cores and memory now, not by the lagging average
+
+ER-24 says to start agents from the 15-minute load, idle CPU and free memory, never one reading; the same document says a step is admitted by the rule above. A smaller rule that reads what is free now, with the lag handled by counting instead of measuring:
+
+1. `allowed = 1 + floor(free_cores / CORES_PER_SLOT)`, capped at the setting, where `free_cores = cores * idle_now - cores_reserved_by_steps_admitted_in_the_last_ramp_seconds`. A step just admitted has not loaded the CPU yet (the lag of a load average is the same effect), so it is counted at its share (`step_threads`) until a measurement older than its start shows it.
+2. Memory as now (available after the reserve, 3 GiB a step).
+3. Keep the 5-minute load only as a brake against oscillation: a second slot that was refused is not granted on one idle sample, but on two samples a poll apart (hysteresis), and the 1-minute load over twice the cores closes it, as for the quick lane.
+4. Measure before changing: replay the day's log (the admit events carry load, idle, memory and waited seconds) against the new rule to count the slot-seconds it would have opened, then one interleaved A/B day on rows per hour (ER-28), since the README's own measurement is that a third slot lowered throughput.
+
+Common practice: make and ninja admit by a load brake (`-l`) with a job count that does not move; Bazel `--local_resources` by a resource budget. Both are budgets, not a trailing average, which matches the counting in item 1. Cost: about 1 agent-day for the rule and its model tests, 1 for the replay and the A/B day. Risk: two builds at 8 cores each while a test run of another agent is just starting; the hysteresis and the reservation are what keep that bounded.
