@@ -541,13 +541,29 @@ fn tree_every_phase_the_workflows_call_exists_in_its_contract() {
 #[test]
 fn the_conformance_list_has_one_copy_the_contract() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // The examples come from the contract's own lists (decision 396): a check ported from one host to the other moves between them.
+    let contract_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("conformance/paddock.ci.json")).unwrap()).unwrap();
+    let ids = |key: &str| -> Vec<String> {
+        contract_json["conformance"][key]
+            .as_array()
+            .unwrap_or_else(|| panic!("conformance.{key} is a list"))
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    let (only, rust_only, strict) = (ids("only"), ids("rust"), ids("strict"));
     let args = contract::conformance_args_at(&root).unwrap();
-    assert!(args.iter().any(|a| a.starts_with("C23,")), "{args:?}");
-    // A strict id goes to the host that runs it: C36 runs on the Rust host.
     let rust = contract::conformance_rust_args_at(&root).unwrap();
-    assert!(
-        !args.contains(&"--strict".to_string()) && rust.contains(&"--strict".to_string()),
-        "{args:?} {rust:?}"
+    assert!(args.iter().any(|a| a.starts_with(&format!("{},", only[0]))), "{args:?}");
+    assert!(rust.iter().any(|a| a.starts_with(&format!("{},", rust_only[0]))), "{rust:?}");
+    // A strict id goes to the host that runs it, and only that host gets `--strict`.
+    let strict_flag = "--strict".to_string();
+    assert_eq!(args.contains(&strict_flag), strict.iter().any(|i| only.contains(i)), "{args:?}");
+    assert_eq!(
+        rust.contains(&strict_flag),
+        strict.iter().any(|i| rust_only.contains(i)),
+        "{rust:?}"
     );
     let ci = std::fs::read_to_string(root.join(".gitea/workflows/ci.yml")).unwrap();
     assert!(!ci.contains("--only C06"), "ci.yml holds no copy of the list");
