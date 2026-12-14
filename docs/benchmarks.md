@@ -4441,4 +4441,56 @@ not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
 
 ## Throttle: nested `./dev` entries and the light lane (2026-12-14, feat/throttle-light-lane, decision 418)
 
-Measurements follow in this change.
+Two questions from the 40 to 60 minute queue waits of 2026-12-14: do light commands (config loads, `playwright test --list`, one project's `tsc --noEmit`,
+an eslint of touched files, a `command -v` probe) have to queue behind builds, and does a command started under a `throttle` slot take a second slot for a
+`./dev` entry that queues its own rows (ER-43)? Machine: the 14-core Mac, shared with the other agents' gates, 1-minute load 9 to 40 during these runs.
+
+### Cost of each light kind (declared in `tools/paddock-dev/src/light.rs`)
+
+`/usr/bin/time -p`, three runs each in `ui/` of a worktree with `node_modules` (the first run of the day reads cold files). CPU is user plus sys, the number
+that does not move with the load; the class limit is 120 s of wall time, about a CPU-minute for a command that uses one core.
+
+| kind | command | wall s (3 runs) | CPU s (3 runs) |
+|---|---|---|---|
+| playwright-list | `npx playwright test --list` | 1.64, 0.75, 0.88 | 2.04, 0.83, 0.85 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/paddock-ui/tsconfig.spec.json` | 3.15 (one run) | 5.89 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/gallery/tsconfig.app.json`, `apps/dyno/app/tsconfig.app.json` | 1.06 to 1.10, 1.40 to 1.49 | 2.2 to 2.3, 2.9 to 3.1 |
+| eslint-files | `npx eslint` of the 3 files of `paddock-ui/chart` | 0.61, 0.35, 0.30 | 0.39, 0.32, 0.32 |
+| command-v | `sh -c 'command -v cargo-about'` | under 0.01 | under 0.01 |
+
+Not measured: a `tsc --noEmit` that type-checks a whole app with `ui/dist` built (the worktree had none, so the projects above stop at their first errors, which is the
+cheap end); a cold file cache. A kind whose cost grows past the class limit is reported by throttle on its own run, which is how a wrong declaration shows.
+
+### Queue wait of a light command, before and after
+
+The built `throttle` of this tree, a private lock folder (`THROTTLE_DIR`), `THROTTLE_SLOTS=2` as on the Mac (auto is at most 2), one long step holding the only slot
+the load allows (`sleep 45`), then a one-second command with and without `--light`, `--queue-max 20`:
+
+| command | result |
+|---|---|
+| `throttle run --light` (twice) | admitted to the quick lane after 5 s and 6 s (the first poll has no CPU-idle reading yet, so the lane waits one poll), ran |
+| `throttle run` (the control) | no slot in 20 s, exit 79 (the holder had 45 s) |
+
+`THROTTLE_SLOTS=1` has no quick lane by design (one step at a time). Under the 1-minute load limit of twice the cores the lane is closed too: a light command
+waits like any other then (ER-33), it does not run beside an overloaded machine. One run each.
+
+### A command started under a slot takes no second slot for a `./dev` entry (ER-43)
+
+Design choice: jobserver-style inheritance, which throttle already had. `throttle run` sets `THROTTLE_HELD=<run id>:<pid>` (and the legacy `HEAVY_HELD`) for its
+command; a `throttle run` below it that finds the marker with a live holder runs inside that slot (`runner::run_nested`: no ticket, no queue, no load gate), as
+GNU make's children share the parent's job tokens. It could work for the gate, and it does: the push gate's rows are `throttle run` children, and the gate
+bounds its own heavy rows by its workers (`heavy_limit`), so a nested gate does not run unbounded. The alternative (refuse to wrap such a `./dev` entry with one
+`::error::`) would make every agent re-type a command that works.
+
+Measured on this tree (`THROTTLE_DIR` private for the outer run, the rows use the shared queue with 6 other gates waiting in it):
+
+| run | result |
+|---|---|
+| `throttle run exp1 -- ./dev check --pre-push --base origin/main` (docs-only change, 6 rows passed) | the gate ended after 105.7 s; its 2 heavy rows (`conformance` paddock tests and the member audits) logged `nested run inside a held slot` with `HeldBy` the outer run and did not queue; the other rows take no slot |
+| control, outer then a `throttle run` row with `unset THROTTLE_HELD HEAVY_HELD`, `--queue-max 15` | the row waits for the slot its parent holds: exit 79 after 16 s (it would wait until the parent ended) |
+| the same with the marker | the row ran at once, the outer ended after under 1 s |
+
+So the waiting-parent case is closed for the gate and for `./dev ci run`. What was open: the marker reached the gate's rows only through the legacy `HEAVY_*` pattern of
+`child_env::PASS`, which goes when the `HEAVY_*` aliases are retired; `PASS` names `THROTTLE_HELD` now, and a test (`a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in`)
+fails without it. Not the cause of today's long waits: the shared queue had 1 slot busy and 1 free while 5 to 6 steps queued (5-minute load 16 to 20 against the
+11.9 limit of a second slot), so the waits are the load rule and the cost of the steps in front, which the light lane takes the light ones out of.
