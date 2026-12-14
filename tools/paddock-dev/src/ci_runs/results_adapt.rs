@@ -4,6 +4,7 @@
 //! through a parser (roxmltree, serde_json), never a text match (ER-42). A report that cannot be read whole becomes a `problem` line
 //! with its tool's `end` line, so the readers say not measured (ER-33); a tool with no report writes no lines (its log is the fallback).
 
+use super::job_record::steps_of;
 use super::results::{Line, Outcome, RESULTS_FILE, Tool, artifact_name, write_lines};
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
@@ -185,6 +186,12 @@ pub struct WriteArgs {
     /// vitest's JSON report files; a missing file is skipped.
     #[arg(long)]
     pub vitest: Vec<PathBuf>,
+    /// The workflow's `steps` context as JSON (`toJSON(steps)`): one `step` line per step with its outcome.
+    #[arg(long)]
+    pub steps: Option<String>,
+    /// The plan job's selection record (a JSON file): one `plan` line; a missing file is skipped.
+    #[arg(long)]
+    pub plan: Option<PathBuf>,
     /// The folder `results.jsonl` is written to.
     #[arg(long)]
     pub dir: PathBuf,
@@ -255,6 +262,29 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             lines.push(Line::End { tool, tests: n });
         }
     }
+    // The job's own lines (decision 398): its steps, and in the plan job its selection record.
+    if let Some(steps) = &a.steps {
+        match steps_of(steps) {
+            Ok(steps) => lines.extend(steps.into_iter().map(|s| Line::Step {
+                name: s.name,
+                outcome: s.outcome,
+            })),
+            Err(e) => left_out.push(format!("step lines left out: {e}")),
+        }
+    }
+    if let Some(plan) = &a.plan {
+        if let Some(why) = stale(plan, a.newer_than.as_deref()) {
+            left_out.push(why);
+        } else if let Ok(text) = std::fs::read_to_string(plan) {
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(record) if record.is_object() => {
+                    seen.push(plan.display().to_string());
+                    lines.push(Line::Plan { record });
+                }
+                _ => left_out.push(format!("{} left out: not a JSON object", plan.display())),
+            }
+        }
+    }
     let path = a.dir.join(RESULTS_FILE);
     if !lines.is_empty() {
         std::fs::create_dir_all(&a.dir)
@@ -287,7 +317,7 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         format!("{skipped}test results: no native report read; the readers read the log\n")
     } else {
         format!(
-            "test results written: {} ({} line(s) from {})\n",
+            "{skipped}test results written: {} ({} line(s) from {})\n",
             path.display(),
             lines.len(),
             seen.join(", ")
@@ -365,6 +395,8 @@ mod tests {
             dir: d.join(out),
             job_name: None,
             attempt: None,
+            steps: None,
+            plan: None,
             newer_than: marker,
             output: None,
         };
@@ -392,6 +424,8 @@ mod tests {
             playwright: vec![dir.join("none.json")],
             vitest: vec![],
             dir: out.clone(),
+            steps: None,
+            plan: None,
             newer_than: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
@@ -414,6 +448,8 @@ mod tests {
             playwright: vec![],
             vitest: vec![],
             dir: dir.join("o2"),
+            steps: None,
+            plan: None,
             newer_than: None,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
@@ -421,5 +457,56 @@ mod tests {
         };
         write(&none).unwrap();
         assert!(!dir.join("o2").exists());
+    }
+
+    #[test]
+    fn write_adds_a_step_line_per_step_and_the_plan_line_and_leaves_out_a_stale_plan_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let plan = dir.join("record.json");
+        std::fs::write(&plan, "{\"version\":1,\"commit\":\"c\"}").unwrap();
+        let args = |plan: PathBuf, newer: Option<PathBuf>, out: &str| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            steps: Some("{\"plan\":{\"outcome\":\"success\"},\"build\":{\"outcome\":\"failure\"}}".into()),
+            plan: Some(plan),
+            newer_than: newer,
+            job_name: Some("plan (affected projects)".into()),
+            attempt: Some(1),
+            dir: dir.join(out),
+            output: None,
+        };
+        write(&args(plan.clone(), None, "o1")).unwrap();
+        let p = parse_lines(&std::fs::read_to_string(dir.join("o1").join(RESULTS_FILE)).unwrap()).unwrap();
+        let mut steps: Vec<(&str, &str)> = p
+            .lines
+            .iter()
+            .filter_map(|l| match l {
+                Line::Step { name, outcome } => Some((name.as_str(), outcome.as_str())),
+                _ => None,
+            })
+            .collect();
+        steps.sort_unstable();
+        assert_eq!(steps, vec![("build", "failure"), ("plan", "success")]);
+        assert!(
+            p.lines
+                .iter()
+                .any(|l| matches!(l, Line::Plan { record } if record["commit"] == "c")),
+            "{:?}",
+            p.lines
+        );
+        // The step lines make no test: a job with only these has no tool, so the readers read the log for its tests.
+        assert!(findings_of(&p).1.is_empty());
+        // A plan file older than the job's start is an earlier job's (ER-33): left out and said so; the steps stay.
+        let marker = dir.join(".job-start");
+        std::fs::write(&marker, "").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(later).unwrap();
+        let r = write(&args(plan, Some(marker), "o2")).unwrap();
+        let p = parse_lines(&std::fs::read_to_string(dir.join("o2").join(RESULTS_FILE)).unwrap()).unwrap();
+        assert!(!p.lines.iter().any(|l| matches!(l, Line::Plan { .. })));
+        assert!(p.lines.iter().any(|l| matches!(l, Line::Step { .. })));
+        assert!(r.text.contains("older than the job's start"), "{}", r.text);
     }
 }

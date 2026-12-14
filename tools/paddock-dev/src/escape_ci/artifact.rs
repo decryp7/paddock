@@ -1,18 +1,18 @@
 // ci-runs-reader: the plan record's artifact: finds the ci.yml runs of a commit and reads their `plan-record` artifact; judges no run
-//! Where the selection records live (ADR 0117 amendment D13, user 2026-11-27): an Actions artifact of the plan job's own run, so ci.yml
-//! stays read-only (no job writes to the repository). The plan job writes the record to a file ([`FileSink`]) and its upload step
-//! publishes it as the artifact [`ARTIFACT_NAME`] with `retention-days` [`crate::escape::RETENTION_DAYS`]; the nightly finds the runs of a
+//! Where the selection records live (ADR 0117 amendment D13, user 2026-11-27, user decision 398): the `plan` line of the plan job's results
+//! artifact, so ci.yml stays read-only (no job writes to the repository). The plan job writes the record to a file ([`FileSink`]) and the
+//! `job-record` action puts it into `results.jsonl` ([`crate::ci_runs::results`]), kept [`crate::escape::RETENTION_DAYS`] days; the nightly finds the runs of a
 //! commit through the Actions API (the one [`Client`]) and reads the artifact ([`ArtifactStore`]). A missing, expired or unreadable
 //! record is `Missing` or `Unreadable`, which the judgement reports as not measured, never clean and never a guess (ER-33).
 
-use crate::ci_runs::client::Client;
+use crate::ci_runs::client::{Client, RunInfo};
+use crate::ci_runs::results;
 use crate::escape::{Load, Record, Sink, Store, valid_commit};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
-/// The artifact's name, fixed: the reader asks for it by name.
-pub const ARTIFACT_NAME: &str = "plan-record";
-/// The file inside the artifact.
+/// The file the plan step writes its record to (under `$RUNNER_TEMP/plan-record/`); the `job-record` action puts it into the `plan` line
+/// of the plan job's results ([`crate::ci_runs::results::plan_record`]).
 pub const RECORD_FILE: &str = "record.json";
 /// The workflow whose runs hold the records.
 pub const WORKFLOW: &str = "ci.yml";
@@ -50,39 +50,32 @@ impl<'a> ArtifactStore<'a> {
         }
     }
 
-    /// The record one run's artifact holds: `Ok(None)` when the run has none (no artifact, or expired), `Err` when it cannot be read.
-    fn of_run(&self, run: u64, commit: &str) -> Result<Option<Record>, String> {
+    /// The record one run's plan job's results hold: `Ok(None)` when the run has none (no artifact, expired, or no `plan` line), `Err`
+    /// when it cannot be read.
+    fn of_run(&self, run: &RunInfo, commit: &str) -> Result<Option<Record>, String> {
         let mut c = self.client.borrow_mut();
-        let arts = c.run_artifacts(run, ARTIFACT_NAME)?.unwrap_or_default();
-        let Some(a) = arts.iter().find(|a| a.name == ARTIFACT_NAME && !a.expired) else {
+        let Some(v) = results::plan_record(&mut c, run.id, run.run_attempt)? else {
             return Ok(None);
         };
-        let Some(zip) = c.artifact_zip(a.id, MAX_RECORD_BYTES)? else {
-            return Ok(None);
-        };
-        let text = unzip_one(&zip, RECORD_FILE, MAX_RECORD_BYTES)?;
-        let r = Record::parse(&String::from_utf8_lossy(&text))?;
+        let r = Record::parse(&v.to_string())?;
         if r.commit == commit {
             Ok(Some(r))
         } else {
-            Err(format!("the record of run {run} is for {}, not {commit}", r.commit))
+            Err(format!("the record of run {} is for {}, not {commit}", run.id, r.commit))
         }
     }
 }
 
-/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`super::cmd::add_scope`]):
-/// `Ok(None)` when the run has no such artifact, or a record without the line (a run made before it was kept there). `Err` when the
-/// artifact cannot be read.
+/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan` results line ([`super::cmd::add_scope`]):
+/// `Ok(None)` when the run has no results artifact, or a record without the line (a run made before it was kept there). `Err` when the
+/// run or the artifact cannot be read.
 pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, String> {
-    let arts = client.run_artifacts(run, ARTIFACT_NAME)?.unwrap_or_default();
-    let Some(a) = arts.iter().find(|a| a.name == ARTIFACT_NAME && !a.expired) else {
+    let Some(info) = client.run(run)? else {
         return Ok(None);
     };
-    let Some(zip) = client.artifact_zip(a.id, MAX_RECORD_BYTES)? else {
+    let Some(v) = results::plan_record(client, run, info.run_attempt)? else {
         return Ok(None);
     };
-    let text = unzip_one(&zip, RECORD_FILE, MAX_RECORD_BYTES)?;
-    let v: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("the record of run {run} is not JSON: {e}"))?;
     Ok(v[super::cmd::SCOPE_KEY].as_str().map(str::to_string))
 }
 
@@ -98,7 +91,7 @@ impl Store for ArtifactStore<'_> {
         // Newest first (the API's order): the first readable record wins; a bad one is reported only when no run has a good one.
         let mut bad = None;
         for run in runs.iter().filter(|r| r.workflow() == WORKFLOW).take(MAX_RUNS_PER_COMMIT) {
-            match self.of_run(run.id, commit) {
+            match self.of_run(run, commit) {
                 Ok(Some(r)) => return Load::Ok(Box::new(r)),
                 Ok(None) => {}
                 Err(e) => bad = bad.or(Some(format!("run {}: {e}", run.id))),

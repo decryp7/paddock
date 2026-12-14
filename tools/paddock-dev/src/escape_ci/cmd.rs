@@ -55,8 +55,8 @@ fn commit_time(root: &Path, rev: &str) -> Result<i64, String> {
 /// The model's reach of a commit with every project id and folder (what [`save_ci`] records beside the selection).
 pub type ReachOf<'a> = dyn FnMut(&str) -> Result<(paddock_repo_graph::model::Reached, Vec<(String, String)>), String> + 'a;
 
-/// The env variable that names the file the plan job writes its record to; the job's upload step publishes that folder as the run's
-/// artifact `plan-record` (ci.yml stays read-only: nothing pushes a ref, ADR 0117 D13).
+/// The env variable that names the file the plan job writes its record to; the `job-record` action puts that file into the `plan` line
+/// of the job's results (ci.yml stays read-only: nothing pushes a ref, ADR 0117 D13; user decision 398).
 pub const RECORD_FILE_ENV: &str = "PLAN_RECORD_FILE";
 
 /// What `dev plan --ci` does after planning in a workflow run: writes the selection record (`selected`, what this run's plan runs) with

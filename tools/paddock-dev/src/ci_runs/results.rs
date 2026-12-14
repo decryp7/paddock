@@ -427,6 +427,22 @@ pub fn of_job(client: &mut Client, run: u64, attempt: u64, job: &str, log: &str)
     found
 }
 
+/// The plan job's display name: the job whose results artifact carries the run's `plan` line. A test ties it to ci.yml's plan job.
+pub const PLAN_JOB: &str = "plan (affected projects)";
+
+/// The plan record of run `run` (the `plan` line of the plan job's results): `Ok(None)` when the run has no such artifact (not written,
+/// or expired) or no `plan` line; `Err` when the artifact cannot be read.
+pub fn plan_record(client: &mut Client, run: u64, attempt: u64) -> Result<Option<Value>, String> {
+    match fetch(client, run, attempt, PLAN_JOB) {
+        Fetched::Read(p) => Ok(p.lines.into_iter().find_map(|l| match l {
+            Line::Plan { record } => Some(record),
+            _ => None,
+        })),
+        Fetched::Missing(_) => Ok(None),
+        Fetched::Unreadable(why) => Err(why),
+    }
+}
+
 fn line_tool(l: &Line) -> Option<Tool> {
     match l {
         Line::Test { tool, .. } | Line::Problem { tool, .. } | Line::End { tool, .. } => Some(*tool),
@@ -447,6 +463,38 @@ mod tests {
             id: id.into(),
             outcome,
         }
+    }
+
+    #[test]
+    fn the_plan_record_is_the_plan_line_of_the_plan_jobs_results() {
+        use crate::ci_runs::testutil::{Fake, serve_results};
+        const API: &str = "https://gitea.invalid/api/v1/repos/decryp7/paddock/actions";
+        let record = serde_json::json!({"version": 1, "commit": "a".repeat(40), "scope": "plan scope: {}"});
+        let text = write_lines(&[
+            Line::Step { name: "plan".into(), outcome: "success".into() },
+            Line::Plan { record: record.clone() },
+        ]);
+        let mut f = Fake::default();
+        serve_results(&mut f, API, 7, PLAN_JOB, 9, &text);
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
+        assert_eq!(plan_record(&mut c, 7, 1), Ok(Some(record)));
+        // A run with no results artifact: no record, not an error. A results file without a plan line: the same.
+        let mut f = Fake::default();
+        f.json(
+            &format!("{API}/runs/7/artifacts?name={}", artifact_name(PLAN_JOB, 1)),
+            serde_json::json!({"total_count": 0, "artifacts": []}),
+        );
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
+        assert_eq!(plan_record(&mut c, 7, 1), Ok(None));
+        let mut f = Fake::default();
+        serve_results(&mut f, API, 7, PLAN_JOB, 9, &write_lines(&[Line::Step { name: "plan".into(), outcome: "success".into() }]));
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
+        assert_eq!(plan_record(&mut c, 7, 1), Ok(None));
+        // An artifact that cannot be read is an error naming why, never "no record".
+        let mut f = Fake::default();
+        serve_results(&mut f, API, 7, PLAN_JOB, 9, "{\"v\":2,\"kind\":\"plan\"}\n");
+        let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
+        assert!(plan_record(&mut c, 7, 1).unwrap_err().contains("version 2"));
     }
 
     #[test]

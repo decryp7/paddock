@@ -63,7 +63,7 @@ impl Fake {
                 // The list of a run's artifacts, served whether the reader asks for all or by name.
                 let body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
                 f.json(&format!("{api}/runs/{id}/artifacts"), body.clone());
-                // By name, as the server filters: the plan job's `plan-record` and each artifact the recording lists (a job's `job-record-...`).
+                // By name, as the server filters: each artifact the recording lists (a job's `job-record-...` or `test-results-...`, an older run's `plan-record`).
                 let named = |name: &str| {
                     let of: Vec<&Value> = body["artifacts"]
                         .as_array()
@@ -73,7 +73,6 @@ impl Fake {
                         .collect();
                     serde_json::json!({"total_count": of.len(), "artifacts": of})
                 };
-                f.json(&format!("{api}/runs/{id}/artifacts?name=plan-record"), named("plan-record"));
                 for name in body["artifacts"]
                     .as_array()
                     .into_iter()

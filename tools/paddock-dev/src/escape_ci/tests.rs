@@ -1,10 +1,11 @@
 // ci-runs-reader: tests of the escape monitor's CI edges: scripted Actions API answers (runs, artifacts) and the runs list for pick_green, no verdict of any run
 //! The tests of the escape monitor's CI edges: the artifact store and the `ci.yml` side of the record, and the nightly command's readers.
 
-use super::artifact::{ARTIFACT_NAME, ArtifactStore, FileSink, RECORD_FILE, unzip_one};
+use super::artifact::{ArtifactStore, FileSink, RECORD_FILE, unzip_one};
+use crate::ci_runs::results::{Line, PLAN_JOB, RESULTS_FILE, artifact_name, write_lines};
 use crate::ci_runs::client::Client;
 use crate::escape::testutil::{c, fail_ui, rec};
-use crate::escape::{Load, NoRunner, Outcome, RETENTION_DAYS, Record, Store, WHOLE_JOB, judge, save};
+use crate::escape::{Load, NoRunner, Outcome, Record, Store, WHOLE_JOB, judge, save};
 use crate::http::Http;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -95,21 +96,40 @@ fn serve_runs(api: &mut Api, sha: &str, runs: Vec<Value>) {
 
 fn serve_artifacts(api: &mut Api, run: u64, arts: Vec<Value>) {
     api.json.insert(
-        format!("{API}/runs/{run}/artifacts?name={ARTIFACT_NAME}"),
+        format!("{API}/runs/{run}/artifacts?name={}", artifact_name(PLAN_JOB, 1)),
         json!({"artifacts": arts, "total_count": 1}),
     );
 }
 
+/// The run itself (`GET .../runs/<id>`), which `scope_of_run` reads for the attempt that names the artifact.
+fn serve_run(api: &mut Api, run: u64) {
+    api.json.insert(format!("{API}/runs/{run}"), run_json(run, &c(1), "ci.yml"));
+}
+
 fn artifact(id: u64, expired: bool) -> Value {
-    json!({"id": id, "name": ARTIFACT_NAME, "expired": expired})
+    json!({"id": id, "name": artifact_name(PLAN_JOB, 1), "expired": expired})
 }
 
 fn store(api: &mut Api) -> ArtifactStore<'_> {
     ArtifactStore::new(Client::new(api, "https://gitea.invalid", "decryp7/paddock", "tok"))
 }
 
+/// The plan job's results artifact as the server sends it: a step line and the `plan` line that holds `record` (JSON text).
+fn plan_zip(record: &str) -> Vec<u8> {
+    let lines = [
+        Line::Step {
+            name: "plan".into(),
+            outcome: "success".into(),
+        },
+        Line::Plan {
+            record: serde_json::from_str(record).unwrap(),
+        },
+    ];
+    zip_of(RESULTS_FILE, write_lines(&lines).as_bytes(), true)
+}
+
 fn record_zip(r: &Record) -> Vec<u8> {
-    zip_of(RECORD_FILE, serde_json::to_string(&r.to_json()).unwrap().as_bytes(), true)
+    plan_zip(&serde_json::to_string(&r.to_json()).unwrap())
 }
 
 #[test]
@@ -130,18 +150,20 @@ fn a_record_keeps_the_plans_scope_line_and_is_read_as_before() {
         crate::escape_ci::cmd::record_with_scope("[1]", line).is_err() && crate::escape_ci::cmd::record_with_scope("no", line).is_err()
     );
     let mut api = Api::default();
+    serve_run(&mut api, 7);
     serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
-    api.zips
-        .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, with.as_bytes(), true));
+    api.zips.insert(format!("{API}/artifacts/9/zip"), plan_zip(&with));
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
     assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
     // A record from before the line was kept, and a run with no artifact: no scope, not an error.
     let mut api = Api::default();
+    serve_run(&mut api, 7);
     serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
     api.zips.insert(format!("{API}/artifacts/9/zip"), record_zip(&rec(4, true)));
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
     assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
     let mut api = Api::default();
+    serve_run(&mut api, 7);
     serve_artifacts(&mut api, 7, vec![]);
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
     assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
@@ -159,7 +181,7 @@ fn a_record_round_trips_through_the_artifact_store() {
     serve_runs(&mut api, &c(4), vec![run_json(7, &c(4), "ci.yml")]);
     serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
     api.zips
-        .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, &written, true));
+        .insert(format!("{API}/artifacts/9/zip"), plan_zip(std::str::from_utf8(&written).unwrap()));
     let s = store(&mut api);
     assert_eq!(s.get(&c(4)), Load::Ok(Box::new(rec(4, true))));
     // And judge reads it through the same seam.
@@ -196,20 +218,24 @@ fn a_commit_with_no_artifact_is_not_measured_never_clean() {
 fn an_unreadable_artifact_is_unreadable_with_why_never_a_record() {
     let mut api = Api::default();
     for (n, zip) in [
-        (1, zip_of(RECORD_FILE, b"not a record", false)),
+        (1, zip_of(RESULTS_FILE, b"not a record", false)),
         (2, record_zip(&rec(9, true))),          // a record for another commit
         (3, b"PK not really a zip".to_vec()),    // a damaged download
-        (4, zip_of("other.json", b"{}", false)), // the file is not in it
     ] {
         serve_runs(&mut api, &c(n), vec![run_json(10 + n as u64, &c(n), "ci.yml")]);
         serve_artifacts(&mut api, 10 + n as u64, vec![artifact(20 + n as u64, false)]);
         api.zips.insert(format!("{API}/artifacts/{}/zip", 20 + n), zip);
     }
+    // An artifact without the results file is a job that wrote none.
+    serve_runs(&mut api, &c(4), vec![run_json(14, &c(4), "ci.yml")]);
+    serve_artifacts(&mut api, 14, vec![artifact(24, false)]);
+    api.zips.insert(format!("{API}/artifacts/24/zip"), zip_of("other.json", b"{}", false));
     let s = store(&mut api);
-    for n in 1..=4 {
+    for n in 1..=3 {
         assert!(matches!(s.get(&c(n)), Load::Unreadable(_)), "commit {n}: {:?}", s.get(&c(n)));
     }
     assert!(matches!(s.get(&c(2)), Load::Unreadable(w) if w.contains("is for")));
+    assert_eq!(s.get(&c(4)), Load::Missing, "an artifact without the results file: no record, never clean");
     // A bad commit id never reaches a URL.
     assert!(matches!(s.get("../x"), Load::Unreadable(_)));
 }
@@ -315,22 +341,53 @@ fn ci_yml_has_no_contents_write_and_pushes_no_ref() {
     }
 }
 
-#[test]
-fn the_plan_job_uploads_the_record_as_the_runs_artifact_for_the_retention() {
-    let doc = ci_yml();
-    let plan = doc.get("jobs").and_then(|j| j.get("plan")).expect("the plan job");
-    let uploads: Vec<&Node> = plan
-        .get("steps")
+/// The job-record action's `results` step (the one that writes `results.jsonl`).
+fn results_step() -> Node {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/job-record/action.yml");
+    let doc = yaml::parse(&std::fs::read_to_string(path).unwrap()).expect("job-record action");
+    doc.get("runs")
+        .and_then(|r| r.get("steps"))
         .map(Node::items)
         .unwrap_or_default()
         .iter()
-        .filter(|s| s.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION)))
-        .collect();
-    assert_eq!(uploads.len(), 1, "the plan job has one upload step");
-    let with = uploads[0].get("with").expect("with");
-    assert_eq!(with.get_text("name"), Some(ARTIFACT_NAME));
-    assert_eq!(with.get_text("retention-days"), Some(RETENTION_DAYS.to_string().as_str()));
-    // The Gitea fork of the v4 action: the REST API lists only v4 artifacts, and upstream v4 refuses Gitea. One pin in the file (ER-26).
+        .find(|s| s.get_text("id") == Some("results"))
+        .cloned()
+        .expect("the results step")
+}
+
+#[test]
+fn the_plan_job_keeps_no_artifact_of_its_own_and_its_record_goes_into_its_results() {
+    let doc = ci_yml();
+    let plan = doc.get("jobs").and_then(|j| j.get("plan")).expect("the plan job");
+    let steps = plan.get("steps").map(Node::items).unwrap_or_default();
+    // The plan job's name is the one the readers ask for (PLAN_JOB), and it has no upload step of its own: its last step is job-record.
+    assert_eq!(plan.get_text("name"), Some(PLAN_JOB));
+    assert!(
+        !steps
+            .iter()
+            .any(|s| s.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION))),
+        "the plan job uploads nothing itself (decision 398: its record is the `plan` line of its results)"
+    );
+    assert_eq!(
+        steps.last().and_then(|s| s.get_text("uses")),
+        Some("./.gitea/actions/job-record")
+    );
+    // The file the plan step writes is the one the results step reads.
+    let written = steps
+        .iter()
+        .find(|s| s.get_text("id") == Some("plan"))
+        .and_then(|s| s.get("env"))
+        .and_then(|e| e.get_text("PLAN_RECORD_FILE"))
+        .expect("the plan step names PLAN_RECORD_FILE");
+    assert!(written.ends_with(&format!("/plan-record/{RECORD_FILE}")), "{written}");
+    let run = results_step().get_text("run").unwrap_or("").to_string();
+    assert!(
+        run.contains(&format!("--plan \"$RUNNER_TEMP/plan-record/{RECORD_FILE}\"")) && run.contains("--steps \"$STEPS_JSON\""),
+        "the results step passes the plan record and the steps context: {run}"
+    );
+    // The record is kept as long as the nightly looks back.
+    assert_eq!(crate::escape::RETENTION_DAYS, i64::from(crate::ci_runs::results::RETENTION_DAYS));
+    // The upload action stays pinned once in the file (the Gitea fork of v4, ER-26).
     let pins: std::collections::BTreeSet<&str> = doc
         .get("jobs")
         .map(Node::entries)
@@ -340,20 +397,7 @@ fn the_plan_job_uploads_the_record_as_the_runs_artifact_for_the_retention() {
         .filter_map(|s| s.get_text("uses"))
         .filter(|u| u.starts_with(UPLOAD_ACTION))
         .collect();
-    assert_eq!(pins.len(), 1, "one pin of upload-artifact: {pins:?}");
-    // The file it uploads is the one the plan step writes.
-    let path = with.get_text("path").unwrap_or("");
-    let plan_step_env = plan
-        .get("steps")
-        .map(Node::items)
-        .unwrap_or_default()
-        .iter()
-        .find(|s| s.get_text("id") == Some("plan"))
-        .and_then(|s| s.get("env"))
-        .and_then(|e| e.get_text("PLAN_RECORD_FILE"))
-        .expect("the plan step names PLAN_RECORD_FILE");
-    assert!(plan_step_env.ends_with(&format!("/plan-record/{RECORD_FILE}")), "{plan_step_env}");
-    assert!(path.contains("plan-record"), "{path}");
+    assert!(pins.is_empty(), "ci.yml itself pins no upload action: {pins:?}");
 }
 
 #[test]

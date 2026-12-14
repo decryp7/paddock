@@ -569,11 +569,11 @@ const SHAPES: &[Shape] = &[
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
-/// zip), replayed through the escape monitor's store (`escape_ci::artifact::ArtifactStore`, ADR 0117 amendment D13).
+/// zip), replayed through the client and the zip reader (ADR 0117 amendment D13); the live shape of a results artifact is recorded from the first run that uploads one.
 struct ArtifactShape {
     /// The folder below `tests/fixtures/runs`.
     name: &'static str,
-    /// The run whose `plan-record` artifact is read.
+    /// The run whose `plan-record` artifact (a run before decision 398) is read.
     run: u64,
     /// The artifact's id in the recording.
     artifact: u64,
@@ -979,17 +979,21 @@ fn failed_job_id(name: &str, run: u64, job: &str) -> u64 {
 }
 
 #[test]
-fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
-    use crate::escape::{Load, Store};
-    use crate::escape_ci::artifact::{ARTIFACT_NAME, ArtifactStore};
+fn a_recorded_plan_record_artifact_is_listed_downloaded_and_its_record_parses() {
+    // The shapes are runs from before decision 398, when the plan job still uploaded its record as `plan-record` (a run of the file
+    // format the readers now take as the `plan` line); what they prove is the server's side: the list, the redirect, the zip, and a real
+    // record that [`crate::escape::Record::parse`] still reads.
+    use crate::escape::Record;
+    use crate::escape_ci::artifact::{RECORD_FILE, unzip_one};
+    const NAME: &str = "plan-record";
     for a in ARTIFACT_SHAPES {
         let head = run_json(a.name, a.run)["head_sha"].as_str().unwrap().to_string();
         let mut f = serve(a.name);
         // The list the real server answered names the artifact the reader looks for, and it is not expired.
-        let list = client(&mut f).run_artifacts(a.run, ARTIFACT_NAME).unwrap().unwrap();
+        let list = client(&mut f).run_artifacts(a.run, NAME).unwrap().unwrap();
         assert_eq!(
             list.iter().map(|x| (x.id, x.name.as_str(), x.expired)).collect::<Vec<_>>(),
-            vec![(a.artifact, ARTIFACT_NAME, false)],
+            vec![(a.artifact, NAME, false)],
             "{}: {}",
             a.name,
             a.why
@@ -1005,17 +1009,12 @@ fn a_recorded_plan_record_artifact_is_read_back_through_the_store() {
             "{}: the redirect the real server sent",
             a.name
         );
-        // The store reads the real zip back to the record of that commit.
-        let store = ArtifactStore::new(client(&mut f));
-        match store.get(&head) {
-            Load::Ok(r) => {
-                assert_eq!(r.commit, head, "{}", a.name);
-                assert!(!r.selected.is_empty() && !r.reach.is_empty(), "{}: a record of a real plan", a.name);
-            }
-            other => panic!("{}: {other:?}", a.name),
-        }
-        // Control: a commit the server has no run for is Missing, never a record.
-        assert_eq!(store.get(&"0".repeat(40)), Load::Missing, "{}", a.name);
+        // The real zip holds the record of that commit.
+        let zip = client(&mut f).artifact_zip(a.artifact, 1 << 20).unwrap().unwrap();
+        let text = unzip_one(&zip, RECORD_FILE, 1 << 20).unwrap();
+        let r = Record::parse(&String::from_utf8_lossy(&text)).unwrap();
+        assert_eq!(r.commit, head, "{}", a.name);
+        assert!(!r.selected.is_empty() && !r.reach.is_empty(), "{}: a record of a real plan", a.name);
     }
 }
 

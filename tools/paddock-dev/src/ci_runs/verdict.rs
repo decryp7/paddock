@@ -2542,21 +2542,23 @@ mod tests {
         f
     }
 
+    /// The plan job's results artifact of run 9 with a `plan` line that holds `record`.
+    fn plan_results(f: &mut Fake, record: &serde_json::Value) {
+        use crate::ci_runs::results::{Line, PLAN_JOB, write_lines};
+        let text = write_lines(&[Line::Plan { record: record.clone() }]);
+        // The fallback asks for the run itself first: its attempt names the artifact.
+        f.json(&format!("{API}/runs/9"), trial_run(9, TRIAL_HEAD, "completed", "success"));
+        crate::ci_runs::testutil::serve_results(f, API, 9, PLAN_JOB, 77, &text);
+    }
+
     #[test]
-    fn a_trial_whose_plan_log_was_cut_short_reads_its_scope_from_the_plan_record() {
-        // Run 10253: green, 32 jobs, but 7.8 KB of the plan job's log. The plan also keeps its scope line in the `plan-record`
-        // artifact (escape_ci::cmd::add_scope); the trial reads it there before giving up.
+    fn a_trial_whose_plan_log_was_cut_short_reads_its_scope_from_the_plan_jobs_results() {
+        // Run 10253: green, 32 jobs, but 7.8 KB of the plan job's log. The plan also keeps its scope line in the `plan` line of its
+        // results artifact (escape_ci::cmd::add_scope, decision 398); the trial reads it there before giving up.
         let mut f = green_trial_with_cut_plan_log();
         let record = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {},
                                         "scope": run_scope::TEST_COMPLETE.trim_end()});
-        f.json(
-            &format!("{API}/runs/9/artifacts?name=plan-record"),
-            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
-        );
-        f.zip(
-            &format!("{API}/artifacts/77/zip"),
-            crate::ci_runs::testutil::zip_of("record.json", record.to_string().as_bytes(), true),
-        );
+        plan_results(&mut f, &record);
         assert_eq!(grade_trial(&mut f, None, Some(Touched::default())), Trial::Green { run: 9 });
         // Neither place has it: not measured, never green (ER-33).
         let mut f = green_trial_with_cut_plan_log();
@@ -2565,14 +2567,7 @@ mod tests {
         // A record from before the scope was kept there is the same: not measured.
         let mut f = green_trial_with_cut_plan_log();
         let old = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {}});
-        f.json(
-            &format!("{API}/runs/9/artifacts?name=plan-record"),
-            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
-        );
-        f.zip(
-            &format!("{API}/artifacts/77/zip"),
-            crate::ci_runs::testutil::zip_of("record.json", old.to_string().as_bytes(), true),
-        );
+        plan_results(&mut f, &old);
         let t = grade_trial(&mut f, None, Some(Touched::default()));
         assert!(matches!(&t, Trial::NotMeasured(_)), "{t:?}");
     }

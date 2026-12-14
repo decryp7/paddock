@@ -217,7 +217,8 @@ jobs:
           PLAN_REUSE: ${{ steps.reuse.outputs.reuse }}
           # The test-result cache's plan (ADR 0116): read when the file is there.
           PLAN_TEST_CACHE_FILE: ${{ runner.temp }}/test-cache-plan.json
-          # The selection record (ADR 0117 D13 amendment): the plan writes it here and the next step uploads it as this run's artifact.
+          # The selection record (ADR 0117 D13 amendment, user decision 398): the plan writes it here and the job-record action puts it into the
+          # `plan` line of this job's `results.jsonl` (`./dev ci test-results write --plan`), the artifact the nightly and the trial reader read.
           PLAN_RECORD_FILE: ${{ runner.temp }}/plan-record/record.json
           EVENT: ${{ github.event_name }}
         run: |
@@ -225,18 +226,6 @@ jobs:
           # A smoke or affected-only selection (the graph planner's `partial`) is never a full run; the mode line says so (P2-4).
           if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
           echo "plan mode: full=$PLAN_MODE_FULL"
-
-      # The escape monitor's record of this plan (ADR 0117 §8, D13 amended 2026-11-27): an artifact of this run, so this workflow writes
-      # nothing to the repository (`permissions: contents: read`). The nightly reads it through the Actions API, which lists only v4
-      # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is escape::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: the commit is
-      # then `not measured` at night, never clean.
-      - name: Save the selection record
-        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
-        with:
-          name: plan-record
-          path: ${{ runner.temp }}/plan-record/record.json
-          retention-days: 14
-          if-no-files-found: warn
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
