@@ -6,7 +6,7 @@ import { E2E_EXPECT_LIMIT_MS } from './projects/paddock-e2e/src/limits.ts';
  * Browser checks of the reference apps (`npx playwright test`): the gallery (`ng serve gallery`) and the shell demo
  * (`ng serve shell-demo`), and the documentation screenshots (`SCREENSHOTS=1 npx playwright test`, written to
  * docs/screenshots with hashes.json). Ports come from PW_PORT, SHELL_DEMO_PORT and WORKBENCH_DEMO_PORT; unset, they derive from the worktree's path (CI must set them: e2ePort refuses a default there).
- * A running server is reused only with PW_REUSE_SERVER=1; a stale ui/dist or css fails the run (rebuild ui: npm run build -w ui). The
+ * A running server is reused only with PW_REUSE_SERVER=1; a stale ui/dist or css fails the run (rebuild ui: ./dev worktree ready --needs ui-dist). The
  * browser is Playwright's Chromium (Chrome for Testing), never the installed Chrome (rule 7, @decryp7/paddock-e2e).
  *
  * WebKit (the engine of WKWebView, so what the Paddock apps render in on macOS): `PADDOCK_WEBKIT=1 npx playwright test

@@ -738,7 +738,7 @@ never on CI; `reuseServer()`, `paddockConfig`); `e2ePort` derives the local defa
 (`e2ePortOrCiDefault` keeps the apps' fixed CI ports); and the config checks, at load and so before any server starts,
 that what it consumes of ui is built from the current sources. The build writes a content stamp (`css/.source-hash` by
 `npm run build:css`, `ui/dist/.source-hash` by `npm run build -w ui`); the check recomputes the hash of `scss/**` (and
-every file of the package for the dist, except tests, bin/ and the generated css) and fails with "rebuild ui: npm run build -w ui" on a mismatch, a missing stamp or
+every file of the package for the dist, except tests, bin/ and the generated css) and fails with "rebuild ui: ./dev worktree ready --needs ui-dist" on a mismatch, a missing stamp or
 a missing css entry. A content hash, not mtimes: unchanged rebuilds, checkouts and touches never false-fail. Which
 guard: `paddockConfig({ buildGuard: 'none' | 'ui' | 'ui-dist', uiRoot })`; an app's own config calls
 `appBuildGuard(__dirname, uiRoot)`, which picks `ui-dist` only when the app's tsconfig maps `@decryp7/paddock-ui` to
