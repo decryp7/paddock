@@ -4,6 +4,7 @@ import { assertFreshBuilds, reuseServer, type BuildGuard } from './build-guard.t
 import { e2ePort, e2eWorkers, isOn } from './env.ts';
 import { paddockServers } from './servers.ts';
 import { paddockTrace } from './trace.ts';
+import { E2E_EXPECT_LIMIT_MS } from './limits.ts';
 
 export { isOn };
 export { paddockServers };
@@ -67,6 +68,9 @@ export const DOC_SCREEN_VIEWPORT = { width: 1440, height: 900 } as const;
 
 /** The config described at {@link PaddockConfigOptions}. */
 export function paddockConfig(options: PaddockConfigOptions): PlaywrightTestConfig {
+  if (options.extend?.expect?.timeout !== undefined) {
+    throw new Error('The expect limit is set per test-cost class in ui/projects/paddock-e2e/src/limits.ts, not per app: add a class there with its measurement.');
+  }
   const env = options.env ?? process.env;
   const guard = options.buildGuard ?? 'none';
   if (guard !== 'none') {
@@ -101,6 +105,8 @@ export function paddockConfig(options: PaddockConfigOptions): PlaywrightTestConf
         : []),
     ],
     ...options.extend,
+    // The shared hang-detector limit of every expect (limits.ts); `extend` may add other expect settings, never another timeout.
+    expect: { ...options.extend?.expect, timeout: E2E_EXPECT_LIMIT_MS },
     ...mergedServers(
       options.serve
         ? paddockServers([{ command: options.serve(port), url: `http://localhost:${port}`, timeoutMs: options.serveTimeoutMs ?? 180_000, reuseExisting: reuseServer(env) }])

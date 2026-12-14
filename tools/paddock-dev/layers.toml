@@ -99,6 +99,7 @@ modules = [
     "gates",
     "ipc_endpoints",
     "lessons_driver",
+    "lists_driver",
     "os_placement",
     "plan",
     "plan_ci",
