@@ -102,6 +102,18 @@ pub fn with_priority(prefix: &[String], train: bool) -> Vec<String> {
     out
 }
 
+/// `prefix` (our `throttle run <agent> --`) with `--light` when the command is declared light ([`crate::light`], user decision 418): it
+/// takes a place in the quick lane beside the full slots. Anything else (not our `throttle`, or a heavy command) is returned unchanged.
+pub fn with_light(prefix: &[String], light: bool) -> Vec<String> {
+    if !light || !is_ours(prefix) {
+        return prefix.to_vec();
+    }
+    let mut out = prefix[..2].to_vec();
+    out.push("--light".into());
+    out.extend_from_slice(&prefix[2..]);
+    out
+}
+
 /// `prefix` (the `throttle run <agent> --` command) with the priority lane and the limits (`hang`: throttle's `--stall`, for a long row).
 /// Only our own `throttle` has them: a `PADDOCK_THROTTLE` of someone else's, or `heavy.sh`, is returned unchanged.
 pub fn with_throttle_flags(
@@ -217,6 +229,15 @@ mod tests {
             run_time_only(&other, Duration::from_secs(5)),
             (other.clone(), Duration::from_secs(5))
         );
+    }
+
+    #[test]
+    fn the_light_flag_goes_only_into_our_own_prefix_and_only_when_asked() {
+        let ours: Vec<String> = ["throttle", "run", "a", "--"].map(String::from).to_vec();
+        assert_eq!(with_light(&ours, true), ["throttle", "run", "--light", "a", "--"]);
+        assert_eq!(with_light(&ours, false), ours, "control: not light, no flag");
+        let theirs: Vec<String> = ["my-heavy", "--x"].map(String::from).to_vec();
+        assert_eq!(with_light(&theirs, true), theirs);
     }
 
     #[test]
