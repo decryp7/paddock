@@ -163,6 +163,11 @@ pub const ROWS: &[RowKind] = &[
         advisory_at_push: true,
         ..fixed("rule54")
     },
+    // Decision 415: the touched TypeScript is type-checked, linted and its Playwright configs loaded here, per reached project; an inactive
+    // app's rows are named and left out (CI runs nothing of that app either).
+    per_workspace("tsc"),
+    per_workspace("eslint"),
+    per_workspace("playwright-list"),
     fixed("moved-paths"),
     fixed("pitwall-deny"),
     RowKind {

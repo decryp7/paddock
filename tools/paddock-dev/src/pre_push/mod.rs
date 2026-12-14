@@ -54,6 +54,7 @@ pub mod reuse;
 pub mod row_timings;
 pub mod skip;
 pub mod train_split;
+pub mod ts_rows;
 
 use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
@@ -1899,6 +1900,24 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        ts: ts_rows::read(root, plan, &tracked_playwright_configs(root)),
+    }
+}
+
+/// The tracked files that end in `playwright.config.ts`, in one `git ls-files` (the `playwright-list` rows read them per project).
+pub(super) fn tracked_playwright_configs(root: &Path) -> Vec<String> {
+    let out = crate::git_env::git()
+        .args(["-C"])
+        .arg(root)
+        .args(["ls-files", "-z", "--", "*playwright.config.ts"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(String::from)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -1997,3 +2016,5 @@ fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[Str
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ts_rows_tests;

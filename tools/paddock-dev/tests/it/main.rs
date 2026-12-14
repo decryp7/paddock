@@ -78,6 +78,7 @@ mod state_folders;
 mod test_features;
 mod test_markers;
 mod tree;
+mod ts_rows;
 mod wait_worktree;
 mod workflow_steps;
 mod worktree;

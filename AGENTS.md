@@ -301,6 +301,12 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   itself, never a pass (ER-33). A person's run with no stdin, a tag, a mixed push and `main` stay the full gate. The 2026-11-29 reason stands (four times a
   branch passed its author's push and failed the member gate on a host test): the test still runs on the pushed commit, only not inside the push. Inactive
   apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push" and "Slow rows detached after a developer's push".
+- **A developer's push checks the touched TypeScript (user decision 415, 2026-12-14; ER-9, ER-33).** Three rows per reached Angular project (`ui`, `apps/<app>`; the planner's reach,
+  an inactive app is named and left out), all through throttle, each reading only its tool's own config (`tools/paddock-dev/src/pre_push/ts_rows.rs`): `tsc <project>` runs `tsc --noEmit -p` for the
+  `tsConfig` of every `build` and `test` target in the project's `angular.json`; `eslint <project>` runs the project's own flat config (`eslint.config.*` in its Angular folder: there is none at the
+  root) on the changed `.ts` files; `playwright-list <project>` runs `playwright test --list -c <config>` for every tracked `playwright.config.ts` (loads the config and its specs, starts no browser).
+  Tools that are not installed are not measured and name `./dev worktree ready --needs node-modules`; a push that reaches no TypeScript skips the rows with the reason. Positive controls:
+  `tools/paddock-dev/tests/it/ts_rows.rs` runs each row's real command on a planted type error, lint error and bad import (config and spec). Run times: docs/benchmarks.md, "TypeScript rows in a developer's push".
 - **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row `gate_rows.rs` does not mark `slow`
   (the host tests) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that

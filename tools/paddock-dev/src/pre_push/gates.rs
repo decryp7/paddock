@@ -171,6 +171,8 @@ pub struct Facts {
     pub priority: crate::priority::Priority,
     /// What rule 54 says of the pushed branch (user decision 340): read only for a developer's push.
     pub rule54: Rule54Fact,
+    /// The TypeScript projects the plan reaches and whether their tools are installed (the `tsc`, `eslint` and `playwright-list` rows).
+    pub ts: super::ts_rows::TsFacts,
 }
 
 /// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial
@@ -442,6 +444,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.extend(overlap_tests(facts));
     out.extend(member_tests(plan, change, facts));
     out.extend(text_audits(plan, facts));
+    out.extend(super::ts_rows::rows(change, facts));
     let reaches_pitwall = plan["apps"].as_array().is_some_and(|a| a.iter().any(|x| x == "pitwall"));
     if reaches_pitwall && app_inactive(facts, "pitwall") {
         out.push(Planned::Skip {
@@ -1311,10 +1314,6 @@ pub const NOT_RUN: &[(&str, &str)] = &[
     (
         "cargo deny outside Pitwall",
         "each workspace's deny.toml is checked by CI only; WP-3",
-    ),
-    (
-        "lint and type-check of touched TypeScript (eslint, tsc)",
-        "per-project commands live in YAML until WP-3's contracts",
     ),
     (
         "Linux Clippy and Linux tests, the guardian's acting tests as uid 65534",

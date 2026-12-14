@@ -4278,6 +4278,28 @@ one run each, wall time, not interleaved, so a guide and not a claim (ER-28). Th
 - A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
 Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
 
+## TypeScript rows in a developer's push (2026-12-14, feat/pre-push-ts-rows, decision 415)
+What the three rows cost: `tsc <project>`, `eslint <project>` and `playwright-list <project>`. Method: `./dev check --pre-push --all-apps --only
+tsc,eslint,playwright-list --files <a ui file, a Dyno file>` on the Mac mini, a loaded shared machine (5-minute load 15 to 19, `uptime` before the run),
+one run, every row through throttle; the figures are throttle's `run s` of each row (`pre-push: <row>: queued Q s, ran R s`), never the wall time of the
+push, and queue time is apart. One run, not interleaved, so a guide and not a claim (ER-28). `--all-apps` because only `ui` is an active app
+(docs/ci-active-apps.toml); an inactive app's rows are skipped by name in a normal push.
+
+| project | tsc (tsconfigs) | eslint (1 changed file) | playwright-list (configs) |
+| --- | --- | --- | --- |
+| ui | 8.4 s (7) | 1.1 s | 1.2 s (2) |
+| apps/debrief | 9.2 s | skipped, no file of it changed | 1.7 s |
+| apps/dyno | 4.0 s (red, planted) | 0.5 s (red, planted) | 0.5 s (red, planted) |
+| apps/pitcrew | 2.4 s | skipped | 0.4 s |
+| apps/pitwall | 3.1 s | skipped | 1.1 s |
+| apps/spotter | 2.0 s | skipped | 0.5 s |
+
+- Every row is a few seconds of run time. The cost in a busy hour is the queue: the same run waited 5 s to 10 minutes for a heavy slot (`tsc ui` queued 621.5 s, load 15 to 19), as every heavy row does.
+- Green Dyno on an earlier run of the same rows: `tsc` 3.8 s, `eslint` 0.5 s, `playwright-list` 1.0 s.
+- The positive controls on the real tree: a `debugger;` and `const x: number = 'x'` in `apps/dyno/app/src/main.ts` and `import "./nope-not-here.ts"` at the top of `apps/dyno/app/playwright.config.ts` turn exactly `tsc apps/dyno`, `eslint apps/dyno` and `playwright-list apps/dyno` red; the other 11 rows stay green (11 passed, 3 failed). The planted lines were reverted, nothing was committed.
+- A raw `tsc --noEmit -p <tsconfig>` fails 4 of `ui`'s 7 tsconfigs on the unchanged tree with TypeScript 6.0.3 (TS6059 rootDir for the app and spec configs that import a sibling project, TS5051 for the ng-packagr library configs' `inlineSources`). The row passes `--rootDir <repository root> --sourceMap`: 0 of 7 red. `tests/it/ts_rows.rs` keeps that shape as a control (the bare command fails it, the row's passes it).
+- `./dev check --pre-push --only tsc` for a change that reaches no TypeScript plans no process: the three rows are skipped with the reason `Untouched::TypeScript`.
+
 ## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
 Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
 read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:

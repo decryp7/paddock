@@ -26,7 +26,7 @@ fn plan() -> serde_json::Value {
     })
 }
 
-fn facts() -> Facts {
+pub(super) fn facts() -> Facts {
     Facts {
         conformance: Some(Ok(["conformance/bin/paddock-conformance.mjs", "--app", "paddock", "--only", "C06"]
             .map(String::from)
@@ -47,10 +47,11 @@ fn facts() -> Facts {
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        ts: Default::default(),
     }
 }
 
-fn change(files: &[&str]) -> Change {
+pub(super) fn change(files: &[&str]) -> Change {
     Change {
         files: files.iter().map(|f| f.to_string()).collect(),
         ranges: vec!["abc..HEAD".into()],
@@ -4999,6 +5000,16 @@ mod member_tests {
         let off = Facts {
             inactive: Ok(BTreeSet::from(["dyno".to_string()])),
             overlap: overlap_of("apps/dyno", &["dyno-app"]),
+            // The TypeScript rows (decision 415) are planned per reached project: dyno's is one.
+            ts: super::ts_rows::TsFacts {
+                projects: Ok(vec![super::ts_rows::TsProject {
+                    id: "apps/dyno".into(),
+                    dir: "apps/dyno/app".into(),
+                    tsconfigs: vec!["tsconfig.app.json".into()],
+                    playwright: vec!["playwright.config.ts".into()],
+                }]),
+                not_ready: None,
+            },
             ..member()
         };
         // The `text-audits` row is planned only for an audit the plan names (decision 270): name one of dyno's.
