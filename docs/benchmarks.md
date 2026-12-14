@@ -4438,3 +4438,7 @@ from the runs API; the run before the change is 10233 (head 075ebd160, which car
 Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
+
+## Throttle: nested `./dev` entries and the light lane (2026-12-14, feat/throttle-light-lane, decision 418)
+
+Measurements follow in this change.
