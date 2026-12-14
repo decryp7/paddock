@@ -307,6 +307,11 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   root) on the changed `.ts` files; `playwright-list <project>` runs `playwright test --list -c <config>` for every tracked `playwright.config.ts` (loads the config and its specs, starts no browser).
   Tools that are not installed are not measured and name `./dev worktree ready --needs node-modules`; a push that reaches no TypeScript skips the rows with the reason. Positive controls:
   `tools/paddock-dev/tests/it/ts_rows.rs` runs each row's real command on a planted type error, lint error and bad import (config and spec). Run times: docs/benchmarks.md, "TypeScript rows in a developer's push".
+- **A developer's push builds an app's first-paint bundle when it declares a budget (user decision 416, 2026-12-14).** The row `bundle-budget apps/<app>`
+  (`tools/paddock-dev/src/pre_push/bundle_budget.rs`) runs for an app the plan reaches with a UI and `windowWeight` in `apps/<app>/paddock.conformance.json`: `ng build
+  --stats-json` through throttle, then `paddock-conformance window-weight`, the command the app's CI step and npm script run, so the budgets have one source and the row
+  holds no number. It runs for an inactive app too; an app with no `windowWeight` is skipped with that reason; a missing `ui/dist` or `ng` is not measured and names
+  `./dev worktree ready --needs ui-dist`. Cost and controls: docs/benchmarks.md, "bundle-budget row in a developer's push".
 - **The train's ER-53 split (user, 2026-11-26).** `./dev check --pre-push --member-gate --set fast` runs every row `gate_rows.rs` does not mark `slow`
   (the host tests) before CI is dispatched; then
   `./dev ci dispatch` prints `run <id>`; `--set slow --cancel-ci-run <id>` runs the host tests beside CI and, on a failure, cancels that
