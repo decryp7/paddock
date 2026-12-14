@@ -273,6 +273,8 @@ struct Inner {
     unavailable: Option<String>,
     /// What the worker's next start uses.
     launch: Arc<Mutex<WorkerLaunch>>,
+    /// The store calls begun and not ended (the in-flight signal, user decision 397).
+    in_flight: paddock_env::in_flight::InFlightCount,
 }
 
 /// Variables Windows needs to create a third-party plugin's AppContainer (they name the profile folders, not
@@ -283,6 +285,17 @@ const CONTAINER_ENV: &[&str] = &["USERPROFILE", "LOCALAPPDATA", "APPDATA"];
 #[derive(Clone)]
 pub struct StoreWorker {
     inner: Arc<Inner>,
+}
+
+impl paddock_env::in_flight::InFlight for StoreWorker {
+    /// The store calls (queries, analyses, imports) begun and not ended, from the moment a call is accepted.
+    fn in_flight(&self) -> usize {
+        self.inner.in_flight.in_flight()
+    }
+
+    fn begun(&self) -> usize {
+        self.inner.in_flight.begun()
+    }
 }
 
 impl StoreWorker {
@@ -364,6 +377,7 @@ impl StoreWorker {
                 third_party: Mutex::new(cfg.third_party),
                 unavailable,
                 launch: launch_now,
+                in_flight: Default::default(),
             }),
         })
     }
@@ -575,6 +589,7 @@ impl RemoteStore {
     }
 
     fn call_with<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize, timeout: Duration) -> StoreResult<T> {
+        let _in_flight = self.worker.inner.in_flight.begin();
         let body = encode(body)?;
         let lease = self.worker.inner.sup.lease().map_err(ipc_error)?;
         let result = self
@@ -601,6 +616,7 @@ impl RemoteStore {
     /// progress ([`protocol::PROGRESS_EVERY`]), taken over by `control`.
     fn call_controlled<T: DeserializeOwned>(&self, op: StoreOp, body: &impl Serialize, control: &QueryControl) -> StoreResult<T> {
         control.check().map_err(|_| StoreError::Cancelled)?;
+        let _in_flight = self.worker.inner.in_flight.begin();
         let body = encode(body)?;
         let lease = self.worker.inner.sup.lease().map_err(ipc_error)?;
         let result = (|| {

@@ -55,6 +55,9 @@ pub struct FakeState {
     /// Pause before the first byte of a chat answer and between pieces.
     pub chat_delay: Duration,
     pub piece_delay: Duration,
+    /// A gate before the first byte of a chat answer: the fake answers only when the test opens it
+    /// (a side that never answers, with no sleep standing in for it).
+    pub chat_hold: Option<paddock_testkit::Gate>,
     /// Every request: (method, path, headers lowercased, body).
     pub seen: Vec<Seen>,
 }
@@ -76,6 +79,7 @@ impl Default for FakeState {
             },
             chat_delay: Duration::ZERO,
             piece_delay: Duration::ZERO,
+            chat_hold: None,
             seen: vec![],
         }
     }
@@ -119,6 +123,7 @@ impl FakePitwall {
                         let (s, st, r) = (s.clone(), st.clone(), r.clone());
                         std::thread::spawn(move || serve(conn, &s, &st, &r));
                     }
+                    // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
             }
@@ -325,7 +330,12 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
             }
         }
         ("POST", "/v1/chat/completions") => {
+            // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
             std::thread::sleep(s.chat_delay);
+            if let Some(gate) = &s.chat_hold {
+                // Held until the test opens the gate.
+                gate.wait();
+            }
             if stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -344,6 +354,7 @@ fn serve(mut conn: TcpStream, state: &Mutex<FakeState>, stop: &AtomicBool, readi
                 return;
             }
             for p in pieces {
+                // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
                 std::thread::sleep(s.piece_delay);
                 if stop.load(Ordering::Relaxed) {
                     return;

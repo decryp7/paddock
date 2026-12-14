@@ -64,6 +64,7 @@ pub mod ci_server;
 pub mod env;
 pub mod exe;
 pub mod file_time;
+pub mod gate;
 pub mod git_fixture;
 pub mod golden;
 pub mod hostile;
@@ -83,6 +84,7 @@ pub mod wait;
 pub use ambient::{Ambient, ambient, tempdir};
 pub use cases::{both, case, run_cases};
 pub use env::{EnvLock, env_lock};
+pub use gate::{Gate, Opener};
 pub use golden::{Golden, GoldenError, GoldenMode, assert_golden, check_golden};
 pub use hostile::{assert_never_panics, corpus, never_panics};
 pub use paddock_env::winpath::{real_or_given, same};
@@ -98,6 +100,6 @@ pub use stand_in::{
 };
 pub use wait::{
     HANG_GUARD, Look, Progress, StallGuard, guarded, poll_for, poll_until_within, recv,
-    recv_within, retry_within, wait_for, wait_for_within, wait_progressing, wait_until,
-    wait_until_within,
+    recv_within, retry_within, wait_begun, wait_for, wait_for_within, wait_in_flight,
+    wait_progressing, wait_until, wait_until_within,
 };

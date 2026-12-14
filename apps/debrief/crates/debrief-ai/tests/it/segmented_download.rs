@@ -414,27 +414,26 @@ fn an_unreadable_sidecar_or_a_wrong_checksum_never_leaves_a_bad_file() {
 #[test]
 fn progress_never_goes_backwards_or_past_the_total_and_names_the_connections() {
     let mut src = Fake::new(blob(SIZE));
-    src.delay = Some(Box::new(|_, call| Duration::from_millis(if call % 3 == 0 { 3 } else { 1 })));
+    // The first two requests are held until both are open, so two connections are observed, not hoped for; every 16 KiB
+    // buffer then checks the invariants on the serving thread, with no watcher thread to be scheduled.
+    src.rendezvous = 2;
     let dir = tempfile::tempdir().unwrap();
     let p = Arc::new(Progress::new());
-    let done = Arc::new(AtomicBool::new(false));
-    let (p2, d2) = (p.clone(), done.clone());
-    let watcher = std::thread::spawn(move || {
-        let (mut last, mut peak, mut samples) = (0u64, 0u32, 0);
-        while !d2.load(Ordering::Relaxed) {
-            let s = p2.snapshot();
-            assert!(s.bytes >= last && s.bytes <= SIZE as u64, "{} after {last}", s.bytes);
-            assert_eq!(s.phase, Phase::Downloading);
-            last = s.bytes;
-            peak = peak.max(s.connections);
-            samples += 1;
-            std::thread::sleep(Duration::from_millis(3));
-        }
-        (peak, samples)
-    });
+    // (last bytes seen, peak connections, samples): several fetch threads call `on_data`, so one lock holds all three.
+    let seen = Arc::new(Mutex::new((0u64, 0u32, 0usize)));
+    let (p2, seen2) = (p.clone(), seen.clone());
+    src.on_data = Some(Box::new(move |_| {
+        // The lock comes first: a snapshot taken before it could be older than the one another thread stored.
+        let mut g = seen2.lock().unwrap();
+        let s = p2.snapshot();
+        assert!(s.bytes >= g.0 && s.bytes <= SIZE as u64, "{} after {}", s.bytes, g.0);
+        assert_eq!(s.phase, Phase::Downloading);
+        g.0 = s.bytes;
+        g.1 = g.1.max(s.connections);
+        g.2 += 1;
+    }));
     download(&src, dir.path(), opts(), &p).unwrap();
-    done.store(true, Ordering::Relaxed);
-    let (peak, samples) = watcher.join().unwrap();
+    let (_, peak, samples) = *seen.lock().unwrap();
     assert!(samples > 5 && peak >= 2, "{samples} samples, {peak} connections");
     let end = p.snapshot();
     assert_eq!((end.bytes, end.total), (SIZE as u64, SIZE as u64));

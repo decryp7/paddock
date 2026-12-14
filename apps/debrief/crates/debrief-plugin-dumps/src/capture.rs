@@ -351,7 +351,11 @@ mod tests {
     #[test]
     fn a_running_process_is_dumped_and_reads_back() {
         if std::env::var_os("DEBRIEF_DUMP_FIXTURE").is_some() {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            // Ready once this line is out; then held on stdin until the parent kills it (no timer bounds the dumps).
+            use std::io::{Read, Write};
+            println!("DEBRIEF_DUMP_FIXTURE_READY");
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stdin().read(&mut [0u8; 1]);
             return;
         }
         #[allow(clippy::disallowed_methods)]
@@ -362,11 +366,27 @@ mod tests {
                 "--nocapture",
             ])
             .env("DEBRIEF_DUMP_FIXTURE", "1")
-            .stdout(std::process::Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        // The child says it is initialised (libtest's own lines come first): read until then on a helper thread.
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let (ready_tx, ready) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in out.lines().map_while(Result::ok) {
+                if line.contains("DEBRIEF_DUMP_FIXTURE_READY") {
+                    let _ = ready_tx.send(());
+                    break;
+                }
+            }
+        });
+        // conformance: hang-guard — the child's own ready line is the signal; this only ends a child that never starts
+        ready
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the fixture child never said it was ready");
         let dir = tempfile::tempdir().unwrap();
         let listed = processes().unwrap();
         assert!(listed.iter().any(|p| p.pid == child.id()));

@@ -204,8 +204,11 @@ fn every_operation_over_the_worker_answers_like_the_store() {
     assert_eq!(remote_store.run_query_with(&q, &control).unwrap_err(), StoreError::Cancelled);
     let control = QueryControl::new();
     let c = control.clone();
+    let (w2, begun) = (w.clone(), paddock_env::in_flight::InFlight::begun(&w));
     let canceller = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(5));
+        // The call is in flight once the client accepted it (the worker's in-flight signal, decision 397); the cancel then reaches
+        // the call, or finds it ended (the sample data ends in milliseconds), and both outcomes are accepted below.
+        paddock_testkit::wait_begun("the query call to begin", &w2, begun + 1);
         c.cancel();
     });
     let heavy = req(json!({"query": {"ql": "sort message | head 100000"}}));

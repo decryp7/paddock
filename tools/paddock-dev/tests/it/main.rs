@@ -81,6 +81,7 @@ mod state_folders;
 mod test_features;
 mod test_markers;
 mod test_results_producers;
+mod test_time_windows;
 mod tree;
 mod wait_worktree;
 mod workflow_steps;

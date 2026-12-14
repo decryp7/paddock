@@ -41,6 +41,7 @@ fn handle(ctx: &CallCtx, body: &[u8]) -> Result<Vec<u8>, RemoteError> {
         "env" => Ok(std::env::var(arg).unwrap_or_else(|_| "<unset>".into()).into_bytes()),
         "exit" => std::process::exit(arg.parse().unwrap_or(3)),
         "hang" => loop {
+            // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
             std::thread::sleep(Duration::from_secs(3600));
         },
         "panic" => panic!("handler panicked"),
@@ -61,6 +62,7 @@ fn handle(ctx: &CallCtx, body: &[u8]) -> Result<Vec<u8>, RemoteError> {
             let (n, ms) = arg.split_once(' ').unwrap_or((arg, "0"));
             let n: usize = n.parse().unwrap_or(0);
             let v = vec![1u8; n];
+            // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
             std::thread::sleep(Duration::from_millis(ms.parse().unwrap_or(0)));
             Ok(format!("ok {}", v.iter().step_by(4096).map(|b| *b as usize).sum::<usize>()).into_bytes())
         }
@@ -233,6 +235,7 @@ fn main() {
         // Opened before the lockdown, which may forbid opening it later.
         let mut finished = std::fs::File::create(std::path::Path::new(dir).join("finished")).expect("marker file");
         let r = debrief_ipc::child::child_main_speaking("Debrief", ProtocolVersion::UNVERSIONED, |_| Arc::new(handle));
+        // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
         std::thread::sleep(Duration::from_millis(600));
         let _ = std::io::Write::write_all(&mut finished, b"x");
         if let Err(e) = r {
@@ -266,6 +269,7 @@ fn main() {
             use std::io::Write;
             let _ = i.write_all(line.as_bytes());
             let _ = i.flush();
+            // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
             std::thread::sleep(Duration::from_secs(30));
         }
         let _ = c.kill();
@@ -282,6 +286,7 @@ fn main() {
     if args.iter().any(|a| a == "--no-connect") {
         lifeline();
         loop {
+            // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
             std::thread::sleep(Duration::from_secs(3600));
         }
     }
@@ -302,6 +307,7 @@ fn main() {
             if let Ok(mut io) = debrief_ipc::link::handshake(&address, &token, "Debrief").await {
                 let _ = io.write_all(&bytes).await;
                 let _ = io.flush().await;
+                // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
         });

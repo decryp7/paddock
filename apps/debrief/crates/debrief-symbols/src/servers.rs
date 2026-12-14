@@ -345,21 +345,38 @@ mod tests {
     #[test]
     fn the_gate_bounds_concurrent_downloads() {
         struct Slow {
-            now: AtomicUsize,
+            now: Mutex<usize>,
+            entered: std::sync::Condvar,
             peak: AtomicUsize,
+            met: AtomicBool,
         }
         impl Fetcher for Slow {
             fn fetch(&self, k: &PdbKey, _: &Path) -> Result<PathBuf, FetchError> {
-                let n = self.now.fetch_add(1, Ordering::SeqCst) + 1;
-                self.peak.fetch_max(n, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(20));
-                self.now.fetch_sub(1, Ordering::SeqCst);
+                let mut now = self.now.lock().unwrap();
+                *now += 1;
+                self.peak.fetch_max(*now, Ordering::SeqCst);
+                if *now >= 2 {
+                    self.met.store(true, Ordering::SeqCst);
+                    self.entered.notify_all();
+                }
+                if !self.met.load(Ordering::SeqCst) {
+                    // Until a second fetch is inside at once (an event, not a delay). A gate that lets only one in ends at the bound.
+                    // conformance: hang-guard: a gate broken down to one fetch never sees a second, so the test goes red after 30 s
+                    now = self
+                        .entered
+                        .wait_timeout_while(now, Duration::from_secs(30), |_| !self.met.load(Ordering::SeqCst))
+                        .unwrap()
+                        .0;
+                }
+                *now -= 1;
                 Err(FetchError::NotFound(k.name().to_string()))
             }
         }
         let slow = Slow {
-            now: AtomicUsize::new(0),
+            now: Mutex::new(0),
+            entered: std::sync::Condvar::new(),
             peak: AtomicUsize::new(0),
+            met: AtomicBool::new(false),
         };
         let gate = Arc::new(Gate::new(2));
         let keys: Vec<PdbKey> = (0..8).map(|i| key("m.pdb", i)).collect();

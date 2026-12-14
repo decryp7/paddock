@@ -1013,7 +1013,8 @@ fn transport_failures_are_classified() {
     let dir = tempfile::tempdir().unwrap();
     let (ctx, _) = job();
     // No answer in time: retried, then a network error.
-    let slow = Server::start(|r, _| partial(r, b"x").delay(Duration::from_secs(3)));
+    // The server never answers (until it is dropped), so the 100 ms response limit is what ends every attempt.
+    let slow = Server::start(|r, _| partial(r, b"x").delay(Duration::MAX));
     let d = Downloader::http(HttpConfig {
         response_timeout: Duration::from_millis(100),
         ..direct()
@@ -1030,15 +1031,15 @@ fn transport_failures_are_classified() {
     std::thread::spawn(move || {
         for mut conn in listener.incoming().flatten() {
             a2.fetch_add(1, Ordering::SeqCst);
-            // Read the client's hello, answer in plain text and keep the connection open a moment, so the client sees the
-            // answer rather than a reset.
+            // Read the client's hello, answer in plain text and keep the connection open until the client hangs up, so the
+            // client sees the answer rather than a reset.
             std::thread::spawn(move || {
                 let _ = std::io::Read::read(&mut conn, &mut [0u8; 4096]);
                 let _ = std::io::Write::write_all(
                     &mut conn,
                     b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n",
                 );
-                std::thread::sleep(Duration::from_millis(500));
+                let _ = std::io::copy(&mut conn, &mut std::io::sink());
             });
         }
     });

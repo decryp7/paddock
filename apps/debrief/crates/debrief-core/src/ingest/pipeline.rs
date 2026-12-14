@@ -275,15 +275,37 @@ mod tests {
     use anyhow::Result;
     use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
     use std::sync::Arc;
-    use std::time::Instant;
 
-    /// Records the ids handed out per path; reading a source can be made slow.
+    /// A gate in front of `begin_source`: from the `from`-th call on (0-based) every call waits inside `gate` until the test
+    /// opens it (no sleep stands in for "slow"); the test sees a call held through `Gate::wait_for_waiters`.
+    struct Hold {
+        from: usize,
+        gate: paddock_testkit::Gate,
+    }
+
+    /// Records the ids handed out per path; reading a source can be held at a gate.
     #[derive(Default)]
     struct Sink {
         next_source: AtomicU32,
         next_id: AtomicU64,
         began: Mutex<Vec<(u32, String)>>,
-        slow: Duration,
+        calls: std::sync::atomic::AtomicUsize,
+        hold: Option<Hold>,
+    }
+
+    impl Sink {
+        /// A sink that holds `begin_source` from call `from` on: `wait_for_waiters` on the gate says a call is held, opening it
+        /// lets every held call go.
+        fn held_from(from: usize) -> (Sink, paddock_testkit::Gate) {
+            let gate = paddock_testkit::Gate::new();
+            (
+                Sink {
+                    hold: Some(Hold { from, gate: gate.clone() }),
+                    ..Sink::default()
+                },
+                gate,
+            )
+        }
     }
 
     impl SharedSink for Sink {
@@ -291,7 +313,12 @@ mod tests {
             Ok(SourceId(self.next_source.fetch_add(n, Ordering::SeqCst)))
         }
         fn begin_source(&self, s: &NewSource, id: Option<SourceId>) -> Result<SourceId> {
-            std::thread::sleep(self.slow);
+            if let Some(h) = &self.hold {
+                if self.calls.fetch_add(1, Ordering::SeqCst) >= h.from {
+                    // Held until the test opens the gate: the condition, never a time.
+                    h.gate.wait();
+                }
+            }
             let id = id.unwrap_or_else(|| SourceId(self.next_source.fetch_add(1, Ordering::SeqCst)));
             self.began.lock().unwrap().push((id.0, s.path.clone()));
             Ok(id)
@@ -407,33 +434,27 @@ mod tests {
     #[test]
     fn the_walk_is_held_back_by_the_queue_and_finding_overlaps_importing() {
         let tree = Tree::new(150);
-        let sink = Sink {
-            slow: Duration::from_millis(8),
-            ..Sink::default()
-        };
+        // One worker, held on its second source: the walk fills the queue of 4 and then cannot go on.
+        let (sink, gate) = Sink::held_from(1);
         let progress = ImportProgress::default();
-        let mut max_found_early = 0;
-        let mut overlap = false;
-        let mut phases = Vec::new();
         std::thread::scope(|s| {
             let job = s.spawn(|| run(&tree, &sink, &progress, &opts(1, 4)));
-            while !job.is_finished() {
+            gate.wait_for_waiters("the worker to be held on its second source", 1);
+            paddock_testkit::wait_until("importing while still finding", || {
                 let p = progress.snapshot();
-                if p.phase == ImportPhase::Importing && p.finding && p.done > 0 {
-                    overlap = true;
-                    assert!(p.total >= p.done, "{p:?}");
-                    // Imported + in flight (2) + queued (4) + the entry the walk holds + the one being dispatched.
-                    max_found_early = max_found_early.max(p.total - p.done);
-                }
-                if phases.last() != Some(&p.phase) {
-                    phases.push(p.phase);
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
+                p.phase == ImportPhase::Importing && p.finding && p.done > 0
+            });
+            let p = progress.snapshot();
+            assert!(p.total >= p.done, "{p:?}");
+            // Imported + in flight (2) + queued (4) + the entry the walk holds + the one being dispatched.
+            assert!(
+                p.total - p.done <= 12,
+                "the walk ran {} files ahead of a queue of 4",
+                p.total - p.done
+            );
+            gate.open();
             assert_eq!(job.join().unwrap().len(), 150);
         });
-        assert!(overlap, "never saw importing while still finding: {phases:?}");
-        assert!(max_found_early <= 12, "the walk ran {max_found_early} files ahead of a queue of 4");
         let end = progress.snapshot();
         assert_eq!((end.done, end.total, end.finding), (150, 150, false));
     }
@@ -441,21 +462,16 @@ mod tests {
     #[test]
     fn cancel_stops_the_walk_and_the_import_and_lists_the_rest_as_not_imported() {
         let tree = Tree::new(400);
-        let sink = Sink {
-            slow: Duration::from_millis(10),
-            ..Sink::default()
-        };
+        // Every source is held until the cancel is set, so only the sources in flight (one per worker) are read after it.
+        let (sink, gate) = Sink::held_from(0);
         let progress = ImportProgress::default();
-        let started = Instant::now();
         let out = std::thread::scope(|s| {
             let job = s.spawn(|| run(&tree, &sink, &progress, &opts(2, 8)));
-            while sink.began.lock().unwrap().is_empty() {
-                std::thread::yield_now();
-            }
+            gate.wait_for_waiters("a source to be held", 1);
             progress.cancel();
+            gate.open();
             job.join().unwrap()
         });
-        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
         let read = sink.began.lock().unwrap().len();
         let skipped = out
             .iter()

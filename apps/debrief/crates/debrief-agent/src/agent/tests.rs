@@ -187,19 +187,39 @@ fn trigger_errors_are_logged() {
     );
 }
 
+/// A fake clock that sets `stop` once its time reaches `at`: the loop is stopped by fake time, never by a real sleep.
+struct StopAfter {
+    inner: Arc<FakeClock>,
+    at: jiff::Timestamp,
+    stop: Arc<AtomicBool>,
+}
+
+impl Clock for StopAfter {
+    fn now(&self) -> jiff::Timestamp {
+        self.inner.now()
+    }
+
+    fn sleep(&self, d: Duration, s: &AtomicBool) {
+        self.inner.sleep(d, s);
+        if self.inner.now() >= self.at {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 #[test]
 fn run_loop_stops_and_waits() {
     let out = tempfile::tempdir().unwrap();
-    let e = env();
+    let mut e = env();
     let stop = Arc::new(AtomicBool::new(false));
-    let mut agent = Agent::new(config(out.path(), ""), e.deps.clone(), stop.clone());
-    let flag = stop.clone();
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(100));
-        flag.store(true, Ordering::Relaxed);
+    // Stops five minutes after the 02:00 tick, so the loop always starts the run before it ends.
+    e.deps.job.clock = Arc::new(StopAfter {
+        inner: e.clock.clone(),
+        at: crate::testing::utc_at(2026, 10, 17, 2, 5, 0),
+        stop: stop.clone(),
     });
+    let mut agent = Agent::new(config(out.path(), ""), e.deps.clone(), stop.clone());
     agent.run();
-    t.join().unwrap();
     assert!(agent.running.is_empty());
     let msgs = e.sink.messages();
     assert_eq!(msgs.first().map(String::as_str), Some("Agent started"));

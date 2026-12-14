@@ -483,7 +483,7 @@ fn kill(w: &StoreWorker) -> u32 {
 /// answer a call (a busy machine stretches that window), so a test that asks "which worker answers now?" waits here.
 /// `waitid` with `WNOWAIT` blocks until the child (the worker is this process's child) has exited and leaves it
 /// unreaped, so the supervisor still collects its exit status; `ECHILD` means the supervisor reaped it already.
-fn kill_and_wait(w: &StoreWorker) {
+fn kill_and_wait(w: &StoreWorker) -> u32 {
     let pid = kill(w);
     #[cfg(unix)]
     {
@@ -505,8 +505,7 @@ fn kill_and_wait(w: &StoreWorker) {
             }
         }
     }
-    #[cfg(not(unix))]
-    let _ = pid;
+    pid
 }
 
 #[test]
@@ -522,48 +521,45 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
     let session = store.open(std::slice::from_ref(&logs.0)).unwrap();
     // Kill once the import is under way (or already over): a condition on the session, not a guessed time.
     paddock_testkit::wait_until("the import to start", || session.is_finished() || session.progress().running);
-    let pid = kill(&w);
+    // The old worker must be gone before "which worker answers now?" is asked, or it can still answer.
+    let pid = kill_and_wait(&w);
     match session.wait() {
         Ok(_) => {} // finished before the kill landed
         Err(e) => assert!(e.is_retryable(), "{e}"),
     }
     // The store reopens on the new worker, with whatever the import had committed (or nothing).
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let summary = loop {
-        match store.summary() {
-            Ok(s) => break s,
-            Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => panic!("{e}"),
-        }
-    };
-    assert_ne!(w.status().pid, Some(pid));
+    // The store answers again once the supervisor started the new worker: poll on that state (a retryable error is "not yet").
+    let summary = paddock_testkit::wait_for("the store to reopen on the new worker", || match store.summary() {
+        Ok(s) => Some(s),
+        Err(e) if e.is_retryable() => None,
+        Err(e) => panic!("{e}"),
+    });
+    paddock_testkit::wait_until("the status to name the new worker", || w.status().pid.is_some_and(|p| p != pid));
     // Importing again completes.
     store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
     let total = store.summary().unwrap().total;
     assert!(total > 10_000 && total >= summary.total, "{total}");
     // Mid-query: a long analysis on another thread fails (retryable) or finishes; the next call works.
     let s2 = store.clone();
+    let begun = paddock_env::in_flight::InFlight::begun(&w);
     let running = std::thread::spawn(move || {
         s2.patterns(&debrief_core::api::QueryRequest { query: Default::default() })
             .map(|_| ())
     });
-    std::thread::sleep(Duration::from_millis(30));
+    // The call is in flight once the client accepted it (the worker's in-flight signal, decision 397); the kill then lands on
+    // the call or after it ended, and both end the test the same way.
+    paddock_testkit::wait_begun("the analysis call to begin", &w, begun + 1);
     kill(&w);
     match running.join().unwrap() {
         Ok(()) => {}
         Err(e) => assert!(e.is_retryable(), "{e}"),
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match store.summary() {
-            Ok(s) => {
-                assert_eq!(s.total, total, "nothing lost");
-                break;
-            }
-            Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => panic!("{e}"),
-        }
-    }
+    let reopened = paddock_testkit::wait_for("the store to reopen on the new worker", || match store.summary() {
+        Ok(s) => Some(s),
+        Err(e) if e.is_retryable() => None,
+        Err(e) => panic!("{e}"),
+    });
+    assert_eq!(reopened.total, total, "nothing lost");
     w.shutdown();
 }
 
@@ -671,6 +667,7 @@ fn the_store_pane_reaches_the_worker() {
     let out = control.scope(|| store.sql_run(&sql("SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3")));
     cancel.join().unwrap();
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
+    // conformance: hang-guard — the statement counts to 10^12 and only the cancel ends it; 20 s only detects a missed cancel
     assert!(started.elapsed() < Duration::from_secs(20));
     assert_eq!(
         store.sql_run(&sql("SELECT 7")).unwrap().rows[0][0],

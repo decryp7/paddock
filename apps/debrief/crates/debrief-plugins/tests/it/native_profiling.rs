@@ -102,8 +102,10 @@ fn samples_a_process_out_of_process_and_reports_the_capture_as_a_task() {
         "{:?}",
         p.notes
     );
-    // The task started and ended (the shell turns it into a Job).
-    std::thread::sleep(Duration::from_millis(500));
+    // The task started and ended (the shell turns it into a Job). The report follows the capture's end: wait for it.
+    paddock_testkit::wait_until("the capture task to be reported finished", || {
+        tasks.0.lock().unwrap().iter().any(|t| t.starts_with("finished native-profiler"))
+    });
     let seen = tasks.0.lock().unwrap().clone();
     assert!(
         seen.iter()

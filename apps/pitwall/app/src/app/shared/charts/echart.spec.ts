@@ -23,14 +23,22 @@ const flushFrames = () => {
   frames = [];
   run.forEach((f) => f(0));
 };
-const tick = () => new Promise((r) => setTimeout(r, 0));
+/** Waits until the component has taken `chart` from the factory: it registered its handlers, after which it drew the pending option. */
+const taken = (chart: FakeChart) => vi.waitFor(() => expect(chart.handlers.size).toBeGreaterThan(0));
 
 async function setup(factory?: ChartFactory) {
   FakeChart.all = [];
-  TestBed.configureTestingModule({ providers: [{ provide: CHART_FACTORY, useValue: factory ?? (() => Promise.resolve(new FakeChart())) }] });
+  let asked = false;
+  const make: ChartFactory = (el) => {
+    asked = true;
+    return (factory ?? (() => Promise.resolve(new FakeChart())))(el);
+  };
+  TestBed.configureTestingModule({ providers: [{ provide: CHART_FACTORY, useValue: make }] });
   const fixture: ComponentFixture<Host> = TestBed.createComponent(Host);
   fixture.detectChanges();
-  await tick();
+  // The component asked the factory (after its first render); a default factory then also answers and the chart is taken.
+  await vi.waitFor(() => expect(asked).toBe(true));
+  if (!factory) await vi.waitFor(() => expect(FakeChart.all[0]?.handlers.size).toBeGreaterThan(0));
   fixture.detectChanges();
   return { fixture, host: fixture.componentInstance, el: fixture.nativeElement.querySelector('pw-echart') as HTMLElement };
 }
@@ -109,7 +117,7 @@ describe('EChart', () => {
     flushFrames();
     const chart = new FakeChart();
     resolve(chart);
-    await tick();
+    await taken(chart);
     expect(chart.options.length).toBe(1);
     expect(chart.options[0]!.option).toEqual({ series: [{ data: [9] }] });
   });
@@ -155,8 +163,7 @@ describe('EChart', () => {
     fixture.destroy();
     const late = new FakeChart();
     resolve(late);
-    await tick();
-    expect(late.disposed).toBe(true);
+    await vi.waitFor(() => expect(late.disposed).toBe(true));
     expect(late.options.length).toBe(0);
   });
 });
