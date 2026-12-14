@@ -121,11 +121,7 @@ fn live_c136_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c136_an_unreadable_spec_is_not_measured() {
-    crate::ported::blind(
-        "c136-blind-source",
-        "C136",
-        &[("apps/a/src/a.spec.ts", "it('x', () => {\n  new MockBackend({ liveMs: 20 });\n});\n")],
-        "apps/a/src/a.spec.ts",
-        "JS: an error finding of its own, not measured: the file cannot be read",
-    );
+    let d = crate::ported::tree_of(&[("apps/a/src/a.spec.ts", "it('x', () => {\n  new MockBackend({ liveMs: 20 });\n});\n")]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/a/src/a.spec.ts");
+    crate::ported::blind("c136-blind-source", "C136", d.path());
 }

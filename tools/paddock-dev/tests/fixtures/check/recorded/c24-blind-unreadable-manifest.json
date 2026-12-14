@@ -1,6 +1,7 @@
 {
+  "holds": "javascript",
   "reason": "A hashes.json that is there but cannot be read: the JavaScript check reported it as missing (a false statement); the port says not measured.",
-  "js": {
+  "answer": {
     "app": "fixture",
     "checks": [
       "C24"

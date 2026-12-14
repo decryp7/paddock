@@ -2,7 +2,7 @@
 //! Rust check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg(unix)]
-use crate::ported::{blind_at, unreadable_or_skip};
+use crate::ported::{blind, unreadable_or_skip};
 use crate::ported::{hold, live_tree_sound, rust_answer, tree_of};
 use paddock_dev::check::c24::parse_reviewed;
 use sha2::{Digest, Sha256};
@@ -260,7 +260,7 @@ fn blind_case(case: &str, path: &str) {
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
     let d = tree_of(&refs);
     unreadable_or_skip!(d.path(), path);
-    blind_at(case, "C24", d.path());
+    blind(case, "C24", d.path());
 }
 
 #[cfg(unix)]

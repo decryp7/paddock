@@ -95,13 +95,9 @@ fn its_own_source_does_not_say_generated() {
 #[cfg(unix)]
 #[test]
 fn a_registry_it_cannot_read_is_not_measured() {
-    crate::ported::blind(
-        "c116-blind-registry",
-        "C116",
-        &[("docs/generators.toml", REGISTRY), ("apps/y/Cargo.lock", CARGO_LOCK)],
-        "docs/generators.toml",
-        "the JavaScript check took an unreadable registry for none and reported nothing",
-    );
+    let d = crate::ported::tree_of(&[("docs/generators.toml", REGISTRY), ("apps/y/Cargo.lock", CARGO_LOCK)]);
+    crate::ported::unreadable_or_skip!(d.path(), "docs/generators.toml");
+    crate::ported::blind("c116-blind-registry", "C116", d.path());
 }
 
 #[test]

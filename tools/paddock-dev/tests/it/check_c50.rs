@@ -136,15 +136,11 @@ fn live_c50_the_root_and_each_app_run_and_answer_as_the_javascript_did() {
 #[test]
 fn c50_an_unreadable_source_is_not_measured_where_the_javascript_read_it_as_empty() {
     let lib = good_lib();
-    crate::ported::blind(
-        "c50-blind-source",
-        "C50",
-        &[
-            ("apps/a/app/src-tauri/Cargo.toml", CARGO),
-            ("apps/a/app/src-tauri/src/lib.rs", &lib),
-            ("apps/a/app/src-tauri/tests/shell.rs", TEST),
-        ],
-        "apps/a/app/src-tauri/tests/shell.rs",
-        "JS: ctx.read is null, read as '', so no start test: an error",
-    );
+    let d = crate::ported::tree_of(&[
+        ("apps/a/app/src-tauri/Cargo.toml", CARGO),
+        ("apps/a/app/src-tauri/src/lib.rs", &lib),
+        ("apps/a/app/src-tauri/tests/shell.rs", TEST),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/a/app/src-tauri/tests/shell.rs");
+    crate::ported::blind("c50-blind-source", "C50", d.path());
 }

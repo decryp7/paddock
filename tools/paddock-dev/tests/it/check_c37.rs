@@ -201,11 +201,7 @@ fn live_c37_tree_run_is_sound() {
 fn c37_an_unreadable_manifest_is_not_measured_where_the_javascript_passed_over_it() {
     let files = workspace(&[]);
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    crate::ported::blind(
-        "c37-blind-manifest",
-        "C37",
-        &refs,
-        "crates/alpha/Cargo.toml",
-        "JS: tree.read is null, the crate is skipped, clean",
-    );
+    let d = crate::ported::tree_of(&refs);
+    crate::ported::unreadable_or_skip!(d.path(), "crates/alpha/Cargo.toml");
+    crate::ported::blind("c37-blind-manifest", "C37", d.path());
 }

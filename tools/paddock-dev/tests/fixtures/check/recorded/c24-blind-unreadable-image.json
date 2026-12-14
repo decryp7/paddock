@@ -1,6 +1,7 @@
 {
+  "holds": "javascript",
   "reason": "An image that is listed but cannot be read: the JavaScript check threw while hashing it; the port says not measured.",
-  "js": {
+  "answer": {
     "app": "fixture",
     "checks": [
       "C24"

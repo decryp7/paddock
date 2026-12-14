@@ -138,14 +138,10 @@ fn live_c137_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c137_an_unreadable_contract_is_not_measured() {
-    crate::ported::blind(
-        "c137-blind-contract",
-        "C137",
-        &[
-            (SPEC, IMPORT),
-            ("apps/debrief/paddock.ci.json", "{\"e2e\":[\"npm run build:e2e -w ui\"]}"),
-        ],
-        "apps/debrief/paddock.ci.json",
-        "JS: ctx.read is null, JSON.parse('') throws, so the contract cannot be read: an error",
-    );
+    let d = crate::ported::tree_of(&[
+        (SPEC, IMPORT),
+        ("apps/debrief/paddock.ci.json", "{\"e2e\":[\"npm run build:e2e -w ui\"]}"),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/debrief/paddock.ci.json");
+    crate::ported::blind("c137-blind-contract", "C137", d.path());
 }

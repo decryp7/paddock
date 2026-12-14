@@ -84,17 +84,12 @@ fn no_workflow_or_one_that_does_not_parse_is_check_broken() {
 #[cfg(unix)]
 #[test]
 fn a_contract_it_cannot_read_is_not_measured() {
-    crate::ported::blind_as(
-        "c167-blind-contract",
-        "C167",
-        &[
-            ("ui/paddock.ci.json", "{\"scripts\":[\"npm run test:scripts\"]}"),
-            (W, &job(&full(), "", "./dev ci run ui scripts")),
-        ],
-        "ui/paddock.ci.json",
-        "the JavaScript check took an unreadable contract for a missing one and passed the job",
-        "paddock",
-    );
+    let d = crate::ported::tree_of(&[
+        ("ui/paddock.ci.json", "{\"scripts\":[\"npm run test:scripts\"]}"),
+        (W, &job(&full(), "", "./dev ci run ui scripts")),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "ui/paddock.ci.json");
+    crate::ported::blind_run("c167-blind-contract", "C167", d.path(), "paddock", None);
 }
 
 #[test]

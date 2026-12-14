@@ -2,7 +2,7 @@
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg(unix)]
-use crate::ported::{blind_at, unreadable_or_skip};
+use crate::ported::{blind, unreadable_or_skip};
 use crate::ported::{hold, live_tree_sound, tree_of};
 
 const CONF: &str = "app/src-tauri/tauri.conf.json";
@@ -93,7 +93,7 @@ fn c34_a_bin_table_is_found_a_missing_crate_warns_and_no_sidecars_is_fine() {
 #[test]
 fn c34_a_tauri_config_that_is_not_json_is_not_measured_not_a_config_without_sidecars() {
     let d = tree_of(&[(CONF, "{ nope"), ("paddock.conformance.json", DECLARED)]);
-    blind_at("c34-blind-config-not-json", "C34", d.path());
+    blind("c34-blind-config-not-json", "C34", d.path());
 }
 
 #[cfg(unix)]
@@ -106,7 +106,7 @@ fn c34_an_unreadable_source_is_not_measured_not_a_missing_flag() {
         ("crates/svc/src/main.rs", "fn main() { self_test() }"),
     ]);
     unreadable_or_skip!(d.path(), "crates/svc/src/main.rs");
-    blind_at("c34-blind-unreadable-source", "C34", d.path());
+    blind("c34-blind-unreadable-source", "C34", d.path());
 }
 
 #[cfg(unix)]
@@ -119,7 +119,7 @@ fn c34_an_unreadable_crate_manifest_is_not_measured_not_a_missing_crate() {
         ("crates/svc/src/main.rs", "fn main() { self_test() }"),
     ]);
     unreadable_or_skip!(d.path(), "crates/svc/Cargo.toml");
-    blind_at("c34-blind-unreadable-manifest", "C34", d.path());
+    blind("c34-blind-unreadable-manifest", "C34", d.path());
 }
 
 #[test]
