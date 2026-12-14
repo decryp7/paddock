@@ -124,11 +124,7 @@ fn live_c43_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c43_an_unreadable_stylesheet_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
-        "c43-blind-source",
-        "C43",
-        &[("apps/a/src/x.scss", "th { position: sticky; top: 0; }\n")],
-        "apps/a/src/x.scss",
-        "JS: ctx.read is null, read as '', no sticky rule, clean",
-    );
+    let d = crate::ported::tree_of(&[("apps/a/src/x.scss", "th { position: sticky; top: 0; }\n")]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/a/src/x.scss");
+    crate::ported::blind("c43-blind-source", "C43", d.path());
 }

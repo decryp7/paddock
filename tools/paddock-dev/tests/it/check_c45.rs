@@ -68,11 +68,7 @@ fn live_c45_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c45_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
-        "c45-blind-source",
-        "C45",
-        &[("crates/a/src/lib.rs", PROD)],
-        "crates/a/src/lib.rs",
-        "JS: ctx.read is null, the file is skipped, clean",
-    );
+    let d = crate::ported::tree_of(&[("crates/a/src/lib.rs", PROD)]);
+    crate::ported::unreadable_or_skip!(d.path(), "crates/a/src/lib.rs");
+    crate::ported::blind("c45-blind-source", "C45", d.path());
 }

@@ -1,6 +1,7 @@
 {
+  "holds": "javascript",
   "reason": "A REVIEWED.md that is there but cannot be read: the JavaScript check took it for an empty list; the port says not measured.",
-  "js": {
+  "answer": {
     "app": "fixture",
     "checks": [
       "C24"

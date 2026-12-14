@@ -40,15 +40,58 @@ pub(crate) fn write(p: &std::path::Path, v: &Value) {
     std::fs::write(p, text).unwrap();
 }
 
-/// The deliberate difference recorded for `case` (`{ "reason", "js": <the JavaScript check's answer> }`): where the JavaScript check answered
-/// a pass, an empty list or a crash for a tree it could not look at, and the port answers `not measured` (ER-33). The file is written by hand
-/// from the JavaScript answer, never blessed.
+/// Which side's answer a blind case's record holds ([`crate::ported::blind`]).
 #[cfg(unix)]
-pub(crate) fn deliberate(case: &str) -> Value {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Holds {
+    /// The port's answer: compared on every run, rewritten by the bless.
+    Rust,
+    /// What the JavaScript check answered on the same tree, written when the port was made; never blessed.
+    JavaScript,
+}
+
+/// A blind case's record: whose answer it holds, why the two hosts differ, and the answer.
+#[cfg(unix)]
+pub(crate) struct BlindRecord {
+    /// Whose answer `answer` is.
+    pub holds: Holds,
+    /// The held answer (scrubbed when it is the port's).
+    pub answer: Value,
+}
+
+/// The record of blind case `case` (`{ "holds", "reason", "answer" }`), read; with `PADDOCK_GOLDEN_BLESS=1` a record that holds the
+/// port's answer is first rewritten with `ours`, keeping its `holds` and `reason`. A record with no `reason` of a few words, or a `holds`
+/// other than `rust` or `javascript`, fails: the record must say which side it holds and why.
+#[cfg(unix)]
+pub(crate) fn blind_record(case: &str, ours: &Value) -> BlindRecord {
     let p = path(case);
-    let text =
-        std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("no recorded deliberate difference for {case} ({e}): {}", p.display()));
-    serde_json::from_str(&text).unwrap()
+    let text = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+        panic!(
+            "no blind-case record for {case} ({e}): write {} with `holds` (rust or javascript), `reason` and `answer`, then bless a rust one",
+            p.display()
+        )
+    });
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        v["reason"].as_str().is_some_and(|r| r.len() > 20),
+        "{case}: the record says why the hosts differ (`reason`)"
+    );
+    let holds = match v["holds"].as_str() {
+        Some("rust") => Holds::Rust,
+        Some("javascript") => Holds::JavaScript,
+        other => panic!("{case}: `holds` is {other:?}; it names whose answer the record keeps: `rust` or `javascript`"),
+    };
+    if holds == Holds::Rust && crate::golden::bless() {
+        v["answer"] = scrub(ours.clone());
+        write(&p, &v);
+        v = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+    }
+    let answer = if holds == Holds::Rust {
+        scrub(v["answer"].clone())
+    } else {
+        v["answer"].clone()
+    };
+    BlindRecord { holds, answer }
 }
 
 fn read(case: &str, p: &std::path::Path) -> Value {

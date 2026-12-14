@@ -40,7 +40,11 @@ fn c190_reports_a_bare_hard_link_as_a_warning() {
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
     assert_eq!(got, vec![("crates/x/src/stand_in.rs", 2)], "{:?}", r.findings);
-    assert!(r.findings[0].fix.contains("program_file::place"), "the shared function is named: {:?}", r.findings);
+    assert!(
+        r.findings[0].fix.contains("program_file::place"),
+        "the shared function is named: {:?}",
+        r.findings
+    );
     assert_eq!((r.errors(), r.warnings()), (0, 1));
 }
 
@@ -56,8 +60,12 @@ fn c190_passes_the_shared_function_and_a_reasoned_waiver() {
         ("crates/z/src/lock.rs", bare_marker),
     ]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    let open: Vec<(&str, usize)> =
-        r.findings.iter().filter(|f| f.inline_waiver.is_none()).map(|f| (f.file.as_str(), f.line)).collect();
+    let open: Vec<(&str, usize)> = r
+        .findings
+        .iter()
+        .filter(|f| f.inline_waiver.is_none())
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
     assert_eq!(open, vec![("crates/z/src/lock.rs", 3)], "{:?}", r.findings);
 }
 

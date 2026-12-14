@@ -2,7 +2,7 @@
 //! check against the JavaScript check's answers, on the cases of the JavaScript test and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #[cfg(unix)]
-use crate::ported::{blind_at, unreadable_or_skip};
+use crate::ported::{blind, unreadable_or_skip};
 use crate::ported::{hold, live_tree_sound, tree_of};
 
 const W: &str = ".gitea/workflows/build.yml";
@@ -71,7 +71,7 @@ fn c06_fails_closed_without_workflows_and_a_step_without_keys_is_fine() {
 fn c06_an_unreadable_workflow_is_not_measured_not_a_pass() {
     let d = tree_of(&[(W, &wf("npx tauri build", true))]);
     unreadable_or_skip!(d.path(), W);
-    blind_at("c06-blind-unreadable-workflow", "C06", d.path());
+    blind("c06-blind-unreadable-workflow", "C06", d.path());
 }
 
 #[cfg(unix)]
@@ -79,7 +79,7 @@ fn c06_an_unreadable_workflow_is_not_measured_not_a_pass() {
 fn c06_an_unreadable_script_a_step_runs_is_not_measured_not_a_verdict() {
     let d = tree_of(&[(W, &wf("bash s.sh", true)), ("s.sh", "tauri build\n")]);
     unreadable_or_skip!(d.path(), "s.sh");
-    blind_at("c06-blind-unreadable-script", "C06", d.path());
+    blind("c06-blind-unreadable-script", "C06", d.path());
 }
 
 #[test]

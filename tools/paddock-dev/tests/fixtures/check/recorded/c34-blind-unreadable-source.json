@@ -1,6 +1,7 @@
 {
+  "holds": "javascript",
   "reason": "A Rust source that cannot be read: the JavaScript check took it for a source without the flag; the port says not measured.",
-  "js": {
+  "answer": {
     "app": "fixture",
     "checks": [
       "C34"

@@ -1,6 +1,7 @@
 {
+  "holds": "javascript",
   "reason": "A script a step runs that cannot be read: the JavaScript check took it for an empty script; the port says not measured.",
-  "js": {
+  "answer": {
     "app": "fixture",
     "checks": [
       "C06"

@@ -72,13 +72,9 @@ fn the_runner_reports_warnings_only() {
 #[cfg(unix)]
 #[test]
 fn a_file_in_scope_it_cannot_read_is_not_measured() {
-    crate::ported::blind(
-        "c172-blind",
-        "C172",
-        &[("tools/githooks/pre-push", "docker run x\n")],
-        "tools/githooks/pre-push",
-        "the JavaScript check passed over a file it could not read",
-    );
+    let d = crate::ported::tree_of(&[("tools/githooks/pre-push", "docker run x\n")]);
+    crate::ported::unreadable_or_skip!(d.path(), "tools/githooks/pre-push");
+    crate::ported::blind("c172-blind", "C172", d.path());
 }
 
 #[test]
