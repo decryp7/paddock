@@ -7,6 +7,7 @@ mod build_cost;
 mod build_env;
 mod build_jobs;
 mod build_jobs_golden;
+mod bundle_budget;
 mod cargo_target_lint;
 mod check;
 mod check_allow_list;

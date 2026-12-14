@@ -168,6 +168,12 @@ pub const ROWS: &[RowKind] = &[
     per_workspace("tsc"),
     per_workspace("eslint"),
     per_workspace("playwright-list"),
+    // Decision 416: an app with a first-paint JS budget is built and measured here; the apps that break one are the inactive ones, so it runs
+    // for them too. Not `slow`: the slow set is the host tests alone (the train's ER-53 split).
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("bundle-budget")
+    },
     fixed("moved-paths"),
     fixed("pitwall-deny"),
     RowKind {

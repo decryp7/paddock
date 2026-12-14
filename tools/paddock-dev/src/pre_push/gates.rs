@@ -173,6 +173,8 @@ pub struct Facts {
     pub rule54: Rule54Fact,
     /// The TypeScript projects the plan reaches and whether their tools are installed (the `tsc`, `eslint` and `playwright-list` rows).
     pub ts: super::ts_rows::TsFacts,
+    /// The apps with a first-paint budget the plan reaches (the `bundle-budget` rows, decision 416).
+    pub budget: super::bundle_budget::BudgetFacts,
 }
 
 /// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial
@@ -445,6 +447,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.extend(member_tests(plan, change, facts));
     out.extend(text_audits(plan, facts));
     out.extend(super::ts_rows::rows(change, facts));
+    out.extend(super::bundle_budget::rows(change, facts));
     let reaches_pitwall = plan["apps"].as_array().is_some_and(|a| a.iter().any(|x| x == "pitwall"));
     if reaches_pitwall && app_inactive(facts, "pitwall") {
         out.push(Planned::Skip {

@@ -48,6 +48,7 @@ pub(super) fn facts() -> Facts {
         priority: Default::default(),
         rule54: Default::default(),
         ts: Default::default(),
+        budget: Default::default(),
     }
 }
 
@@ -5000,6 +5001,15 @@ mod member_tests {
         let off = Facts {
             inactive: Ok(BTreeSet::from(["dyno".to_string()])),
             overlap: overlap_of("apps/dyno", &["dyno-app"]),
+            // The bundle-budget row (decision 416) is planned per reached app with a declared budget: dyno's is one.
+            budget: crate::pre_push::bundle_budget::BudgetFacts {
+                apps: Ok(vec![crate::pre_push::bundle_budget::BudgetApp {
+                    app: "dyno".into(),
+                    dir: "apps/dyno/app".into(),
+                    windows: vec!["main".into()],
+                }]),
+                not_ready: None,
+            },
             // The TypeScript rows (decision 415) are planned per reached project: dyno's is one.
             ts: crate::pre_push::ts_rows::TsFacts {
                 projects: Ok(vec![crate::pre_push::ts_rows::TsProject {

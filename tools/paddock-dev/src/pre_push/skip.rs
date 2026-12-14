@@ -70,6 +70,8 @@ pub enum Untouched {
     ReleaseReach,
     /// No TypeScript project is reached, or none of its files changed (the `tsc`, `eslint` and `playwright-list` rows).
     TypeScript,
+    /// No app with a UI is reached, or the reached app declares no first-paint budget (the `bundle-budget` row).
+    BundleBudget,
 }
 
 /// A row this gate does not run in this shape of run.
@@ -144,6 +146,7 @@ impl SkipReason {
                 Untouched::NoMergeToRead => "no commit of its own since the base, so no merge to read".into(),
                 Untouched::ReleaseReach => "the change reaches no app with a release workflow through a shared crate or an inactive app's build inputs (rule 54, decision 306): no apps-on trial is asked".into(),
                 Untouched::TypeScript => "the change reaches no TypeScript project, or no file of it that this row checks (angular.json build and test tsconfigs, changed .ts files, tracked playwright.config.ts)".into(),
+                Untouched::BundleBudget => "the change reaches no app with a first-paint JS budget (`windowWeight` in apps/<app>/paddock.conformance.json)".into(),
                 Untouched::TextAudits => "no file changed that a declared text audit of an inactive app reads (`textAudits` in apps/<app>/paddock.ci.json)".into(),
             },
             SkipReason::NotHere(n) => match n {

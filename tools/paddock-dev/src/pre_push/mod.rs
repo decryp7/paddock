@@ -38,6 +38,7 @@ pub mod watchdog;
 
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
+pub mod bundle_budget;
 pub mod deny;
 pub mod detached_slow;
 pub mod exec;
@@ -1901,6 +1902,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         priority: Default::default(),
         rule54: Default::default(),
         ts: ts_rows::read(root, plan, &tracked_playwright_configs(root)),
+        budget: bundle_budget::read(root, plan),
     }
 }
 
@@ -2014,6 +2016,8 @@ fn log_known(state: &Path, pushed: &[String], remote: Option<&str>, trail: &[Str
         .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
+#[cfg(test)]
+mod bundle_budget_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
