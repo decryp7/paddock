@@ -502,7 +502,12 @@ mod tests {
         let marker = dir.join(".job-start");
         std::fs::write(&marker, "").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(&marker).unwrap().set_modified(later).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         let r = write(&args(plan, Some(marker), "o2")).unwrap();
         let p = parse_lines(&std::fs::read_to_string(dir.join("o2").join(RESULTS_FILE)).unwrap()).unwrap();
         assert!(!p.lines.iter().any(|l| matches!(l, Line::Plan { .. })));

@@ -154,7 +154,7 @@ fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
     );
 }
 
-/// The action uploads through the same pinned v4 fork as the plan job's `plan-record`, keeps the record as long as
+/// The action uploads through the one pinned v4 fork, keeps the record as long as
 /// `job_record::RETENTION_DAYS` says, reads no context a composite action does not get (C184), and calls `./dev ci job-record write`
 /// with flags the command has.
 #[test]
@@ -162,16 +162,7 @@ fn every_graded_job_of_ci_yml_ends_with_its_result_record() {
 fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_it_has() {
     use paddock_ci_config::yaml::{Node, parse};
     let ci = parse(&ci_text()).unwrap();
-    let plan_upload = ci
-        .get("jobs")
-        .and_then(|j| j.get("plan"))
-        .and_then(|p| p.get("steps"))
-        .map(Node::items)
-        .unwrap_or_default()
-        .iter()
-        .find_map(|s| s.get_text("uses").filter(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@")))
-        .expect("the plan job's upload step")
-        .to_string();
+    const FORK: &str = "ChristopherHX/gitea-upload-artifact@";
     let text = std::fs::read_to_string(root().join(".gitea/actions/job-record/action.yml"))
         .unwrap()
         .replace("\r\n", "\n");
@@ -184,11 +175,22 @@ fn the_job_record_action_uploads_through_the_pinned_fork_and_calls_the_command_i
                 .is_some_and(|u| u.starts_with("ChristopherHX/gitea-upload-artifact@"))
         })
         .expect("the action's upload step");
-    assert_eq!(
-        upload.get_text("uses"),
-        Some(plan_upload.as_str()),
-        "the one pinned v4 fork (docs/research/2026-11-ci-artifacts-v4.md)"
-    );
+    // The one pinned v4 fork (docs/research/2026-11-ci-artifacts-v4.md): every upload of the action, and any in ci.yml, use the same pin.
+    let pins: std::collections::BTreeSet<&str> = steps
+        .iter()
+        .filter_map(|s| s.get_text("uses"))
+        .chain(
+            ci.get("jobs")
+                .map(Node::entries)
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|(_, j)| j.get("steps").map(Node::items).unwrap_or_default())
+                .filter_map(|s| s.get_text("uses")),
+        )
+        .filter(|u| u.starts_with(FORK))
+        .collect();
+    assert_eq!(pins.len(), 1, "one pin of the upload fork: {pins:?}");
+    assert!(upload.get_text("uses").is_some_and(|u| pins.contains(u)));
     let retention = upload.get("with").and_then(|w| w.get_text("retention-days")).unwrap();
     assert_eq!(retention, paddock_dev::ci_runs::job_record::RETENTION_DAYS.to_string());
     // No `vars`, `secrets`, `needs` or `env` context in any expression of the file (C184, user decision 172).

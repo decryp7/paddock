@@ -471,7 +471,10 @@ mod tests {
         const API: &str = "https://gitea.invalid/api/v1/repos/decryp7/paddock/actions";
         let record = serde_json::json!({"version": 1, "commit": "a".repeat(40), "scope": "plan scope: {}"});
         let text = write_lines(&[
-            Line::Step { name: "plan".into(), outcome: "success".into() },
+            Line::Step {
+                name: "plan".into(),
+                outcome: "success".into(),
+            },
             Line::Plan { record: record.clone() },
         ]);
         let mut f = Fake::default();
@@ -487,7 +490,17 @@ mod tests {
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
         assert_eq!(plan_record(&mut c, 7, 1), Ok(None));
         let mut f = Fake::default();
-        serve_results(&mut f, API, 7, PLAN_JOB, 9, &write_lines(&[Line::Step { name: "plan".into(), outcome: "success".into() }]));
+        serve_results(
+            &mut f,
+            API,
+            7,
+            PLAN_JOB,
+            9,
+            &write_lines(&[Line::Step {
+                name: "plan".into(),
+                outcome: "success".into(),
+            }]),
+        );
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "tok");
         assert_eq!(plan_record(&mut c, 7, 1), Ok(None));
         // An artifact that cannot be read is an error naming why, never "no record".

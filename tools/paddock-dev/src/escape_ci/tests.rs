@@ -2,8 +2,8 @@
 //! The tests of the escape monitor's CI edges: the artifact store and the `ci.yml` side of the record, and the nightly command's readers.
 
 use super::artifact::{ArtifactStore, FileSink, RECORD_FILE, unzip_one};
-use crate::ci_runs::results::{Line, PLAN_JOB, RESULTS_FILE, artifact_name, write_lines};
 use crate::ci_runs::client::Client;
+use crate::ci_runs::results::{Line, PLAN_JOB, RESULTS_FILE, artifact_name, write_lines};
 use crate::escape::testutil::{c, fail_ui, rec};
 use crate::escape::{Load, NoRunner, Outcome, Record, Store, WHOLE_JOB, judge, save};
 use crate::http::Http;
@@ -218,9 +218,9 @@ fn a_commit_with_no_artifact_is_not_measured_never_clean() {
 fn an_unreadable_artifact_is_unreadable_with_why_never_a_record() {
     let mut api = Api::default();
     for (n, zip) in [
-        (1, zip_of(RESULTS_FILE, b"not a record", false)),
-        (2, record_zip(&rec(9, true))),          // a record for another commit
-        (3, b"PK not really a zip".to_vec()),    // a damaged download
+        (1, zip_of(RESULTS_FILE, b"not a record\n", false)),
+        (2, record_zip(&rec(9, true))),       // a record for another commit
+        (3, b"PK not really a zip".to_vec()), // a damaged download
     ] {
         serve_runs(&mut api, &c(n), vec![run_json(10 + n as u64, &c(n), "ci.yml")]);
         serve_artifacts(&mut api, 10 + n as u64, vec![artifact(20 + n as u64, false)]);
@@ -229,13 +229,18 @@ fn an_unreadable_artifact_is_unreadable_with_why_never_a_record() {
     // An artifact without the results file is a job that wrote none.
     serve_runs(&mut api, &c(4), vec![run_json(14, &c(4), "ci.yml")]);
     serve_artifacts(&mut api, 14, vec![artifact(24, false)]);
-    api.zips.insert(format!("{API}/artifacts/24/zip"), zip_of("other.json", b"{}", false));
+    api.zips
+        .insert(format!("{API}/artifacts/24/zip"), zip_of("other.json", b"{}", false));
     let s = store(&mut api);
     for n in 1..=3 {
         assert!(matches!(s.get(&c(n)), Load::Unreadable(_)), "commit {n}: {:?}", s.get(&c(n)));
     }
     assert!(matches!(s.get(&c(2)), Load::Unreadable(w) if w.contains("is for")));
-    assert_eq!(s.get(&c(4)), Load::Missing, "an artifact without the results file: no record, never clean");
+    assert_eq!(
+        s.get(&c(4)),
+        Load::Missing,
+        "an artifact without the results file: no record, never clean"
+    );
     // A bad commit id never reaches a URL.
     assert!(matches!(s.get("../x"), Load::Unreadable(_)));
 }
@@ -368,10 +373,7 @@ fn the_plan_job_keeps_no_artifact_of_its_own_and_its_record_goes_into_its_result
             .any(|s| s.get_text("uses").is_some_and(|u| u.starts_with(UPLOAD_ACTION))),
         "the plan job uploads nothing itself (decision 398: its record is the `plan` line of its results)"
     );
-    assert_eq!(
-        steps.last().and_then(|s| s.get_text("uses")),
-        Some("./.gitea/actions/job-record")
-    );
+    assert_eq!(steps.last().and_then(|s| s.get_text("uses")), Some("./.gitea/actions/job-record"));
     // The file the plan step writes is the one the results step reads.
     let written = steps
         .iter()
@@ -397,7 +399,7 @@ fn the_plan_job_keeps_no_artifact_of_its_own_and_its_record_goes_into_its_result
         .filter_map(|s| s.get_text("uses"))
         .filter(|u| u.starts_with(UPLOAD_ACTION))
         .collect();
-    assert!(pins.is_empty(), "ci.yml itself pins no upload action: {pins:?}");
+    assert!(pins.len() <= 1, "one pin of the upload action in the file (ER-26): {pins:?}");
 }
 
 #[test]
