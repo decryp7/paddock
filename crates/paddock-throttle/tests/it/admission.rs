@@ -334,13 +334,16 @@ fn a_quick_row_never_starts_beside_a_container_run_and_a_container_run_waits_for
 fn no_waiter_holds_a_slot_not_even_a_quick_one() {
     let (rig, cfg) = rig_with(5);
     rig.load.set(15.0);
-    let ags: Vec<_> = (101..107).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    let ags: Vec<_> = (101..)
+        .take(CHEAP_LANE as usize + 4)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut qs: Vec<_> = (1..=4)
+    let mut qs: Vec<_> = (1..=CHEAP_LANE as usize + 2)
         .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
         .collect();
-    let mut long_waiter = Acquirer::new(&ags[5].h, long("W")).unwrap();
+    let mut long_waiter = Acquirer::new(&ags[CHEAP_LANE as usize + 3].h, long("W")).unwrap();
     let polls: Vec<_> = qs.iter_mut().map(Acquirer::poll).collect();
     assert_eq!(
         polls.iter().filter(|p| **p == Poll::Held).count(),
