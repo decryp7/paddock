@@ -17,13 +17,17 @@ fn red(run: u64) -> Nightly {
     }
 }
 
-fn no_acks(_: u64) -> Result<BTreeMap<String, String>, String> {
+fn no_acks(_: u64) -> Result<BTreeMap<String, Ack>, String> {
     Ok(BTreeMap::new())
 }
 
+fn not_landed(_: &str) -> Result<bool, String> {
+    Ok(false)
+}
+
 fn judged(latest: Result<Option<Nightly>, String>, acks: &[(&str, &str)]) -> Hold {
-    let acks: BTreeMap<String, String> = acks.iter().map(|(j, b)| (j.to_string(), b.to_string())).collect();
-    judge(latest, &mut |_| Ok(true), &mut |_| Ok(acks.clone()))
+    let acks: BTreeMap<String, Ack> = acks.iter().map(|(j, b)| (j.to_string(), Ack::branch(b))).collect();
+    judge(latest, &mut |_| Ok(true), &mut |_| Ok(acks.clone()), &mut not_landed)
 }
 
 /// User decision 359: a red nightly holds while a red job has no fix branch; each recorded branch releases its job, and with every job
@@ -57,7 +61,10 @@ fn a_green_nightly_is_clear() {
         red: Vec::new(),
         ..red(10031)
     };
-    assert!(matches!(judge(Ok(Some(green)), &mut |_| Ok(true), &mut no_acks), Hold::Clear(_)));
+    assert!(matches!(
+        judge(Ok(Some(green)), &mut |_| Ok(true), &mut no_acks, &mut not_landed),
+        Hold::Clear(_)
+    ));
 }
 
 /// ER-33: a nightly that cannot be read, none at all, one whose commit predates the rule, a commit the checkout lacks and unreadable
@@ -68,23 +75,39 @@ fn what_cannot_be_read_is_not_measured() {
         Hold::NotMeasured(why) => assert!(why.contains(phrase), "{why}"),
         other => panic!("{phrase}: {other:?}"),
     };
-    not(judge(Err("HTTP 500".into()), &mut |_| Ok(true), &mut no_acks), "HTTP 500");
-    not(judge(Ok(None), &mut |_| Ok(true), &mut no_acks), "no finished scheduled");
     not(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(false), &mut no_acks),
+        judge(Err("HTTP 500".into()), &mut |_| Ok(true), &mut no_acks, &mut not_landed),
+        "HTTP 500",
+    );
+    not(
+        judge(Ok(None), &mut |_| Ok(true), &mut no_acks, &mut not_landed),
+        "no finished scheduled",
+    );
+    not(
+        judge(Ok(Some(red(10023))), &mut |_| Ok(false), &mut no_acks, &mut not_landed),
         "no nightly has run since the rule landed",
     );
     not(
-        judge(Ok(Some(red(10023))), &mut |_| Err("no commit".into()), &mut no_acks),
+        judge(
+            Ok(Some(red(10023))),
+            &mut |_| Err("no commit".into()),
+            &mut no_acks,
+            &mut not_landed,
+        ),
         "no commit",
     );
     not(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut |_| Err("not JSON".into())),
+        judge(
+            Ok(Some(red(10023))),
+            &mut |_| Ok(true),
+            &mut |_| Err("not JSON".into()),
+            &mut not_landed,
+        ),
         "not JSON",
     );
     // Positive control: the rule's own commit, readable records, a red run: held.
     assert!(matches!(
-        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut no_acks),
+        judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut no_acks, &mut not_landed),
         Hold::Held { .. }
     ));
 }
@@ -94,12 +117,12 @@ fn a_fix_branch_is_recorded_per_run_and_only_for_a_red_job() {
     let dir = tempfile::tempdir().unwrap();
     let n = red(10023);
     assert!(read_acks(dir.path(), 10023).unwrap().is_empty(), "no file: nothing recorded");
-    record_ack(dir.path(), &n, "crate (windows-latest)", "fix/x").unwrap();
-    record_ack(dir.path(), &n, "e2e (webkit)", "fix/y").unwrap();
+    record_ack(dir.path(), &n, "crate (windows-latest)", &Ack::branch("fix/x")).unwrap();
+    record_ack(dir.path(), &n, "e2e (webkit)", &Ack::branch("fix/y")).unwrap();
     let got = read_acks(dir.path(), 10023).unwrap();
-    assert_eq!(got.get("crate (windows-latest)").map(String::as_str), Some("fix/x"));
-    assert_eq!(got.get("e2e (webkit)").map(String::as_str), Some("fix/y"));
-    let why = record_ack(dir.path(), &n, "ui", "fix/z").unwrap_err();
+    assert_eq!(got.get("crate (windows-latest)").and_then(|a| a.branch.as_deref()), Some("fix/x"));
+    assert_eq!(got.get("e2e (webkit)").and_then(|a| a.branch.as_deref()), Some("fix/y"));
+    let why = record_ack(dir.path(), &n, "ui", &Ack::branch("fix/z")).unwrap_err();
     assert!(why.contains("not a red job") && why.contains("crate (windows-latest)"), "{why}");
     // Another run's record is its own file.
     assert!(read_acks(dir.path(), 10031).unwrap().is_empty());
@@ -164,4 +187,171 @@ fn the_rule_is_read_from_the_nightlys_commit() {
     assert_eq!(has_rule(root, &before), Ok(false));
     assert_eq!(has_rule(root, &after), Ok(true));
     assert!(has_rule(root, &"f".repeat(40)).unwrap_err().contains("git fetch origin"));
+}
+
+const FIXED: &str = "1111111111111111111111111111111111111111";
+const OPEN: &str = "2222222222222222222222222222222222222222";
+
+fn with_commits(acks: &[(&str, Option<&str>, &str)], landed: &[&str]) -> Hold {
+    let acks: BTreeMap<String, Ack> = acks
+        .iter()
+        .map(|(j, b, c)| {
+            (
+                j.to_string(),
+                Ack {
+                    branch: b.map(str::to_string),
+                    commit: Some(c.to_string()),
+                },
+            )
+        })
+        .collect();
+    let landed: Vec<String> = landed.iter().map(|s| s.to_string()).collect();
+    judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut |_| Ok(acks.clone()), &mut |c| {
+        Ok(landed.iter().any(|l| l == c))
+    })
+}
+
+/// User decision 359, amended: a recorded fix whose commit is on main counts the job fixed; one that is not yet there is "fix pending:
+/// <branch>" and still lifts the hold, as a fix branch did before. A fix whose branch is gone (it landed) is recorded by its commit alone.
+#[test]
+fn a_fix_that_landed_is_fixed_and_one_not_yet_on_main_is_pending() {
+    let both = [("crate (windows-latest)", Some("fix/x"), FIXED), ("e2e (webkit)", None, OPEN)];
+    match with_commits(&both, &[FIXED]) {
+        Hold::Clear(seen) => {
+            assert!(seen.contains("crate (windows-latest) -> fixed"), "{seen}");
+            assert!(seen.contains("e2e (webkit) -> fix pending: 2222222222"), "{seen}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // A branch fix that has not landed: pending, named by the branch.
+    match with_commits(
+        &[
+            ("crate (windows-latest)", Some("fix/x"), OPEN),
+            ("e2e (webkit)", Some("fix/y"), OPEN),
+        ],
+        &[],
+    ) {
+        Hold::Clear(seen) => assert!(seen.contains("fix pending: fix/x") && seen.contains("fix pending: fix/y"), "{seen}"),
+        other => panic!("{other:?}"),
+    }
+    // A checkout that cannot say whether the commit is on main (not fetched) is pending with the reason, never fixed (ER-33).
+    let acks: BTreeMap<String, Ack> = red(10023)
+        .red
+        .iter()
+        .map(|j| {
+            (
+                j.job.clone(),
+                Ack {
+                    branch: Some("fix/x".into()),
+                    commit: Some(FIXED.into()),
+                },
+            )
+        })
+        .collect();
+    match judge(Ok(Some(red(10023))), &mut |_| Ok(true), &mut |_| Ok(acks.clone()), &mut |_| {
+        Err("no origin/main".into())
+    }) {
+        Hold::Clear(seen) => assert!(
+            seen.contains("fix pending: fix/x") && seen.contains("no origin/main") && !seen.contains("-> fixed"),
+            "{seen}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_recorded_commit_is_read_back_and_an_old_branch_only_record_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let n = red(10023);
+    let ack = Ack {
+        branch: None,
+        commit: Some(FIXED.into()),
+    };
+    record_ack(dir.path(), &n, "crate (windows-latest)", &ack).unwrap();
+    assert_eq!(read_acks(dir.path(), 10023).unwrap()["crate (windows-latest)"], ack);
+    // A record made before commits were kept: a bare branch name.
+    let p = ack_path(dir.path(), 10031);
+    std::fs::write(&p, r#"{"run":10031,"jobs":{"e2e (webkit)":"fix/old"}}"#).unwrap();
+    assert_eq!(read_acks(dir.path(), 10031).unwrap()["e2e (webkit)"], Ack::branch("fix/old"));
+    std::fs::write(&p, r#"{"run":10031,"jobs":{"e2e (webkit)":{}}}"#).unwrap();
+    assert!(read_acks(dir.path(), 10031).unwrap_err().contains("neither a branch nor a commit"));
+}
+
+/// A repository with `origin/main` at `landed` (the fix that merged; its branch was deleted), a pushed branch `origin/fix/open` at
+/// `open` (not on main), and nothing else. Built once per machine (rule 102).
+fn repo() -> (tempfile::TempDir, String, String) {
+    let template = paddock_testkit::git_fixture::template("nightly-ack-landed", include_str!("tests.rs"), |build, _ready| {
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(build)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the fix, merged"]);
+        let landed = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", &landed]);
+        git(&["checkout", "-q", "-b", "side", "HEAD~1"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "an open fix"]);
+        let open = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/fix/open", &open]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(build.join("landed.txt"), &landed).unwrap();
+        std::fs::write(build.join("open.txt"), &open).unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    paddock_testkit::git_fixture::copy_tree(&template, dir.path());
+    let read = |n: &str| std::fs::read_to_string(dir.path().join(n)).unwrap();
+    let (landed, open) = (read("landed.txt"), read("open.txt"));
+    (dir, landed, open)
+}
+
+/// The deleted-branch case (train bn, nightly 10301): a fix that landed has no `origin/<branch>` any more, and `--commit` records it;
+/// a branch alone resolves to its pushed commit; neither, a missing branch and an unknown commit are refused with the next step.
+#[test]
+fn a_fix_that_landed_is_recorded_by_its_commit_after_its_branch_is_deleted() {
+    let (dir, landed, open) = repo();
+    let root = dir.path();
+    // The branch is gone: by branch alone it is refused, and the message names --commit.
+    let why = resolve_ack(root, Some("fix/nightly-reds-12-13"), None).unwrap_err();
+    assert!(why.contains("--commit") && why.contains("no pushed copy"), "{why}");
+    // By commit it is recorded, with the branch as the label.
+    let ack = resolve_ack(root, Some("fix/nightly-reds-12-13"), Some(&landed)).unwrap();
+    assert_eq!(
+        (ack.branch.as_deref(), ack.commit.as_deref()),
+        (Some("fix/nightly-reds-12-13"), Some(landed.as_str()))
+    );
+    assert_eq!(
+        resolve_ack(root, None, Some(&landed[..12])).unwrap().commit.as_deref(),
+        Some(landed.as_str()),
+        "a short id is made whole"
+    );
+    assert!(landed_on_main(root, &landed).unwrap());
+    // A pushed branch resolves to the commit it names now, and is not on main yet.
+    let ack = resolve_ack(root, Some("fix/open"), None).unwrap();
+    assert_eq!(ack.commit.as_deref(), Some(open.as_str()));
+    assert!(!landed_on_main(root, &open).unwrap());
+    // Refusals.
+    assert!(resolve_ack(root, None, None).unwrap_err().contains("name the fix"));
+    assert!(
+        resolve_ack(root, None, Some(&"9".repeat(40)))
+            .unwrap_err()
+            .contains("not in this checkout")
+    );
+    assert!(
+        landed_on_main(root, &"9".repeat(40)).is_err(),
+        "a commit the checkout lacks is an error, never 'not landed'"
+    );
 }

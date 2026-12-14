@@ -910,13 +910,19 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     );
     // The hold: every red job open; recording all but one leaves that one; all of them, clear.
     let mut has_rule = |_: &str| Ok(true);
-    match nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(std::collections::BTreeMap::new())) {
+    match nightly_hold::judge(
+        Ok(Some(n.clone())),
+        &mut has_rule,
+        &mut |_| Ok(std::collections::BTreeMap::new()),
+        &mut |_| Ok(false),
+    ) {
         Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
         other => panic!("{other:?}"),
     }
-    let all: std::collections::BTreeMap<String, String> = n.red.iter().map(|j| (j.job.clone(), "fix/x".to_string())).collect();
+    let all: std::collections::BTreeMap<String, nightly_hold::Ack> =
+        n.red.iter().map(|j| (j.job.clone(), nightly_hold::Ack::branch("fix/x"))).collect();
     assert!(matches!(
-        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone())),
+        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone()), &mut |_| Ok(false)),
         Hold::Clear(_)
     ));
     // The fix items: one per red job, filed once.
