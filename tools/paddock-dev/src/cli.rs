@@ -1018,6 +1018,17 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         // The hook's answer is its own JSON on standard output, not a report, and its exit code is always 0.
         return hook::pre_tool_use(&mut std::io::stdin(), out, err);
     }
+    // The worktree root must be readable before anything touches it (user decision 421). `ci runner-health` is the program that reports a
+    // lost disk, so it runs regardless.
+    if !matches!(
+        cli.command,
+        Command::Ci {
+            command: CiCommand::RunnerHealth(_)
+        }
+    ) && let Err(e) = crate::root_access::check_at_start(&std::env::current_dir().unwrap_or_default(), &|k| std::env::var(k).ok())
+    {
+        return finish(if cli.json { Format::Json } else { Format::Text }, Err(e), out, err).code();
+    }
     let command = match cli.command {
         Command::Merge {
             command: MergeCommand::Check(a),

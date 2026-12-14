@@ -115,6 +115,7 @@ pub mod os_placement;
 pub mod packages;
 pub mod pathfind;
 pub mod places;
+pub mod root_access;
 pub mod plan;
 pub mod plan_cargo_lock;
 pub mod plan_ci;

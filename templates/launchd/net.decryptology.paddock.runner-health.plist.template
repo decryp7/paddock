@@ -18,7 +18,7 @@
   <array>
     <string>/bin/zsh</string>
     <string>-c</string>
-    <string>cd "__PADDOCK_CHECKOUT__" &amp;&amp; exec ./dev ci runner-health --once</string>
+    <string>if cd "__PADDOCK_CHECKOUT__" 2&gt;/dev/null &amp;&amp; [ -x ./dev ]; then ./dev ci runner-health --once; exit $?; fi; m="$HOME/Library/Application Support/paddock-runner-health/disk-lost"; [ -e "$m" ] || { mkdir -p "${m%/*}" &amp;&amp; : &gt; "$m" &amp;&amp; /usr/bin/osascript -e 'display notification "dev disk access lost: re-grant in Privacy &amp; Security" with title "Paddock: dev disk access lost"'; }; exit 6</string>
   </array>
   <key>StartInterval</key>
   <integer>300</integer>

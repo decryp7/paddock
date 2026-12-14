@@ -2,7 +2,6 @@ use super::*;
 use serde_json::json;
 
 const SERVER: &str = "https://gitea.invalid";
-const REPO: &str = "example/paddock";
 const TOKEN: &str = "secret-token-value";
 const LIMIT: u64 = 600;
 
@@ -70,11 +69,11 @@ fn probe(dir: &Path, api: &mut FakeApi, n: &mut FakeNotifier, now: u64) -> (Resu
         http: api,
         notifier: n,
         server: SERVER,
-        repo: REPO,
         token: TOKEN,
         state_path: &path,
         now,
         threshold_secs: LIMIT,
+        disk: None,
     }
     .run();
     (out, path)
@@ -157,7 +156,7 @@ fn the_probe_reads_the_runner_list_and_notifies_after_the_limit_across_runs_thro
     assert_eq!(n.sent.len(), 1, "{:?}", n.sent);
     assert_eq!(n.sent[0].0, "Paddock: runner offline");
     assert!(n.sent[0].1.contains("win-1") && n.sent[0].1.contains("10 min"), "{:?}", n.sent[0]);
-    assert_eq!(api.asked, [format!("{SERVER}/api/v1/repos/{REPO}/actions/runners?limit=50&page=1")]);
+    assert_eq!(api.asked, [format!("{SERVER}/api/v1/admin/actions/runners?limit=50&page=1")]);
     // The same state, a third run: still down, no second notice.
     let (out, _) = probe(dir.path(), &mut FakeApi::one(list()), &mut n, 1_000 + 2 * LIMIT);
     assert_eq!(out.expect("third").down, ["win-1"]);
@@ -252,14 +251,14 @@ fn a_runner_without_a_name_or_status_is_an_error_never_a_guess() {
         json!([{ "name": "x", "status": "" }]),
     ] {
         let mut api = FakeApi::one(bad);
-        assert!(read_runners(&mut api, SERVER, REPO, TOKEN).is_err());
+        assert!(read_runners(&mut api, SERVER, TOKEN).is_err());
     }
     let mut api = FakeApi {
         pages: vec![Ok(json!({ "total_count": 0 }))],
         asked: vec![],
         tokens: vec![],
     };
-    assert!(read_runners(&mut api, SERVER, REPO, TOKEN).is_err(), "no runners list");
+    assert!(read_runners(&mut api, SERVER, TOKEN).is_err(), "no runners list");
 }
 
 #[test]
@@ -271,7 +270,7 @@ fn a_long_list_is_read_page_by_page_and_a_list_past_the_bound_is_an_error() {
         asked: vec![],
         tokens: vec![],
     };
-    assert_eq!(read_runners(&mut api, SERVER, REPO, TOKEN).expect("three pages").len(), 120);
+    assert_eq!(read_runners(&mut api, SERVER, TOKEN).expect("three pages").len(), 120);
     assert_eq!(api.asked.len(), 3);
     let full_page =
         || json!({ "runners": (0..50).map(|i| runner(&format!("r{i}"), "idle")).collect::<Vec<_>>(), "total_count": 1_000_000 });
@@ -281,7 +280,7 @@ fn a_long_list_is_read_page_by_page_and_a_list_past_the_bound_is_an_error() {
         asked: vec![],
         tokens: vec![],
     };
-    let err = read_runners(&mut api, SERVER, REPO, TOKEN).expect_err("bounded");
+    let err = read_runners(&mut api, SERVER, TOKEN).expect_err("bounded");
     assert!(err.contains("more than"), "{err}");
     assert_eq!(api.asked.len(), MAX_PAGES);
 }
@@ -289,7 +288,7 @@ fn a_long_list_is_read_page_by_page_and_a_list_past_the_bound_is_an_error() {
 #[test]
 fn an_error_from_the_api_names_the_runner_api_requirement() {
     let mut api = FakeApi::down();
-    let err = read_runners(&mut api, SERVER, REPO, TOKEN).expect_err("down");
+    let err = read_runners(&mut api, SERVER, TOKEN).expect_err("down");
     assert!(err.contains("1.24"), "{err}");
 }
 
@@ -322,4 +321,152 @@ fn the_launch_agent_template_runs_this_command_every_five_minutes_with_no_machin
         "no machine path and no token in the file"
     );
     assert!(!text.contains("ProcessType"), "waited-for work stays at the normal level (rule 52)");
+}
+
+/// A fake file system: the probe's answer (an error text or ok), the marker, and the folders it was asked about.
+#[derive(Default)]
+struct FakeDisk {
+    fail: Option<String>,
+    marker: bool,
+    probed: Vec<PathBuf>,
+}
+
+impl DiskPort for FakeDisk {
+    fn probe(&mut self, dir: &Path, _body: &str) -> Result<(), String> {
+        self.probed.push(dir.to_path_buf());
+        self.fail.clone().map_or(Ok(()), Err)
+    }
+    fn marker_present(&mut self) -> bool {
+        self.marker
+    }
+    fn clear_marker(&mut self) {
+        self.marker = false;
+    }
+}
+
+fn probe_disk(dir: &Path, disk: &mut FakeDisk, n: &mut FakeNotifier, now: u64) -> Outcome {
+    let mut api = FakeApi::one(json!([runner("mac", "idle")]));
+    let path = dir.join("state.json");
+    let root = Path::new("/dev-disk-example");
+    Probe {
+        http: &mut api,
+        notifier: n,
+        server: SERVER,
+        token: TOKEN,
+        state_path: &path,
+        now,
+        threshold_secs: LIMIT,
+        disk: Some(DiskWatch { port: disk, dir: root }),
+    }
+    .run()
+    .expect("probe")
+}
+
+#[test]
+fn a_lost_dev_disk_is_announced_once_and_its_return_once() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut n = FakeNotifier::default();
+    let mut disk = FakeDisk::default();
+    let out = probe_disk(tmp.path(), &mut disk, &mut n, 0);
+    assert!(n.sent.is_empty() && out.down.is_empty(), "a healthy disk is silent");
+    assert_eq!(disk.probed, [PathBuf::from("/dev-disk-example")]);
+
+    disk.fail = Some("Operation not permitted (os error 1)".into());
+    let out = probe_disk(tmp.path(), &mut disk, &mut n, 300);
+    assert_eq!(n.sent.len(), 1, "{:?}", n.sent);
+    assert!(n.sent[0].1.starts_with("dev disk access lost: re-grant in Privacy & Security"), "{:?}", n.sent);
+    assert_eq!(out.down, [DISK]);
+    probe_disk(tmp.path(), &mut disk, &mut n, 600);
+    assert_eq!(n.sent.len(), 1, "still lost: no second notice");
+
+    disk.fail = None;
+    let out = probe_disk(tmp.path(), &mut disk, &mut n, 900);
+    assert_eq!(n.sent.len(), 2);
+    assert!(n.sent[1].0.contains("back"), "{:?}", n.sent);
+    assert!(out.down.is_empty());
+    probe_disk(tmp.path(), &mut disk, &mut n, 1200);
+    assert_eq!(n.sent.len(), 2, "back is announced once");
+}
+
+#[test]
+fn a_loss_whose_notice_was_not_delivered_is_sent_again_next_time() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut n = FakeNotifier {
+        broken: true,
+        ..FakeNotifier::default()
+    };
+    let mut disk = FakeDisk {
+        fail: Some("denied".into()),
+        ..FakeDisk::default()
+    };
+    probe_disk(tmp.path(), &mut disk, &mut n, 0);
+    n.broken = false;
+    probe_disk(tmp.path(), &mut disk, &mut n, 300);
+    assert_eq!(n.sent.len(), 1, "{:?}", n.sent);
+}
+
+#[test]
+fn the_shells_marker_counts_as_a_loss_and_is_cleared_when_the_disk_is_back() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut n = FakeNotifier::default();
+    let mut disk = FakeDisk {
+        marker: true,
+        ..FakeDisk::default()
+    };
+    // The shell could not start ./dev and said so itself; this run (the disk is readable now) says "back" and clears the marker.
+    let out = probe_disk(tmp.path(), &mut disk, &mut n, 0);
+    assert_eq!(n.sent.len(), 1);
+    assert!(n.sent[0].0.contains("back"), "{:?}", n.sent);
+    assert!(!disk.marker && out.down.is_empty());
+}
+
+#[test]
+fn the_disk_step_is_silent_while_nothing_changes() {
+    let ok: Result<(), String> = Ok(());
+    let bad: Result<(), String> = Err("x".into());
+    assert_eq!(disk_step(false, false, &ok, "d"), (false, None));
+    assert_eq!(disk_step(true, false, &bad, "d"), (true, None));
+    assert!(matches!(disk_step(false, false, &bad, "d"), (true, Some(Notice::DiskLost { .. }))));
+    assert!(matches!(disk_step(true, false, &ok, "d"), (false, Some(Notice::DiskBack { .. }))));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_real_disk_probe_reports_an_unwritable_folder_and_leaves_no_file_in_a_good_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().expect("tmp");
+    let mut disk = RealDisk {
+        marker: tmp.path().join("m"),
+    };
+    disk.probe(tmp.path(), "hello").expect("good folder");
+    assert_eq!(std::fs::read_dir(tmp.path()).expect("dir").count(), 0, "the probe file is removed");
+    let locked = tmp.path().join("locked");
+    std::fs::create_dir(&locked).expect("mk");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).expect("chmod");
+    let is_root = std::fs::write(locked.join("x"), "").is_ok();
+    if !is_root {
+        let e = disk.probe(&locked, "hello").expect_err("unwritable");
+        assert!(e.contains("cannot write"), "{e}");
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).expect("chmod back");
+}
+
+#[test]
+fn the_launch_agent_tells_the_user_itself_when_it_cannot_enter_the_checkout() {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../templates/launchd/net.decryptology.paddock.runner-health.plist.template"
+    ))
+    .expect("the template");
+    assert!(text.contains("dev disk access lost: re-grant in Privacy &amp; Security"), "the shell's own notice");
+    assert!(text.contains(DISK_MARKER), "the marker the probe clears");
+}
+
+#[test]
+fn an_empty_runner_list_is_not_all_well_it_names_the_admin_scope() {
+    // Measured read-only on the real server: the repository endpoint answers 200 with `total_count` 0 for runners registered for the
+    // instance; only the admin endpoint lists them. A list of nothing must never read as "no runner is offline" (ER-33).
+    let mut api = FakeApi::one(json!([]));
+    let err = read_runners(&mut api, SERVER, TOKEN).expect_err("empty");
+    assert!(err.contains("no runners") && err.contains("admin"), "{err}");
 }

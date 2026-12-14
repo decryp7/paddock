@@ -567,15 +567,15 @@ path and the path holds Playwright's revision), and for `pitcrew-service` (CI ru
 
 A runner that is down says nothing, so the probe runs off the runners: a LaunchAgent on this Mac. Every 5 minutes it runs
 `./dev ci runner-health --once` (`tools/paddock-dev/src/ci_runner_health.rs`). That reads each runner's status from the Gitea API
-(`GET /api/v1/repos/decryp7/paddock/actions/runners`, Gitea 1.24 or later) and sends one macOS notification when a runner has been
+(`GET /api/v1/admin/actions/runners`, Gitea 1.24 or later; the repository's own endpoint answers 200 with no runners for instance-wide ones, measured 2026-12-14, and its `status` is `online` or `offline`) and sends one macOS notification when a runner has been
 offline for more than 10 minutes, and one when it is back. It also says so when it cannot read the API itself for that long. It keeps
 when each runner was first seen offline in `~/Library/Application Support/paddock-runner-health/state.json` (a corrupt file starts
 afresh). Exit 0: all well; 5: a runner is offline past the limit; 6: not measured (no token). The token is never printed or stored.
 
 Nothing here is installed by an agent. To install it yourself:
 
-1. **The token.** `GITEA_TOKEN` must be exported in `~/.zshenv` (the same read token `./dev wait --ci-run` uses; it needs read access
-   to this repository's Actions runners). The LaunchAgent starts `/bin/zsh -c`, which reads `~/.zshenv` itself, so the plist holds
+1. **The token.** `GITEA_TOKEN` must be exported in `~/.zshenv` (the same read token `./dev wait --ci-run` uses; it needs the `read:admin`
+   scope: the instance's runners are listed only there, and a list of none is reported as an error, never as all well). The LaunchAgent starts `/bin/zsh -c`, which reads `~/.zshenv` itself, so the plist holds
    no token.
 2. **Try it once by hand** from the checkout whose `./dev` you keep (the main checkout): `./dev ci runner-health --once`. It prints one
    `runner <name>: online|offline` line per runner and exits 0.
@@ -596,6 +596,40 @@ Nothing here is installed by an agent. To install it yourself:
 
 `./dev` of that checkout starts the probe, so keep the checkout on a commit whose `./dev` is already built (a `./dev` whose inputs
 changed builds first, which a 5-minute schedule should not wait for): update it by hand now and then.
+
+### The dev disk watch (user decision 421)
+
+macOS can drop the Privacy & Security grant for the dev disk while the Mac runs. The probe therefore also writes, reads back and removes
+a small file (`.paddock-runner-health-probe`) in the dev-targets folder every 5 minutes, from your login session (the folder comes from
+`git config paddock.worktreeRoot`, as `./dev places` does; nothing is written into the plist). When that fails it sends one notification,
+"dev disk access lost: re-grant in Privacy & Security", and one more when access is back; `runner-health` then exits 5. When the loss
+is so complete that the plist's shell cannot even enter the checkout, the shell sends the same notification itself and leaves
+`~/Library/Application Support/paddock-runner-health/disk-lost`; the next probe that can run removes it and says "back". Reload the
+plist after you change the template (`launchctl bootout` then `bootstrap`, steps 6 and 4).
+
+`./dev` itself also reads the worktree root at its start. When it cannot, it stops with exit 6 and one `::error::` line that names the
+folder, the system's words and the fix (grant the terminal access in System Settings > Privacy & Security), instead of a bare
+`Operation not permitted` later. `ci runner-health` is exempt, so it can still report the loss.
+
+#### Detailed privacy (TCC) logging, to find out why access is lost
+
+These are yours to run; no agent runs them. Turn the detailed log on (it needs sudo and survives a restart):
+
+```sh
+sudo log config --subsystem com.apple.TCC --mode level:debug,persist:debug
+```
+
+After the next loss, read what the privacy service decided for the disk (change `--last` to cover the time since the loss):
+
+```sh
+log show --last 12h --info --debug --predicate 'subsystem == "com.apple.TCC" AND (eventMessage CONTAINS[c] "vault-dev" OR eventMessage CONTAINS[c] "SystemPolicyRemovableVolumes" OR eventMessage CONTAINS[c] "kTCCServiceSystemPolicyAllFiles")'
+```
+
+Turn it off again when you have the lines:
+
+```sh
+sudo log config --subsystem com.apple.TCC --mode level:default,persist:default
+```
 
 ## Things that cost time when forgotten
 

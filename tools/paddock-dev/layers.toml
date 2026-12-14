@@ -80,6 +80,7 @@ modules = [
     "places",
     "prerequisites",
     "release_isolation",
+    "root_access",
     "safe_remove",
     "slots",
     "wait",

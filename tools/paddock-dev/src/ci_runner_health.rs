@@ -31,9 +31,6 @@ pub struct RunnerHealthArgs {
     /// Probe once and exit (the LaunchAgent's `StartInterval` is the schedule). Required: there is no other mode.
     #[arg(long, required = true)]
     once: bool,
-    /// The repository whose runners are read (`GET /api/v1/repos/<repo>/actions/runners`).
-    #[arg(long, default_value = crate::ci_server::REPO)]
-    repo: String,
     /// The Gitea server.
     #[arg(long, default_value = crate::ci_runs::SERVER)]
     server: String,
@@ -59,6 +56,8 @@ pub struct Seen {
 pub struct State {
     /// Runner name to its episode.
     pub offline: BTreeMap<String, Episode>,
+    /// Whether the dev disk was lost at the last probe (the loss was announced; one notice when it is back).
+    pub disk_lost: bool,
 }
 
 /// One runner's offline episode.
@@ -78,7 +77,7 @@ impl State {
             .iter()
             .map(|(n, e)| (n.clone(), serde_json::json!({ "since": e.since, "announced": e.announced })))
             .collect();
-        serde_json::json!({ "offline": map })
+        serde_json::json!({ "offline": map, "disk_lost": self.disk_lost })
     }
 
     /// Parses the file's JSON; an episode without a `since` makes the whole file unreadable (never a guessed time).
@@ -94,7 +93,10 @@ impl State {
                 },
             );
         }
-        Ok(State { offline })
+        Ok(State {
+            offline,
+            disk_lost: v["disk_lost"].as_bool().unwrap_or(false),
+        })
     }
 }
 
@@ -108,6 +110,18 @@ pub enum Notice {
         /// How long.
         minutes: u64,
     },
+    /// The dev disk cannot be read or written from the login session (macOS Privacy & Security dropped the grant).
+    DiskLost {
+        /// The folder probed.
+        dir: String,
+        /// What the operating system said.
+        cause: String,
+    },
+    /// The dev disk is readable and writable again, after a notified loss.
+    DiskBack {
+        /// The folder probed.
+        dir: String,
+    },
     /// Back, after a notified episode.
     Back {
         /// The runner (or [`API`]).
@@ -119,6 +133,11 @@ impl Notice {
     /// The notification's title and text (macOS shows both).
     pub fn text(&self) -> (String, String) {
         match self {
+            Notice::DiskLost { dir, cause } => (
+                "Paddock: dev disk access lost".into(),
+                format!("dev disk access lost: re-grant in Privacy & Security ({dir}: {cause})."),
+            ),
+            Notice::DiskBack { dir } => ("Paddock: dev disk access back".into(), format!("The dev disk is readable and writable again ({dir}).")),
             Notice::Offline { name, minutes } if name == API => (
                 "Paddock: Gitea not readable".into(),
                 format!(
@@ -167,15 +186,76 @@ pub fn step(state: &State, seen: &[Seen], now: u64, threshold_secs: u64) -> (Sta
     (next, notices)
 }
 
-/// Reads the runners of `repo` on `server` (every page, at most [`MAX_PAGES`]). Foreign text is data: a runner without a name or
+/// The marker's file name, beside the state file: the LaunchAgent's shell touches it when it could not enter the checkout.
+pub const DISK_MARKER: &str = "disk-lost";
+
+/// The pseudo runner the dev disk is reported as in the findings.
+pub const DISK: &str = "(dev disk)";
+
+/// The file system the disk probe touches (a fake in a test): one small file written, read back and removed in `dir`, and the marker
+/// the plist's shell writes when it could not start `./dev` at all (the disk was lost before this program could run).
+pub trait DiskPort {
+    /// Writes `body` to a probe file in `dir`, reads it back and compares, then removes it; an error is the operating system's words.
+    fn probe(&mut self, dir: &Path, body: &str) -> Result<(), String>;
+    /// Whether the shell's marker is there.
+    fn marker_present(&mut self) -> bool;
+    /// Removes the marker (a missing one is fine).
+    fn clear_marker(&mut self);
+}
+
+/// The real file system.
+pub struct RealDisk {
+    /// The marker file the LaunchAgent's shell touches when the checkout was not reachable.
+    pub marker: PathBuf,
+}
+
+impl DiskPort for RealDisk {
+    fn probe(&mut self, dir: &Path, body: &str) -> Result<(), String> {
+        let file = dir.join(".paddock-runner-health-probe");
+        std::fs::write(&file, body).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        let back = std::fs::read_to_string(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let _ = std::fs::remove_file(&file);
+        if back == body {
+            Ok(())
+        } else {
+            Err(format!("{} read back different bytes", file.display()))
+        }
+    }
+    fn marker_present(&mut self) -> bool {
+        self.marker.exists()
+    }
+    fn clear_marker(&mut self) {
+        let _ = std::fs::remove_file(&self.marker);
+    }
+}
+
+/// The pure decision of the disk watch: the new "lost" flag and the notice to send. One notice when it is lost, one when it is back;
+/// `marker` (the shell could not start `./dev` and announced it itself) counts as lost, so its notice is followed by "back".
+pub fn disk_step(was_lost: bool, marker: bool, probe: &Result<(), String>, dir: &str) -> (bool, Option<Notice>) {
+    match (was_lost || marker, probe) {
+        (false, Ok(())) => (false, None),
+        (false, Err(cause)) => (
+            true,
+            Some(Notice::DiskLost {
+                dir: dir.to_string(),
+                cause: cause.clone(),
+            }),
+        ),
+        (true, Ok(())) => (false, Some(Notice::DiskBack { dir: dir.to_string() })),
+        (true, Err(_)) => (true, None),
+    }
+}
+
+/// Reads the runners of `server` (`GET /api/v1/admin/actions/runners`: the repository endpoint lists only repository-scoped runners,
+/// none of the instance's) (every page, at most [`MAX_PAGES`]). Foreign text is data: a runner without a name or
 /// a status is an error, never a guess (ER-54, ER-33).
-pub fn read_runners(http: &mut dyn Http, server: &str, repo: &str, token: &str) -> Result<Vec<Seen>, String> {
-    let base = format!("{}/api/v1/repos/{repo}/actions/runners", server.trim_end_matches('/'));
+pub fn read_runners(http: &mut dyn Http, server: &str, token: &str) -> Result<Vec<Seen>, String> {
+    let base = format!("{}/api/v1/admin/actions/runners", server.trim_end_matches('/'));
     let mut all = Vec::new();
     // per-item: one request per page of the runner list (50 runners a page, at most MAX_PAGES pages)
     for page in 1..=MAX_PAGES {
         let v = http.get_json(&format!("{base}?limit={PAGE}&page={page}"), token).map_err(|e| {
-            format!("{e} (needs a Gitea with the runner API, 1.24 or later, and a token that may read this repository's runners)")
+            format!("{e} (needs a Gitea with the runner API, 1.24 or later, and a token with the read:admin scope)")
         })?;
         let list = v["runners"].as_array().ok_or("the answer has no `runners` list")?;
         for r in list {
@@ -188,6 +268,9 @@ pub fn read_runners(http: &mut dyn Http, server: &str, repo: &str, token: &str) 
                 name: name.to_string(),
                 offline: status.eq_ignore_ascii_case("offline"),
             });
+        }
+        if all.is_empty() && list.is_empty() {
+            return Err("the server lists no runners at all (the token needs the read:admin scope to see the instance's runners)".into());
         }
         let total = v["total_count"].as_u64().unwrap_or(0) as usize;
         if list.len() < PAGE || (total > 0 && all.len() >= total) {
@@ -276,8 +359,6 @@ pub struct Probe<'a> {
     pub notifier: &'a mut dyn Notifier,
     /// The server.
     pub server: &'a str,
-    /// The repository.
-    pub repo: &'a str,
     /// The token (never printed).
     pub token: &'a str,
     /// The state file.
@@ -286,6 +367,16 @@ pub struct Probe<'a> {
     pub now: u64,
     /// The threshold in seconds.
     pub threshold_secs: u64,
+    /// The dev disk watch, when the disk root is known.
+    pub disk: Option<DiskWatch<'a>>,
+}
+
+/// The dev disk the probe looks at.
+pub struct DiskWatch<'a> {
+    /// The file system.
+    pub port: &'a mut dyn DiskPort,
+    /// The folder probed (the dev-targets folder: the volume's side of the worktree root).
+    pub dir: &'a Path,
 }
 
 /// What a probe found.
@@ -302,7 +393,7 @@ impl Probe<'_> {
     pub fn run(&mut self) -> Result<Outcome, String> {
         let (state, warn) = load_state(self.state_path);
         let mut lines: Vec<String> = warn.into_iter().map(|w| format!("::warning::runner-health: {w}")).collect();
-        let observed: Vec<Seen> = match read_runners(self.http, self.server, self.repo, self.token) {
+        let observed: Vec<Seen> = match read_runners(self.http, self.server, self.token) {
             Ok(mut r) => {
                 lines.extend(
                     r.iter()
@@ -333,7 +424,22 @@ impl Probe<'_> {
                 all
             }
         };
-        let (next, notices) = step(&state, &observed, self.now, self.threshold_secs);
+        let (mut next, mut notices) = step(&state, &observed, self.now, self.threshold_secs);
+        next.disk_lost = state.disk_lost;
+        let mut disk_cleared = false;
+        if let Some(d) = self.disk.as_mut() {
+            let body = format!("paddock runner-health probe {}\n", self.now);
+            let result = d.port.probe(d.dir, &body);
+            let (lost, notice) = disk_step(state.disk_lost, d.port.marker_present(), &result, &d.dir.display().to_string());
+            if let Err(e) = &result {
+                lines.push(format!("::warning::runner-health: the dev disk cannot be used: {e}"));
+            } else {
+                lines.push(format!("dev disk {}: readable and writable", d.dir.display()));
+            }
+            next.disk_lost = lost;
+            disk_cleared = !lost;
+            notices.extend(notice);
+        }
         let mut failed = Vec::new();
         for n in &notices {
             let (title, text) = n.text();
@@ -349,19 +455,33 @@ impl Probe<'_> {
         // A notice that was not delivered is sent again next time.
         let mut next = next;
         for n in &failed {
-            if let Notice::Offline { name, .. } = n
-                && let Some(ep) = next.offline.get_mut(name)
-            {
-                ep.announced = false;
+            match n {
+                Notice::Offline { name, .. } => {
+                    if let Some(ep) = next.offline.get_mut(name) {
+                        ep.announced = false;
+                    }
+                }
+                Notice::DiskLost { .. } => next.disk_lost = false,
+                Notice::DiskBack { .. } => {
+                    next.disk_lost = true;
+                    disk_cleared = false;
+                }
+                Notice::Back { .. } => {}
             }
         }
+        if disk_cleared && let Some(d) = self.disk.as_mut() {
+            d.port.clear_marker();
+        }
         save_state(self.state_path, &next).map_err(|e| format!("the state is not saved ({e}); every notice may repeat"))?;
-        let down = next
+        let mut down: Vec<String> = next
             .offline
             .iter()
             .filter(|(_, ep)| self.now.saturating_sub(ep.since) > self.threshold_secs)
             .map(|(n, _)| n.clone())
             .collect();
+        if next.disk_lost {
+            down.push(DISK.to_string());
+        }
         Ok(Outcome { lines, down })
     }
 }
@@ -390,15 +510,26 @@ pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
     let now = u64::try_from(crate::ci_runs::time::now_secs()).unwrap_or(0);
     let mut http = crate::wait::CurlHttp;
     let mut notifier = Osascript;
+    // The dev disk: the dev-targets folder the git config `paddock.worktreeRoot` (or the variables of `./dev places`) names, never a path
+    // written here (ER-62). Not derivable: the disk is not watched, and the report says so (ER-33).
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let disk_dir = crate::places::dev_targets(&cwd, &env);
+    let mut real_disk = RealDisk {
+        marker: state_path.with_file_name(DISK_MARKER),
+    };
+    let disk = disk_dir.as_ref().ok().map(|dir| DiskWatch {
+        port: &mut real_disk,
+        dir: dir.as_path(),
+    });
     let mut probe = Probe {
         http: &mut http,
         notifier: &mut notifier,
         server: &server,
-        repo: &a.repo,
         token: &token,
         state_path: &state_path,
         now,
         threshold_secs: a.offline_minutes * 60,
+        disk,
     };
     let out = probe.run().map_err(|e| {
         CliError::new(
@@ -406,7 +537,11 @@ pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
             format!("::error::runner-health: {e}. Next step: check the state folder is writable."),
         )
     })?;
-    let text = out.lines.join("\n");
+    let mut lines = out.lines;
+    if let Err(e) = &disk_dir {
+        lines.push(format!("::warning::runner-health: the dev disk is not watched: {}", e.message));
+    }
+    let text = lines.join("\n");
     if out.down.is_empty() {
         Ok(Report::new(serde_json::json!({ "down": [] }), text))
     } else {
