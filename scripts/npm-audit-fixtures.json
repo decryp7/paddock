@@ -1,5 +1,5 @@
 {
- "_comment": "Shared by scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs: both readers of the npm audit (the script and `dev audit`) must answer every case the same way (rule 55). `reports`: `ids` (found, at level high) or `notMeasured` (a substring of the reason). `allow`: `ids` (accepted) or `error` (a substring of the refusal).",
+ "_comment": "Read by tools/paddock-dev/src/audit/tests.rs: the readers of the npm audit (`dev audit`'s `parse_npm` and the allow list's `parse_allow`) answer every case as recorded from the script they replaced (scripts/npm-audit.mjs, ported by decision 379). `reports`: `ids` (found, at level high) or `notMeasured` (a substring of the reason). `allow`: `ids` (accepted) or `error` (a substring of the refusal).",
  "reports": [
   {
    "name": "a high advisory is a finding",

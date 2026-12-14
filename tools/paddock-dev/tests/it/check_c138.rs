@@ -216,17 +216,13 @@ fn live_c138_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c138_an_unreadable_template_is_not_measured_where_the_javascript_read_it_as_empty() {
-    crate::ported::blind(
-        "c138-blind-template",
-        "C138",
-        &[
-            (
-                "apps/one/app/src/app/page.ts",
-                "@Component({ selector: 'x-p', templateUrl: './page.html' })\nexport class P { f(el: HTMLElement) { el.scrollLeft = 0; } }\n",
-            ),
-            ("apps/one/app/src/app/page.html", "<div pdOwnedScroll></div>\n"),
-        ],
-        "apps/one/app/src/app/page.html",
-        "JS: ctx.read is null, read as '', no marker: an error",
-    );
+    let d = crate::ported::tree_of(&[
+        (
+            "apps/one/app/src/app/page.ts",
+            "@Component({ selector: 'x-p', templateUrl: './page.html' })\nexport class P { f(el: HTMLElement) { el.scrollLeft = 0; } }\n",
+        ),
+        ("apps/one/app/src/app/page.html", "<div pdOwnedScroll></div>\n"),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/one/app/src/app/page.html");
+    crate::ported::blind("c138-blind-template", "C138", d.path());
 }

@@ -1,0 +1,17 @@
+2026-12-13T04:02:10.3006710Z Job: rust-test-macos
+2026-12-13T04:08:53.1092710Z [32;1m    Starting[0m [1m3892[0m tests across [1m63[0m binaries ([1m28[0m tests [33;1mskipped[0m)
+2026-12-13T04:13:22.4546550Z [32;1m     Summary[0m [ 269.346s] [1m3892[0m tests run: [1m3892[0m [32;1mpassed[0m, [1m28[0m [33;1mskipped[0m
+2026-12-13T04:13:23.2624630Z Success - Post ./.gitea/actions/job-isolation
+2026-12-13T04:13:23.2632810Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-13T04:13:23.2640800Z Success - Post ./.gitea/actions/install-test-browser
+2026-12-13T04:13:23.2647960Z Success - Post ./.gitea/actions/build-folder
+2026-12-13T04:13:23.2653770Z Success - Post ./.gitea/actions/host-tools
+2026-12-13T04:13:23.2663900Z Success - Post ./dev tool cache
+2026-12-13T04:13:23.2667890Z Success - Post ./.gitea/actions/setup-rust
+2026-12-13T04:13:23.2681200Z Success - Post ./.gitea/actions/stable-workspace
+2026-12-13T04:13:23.2687400Z Success - Post ./.gitea/actions/job-isolation
+2026-12-13T04:13:23.2694990Z Success - Post ./dev tool cache
+2026-12-13T04:13:23.2697940Z Success - Post ./.gitea/actions/build-jobs
+2026-12-13T04:13:23.6849830Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T04:13:23.6861560Z Cleaning up container for job rust tests (macOS)
+2026-12-13T04:13:23.7023020Z Job succeeded

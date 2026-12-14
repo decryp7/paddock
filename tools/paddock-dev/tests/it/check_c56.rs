@@ -69,11 +69,7 @@ fn live_c56_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c56_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
-        "c56-blind-source",
-        "C56",
-        &[("apps/a/src-tauri/src/lib.rs", "fn f() { AppInfo::new(a, b, c); }\n")],
-        "apps/a/src-tauri/src/lib.rs",
-        "JS: tree.read is null, the file is skipped, clean",
-    );
+    let d = crate::ported::tree_of(&[("apps/a/src-tauri/src/lib.rs", "fn f() { AppInfo::new(a, b, c); }\n")]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/a/src-tauri/src/lib.rs");
+    crate::ported::blind("c56-blind-source", "C56", d.path());
 }

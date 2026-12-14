@@ -246,19 +246,14 @@ fn c99_scope_reads_the_ui_the_app_ships_and_a_scope_matching_nothing_is_not_meas
 #[cfg(unix)]
 #[test]
 fn c99_a_file_that_cannot_be_read_is_not_measured() {
-    crate::ported::blind_as(
-        "c99-blind-source",
-        "C99",
-        &[
-            ("Cargo.toml", &app("[dependencies]\n")),
-            ("src/lib.rs", "pub fn f() {}\n"),
-            ("src/gone.rs", "x\n"),
-            ("paddock.ci.json", "{\"checks\": []}\n"),
-        ],
-        "src/gone.rs",
-        "the JavaScript check took a `readFile` stand-in that returned null and reported the file as not measured",
-        "fixture",
-    );
+    let d = crate::ported::tree_of(&[
+        ("Cargo.toml", &app("[dependencies]\n")),
+        ("src/lib.rs", "pub fn f() {}\n"),
+        ("src/gone.rs", "x\n"),
+        ("paddock.ci.json", "{\"checks\": []}\n"),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "src/gone.rs");
+    crate::ported::blind("c99-blind-source", "C99", d.path());
 }
 
 // The graph layers, with stand-in probes and reads.

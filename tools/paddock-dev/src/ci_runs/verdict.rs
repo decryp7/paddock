@@ -476,6 +476,95 @@ pub fn trial(client: &mut Client, workflow: &str, branch: &str, member_sha: &str
 /// [`trial`] for a member that reaches apps rule 54 builds (user decision 306): a green trial counts only when its declared scope
 /// holds a leg of each of `needs` ([`apps_in_scope`]), i.e. the trial ran with those apps switched on, never a plain trial of the same head.
 pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String]) -> Trial {
+    trial_run(client, workflow, branch, member_sha, needs, None)
+}
+
+/// [`trial_needing`] for one run (`only_run`) or the newest of this head, the change it carries read from the plan of its trial commit
+/// against that commit's first parent in the current clone: a commit this clone does not hold is not measured, never untouched.
+pub fn trial_run(client: &mut Client, workflow: &str, branch: &str, member_sha: &str, needs: &[String], only_run: Option<u64>) -> Trial {
+    let root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    trial_with_own_workflows(
+        client,
+        workflow,
+        branch,
+        member_sha,
+        needs,
+        only_run,
+        &|app| own_workflow(&root, app),
+        &mut |client, run| {
+            let parents = client.commit_parents(&run.head_sha).ok().flatten()?;
+            green::plan_touched_range(&root, parents.first()?, &run.head_sha)
+        },
+    )
+}
+
+/// The workflow that carries an app's whole CI when it is not a leg of ci.yml: `workflow` of `apps/<app>/paddock.ci.json` read from `root`
+/// (Debrief's `debrief.yml`; ADR 0014's last amendment). `None` for an app that is a leg of ci.yml, or whose contract cannot be read.
+pub fn own_workflow(root: &std::path::Path, app: &str) -> Option<String> {
+    let text = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json"))).ok()?;
+    let contract: serde_json::Value = serde_json::from_str(&text).ok()?;
+    contract["workflow"]
+        .as_str()
+        .filter(|w| !w.is_empty() && w.ends_with(".yml") && !w.contains('/'))
+        .map(str::to_string)
+}
+
+/// [`trial_touching`] for a member that needs apps: an app whose CI is its own workflow ([`own_workflow`]) has its leg there, so the
+/// trial of the same member in that workflow stands for it (decision 306); the rest are legs of `workflow`. The answer is the worst of
+/// the parts (red, not measured, running, no run, green), and green names the run of `workflow`.
+#[allow(clippy::too_many_arguments)]
+pub fn trial_with_own_workflows(
+    client: &mut Client,
+    workflow: &str,
+    branch: &str,
+    member_sha: &str,
+    needs: &[String],
+    only_run: Option<u64>,
+    own: &dyn Fn(&str) -> Option<String>,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
+    let (own_apps, ci_needs): (Vec<&String>, Vec<&String>) = needs.iter().partition(|a| own(a).is_some_and(|w| w != workflow));
+    let ci_needs: Vec<String> = ci_needs.into_iter().cloned().collect();
+    let mut parts = vec![trial_touching(client, workflow, branch, member_sha, &ci_needs, only_run, touched)];
+    let mut done = std::collections::BTreeSet::new();
+    for app in own_apps {
+        let Some(wf) = own(app) else { continue };
+        if done.insert(wf.clone()) {
+            // Each own workflow's trial of this member stands for the apps whose CI it is: its own plan job declares what it ran.
+            parts.push(trial_touching(client, &wf, branch, member_sha, &[], None, touched));
+        }
+    }
+    worst_of(parts)
+}
+
+/// The least good of several trial answers (red, not measured, running, no run, green); the first part, `ci.yml`'s, names a green run.
+fn worst_of(parts: Vec<Trial>) -> Trial {
+    let rank = |t: &Trial| match t {
+        Trial::Red { .. } => 0,
+        Trial::NotMeasured(_) => 1,
+        Trial::Running { .. } => 2,
+        Trial::NoRun => 3,
+        Trial::Green { .. } => 4,
+    };
+    let first_green = parts.iter().find(|t| matches!(t, Trial::Green { .. })).cloned();
+    match parts.into_iter().min_by_key(rank) {
+        Some(Trial::Green { .. }) | None => first_green.unwrap_or(Trial::NoRun),
+        Some(worst) => worst,
+    }
+}
+
+/// [`trial_needing`] reading one run (`only_run`, `ci trial-verdict --run`) or the newest of this head, with the change the trial
+/// carries given by `touched` (the plan of the trial commit against its first parent): a FLAKY test blocks only where the plan reaches
+/// it, the way the landing verdict grades (ER-12, [`green::read_failures`]); a test that fails every attempt always blocks.
+pub fn trial_touching(
+    client: &mut Client,
+    workflow: &str,
+    branch: &str,
+    member_sha: &str,
+    needs: &[String],
+    only_run: Option<u64>,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
     let want_branch = format!("trial/{branch}");
     for page in 1..=2u32 {
         let runs = match client.runs_page_where(page, "event=workflow_dispatch") {
@@ -485,10 +574,13 @@ pub fn trial_needing(client: &mut Client, workflow: &str, branch: &str, member_s
         if runs.is_empty() {
             break;
         }
-        for run in runs.iter().filter(|r| r.workflow() == workflow && r.head_branch == want_branch) {
+        for run in runs
+            .iter()
+            .filter(|r| r.workflow() == workflow && r.head_branch == want_branch && only_run.is_none_or(|id| r.id == id))
+        {
             match client.commit_parents(&run.head_sha) {
                 Err(e) => return Trial::NotMeasured(format!("the trial commit {} cannot be read: {e}", short(&run.head_sha))),
-                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run, needs),
+                Ok(Some(parents)) if parents.get(1).is_some_and(|p| p == member_sha) => return state_of(client, run, needs, touched),
                 // Another head of the branch, or a commit the server no longer has: look at the older runs.
                 Ok(_) => {}
             }
@@ -511,16 +603,25 @@ fn declared_of_run(
     let Some(plan) = jobs.iter().find(|j| crate::plan_since::is_plan_name(&j.name)) else {
         return Err("no plan job".into());
     };
-    let log = match client.log(plan.id) {
-        Ok(Some(log)) => log,
-        Ok(None) => return Err("the plan job has no log".into()),
-        Err(e) => return Err(format!("the plan job's log could not be read: {e}")),
+    // The scope line is in the plan job's log and, from the same plan, in its `plan-record` artifact: a log the server lost or cut short
+    // (run 10253 kept 7.8 KB) is read from the artifact before the scope is given up (ER-33: not measured only when both fail).
+    let from_log = match client.log(plan.id) {
+        Ok(Some(log)) => run_scope::read(&log).ok_or_else(|| format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+        Ok(None) => Err("the plan job has no log".to_string()),
+        Err(e) => Err(format!("the plan job's log could not be read: {e}")),
     };
-    let d = match run_scope::read(&log) {
-        Some(Ok(d)) if d.workflow == workflow => d,
-        Some(Ok(d)) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
-        Some(Err(e)) => return Err(e),
-        None => return Err(format!("its plan job logged no \"{SCOPE_LINE}\" line")),
+    let read = match from_log {
+        Ok(read) => read,
+        Err(why) => match crate::escape_ci::artifact::scope_of_run(client, run_id) {
+            Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
+            Ok(None) => return Err(format!("{why}; and its plan record keeps no scope")),
+            Err(e) => return Err(format!("{why}; and its plan record could not be read: {e}")),
+        },
+    };
+    let d = match read {
+        Ok(d) if d.workflow == workflow => d,
+        Ok(d) => return Err(format!("its plan job declared the scope of {}", d.workflow)),
+        Err(e) => return Err(e),
     };
     Ok((d, jobs))
 }
@@ -608,37 +709,41 @@ fn green_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
     }
 }
 
-/// The notice lines of a failed trial run whose every failed job is a proven lost report ([`job_record::lost_report`]); otherwise the
-/// trial's answer: red when a failed job's log or record shows a failure (or the jobs cannot be listed), not measured when the record
-/// is missing or unreadable.
-fn only_lost_reports(client: &mut Client, run: &RunInfo) -> Result<Vec<String>, Trial> {
-    let red = |why: &str| Trial::Red {
-        run: run.id,
-        reason: why.to_string(),
-    };
+/// A failed trial run graded like the landing verdict ([`green::read_failures`]): `Ok` when every failed job is a proven lost report
+/// (user decision 172) or holds only FLAKY tests of code the trial's plan did not reach (each a fix item, shown as a notice); red when
+/// a job's log or record shows a failure that counts; not measured when a record is missing or the plan cannot be read (ER-33).
+fn graded_failures(
+    client: &mut Client,
+    run: &RunInfo,
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Result<(), Trial> {
+    let red = |why: String| Trial::Red { run: run.id, reason: why };
     let Ok(Some(jobs)) = client.timed_jobs(run.id) else {
-        return Err(red("a job of the run failed"));
+        return Err(red("a job of the run failed".into()));
     };
-    let failed: Vec<&TimedJob> = jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()).collect();
-    if failed.is_empty() {
-        return Err(red("a job of the run failed"));
-    }
-    let mut notes = Vec::new();
-    for j in failed {
-        let Ok(log) = client.log(j.id) else {
-            return Err(red("a job of the run failed"));
-        };
-        match job_record::lost_report(client, run, run.run_attempt.max(1), j, log.as_deref()) {
-            Some(Lost::Proven(note)) => notes.push(note),
-            Some(Lost::Failing(why)) => return Err(red(&format!("a job of the run failed ({why})"))),
-            Some(Lost::NotMeasured(why)) => return Err(Trial::NotMeasured(format!("run {}: {why}", run.id))),
-            None => return Err(red("a job of the run failed")),
+    let expected = run_expected(client, &jobs);
+    match green::read_failures(client, run, &jobs, &expected, &mut |c| touched(c, run)) {
+        GradedResult::Green => Ok(()),
+        GradedResult::GreenWithFixItems(items) => {
+            items.iter().for_each(|i| {
+                green::notice(&format!(
+                    "run {}: a FLAKY test outside what the trial reaches, a fix item: {i:?}",
+                    run.id
+                ))
+            });
+            Ok(())
         }
+        GradedResult::Red(why) => Err(red(format!("a job of the run failed ({why})"))),
+        GradedResult::NotMeasured(why) => Err(Trial::NotMeasured(format!("run {}: {why}", run.id))),
     }
-    Ok(notes)
 }
 
-fn state_of(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
+fn state_of(
+    client: &mut Client,
+    run: &RunInfo,
+    needs: &[String],
+    touched: &mut dyn FnMut(&mut Client, &RunInfo) -> Option<Touched>,
+) -> Trial {
     if !run.finished() {
         return Trial::Running { run: run.id };
     }
@@ -646,11 +751,10 @@ fn state_of(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
         "success" => green_trial(client, run, needs),
         // A run the server marks failed is still green when every failed job is a proven lost report by its own result record (user
         // decision 172); a failure its log shows, or a record that shows one, is red; no proof is not measured.
-        "failure" => match only_lost_reports(client, run) {
-            Ok(notes) => {
-                notes.iter().for_each(|n| super::green::notice(n));
-                green_trial(client, run, needs)
-            }
+        // A FLAKY test (failed once, passed its retry) blocks only where the plan reaches its test or source, and a failure on every
+        // attempt always does: the grading of the landing verdict (ER-12, decision 96), through `green::read_failures`.
+        "failure" => match graded_failures(client, run, touched) {
+            Ok(()) => green_trial(client, run, needs),
             Err(t) => t,
         },
         other => Trial::NotMeasured(format!(
@@ -2387,6 +2491,105 @@ mod tests {
         f.log(run + 100, plan_log);
     }
 
+    /// A trial run `9` of the 8610 shape (its real job records and flaky-only logs) that the server marks failed: the plan declares the
+    /// complete scope, so every job it expects is there, and the failed jobs hold only FLAKY tests (each failed once, passed its retry).
+    fn flaky_only_trial() -> Fake {
+        let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "failure")], &[(TRIAL_HEAD, MEMBER)]);
+        f.json(
+            &format!("{API}/runs/9/jobs?limit=50&page=1"),
+            serde_json::from_str(JOBS_8610).unwrap(),
+        );
+        f.log(44709, &run_scope::test_complete_8610());
+        f.log(44761, CRATE_FLAKY);
+        f.log(44768, include_str!("../../tests/ci-runs/nextest-run8610-app-gates-flaky-only.log"));
+        f
+    }
+
+    fn grade_trial(f: &mut Fake, only_run: Option<u64>, t: Option<Touched>) -> Trial {
+        let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
+        trial_touching(&mut c, "ci.yml", "feat/x", MEMBER, &[], only_run, &mut |_, _| t.clone())
+    }
+
+    #[test]
+    fn a_trial_whose_only_failures_are_flaky_tests_blocks_only_where_the_plan_reaches_them() {
+        // ER-12 (decision 96): the trial grades like the landing verdict. A FLAKY test of a project the plan did not reach lands.
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert_eq!(
+            t,
+            Trial::Green { run: 9 },
+            "an untouched flaky test must not make the trial red: {t:?}"
+        );
+        // The same failures in a project the plan reached are the change's own: red.
+        let reached = Touched {
+            flags: ["crates", "ui"].iter().map(|a| a.to_string()).collect(),
+            all: true,
+            ..Touched::default()
+        };
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, Some(reached));
+        assert!(matches!(t, Trial::Red { run: 9, .. }), "{t:?}");
+        // The plan cannot be read: a FLAKY test is not measured, never untouched (ER-33).
+        let mut f = flaky_only_trial();
+        let t = grade_trial(&mut f, None, None);
+        assert!(matches!(t, Trial::NotMeasured(_)), "{t:?}");
+    }
+
+    /// A green trial `9` whose plan job's log was cut short by the server (the run 10253 shape: it ends after the checkout step).
+    fn green_trial_with_cut_plan_log() -> Fake {
+        let mut f = trial_server(vec![trial_run(9, TRIAL_HEAD, "completed", "success")], &[(TRIAL_HEAD, MEMBER)]);
+        trial_scope(&mut f, 9, "Fetching the repository\n[command]/usr/bin/git fetch\n", "success");
+        f
+    }
+
+    #[test]
+    fn a_trial_whose_plan_log_was_cut_short_reads_its_scope_from_the_plan_record() {
+        // Run 10253: green, 32 jobs, but 7.8 KB of the plan job's log. The plan also keeps its scope line in the `plan-record`
+        // artifact (escape_ci::cmd::add_scope); the trial reads it there before giving up.
+        let mut f = green_trial_with_cut_plan_log();
+        let record = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {},
+                                        "scope": run_scope::TEST_COMPLETE.trim_end()});
+        f.json(
+            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
+        );
+        f.zip(
+            &format!("{API}/artifacts/77/zip"),
+            crate::ci_runs::testutil::zip_of("record.json", record.to_string().as_bytes(), true),
+        );
+        assert_eq!(grade_trial(&mut f, None, Some(Touched::default())), Trial::Green { run: 9 });
+        // Neither place has it: not measured, never green (ER-33).
+        let mut f = green_trial_with_cut_plan_log();
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(why) if why.contains("logged no")), "{t:?}");
+        // A record from before the scope was kept there is the same: not measured.
+        let mut f = green_trial_with_cut_plan_log();
+        let old = serde_json::json!({"version": 1, "commit": MEMBER, "at": 1, "reach": {}, "selected": {}});
+        f.json(
+            &format!("{API}/runs/9/artifacts?name=plan-record"),
+            json!({"total_count": 1, "artifacts": [{"id": 77, "name": "plan-record", "expired": false}]}),
+        );
+        f.zip(
+            &format!("{API}/artifacts/77/zip"),
+            crate::ci_runs::testutil::zip_of("record.json", old.to_string().as_bytes(), true),
+        );
+        let t = grade_trial(&mut f, None, Some(Touched::default()));
+        assert!(matches!(&t, Trial::NotMeasured(_)), "{t:?}");
+    }
+
+    #[test]
+    fn a_trial_run_is_read_by_its_id_when_a_newer_one_exists() {
+        let mut f = trial_server(
+            vec![
+                trial_run(12, TRIAL_HEAD, "completed", "failure"),
+                trial_run(9, TRIAL_HEAD, "completed", "success"),
+            ],
+            &[(TRIAL_HEAD, MEMBER)],
+        );
+        trial_scope(&mut f, 9, run_scope::TEST_COMPLETE, "success");
+        assert_eq!(grade_trial(&mut f, Some(9), Some(Touched::default())), Trial::Green { run: 9 });
+    }
+
     #[test]
     fn a_green_trial_counts_only_when_its_declared_scope_ran() {
         let green = |plan: &str, conformance: &str| {
@@ -2548,12 +2751,12 @@ mod tests {
                 assert_eq!(code(&v), 6);
             }
         }
-        // A log that shows the failure is never overridden by a record, and no artifact is read for it.
+        // A log that shows the failure is never overridden by a record, and no result record is read for it (its test results are, user decision 398).
         let log = "Job: conformance\nFailure - Main checks\nCleaning up container for job conformance\n";
         let mut f = failed_conformance(Some(log), Some(conf_record(5, "success", &[("tests", "success")])));
         let v = ask(&mut f);
         assert!(matches!(v, Verdict::Red { run: Some(5), .. }), "{v:?}");
-        assert!(f.requested().iter().all(|u| !u.contains("/artifacts")), "{:?}", f.requested());
+        assert!(f.requested().iter().all(|u| !u.contains("name=job-record")), "{:?}", f.requested());
     }
 
     #[test]

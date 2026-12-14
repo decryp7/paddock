@@ -62,11 +62,7 @@ fn live_c156_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c156_an_unreadable_spec_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
-        "c156-blind-source",
-        "C156",
-        &[("ui/e2e/a.spec.ts", BARE)],
-        "ui/e2e/a.spec.ts",
-        "JS: ctx.read is null, the file is skipped, clean",
-    );
+    let d = crate::ported::tree_of(&[("ui/e2e/a.spec.ts", BARE)]);
+    crate::ported::unreadable_or_skip!(d.path(), "ui/e2e/a.spec.ts");
+    crate::ported::blind("c156-blind-source", "C156", d.path());
 }
