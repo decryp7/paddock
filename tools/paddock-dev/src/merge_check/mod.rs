@@ -55,6 +55,7 @@ pub mod merged_intake;
 mod readded;
 pub mod ready_check;
 mod reland;
+pub mod reland_branch;
 pub(crate) mod reverted_base;
 mod stale_base;
 mod static_rows;
