@@ -1,8 +1,9 @@
-//! The CI half of the planner: the matrix legs of the affected apps, the base of a run, the `--ci` outputs and summary, the
-//! commit lint's range and the command line. The port of the rest of the retired `scripts/affected.mjs` (`matrix`, `onlyApp`, `wantsWebkit`,
+//! The CI half of the planner: the matrix legs of the affected apps, the base of a run, the `--ci` outputs and summary and
+//! the command line. The port of the rest of the retired `scripts/affected.mjs` (`matrix`, `onlyApp`, `wantsWebkit`,
 //! `chooseBase`, `ciOutputs`, `summary`, `commitLintRange`, `parseArgs` and `ci`); the rules that decide which projects a change
 //! reaches are in [`crate::plan`].
 
+use crate::host_tests::{HostTests, and_filters};
 use crate::plan::RepoGraph;
 use paddock_repo_graph::join_normalized;
 use serde_json::{Map, Value, json};
@@ -13,10 +14,14 @@ pub const LINUX: &str = "ubuntu-latest";
 /// What `matrix` was asked.
 #[derive(Default, Clone, Copy)]
 pub struct MatrixOpts {
-    /// A pull request: narrow nextest to the reached crates of the app's workspace.
+    /// A member run (a pull request, or a dispatch with a `base`, see [`member_run`]): narrow nextest to the reached crates of
+    /// the app's workspace.
     pub narrow: bool,
     /// The run wants the WebKit tests.
     pub webkit: bool,
+    /// The run tests every package on every OS, whatever `hostTests` says (the nightly, a tag's or an app's release gates: see
+    /// [`full_os`]).
+    pub full_os: bool,
 }
 
 fn strings(v: &Value, key: &str) -> Vec<String> {
@@ -40,6 +45,16 @@ fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
+/// The Cargo workspace folder of an app's CI contract (`dir` joined with `cargo`), empty for an app without Rust: the one reading of it,
+/// for the app's package filter here and for the grading of a FLAKY test ([`crate::ci_runs::green::Touched`]).
+pub fn app_cargo_dir(app: &Value) -> String {
+    if truthy(app.get("cargo")) {
+        join_normalized(&text(app, "dir"), &text(app, "cargo")).unwrap_or_default()
+    } else {
+        String::new()
+    }
+}
+
 fn flag(b: bool) -> Value {
     json!(if b { "true" } else { "false" })
 }
@@ -53,6 +68,194 @@ fn kinds_of(plan: &Value, app: &str) -> Vec<String> {
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
+}
+
+/// Whether a run is a member's or a fix round's (not the final head's): a manual dispatch with a `base` (a branch run: the
+/// diff from the base is what it tests) and no `since_run`. A push to main, a tag, the nightly, a manual run with no base and an
+/// app's own gates (`PLAN_APP`) are full runs and are never narrowed (ER-8: the full run on the final head catches what the
+/// narrowed ones missed). `since_run` reruns narrow themselves by failed tests ([`crate::plan_since`]).
+pub fn member_run(event: &str, input_base: &str, since_run: &str, plan_app: Option<&str>) -> bool {
+    event == "workflow_dispatch" && !input_base.trim().is_empty() && since_run.trim().is_empty() && plan_app.is_none()
+}
+
+/// The nextest filterset (`package(=a) | package(=b)`) of the packages of one Cargo workspace (`cargo_dir`, owned by `project`:
+/// `crates`, `paddock-dev` or `app:<name>`) that a change reaches, when `narrow`; empty (every test) when not narrowing, when the
+/// plan says everything, when it names no package, when it names them all, or when the project has a reason beyond Cargo.
+pub fn package_filter(plan: &Value, graph: &RepoGraph, cargo_dir: &str, project: &str, narrow: bool) -> String {
+    let members = graph.cargo.iter().filter(|(_, n)| n.workspace == cargo_dir).count();
+    let hit: Vec<String> = crate::plan::reached_workspaces(plan)
+        .narrowed_names(cargo_dir)
+        .map(|n| n.into_iter().collect())
+        .unwrap_or_default();
+    let all = plan["all"].as_bool().unwrap_or(false);
+    // Only when every reason the plan gave for the project is a Cargo reach (`cargoOnly`): a UI file, an installer file, a lockfile
+    // or a script reaches tests that no package list names, so the project then runs whole. A plan without the list narrows nothing.
+    let cargo_only = plan["cargoOnly"].as_array().is_some_and(|a| a.iter().any(|p| p == project));
+    if narrow && !all && cargo_only && !hit.is_empty() && hit.len() < members {
+        package_filterset(&hit)
+    } else {
+        String::new()
+    }
+}
+
+/// The nextest filterset (`package(=a) | package(=b)`) of the named packages: the one spelling of it ([`package_filter`] and the
+/// `overlap-tests` row of `check --pre-push`).
+pub fn package_filterset(names: &[String]) -> String {
+    names.iter().map(|n| format!("package(={n})")).collect::<Vec<_>>().join(" | ")
+}
+
+/// The package filters of the two workspaces that are not apps, as the plan's `filters` object (`crates`, `paddockDev`; empty: every
+/// test): [`ci_outputs`] writes them as `crates_filter` and `paddock_dev_filter`, read by the host legs of the `crate` job and the
+/// tests of the `paddock-dev` job. The Linux crate tests run whole under coverage in the `crates` job: a coverage figure of a
+/// narrowed run would not be the workspace's.
+pub fn package_filters(plan: &Value, graph: &RepoGraph, narrow: bool) -> Value {
+    json!({
+        "crates": package_filter(plan, graph, "crates", "crates", narrow),
+        "paddockDev": package_filter(plan, graph, "tools/paddock-dev", "paddock-dev", narrow),
+    })
+}
+
+/// Whether a run tests every package on every OS (no `hostTests` scope): the nightly (a `schedule` event, or the nightly's own
+/// `os_full` input, which also covers its manual dispatch), a tag run, a release workflow's gates (`release`) and an app's own gates
+/// (`PLAN_APP`). Every other run (a pull request, a member or fix-round dispatch, a push to main, a manual run) tests the OS-specific
+/// code on each OS and the rest on Linux (the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22: the nightly and the release gates are the full runs).
+pub fn full_os(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| v == "true" || v == "1");
+    set("PLAN_FULL_OS")
+        || set("PLAN_RELEASE")
+        || env("PLAN_APP").is_some_and(|a| !a.is_empty())
+        || env("GITHUB_EVENT_NAME").as_deref() == Some("schedule")
+        || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
+}
+
+/// Whether this run measures coverage: the nightly (`os_full`), a release's gates and a tag. A train, a branch, a pull request and a push
+/// to main run plain nextest, so the Linux tests of the `crate` job are cacheable like every other leg (user decision 2026-11-26, ADR 0116
+/// D4 amended; ci.yml's `crates` job guards its coverage step with the same three conditions, and a conformance test keeps them equal).
+pub fn coverage_run(env: &dyn Fn(&str) -> Option<String>) -> bool {
+    let set = |k: &str| env(k).is_some_and(|v| v == "true" || v == "1");
+    set("PLAN_FULL_OS") || set("PLAN_RELEASE") || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/"))
+}
+
+/// How many parallel jobs the `crate` job's Linux tests are split into when coverage does not run (user decision 2026-11-26).
+pub const LINUX_PARTITIONS: usize = 3;
+
+/// The partition (0-based) of a package: a stable hash of its name, so a package stays in its job from one commit to the next (its build
+/// and its cached pass do not move) and adding a package moves no other.
+pub fn partition_of(package: &str, parts: usize) -> usize {
+    // FNV-1a, 64 bit: a fixed, documented function, never the standard library's randomised hasher.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in package.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (h % parts.max(1) as u64) as usize
+}
+
+/// Splits each Linux leg that tests the whole workspace into `parts` legs of whole packages, and labels every leg for the job name and
+/// the steps that must run once per job (`part_extra`: Clippy and the feature-off runs stay on the first partition, `"false"` elsewhere).
+/// A leg that is not split carries none of the three fields (the workflow reads a missing one as empty and `part_extra` as not false).
+/// A package is in exactly one partition, so a partition's run proves whole packages and its record never stores half of one (nextest's
+/// own `--partition` would split a package's tests across jobs). A leg that already has packages or a filter (hostTests, a member run) and
+/// every non-Linux leg is left whole. `packages` are the workspace's package names.
+pub fn partition_linux_legs(legs: Vec<Value>, packages: &[String], parts: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    for leg in legs {
+        let linux = leg["os"].as_str() == Some(LINUX);
+        let whole = leg["test_packages"].as_str().unwrap_or("").is_empty()
+            && leg["test_filter"].as_str().unwrap_or("").is_empty()
+            && leg["test_skip"].as_str().unwrap_or("").is_empty();
+        if !linux || !whole || parts < 2 || packages.len() < parts {
+            out.push(leg);
+            continue;
+        }
+        for k in 0..parts {
+            let mut p = leg.clone();
+            let mine: Vec<&str> = packages
+                .iter()
+                .filter(|n| partition_of(n, parts) == k)
+                .map(String::as_str)
+                .collect();
+            p["test_packages"] = json!(mine.join(" "));
+            label_partition(&mut p, k, parts);
+            // A partition with no package has nothing to test (said, never an empty list, which means everything).
+            if mine.is_empty() {
+                p["test_skip"] = json!("true");
+            }
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Labels leg `p` as partition `k` (0-based) of `parts`: `part`, `part_label` (the job name suffix) and `part_extra` (the once-only
+/// steps run on the first partition alone).
+fn label_partition(p: &mut Value, k: usize, parts: usize) {
+    p["part"] = json!(format!("{}/{parts}", k + 1));
+    p["part_label"] = json!(format!(", {}/{parts}", k + 1));
+    p["part_extra"] = json!(if k == 0 { "true" } else { "false" });
+}
+
+/// Splits each whole Linux leg of a workspace with one package (`paddock-dev`) into `parts` legs that differ only by label; the test
+/// step reads the partition from `part_label` and runs nextest's own `--partition hash:k/n` (a hash of the test, stable when tests are
+/// added; ci.yml). `partition_linux_legs` splits by package, which a one-package workspace cannot. A leg with packages, a filter or a skip,
+/// and every non-Linux leg, is left whole (Windows and macOS are single runners).
+pub fn partition_nextest_legs(legs: Vec<Value>, parts: usize) -> Vec<Value> {
+    let mut out = Vec::new();
+    for leg in legs {
+        let whole = leg["os"].as_str() == Some(LINUX)
+            && leg["test_packages"].as_str().unwrap_or("").is_empty()
+            && leg["test_filter"].as_str().unwrap_or("").is_empty()
+            && leg["test_skip"].as_str().unwrap_or("").is_empty();
+        if !whole || parts < 2 {
+            out.push(leg);
+            continue;
+        }
+        for k in 0..parts {
+            let mut p = leg.clone();
+            label_partition(&mut p, k, parts);
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// The runners the `crate` and `paddock-dev` jobs run on: the one place the OS leg set is written (ADR 0123 §4).
+pub const OS_LEGS: [&str; 3] = ["ubuntu-latest", "windows-latest", "macos-latest"];
+
+/// [`OS_LEGS`] as the runner names the planner passes around.
+pub fn os_legs() -> Vec<String> {
+    OS_LEGS.iter().map(|s| s.to_string()).collect()
+}
+
+/// The legs of one of the two jobs that are not apps (`crate`, `paddock-dev`): one object per runner of `os_legs` with the packages
+/// (`test_packages`, space-separated, for `-p`; empty: the workspace's) and the nextest filterset (`test_filter`) its tests run. A
+/// Windows or macOS leg tests only what the workspace's `hostTests` names (OS-scoped tests); every leg also keeps the member run's
+/// package filter, so a member run on a host leg tests the reached packages that a host tests. A workspace with no `hostTests` has
+/// empty packages and the member filter alone on every leg: every test everywhere, as before.
+pub fn workspace_legs(os_legs: &[String], host: Option<&HostTests>, member_filter: &str, reached: Option<&[String]>) -> Vec<Value> {
+    os_legs
+        .iter()
+        .map(|os| {
+            let scope = host.map(|h| h.scope(os)).unwrap_or_default();
+            // A member run builds only the host packages it reaches (`reached`: the packages the plan names, given when the run is
+            // narrowed); a run that reaches none of them has nothing to test on this host, said by `test_skip` (the step ends with a
+            // notice), never by an empty list (which would mean the whole workspace).
+            let (packages, skip) = match (reached, scope.packages.is_empty()) {
+                (Some(r), false) => {
+                    let hit: Vec<String> = scope.packages.iter().filter(|p| r.contains(p)).cloned().collect();
+                    let none = hit.is_empty();
+                    (hit, none)
+                }
+                _ => (scope.packages.clone(), false),
+            };
+            json!({
+                "os": os,
+                "test_packages": packages.join(" "),
+                "test_filter": and_filters(member_filter, &scope.filter),
+                "test_skip": if skip { "true" } else { "" },
+            })
+        })
+        .collect()
 }
 
 /// The matrix legs of the affected apps: one object per app and operating system (paddock.ci.json `os`, default Linux only)
@@ -83,22 +286,18 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             ));
         }
         let dir = text(app, "dir");
-        let cargo_dir = if truthy(app.get("cargo")) {
-            join_normalized(&dir, &text(app, "cargo")).unwrap_or_default()
-        } else {
+        let cargo_dir = app_cargo_dir(app);
+        let filter = if cargo_dir.is_empty() {
             String::new()
-        };
-        let members = graph.cargo.iter().filter(|(_, n)| n.workspace == cargo_dir).count();
-        let hit: Vec<String> = plan["packages"][&cargo_dir]
-            .as_array()
-            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect())
-            .unwrap_or_default();
-        let all = plan["all"].as_bool().unwrap_or(false);
-        let filter = if opts.narrow && !all && !hit.is_empty() && hit.len() < members {
-            hit.iter().map(|n| format!("package(={n})")).collect::<Vec<_>>().join(" | ")
         } else {
-            String::new()
+            package_filter(plan, graph, &cargo_dir, &format!("app:{name}"), opts.narrow)
         };
+        // hostTests (OS-scoped tests): what each Windows and macOS leg of this app tests; none declared, every test on every OS.
+        let host = crate::host_tests::read(
+            app,
+            &format!("apps/{name}/paddock.ci.json"),
+            &graph.derived(&format!("apps/{name}")),
+        )?;
         let kinds = kinds_of(plan, name);
         let rust = kinds.iter().any(|k| k == "rust");
         let ui = kinds.iter().any(|k| k == "ui");
@@ -143,6 +342,10 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
             leg.insert("rust".into(), json!(rust));
             leg.insert("ui".into(), json!(linux && ui));
             leg.insert("filter".into(), json!(filter));
+            // The packages (`-p`) and the nextest filterset this host leg tests, empty on Linux and for an app with no `hostTests`.
+            let scope = host.as_ref().filter(|_| !opts.full_os).map(|h| h.scope(os)).unwrap_or_default();
+            leg.insert("host_packages".into(), json!(scope.packages.join(" ")));
+            leg.insert("host_filter".into(), json!(scope.filter));
             leg.insert("e2e_checks".into(), json!(""));
             leg.insert("e2e_shard".into(), json!(""));
             leg.insert("e2e_leg".into(), json!(""));
@@ -190,15 +393,16 @@ pub fn matrix(plan: &Value, graph: &RepoGraph, opts: MatrixOpts) -> Result<Vec<V
     Ok(legs_out)
 }
 
-/// Whether this run wants the WebKit tests: a push to main or a tag, the nightly, or a manual run that asked for them
-/// (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a plain pull request.
+/// Whether this run wants the WebKit tests and the reference apps' end-to-end jobs: a tag, the nightly, or a manual run that asked for
+/// them (`PLAN_WEBKIT`, from ci.yml's `webkit` input). Never a branch, a train or a push to main (user, 2026-11-24: the nightly is
+/// their net; a complete train run does not need them).
 pub fn wants_webkit(env: &dyn Fn(&str) -> Option<String>) -> bool {
     if env("PLAN_WEBKIT").is_some_and(|v| !v.is_empty()) {
         return true;
     }
     let reference = env("GITHUB_REF").unwrap_or_default();
     let event = env("GITHUB_EVENT_NAME").unwrap_or_default();
-    event == "schedule" || (event != "pull_request" && (reference == "refs/heads/main" || reference.starts_with("refs/tags/")))
+    event == "schedule" || (event != "pull_request" && reference.starts_with("refs/tags/"))
 }
 
 /// The plan of one app only (`--ci` with PLAN_APP, from ci.yml's `app` input): that app's legs with both halves and no other
@@ -223,6 +427,7 @@ pub fn only_app(plan: &Value, app: &str) -> Value {
     out["apps"] = json!([app]);
     out["kinds"] = json!({ app: ["rust", "ui"] });
     out["packages"] = json!({});
+    out["cargoOnly"] = json!([]);
     out
 }
 
@@ -236,12 +441,15 @@ pub struct BaseInput<'a> {
     pub reference: &'a str,
     /// The `base` input of a manual run.
     pub input_base: &'a str,
+    /// The `landing_base` input of a train's landing run (ADR 0117 WP-8): main's last complete commit, which the run's diff starts at.
+    /// Unlike `input_base` it does not make the run a member run.
+    pub landing_base: &'a str,
     /// `GITHUB_BASE_REF`.
     pub base_ref: &'a str,
-    /// The newest-first ci.yml runs from the Gitea API (read only for a push to main).
-    pub runs: Option<&'a [Value]>,
-    /// Whether HEAD contains a commit.
-    pub contains: &'a dyn Fn(&str) -> bool,
+    /// The base of a push to main from the one definition of green (`ci_runs::green::find_base`: the last first-parent commit whose
+    /// outcome is complete and green, with or without fix items): the commit and the run that decided it, `Ok(None)` when none is
+    /// found, `Err` when the runs could not be read. `None`: not asked (every other event).
+    pub green: Option<&'a Result<Option<(String, u64)>, String>>,
     /// A pull request's merge base with a branch.
     pub merge_base: &'a dyn Fn(&str) -> Option<String>,
 }
@@ -256,36 +464,29 @@ pub fn choose_base(i: &BaseInput) -> (Option<String>, String) {
         };
     }
     if i.event == "workflow_dispatch" {
-        return if i.input_base.is_empty() {
-            (None, "a manual run without a base: everything".to_string())
-        } else {
+        return if !i.input_base.is_empty() {
             (Some(i.input_base.to_string()), format!("the base input {}", i.input_base))
+        } else if !i.landing_base.is_empty() {
+            (
+                Some(i.landing_base.to_string()),
+                format!("a landing run: main's last complete green commit {}", i.landing_base),
+            )
+        } else {
+            (None, "a manual run without a base: everything".to_string())
         };
     }
     if i.event == "push" && i.reference == main {
-        let Some(runs) = i.runs else {
-            return (None, "the CI runs could not be read: everything".to_string());
-        };
-        let green = runs.iter().find(|r| {
-            r["conclusion"] == "success"
-                && r["event"] == "push"
-                && r["head_branch"] == "main"
-                && is_ci_yml(r["path"].as_str().unwrap_or("ci.yml@"))
-                && (i.contains)(r["head_sha"].as_str().unwrap_or(""))
-        });
-        return match green {
-            Some(r) => {
-                let sha = r["head_sha"].as_str().unwrap_or("");
-                let id = r["id"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| r["id"].to_string());
-                (
-                    Some(sha.to_string()),
-                    format!(
-                        "the last green ci run on main ({}, run {id})",
-                        sha.chars().take(10).collect::<String>()
-                    ),
-                )
-            }
-            None => (None, "no green ci run on main that HEAD contains: everything".to_string()),
+        return match i.green {
+            None => (None, "the CI runs could not be read: everything".to_string()),
+            Some(Err(why)) => (None, format!("the CI runs could not be read ({why}): everything")),
+            Some(Ok(Some((sha, id)))) => (
+                Some(sha.clone()),
+                format!(
+                    "the last complete green ci run on main ({}, run {id})",
+                    sha.chars().take(10).collect::<String>()
+                ),
+            ),
+            Some(Ok(None)) => (None, "no complete green ci run among main's newest commits: everything".to_string()),
         };
     }
     (None, format!("{} {}: everything", i.event, i.reference))
@@ -299,23 +500,27 @@ pub fn is_ci_yml(path: &str) -> bool {
 
 // --------------------------------------------------------------------------------------------------------------- outputs
 
+/// The ci.yml job outputs that say whether a project runs: the one table lives in `paddock-ci-config` (ADR 0123), where the
+/// job model reads a job's `if:` through it; [`ci_outputs`] writes them.
+pub use paddock_ci_config::jobs::PROJECT_OUTPUTS;
+
 /// The ci.yml job outputs of a plan (the plan job declares and wires exactly these names), as `(name, value)` lines.
-pub fn ci_outputs(plan: &Value, legs: &[Value], base: Option<&str>) -> Vec<(String, String)> {
+pub fn ci_outputs(plan: &Value, legs: &[Value]) -> Vec<(String, String)> {
     let b = |k: &str| plan[k].as_bool().unwrap_or(false).to_string();
-    vec![
-        ("crates".into(), b("crates")),
-        ("ui".into(), b("ui")),
-        ("eslint".into(), b("eslint")),
-        ("conformance".into(), b("conformance")),
-        ("c99".into(), b("c99")),
-        ("tools".into(), b("tools")),
-        ("icons".into(), b("icons")),
-        ("paddock_dev".into(), b("paddockDev")),
+    let mut out: Vec<(String, String)> = PROJECT_OUTPUTS.iter().map(|(name, _, key)| (name.to_string(), b(key))).collect();
+    out.extend(vec![
+        // Whether the WebKit tests and the reference apps' end-to-end jobs run (plan_ci::wants_webkit): the `e2e` and `e2e-webkit` jobs
+        // and the declared scope read this one value.
+        ("webkit".into(), plan["webkit"].as_bool().unwrap_or(false).to_string()),
+        ("crates_filter".into(), plan["filters"]["crates"].as_str().unwrap_or("").to_string()),
+        (
+            "paddock_dev_filter".into(),
+            plan["filters"]["paddockDev"].as_str().unwrap_or("").to_string(),
+        ),
         ("apps".into(), serde_json::to_string(legs).unwrap_or_default()),
         ("any_app".into(), (!legs.is_empty()).to_string()),
-        // The commit lint's range start (empty: no base, only the head commit is linted).
-        ("base".into(), base.unwrap_or("").to_string()),
-    ]
+    ]);
+    out
 }
 
 /// A short Markdown summary of a plan for the job summary.
@@ -369,6 +574,16 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
             }
         ));
     }
+    // The active apps (crate::active_apps): every inactive app is named, never shown as unaffected or green.
+    if let Some(off) = plan["inactive"].as_array().filter(|a| !a.is_empty()) {
+        let names: Vec<&str> = off.iter().filter_map(Value::as_str).collect();
+        lines.push(String::new());
+        lines.push(format!(
+            "Inactive (not in {}; no job runs, not green; the nightly runs them): {}",
+            crate::active_apps::FILE,
+            names.join(", ")
+        ));
+    }
     if plan["docs"].as_bool().unwrap_or(false)
         && legs.is_empty()
         && !plan["crates"].as_bool().unwrap_or(false)
@@ -380,118 +595,10 @@ pub fn summary(plan: &Value, reason: &str, legs: &[Value]) -> String {
     format!("{}\n", lines.join("\n"))
 }
 
-// ---------------------------------------------------------------------------------------------------------- commit lint
-
-/// The inputs of [`commit_lint_range`].
-#[derive(Default)]
-pub struct LintInput<'a> {
-    /// The event name.
-    pub event: &'a str,
-    /// The ref.
-    pub reference: &'a str,
-    /// The commit before a push.
-    pub before: &'a str,
-    /// The pushed commit; `None` (the variable is not set) means `HEAD`.
-    pub sha: Option<&'a str>,
-    /// The plan's base of a manual run.
-    pub base: &'a str,
-    /// The pull request's target branch.
-    pub base_ref: &'a str,
-    /// The `app` input of a tag's gates.
-    pub app: &'a str,
-}
-
-/// What the commit lint is asked: `git log` options and one revision range, kept apart so no value is ever split into arguments.
-#[derive(Debug, PartialEq)]
-pub struct LintRange {
-    /// Zero or one fixed option (`--first-parent`).
-    pub flags: Vec<String>,
-    /// The revision range.
-    pub range: String,
-}
-
-fn lint_range(flags: &[&str], range: String) -> Option<LintRange> {
-    Some(LintRange {
-        flags: flags.iter().map(|f| f.to_string()).collect(),
-        range,
-    })
-}
-
-/// A commit id of the event: `HEAD` or 7 to 40 lower-case hex digits (it ends up as a git argument).
-fn commit_id(value: &str, what: &str) -> Result<(), String> {
-    let hex = (7..=40).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if value != "HEAD" && !hex {
-        return Err(format!(
-            "commit range: {what} \"{value}\" is not a commit id (7 to 40 lower-case hex digits)"
-        ));
-    }
-    Ok(())
-}
-
-/// A branch name of the event: the same shape as `/^[A-Za-z0-9_][A-Za-z0-9._/-]*$/`.
-fn branch_name(value: &str) -> bool {
-    let mut chars = value.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | '-'))
-}
-
-/// The commits the commit lint checks, as flags and a git revision range, or `None` to skip it. (From branch
-/// `ci/commit-lint-first-parent`, inside `debrief/1.2-batch1`; compatible with the script on main for every valid input.)
-/// Only what a change adds is linted, so an old bad commit never keeps main red: a pull request lints since its target branch, a
-/// push the commits it added (`before..sha`; a new branch, an all-zero `before`, lints the head commit only), a manual run from the
-/// plan's base (the head commit alone without one). On main a push lints only the first-parent commits (`--first-parent`: what main
-/// itself adds, the landing merge included; the commits a merge brought in from a branch were linted when the branch landed).
-/// `known(commit)` says whether a commit is in the clone. Tags and a call with an `app` (an app's tag gates, ER-15) and every
-/// other event skip it: a release must not fail on an old commit's subject. `before`, `sha` and `base` must be commit ids and
-/// `base_ref` a branch name: they come from the event and end up as git arguments.
-pub fn commit_lint_range(i: &LintInput, known: &dyn Fn(&str) -> bool) -> Result<Option<LintRange>, String> {
-    if !i.app.is_empty() || i.reference.starts_with("refs/tags/") {
-        return Ok(None);
-    }
-    let tip = i.sha.unwrap_or("HEAD");
-    commit_id(tip, "sha")?;
-    let head = || lint_range(&[], format!("{tip}^!"));
-    match i.event {
-        "pull_request" => {
-            if i.base_ref.is_empty() {
-                return Ok(None);
-            }
-            if !branch_name(i.base_ref) {
-                return Err(format!("commit range: base ref \"{}\" is not a branch name", i.base_ref));
-            }
-            Ok(lint_range(&[], format!("origin/{}..HEAD", i.base_ref)))
-        }
-        // A `before` missing from the history (after a force push) lints the head commit only.
-        "push" => {
-            if i.before.is_empty() || i.before.chars().all(|c| c == '0') {
-                return Ok(head());
-            }
-            commit_id(i.before, "before")?;
-            if !known(i.before) {
-                return Ok(head());
-            }
-            let flags: &[&str] = if i.reference == "refs/heads/main" {
-                &["--first-parent"]
-            } else {
-                &[]
-            };
-            Ok(lint_range(flags, format!("{}..{tip}", i.before)))
-        }
-        "workflow_dispatch" => {
-            if i.base.is_empty() {
-                return Ok(head());
-            }
-            commit_id(i.base, "base")?;
-            Ok(lint_range(&[], format!("{}..{tip}", i.base)))
-        }
-        _ => Ok(None),
-    }
-}
-
 // ------------------------------------------------------------------------------------------------------ command line
 
 /// The usage line printed under an argument error.
-pub const USAGE: &str = "usage: dev plan <base> [<head>] | --files a,b | --all | --ci [--app <app>]  [--explain] | --commit-range | --commit-flags | --since-run <run>";
+pub const USAGE: &str = "usage: dev plan <base> [<head>] | --files a,b | --all | --ci [--app <app>]  [--explain] | --since-run <run>";
 
 /// A parsed command line of `dev plan`.
 #[derive(Debug, PartialEq)]
@@ -616,15 +723,90 @@ mod tests {
                     (n.to_string(), v)
                 })
                 .collect::<BTreeMap<_, _>>(),
+            ..Default::default()
         }
     }
 
     fn plan(apps: &[&str], kinds: Value, packages: Value) -> Value {
-        json!({"all": false, "apps": apps, "kinds": kinds, "packages": packages})
+        // Every project reached only through Cargo, as a plan of source changes in crates is.
+        let cargo_only: Vec<String> = ["crates".to_string(), "paddock-dev".to_string()]
+            .into_iter()
+            .chain(apps.iter().map(|a| format!("app:{a}")))
+            .collect();
+        json!({"all": false, "apps": apps, "kinds": kinds, "packages": packages, "cargoOnly": cargo_only})
     }
 
     fn row(l: &Value, keys: &[&str]) -> Vec<Value> {
         keys.iter().map(|k| l[*k].clone()).collect()
+    }
+
+    #[test]
+    fn only_a_dispatch_with_a_base_and_no_rerun_is_a_member_run() {
+        // The member run (and a fix round that is not a failed-test rerun) narrows; every full run does not.
+        assert!(member_run("workflow_dispatch", "origin/main", "", None));
+        // The final head's runs and the gates of a tag stay whole: a push to main, a tag, the nightly, a manual run with no base,
+        // an app's own gates, and a since_run rerun (which narrows by failed tests itself).
+        for (event, base, since, app) in [
+            ("push", "origin/main", "", None),
+            ("schedule", "", "", None),
+            ("workflow_dispatch", "", "", None),
+            ("workflow_dispatch", "  ", "", None),
+            ("workflow_dispatch", "origin/main", "8001", None),
+            ("workflow_dispatch", "origin/main", "", Some("dyno")),
+        ] {
+            assert!(!member_run(event, base, since, app), "{event} {base:?} {since:?} {app:?}");
+        }
+    }
+
+    #[test]
+    fn the_package_filter_names_the_reached_packages_of_one_workspace_and_never_all_or_none() {
+        let mut cargo = Graph::new();
+        for n in ["a", "b", "c"] {
+            cargo.insert(
+                &format!("crates/{n}"),
+                Node {
+                    name: format!("p-{n}"),
+                    workspace: "crates".into(),
+                    deps: vec![],
+                },
+            );
+        }
+        let g = graph_with(vec![], cargo);
+        let some = plan(&[], json!({}), json!({"crates": ["p-a", "p-c"]}));
+        assert_eq!(package_filter(&some, &g, "crates", "crates", true), "package(=p-a) | package(=p-c)");
+        // Positive control: the same plan not narrowing, a plan that says everything, none reached, all reached, another workspace.
+        assert_eq!(package_filter(&some, &g, "crates", "crates", false), "");
+        // A reason beyond Cargo for the project (an installer file, a UI file, a lockfile): it runs whole. The positive control is the
+        // same plan with the project in `cargoOnly`, which narrows.
+        let mut mixed = some.clone();
+        mixed["cargoOnly"] = json!(["paddock-dev"]);
+        assert_eq!(package_filter(&mixed, &g, "crates", "crates", true), "");
+        let mut bare = some.clone();
+        bare.as_object_mut().unwrap().remove("cargoOnly");
+        assert_eq!(package_filter(&bare, &g, "crates", "crates", true), "");
+        let mut everything = some.clone();
+        everything["all"] = json!(true);
+        assert_eq!(package_filter(&everything, &g, "crates", "crates", true), "");
+        assert_eq!(package_filter(&plan(&[], json!({}), json!({})), &g, "crates", "crates", true), "");
+        assert_eq!(
+            package_filter(
+                &plan(&[], json!({}), json!({"crates": ["p-a", "p-b", "p-c"]})),
+                &g,
+                "crates",
+                "crates",
+                true
+            ),
+            ""
+        );
+        assert_eq!(package_filter(&some, &g, "tools/paddock-dev", "paddock-dev", true), "");
+        let mut with = some.clone();
+        with["filters"] = package_filters(&some, &g, true);
+        let out: std::collections::BTreeMap<String, String> = ci_outputs(&with, &[]).into_iter().collect();
+        assert_eq!(out["crates_filter"], "package(=p-a) | package(=p-c)");
+        assert_eq!(out["paddock_dev_filter"], "");
+        // Without a `filters` object (a rerun, an app's gates) both outputs are still written, empty.
+        let bare: std::collections::BTreeMap<String, String> = ci_outputs(&some, &[]).into_iter().collect();
+        assert_eq!((bare["crates_filter"].as_str(), bare["paddock_dev_filter"].as_str()), ("", ""));
     }
 
     #[test]
@@ -687,6 +869,7 @@ mod tests {
             MatrixOpts {
                 narrow: true,
                 webkit: false,
+                ..MatrixOpts::default()
             },
         )
         .unwrap();
@@ -698,7 +881,8 @@ mod tests {
                 &g,
                 MatrixOpts {
                     narrow: true,
-                    webkit: false
+                    webkit: false,
+                    ..MatrixOpts::default()
                 }
             )
             .unwrap()[0]["filter"],
@@ -711,7 +895,8 @@ mod tests {
                 &g,
                 MatrixOpts {
                     narrow: true,
-                    webkit: false
+                    webkit: false,
+                    ..MatrixOpts::default()
                 }
             )
             .unwrap()[0]["filter"],
@@ -790,6 +975,146 @@ mod tests {
     }
 
     #[test]
+    fn host_legs_of_an_app_with_host_tests_name_its_packages_and_linux_and_an_app_without_them_name_none() {
+        let os = json!([LINUX, "windows-latest", "macos-latest"]);
+        let mut with = graph_with(
+            vec![(
+                "x",
+                json!({"cargo": ".", "os": os, "hostTests": {
+                    "skip": [{"name": "x-a", "modules": ["pure::"], "reason": "pure logic only"}],
+                    "only": [{"os": "macos-latest", "name": "x-m", "reason": "a tool of the dev Mac"}]
+                }}),
+            )],
+            Graph::new(),
+        );
+        // The placement the code gives (two packages with OS marks); the contract holds only the exceptions.
+        with.host.insert(
+            "apps/x".into(),
+            crate::host_tests::Derived {
+                packages: ["x-b".to_string(), "x-a".to_string()].into(),
+                known_packages: ["x-a".to_string(), "x-b".to_string(), "x-m".to_string(), "x-l".to_string()].into(),
+                ..Default::default()
+            },
+        );
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &with, MatrixOpts::default()).unwrap();
+        let rows: Vec<Vec<Value>> = legs.iter().map(|l| row(l, &["os", "host_packages", "host_filter"])).collect();
+        assert_eq!(
+            rows,
+            vec![
+                vec![json!(LINUX), json!(""), json!("")],
+                vec![
+                    json!("windows-latest"),
+                    json!("x-a x-b"),
+                    json!("not ((package(=x-a) & test(/^(?:pure::)/)))")
+                ],
+                vec![
+                    json!("macos-latest"),
+                    json!("x-a x-b x-m"),
+                    json!("not ((package(=x-a) & test(/^(?:pure::)/)))")
+                ],
+            ],
+            "Linux tests everything; a host leg tests the derived packages with the exceptions applied (and its own additions)"
+        );
+        // Positive control: with nothing derived the same exceptions name no host package, and nothing but the macOS-only one is left.
+        let mut none = graph_with(
+            vec![(
+                "x",
+                json!({"cargo": ".", "os": os, "hostTests": {"only": [{"os": "macos-latest", "name": "x-m", "reason": "a tool of the dev Mac"}]}}),
+            )],
+            Graph::new(),
+        );
+        none.host.insert("apps/x".into(), crate::host_tests::Derived::default());
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &none, MatrixOpts::default()).unwrap();
+        let rows: Vec<Vec<Value>> = legs.iter().map(|l| row(l, &["os", "host_packages"])).collect();
+        assert_eq!(
+            rows[1],
+            vec![json!("windows-latest"), json!("")],
+            "no derived package: nothing is scoped on Windows"
+        );
+        assert_eq!(rows[2], vec![json!("macos-latest"), json!("x-m")]);
+        // Positive control: the same app without the field has no scope on any leg.
+        let without = graph_with(vec![("x", json!({"cargo": ".", "os": os}))], Graph::new());
+        let legs = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &without, MatrixOpts::default()).unwrap();
+        assert!(legs.iter().all(|l| l["host_packages"] == "" && l["host_filter"] == ""));
+        // A malformed field fails the plan, never turns the scope off.
+        let bad = graph_with(
+            vec![("x", json!({"cargo": ".", "os": os, "hostTests": {"ad": ["a"]}}))],
+            Graph::new(),
+        );
+        let err = matrix(&plan(&["x"], json!({"x": ["rust"]}), json!({})), &bad, MatrixOpts::default()).unwrap_err();
+        assert!(
+            err.contains("apps/x/paddock.ci.json") && err.contains("unknown `hostTests.ad`"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_member_run_builds_only_the_host_packages_it_reaches_and_says_so_when_it_reaches_none() {
+        let os: Vec<String> = [LINUX, "windows-latest"].map(String::from).to_vec();
+        let host = HostTests::parse(&json!({"hostTests": {"packages": ["h-a", "h-b"]}}), "t.json")
+            .unwrap()
+            .unwrap();
+        let reached = |r: &[&str]| -> Vec<String> { r.iter().map(|s| s.to_string()).collect() };
+        let rows = |r: &[&str]| -> Vec<(String, String)> {
+            workspace_legs(&os, Some(&host), "package(=h-a) | package(=l-x)", Some(&reached(r)))
+                .iter()
+                .map(|l| {
+                    (
+                        l["test_packages"].as_str().unwrap().to_string(),
+                        l["test_skip"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        };
+        // Linux is never scoped: it keeps no package list and never skips.
+        assert_eq!(rows(&["h-a", "l-x"]), vec![("".into(), "".into()), ("h-a".into(), "".into())]);
+        // The run reaches only a Linux-only package: the Windows leg has nothing to test (a skip, not an empty list that means everything).
+        assert_eq!(rows(&["l-x"]), vec![("".into(), "".into()), ("".into(), "true".into())]);
+        // Positive control: not narrowed (None) keeps every host package and never skips.
+        let whole = workspace_legs(&os, Some(&host), "", None);
+        assert_eq!(
+            (whole[1]["test_packages"].as_str(), whole[1]["test_skip"].as_str()),
+            (Some("h-a h-b"), Some(""))
+        );
+    }
+
+    #[test]
+    fn the_crate_and_paddock_dev_legs_carry_the_host_scope_and_a_member_runs_package_filter_together() {
+        let os: Vec<String> = [LINUX, "windows-latest", "macos-latest"].map(String::from).to_vec();
+        let host = HostTests::parse(
+            &json!({"hostTests": {"modules": ["a::"], "only": {"macos-latest": ["b::"]}}}),
+            "t.json",
+        )
+        .unwrap()
+        .unwrap();
+        let legs = workspace_legs(&os, Some(&host), "package(=paddock-dev)", None);
+        let rows: Vec<(String, String, String)> = legs
+            .iter()
+            .map(|l| (l["os"].to_string(), l["test_packages"].to_string(), l["test_filter"].to_string()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (r#""ubuntu-latest""#.into(), r#""""#.into(), r#""package(=paddock-dev)""#.into()),
+                (
+                    r#""windows-latest""#.into(),
+                    r#""""#.into(),
+                    r#""(package(=paddock-dev)) & (test(/^(?:a::)/))""#.into()
+                ),
+                (
+                    r#""macos-latest""#.into(),
+                    r#""""#.into(),
+                    r#""(package(=paddock-dev)) & (test(/^(?:a::|b::)/))""#.into()
+                ),
+            ]
+        );
+        // Positive control: no `hostTests` and no member filter is the old behaviour, every test on every OS.
+        let plain = workspace_legs(&os, None, "", None);
+        assert!(plain.iter().all(|l| l["test_packages"] == "" && l["test_filter"] == ""));
+        assert_eq!(plain.len(), 3);
+    }
+
+    #[test]
     fn the_notices_check_runs_on_exactly_one_linux_leg_of_an_app_that_has_the_block() {
         // Cases of the retired affected.test.mjs: the block, the leg that runs Rust or UI on Linux, never a host leg, an e2e shard or the WebKit leg.
         let with = json!({"cargo": ".", "os": [LINUX, "windows-latest"], "ui": ["npm test"], "e2e": ["pw"], "e2eShards": 2,
@@ -800,6 +1125,7 @@ mod tests {
         let opts = MatrixOpts {
             narrow: false,
             webkit: true,
+            ..MatrixOpts::default()
         };
         let legs = matrix(&p, &graph_with(vec![("x", with)], Graph::new()), opts).unwrap();
         assert!(legs.len() > 3, "the main leg, a host leg, the shards and WebKit: {}", legs.len());
@@ -826,6 +1152,7 @@ mod tests {
             MatrixOpts {
                 narrow: false,
                 webkit: true,
+                ..MatrixOpts::default()
             },
         )
         .unwrap();
@@ -858,7 +1185,8 @@ mod tests {
                 &g,
                 MatrixOpts {
                     narrow: false,
-                    webkit: true
+                    webkit: true,
+                    ..MatrixOpts::default()
                 }
             )
             .unwrap()
@@ -889,7 +1217,7 @@ mod tests {
     }
 
     #[test]
-    fn webkit_is_wanted_on_main_tags_the_nightly_and_a_manual_ask_never_on_a_plain_pull_request() {
+    fn webkit_is_wanted_on_tags_the_nightly_and_a_manual_ask_never_on_main_or_a_plain_pull_request() {
         let env =
             |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
         assert!(!wants_webkit(&env(&[
@@ -905,7 +1233,7 @@ mod tests {
             ("GITHUB_REF", "refs/heads/topic"),
             ("PLAN_WEBKIT", "1")
         ])));
-        assert!(wants_webkit(&env(&[
+        assert!(!wants_webkit(&env(&[
             ("GITHUB_EVENT_NAME", "push"),
             ("GITHUB_REF", "refs/heads/main")
         ])));
@@ -947,184 +1275,66 @@ mod tests {
         assert_eq!(only["packages"], json!({}));
     }
 
-    fn run(over: Value) -> Value {
-        let mut r = json!({"id": 1, "conclusion": "success", "event": "push", "head_branch": "main", "path": "ci.yml@refs/heads/main", "head_sha": "green1"});
-        for (k, v) in over.as_object().unwrap() {
-            r[k] = v.clone();
-        }
-        r
-    }
-
-    fn base_of(event: &str, reference: &str, input_base: &str, base_ref: &str, runs: Option<&[Value]>) -> (Option<String>, String) {
+    fn base_of(
+        event: &str,
+        reference: &str,
+        input_base: &str,
+        base_ref: &str,
+        green: Option<&Result<Option<(String, u64)>, String>>,
+    ) -> (Option<String>, String) {
         choose_base(&BaseInput {
             event,
             reference,
             input_base,
+            landing_base: "",
             base_ref,
-            runs,
-            contains: &|s| s != "elsewhere",
+            green,
             merge_base: &|b| (b == "main").then(|| "mb123".to_string()),
         })
+    }
+
+    #[test]
+    fn a_landing_base_makes_a_dispatch_a_diff_run_and_only_when_no_member_base_is_given() {
+        let with = |input_base: &str, landing_base: &str, event: &str| {
+            choose_base(&BaseInput {
+                event,
+                reference: "refs/heads/train/x",
+                input_base,
+                landing_base,
+                base_ref: "",
+                green: None,
+                merge_base: &|_| None,
+            })
+        };
+        let (b, why) = with("", "land1", "workflow_dispatch");
+        assert_eq!(b.as_deref(), Some("land1"));
+        assert!(why.contains("landing"), "{why}");
+        // The member base wins (a member run is not a landing run), and with neither the run is everything (fail closed).
+        assert_eq!(with("mem1", "land1", "workflow_dispatch").0.as_deref(), Some("mem1"));
+        assert_eq!(with("", "", "workflow_dispatch").0, None);
+        // Positive control: another event never reads it (a push to a branch, a schedule).
+        assert_eq!(with("", "land1", "schedule").0, None);
     }
 
     #[test]
     fn the_base_of_a_run_follows_its_event() {
         assert_eq!(base_of("pull_request", "", "", "main", None).0.as_deref(), Some("mb123"));
         assert_eq!(base_of("pull_request", "", "", "gone", None).0, None);
-        let runs = [
-            run(json!({"head_sha": "red", "conclusion": "failure"})),
-            run(json!({"head_sha": "other", "path": "canary.yml@refs/heads/main"})),
-            run(json!({"head_sha": "disp", "event": "workflow_dispatch"})),
-            run(json!({"head_sha": "elsewhere"})),
-            run(json!({"head_sha": "green1", "id": 7})),
-            run(json!({"head_sha": "green0"})),
-        ];
-        let (b, why) = base_of("push", "refs/heads/main", "", "", Some(&runs));
+        // A push to main takes the base the one definition of green found (ci_runs::green::find_base, tested there).
+        let found = Ok(Some(("green1".to_string(), 7)));
+        let (b, why) = base_of("push", "refs/heads/main", "", "", Some(&found));
         assert_eq!(b.as_deref(), Some("green1"));
         assert!(why.contains("run 7"), "{why}");
-        assert_eq!(
-            base_of("push", "refs/heads/main", "", "", Some(&[run(json!({"conclusion": "failure"}))])).0,
-            None
-        );
+        assert_eq!(base_of("push", "refs/heads/main", "", "", Some(&Ok(None))).0, None);
+        let unread = Err("HTTP 500".to_string());
+        let (b, why) = base_of("push", "refs/heads/main", "", "", Some(&unread));
+        assert!(b.is_none() && why.contains("HTTP 500"), "{why}");
         assert_eq!(base_of("push", "refs/heads/main", "", "", None).0, None);
         assert_eq!(base_of("workflow_dispatch", "", "abc", "", None).0.as_deref(), Some("abc"));
         assert_eq!(base_of("workflow_dispatch", "", "", "", None).0, None);
         assert_eq!(base_of("push", "refs/tags/v0.4.0", "", "", None).0, None);
         assert_eq!(base_of("schedule", "refs/heads/main", "", "", None).0, None);
         assert!(is_ci_yml("ci.yml@refs/heads/main") && is_ci_yml("ci.yaml@x") && !is_ci_yml("canary.yml@x"));
-    }
-
-    fn lint(i: LintInput, known: bool) -> Result<Option<(Vec<String>, String)>, String> {
-        commit_lint_range(&i, &move |_| known).map(|r| r.map(|r| (r.flags, r.range)))
-    }
-
-    fn event<'a>(event: &'a str, reference: &'a str, before: &'a str, sha: &'a str) -> LintInput<'a> {
-        LintInput {
-            event,
-            reference,
-            before,
-            sha: Some(sha),
-            ..LintInput::default()
-        }
-    }
-
-    fn just(range: &str) -> Result<Option<(Vec<String>, String)>, String> {
-        Ok(Some((vec![], range.to_string())))
-    }
-
-    #[test]
-    fn the_commit_lint_range_covers_only_what_a_change_adds_and_skips_tags_and_app_gates() {
-        let zero = "0".repeat(40);
-        let (a, b, c) = ("aaaaaaa", "bbbbbbb", "ccccccc");
-        let pr = LintInput {
-            event: "pull_request",
-            base_ref: "main",
-            ..LintInput::default()
-        };
-        assert_eq!(lint(pr, true), just("origin/main..HEAD"));
-        let no_target = LintInput {
-            event: "pull_request",
-            ..LintInput::default()
-        };
-        assert_eq!(lint(no_target, true), Ok(None));
-        assert_eq!(
-            lint(event("push", "refs/heads/main", a, b), true),
-            Ok(Some((vec!["--first-parent".to_string()], format!("{a}..{b}")))),
-            "main: what main itself adds"
-        );
-        assert_eq!(
-            lint(event("push", "refs/heads/x", a, b), true),
-            just(&format!("{a}..{b}")),
-            "another branch: every commit it adds"
-        );
-        assert_eq!(
-            lint(event("push", "refs/heads/x", &zero, b), true),
-            just(&format!("{b}^!")),
-            "a new branch: the head commit"
-        );
-        assert_eq!(lint(event("push", "refs/heads/x", "", b), true), just(&format!("{b}^!")));
-        assert_eq!(
-            lint(event("push", "refs/heads/main", "abcdef0", b), false),
-            just(&format!("{b}^!")),
-            "a force push: before is not in the clone"
-        );
-        let manual = LintInput {
-            event: "workflow_dispatch",
-            base: c,
-            sha: Some(b),
-            ..LintInput::default()
-        };
-        assert_eq!(lint(manual, true), just(&format!("{c}..{b}")));
-        let manual_no_base = LintInput {
-            event: "workflow_dispatch",
-            sha: Some(b),
-            ..LintInput::default()
-        };
-        assert_eq!(lint(manual_no_base, true), just(&format!("{b}^!")));
-        assert_eq!(lint(event("push", "refs/tags/v1.0.0", &zero, b), true), Ok(None), "a tag");
-        assert_eq!(lint(event("push", "refs/tags/dyno-v1.0.0", a, b), true), Ok(None));
-        let gates = LintInput {
-            app: "dyno",
-            ..event("push", "refs/heads/main", a, b)
-        };
-        assert_eq!(lint(gates, true), Ok(None), "an app tag call");
-        assert_eq!(lint(event("schedule", "", "", b), true), Ok(None));
-        assert_eq!(
-            lint(
-                LintInput {
-                    event: "push",
-                    reference: "refs/heads/main",
-                    before: a,
-                    sha: None,
-                    ..LintInput::default()
-                },
-                true
-            ),
-            Ok(Some((vec!["--first-parent".to_string()], format!("{a}..HEAD")))),
-            "an unset SHA is HEAD"
-        );
-    }
-
-    #[test]
-    fn values_that_are_not_commits_or_branch_names_are_refused_because_they_become_git_arguments() {
-        let b = "bbbbbbb";
-        for bad in ["HEAD --output=/tmp/x", "--output=/tmp/x", "abc", "zzzzzzz", "a..b"] {
-            let manual = LintInput {
-                event: "workflow_dispatch",
-                base: bad,
-                sha: Some(b),
-                ..LintInput::default()
-            };
-            assert!(lint(manual, true).unwrap_err().contains("is not a commit id"), "{bad}");
-            assert!(
-                lint(event("push", "refs/heads/main", bad, b), true)
-                    .unwrap_err()
-                    .contains("is not a commit id"),
-                "{bad}"
-            );
-            assert!(
-                lint(event("push", "refs/heads/main", b, bad), true)
-                    .unwrap_err()
-                    .contains("is not a commit id"),
-                "{bad}"
-            );
-        }
-        for bad in ["--output=/tmp/x", "a b"] {
-            let pr = LintInput {
-                event: "pull_request",
-                base_ref: bad,
-                ..LintInput::default()
-            };
-            assert!(lint(pr, true).unwrap_err().contains("is not a branch name"), "{bad}");
-        }
-        let full = "a".repeat(40);
-        let manual = LintInput {
-            event: "workflow_dispatch",
-            base: &full,
-            sha: Some("HEAD"),
-            ..LintInput::default()
-        };
-        assert_eq!(lint(manual, true), just(&format!("{full}..HEAD")));
     }
 
     #[test]
@@ -1137,7 +1347,7 @@ mod tests {
             json!({"app": "y", "os": LINUX, "rust": false, "ui": false, "filter": "", "e2e_leg": "e2e-1", "e2e_shard": "1/2"}),
             json!({"app": "z", "os": LINUX, "rust": false, "ui": false, "filter": "", "e2e_leg": "", "e2e_shard": ""}),
         ];
-        let out = ci_outputs(&plan, &legs, Some("abc"));
+        let out = ci_outputs(&plan, &legs);
         let get = |k: &str| out.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()).unwrap();
         assert_eq!(
             (
@@ -1145,15 +1355,11 @@ mod tests {
                 get("ui").as_str(),
                 get("paddock_dev").as_str(),
                 get("any_app").as_str(),
-                get("base").as_str()
             ),
-            ("true", "false", "true", "true", "abc")
+            ("true", "false", "true", "true")
         );
         assert!(get("apps").starts_with(r#"[{"app":"x","os":"ubuntu-latest""#));
-        assert_eq!(
-            ci_outputs(&json!({}), &[], None).iter().find(|(n, _)| n == "any_app").unwrap().1,
-            "false"
-        );
+        assert_eq!(ci_outputs(&json!({}), &[]).iter().find(|(n, _)| n == "any_app").unwrap().1, "false");
         let md = summary(&plan, "the reason", &legs);
         assert!(
             md.starts_with("### Affected\n\nBase: the reason\n\n| Project | Runs |\n|---|---|\n| crates | yes |\n| ui | no |"),
@@ -1224,5 +1430,151 @@ mod tests {
         ] {
             assert_eq!(args(&a).unwrap_err(), why, "{a:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod coverage_run_tests {
+    use super::coverage_run;
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+    }
+
+    #[test]
+    fn coverage_runs_in_the_nightly_a_release_and_a_tag_and_never_on_a_train_or_a_push() {
+        assert!(coverage_run(&env(&[("PLAN_FULL_OS", "true")])), "the nightly");
+        assert!(coverage_run(&env(&[("PLAN_RELEASE", "true")])), "a release's gates");
+        assert!(coverage_run(&env(&[("GITHUB_REF", "refs/tags/v1.0.0")])), "a tag");
+        assert!(!coverage_run(&env(&[
+            ("GITHUB_REF", "refs/heads/train/2026-11-26-p"),
+            ("GITHUB_EVENT_NAME", "workflow_dispatch")
+        ])));
+        assert!(!coverage_run(&env(&[
+            ("GITHUB_REF", "refs/heads/main"),
+            ("GITHUB_EVENT_NAME", "push")
+        ])));
+        assert!(!coverage_run(&env(&[("GITHUB_REF", "refs/heads/feat/x")])));
+        assert!(
+            !coverage_run(&env(&[("PLAN_APP", "dyno")])),
+            "an app's own gates run no crates coverage"
+        );
+    }
+}
+
+#[cfg(test)]
+mod partition_tests {
+    use super::*;
+
+    fn pkgs() -> Vec<String> {
+        (0..40).map(|i| format!("paddock-p{i}")).collect()
+    }
+
+    fn leg(os: &str) -> Value {
+        json!({"os": os, "test_packages": "", "test_filter": "", "test_skip": ""})
+    }
+
+    #[test]
+    fn every_package_is_in_exactly_one_linux_partition_so_no_pass_is_ever_split() {
+        let legs = partition_linux_legs(vec![leg("ubuntu-latest"), leg("windows-latest")], &pkgs(), 3);
+        let linux: Vec<&Value> = legs.iter().filter(|l| l["os"] == "ubuntu-latest").collect();
+        assert_eq!(linux.len(), 3);
+        let mut seen: Vec<String> = linux
+            .iter()
+            .flat_map(|l| l["test_packages"].as_str().unwrap().split_whitespace().map(str::to_string))
+            .collect();
+        seen.sort();
+        let mut want = pkgs();
+        want.sort();
+        assert_eq!(seen, want, "the partitions cover the workspace, each package once");
+        assert!(
+            linux.iter().all(|l| !l["test_packages"].as_str().unwrap().is_empty()),
+            "no empty partition with 40 packages"
+        );
+        assert_eq!(
+            linux.iter().map(|l| l["part"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["1/3", "2/3", "3/3"]
+        );
+        // Clippy and the feature-off runs stay on the first partition only; the other OS legs are one whole leg, untouched.
+        assert_eq!(
+            linux.iter().map(|l| l["part_extra"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["true", "false", "false"]
+        );
+        let win = legs.iter().find(|l| l["os"] == "windows-latest").unwrap();
+        assert_eq!(win, &leg("windows-latest"), "an unsplit leg is untouched: no new keys");
+    }
+
+    #[test]
+    fn a_package_keeps_its_partition_when_another_is_added() {
+        let before = partition_of("paddock-proc", 3);
+        let mut more = pkgs();
+        more.push("paddock-new".into());
+        assert_eq!(partition_of("paddock-proc", 3), before);
+        let a = partition_linux_legs(vec![leg("ubuntu-latest")], &pkgs(), 3);
+        let b = partition_linux_legs(vec![leg("ubuntu-latest")], &more, 3);
+        for k in 0..3 {
+            let in_a: Vec<&str> = a[k]["test_packages"].as_str().unwrap().split_whitespace().collect();
+            let in_b: Vec<&str> = b[k]["test_packages"].as_str().unwrap().split_whitespace().collect();
+            assert!(
+                in_a.iter().all(|p| in_b.contains(p)),
+                "partition {k} lost a package when one was added"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrowed_leg_or_a_small_workspace_is_not_split() {
+        let mut host = leg("ubuntu-latest");
+        host["test_packages"] = json!("a b");
+        assert_eq!(partition_linux_legs(vec![host], &pkgs(), 3).len(), 1);
+        let mut member = leg("ubuntu-latest");
+        member["test_filter"] = json!("package(=a)");
+        assert_eq!(partition_linux_legs(vec![member], &pkgs(), 3).len(), 1);
+        assert_eq!(partition_linux_legs(vec![leg("ubuntu-latest")], &pkgs()[..2], 3).len(), 1);
+    }
+
+    #[test]
+    fn a_single_package_workspaces_linux_leg_splits_into_nextest_partitions_that_keep_one_label_scheme() {
+        // paddock-dev is one package: its Linux tests are split by nextest's own hash partition, not by package lists.
+        let legs = partition_nextest_legs(
+            vec![leg("ubuntu-latest"), leg("windows-latest"), leg("macos-latest")],
+            LINUX_PARTITIONS,
+        );
+        let linux: Vec<&Value> = legs.iter().filter(|l| l["os"] == "ubuntu-latest").collect();
+        assert_eq!(linux.len(), 3);
+        assert_eq!(
+            linux.iter().map(|l| l["part_label"].as_str().unwrap()).collect::<Vec<_>>(),
+            [", 1/3", ", 2/3", ", 3/3"]
+        );
+        assert_eq!(
+            linux.iter().map(|l| l["part_extra"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["true", "false", "false"],
+            "the once-only steps (lockfile, format, clippy, deny) stay on partition 1"
+        );
+        assert!(
+            linux.iter().all(|l| l["test_packages"] == ""),
+            "no package list: the partition is nextest's"
+        );
+        assert_eq!(
+            legs.iter().filter(|l| l["os"] != "ubuntu-latest").count(),
+            2,
+            "Windows and macOS stay one leg each"
+        );
+        assert_eq!(
+            legs.iter().find(|l| l["os"] == "windows-latest").unwrap(),
+            &leg("windows-latest"),
+            "an unsplit leg gets no new keys"
+        );
+    }
+
+    #[test]
+    fn a_narrowed_nextest_leg_is_not_split() {
+        let mut member = leg("ubuntu-latest");
+        member["test_filter"] = json!("package(=a)");
+        assert_eq!(partition_nextest_legs(vec![member], 3).len(), 1);
+        let mut skipped = leg("ubuntu-latest");
+        skipped["test_skip"] = json!("true");
+        assert_eq!(partition_nextest_legs(vec![skipped], 3).len(), 1);
+        assert_eq!(partition_nextest_legs(vec![leg("ubuntu-latest")], 1).len(), 1);
     }
 }

@@ -12,7 +12,8 @@
 //! 2. makes the clone (no checkout, `blob:none`, depth 1) when it is missing, broken, of another repository, marked by nobody, carries a
 //!    git config key this step did not write, or is larger than `PADDOCK_KEPT_CLONE_MAX_MIB` (default 3072); a tag run (`--fresh`) always
 //!    makes it again;
-//! 3. cleans a reused clone, fetches the exact commit, writes the profile's sparse patterns, checks the commit out and re-applies them;
+//! 3. cleans a reused clone, fetches the exact commit (depth 1, no blobs) and then the commits of it and of `main` (no trees: `origin/main`
+//!    and a merge base, as on the other OS), writes the profile's sparse patterns, checks the commit out and re-applies them;
 //! 4. verifies: HEAD is the commit, the tree has no change or stray file, no excluded path exists;
 //! 5. exports `PADDOCK_WORKSPACE` and, off Windows, leaves a link at the work folder.
 //!
@@ -30,6 +31,11 @@ use crate::ci_isolation::home;
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
 use crate::safe_remove;
 use clap::Args as ClapArgs;
+use paddock_ci_config::settings::{
+    PADDOCK_KEPT_CLONE_CLOCK_MARK, PADDOCK_KEPT_CLONE_MAX_MIB, PADDOCK_KEPT_CLONE_TIMEOUT, PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT,
+    PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN, PADDOCK_KEPT_CLONE_TIMEOUT_CREATE, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH, PADDOCK_KEPT_CLONE_TIMEOUT_LINK,
+    PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE, PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY,
+};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -65,7 +71,7 @@ const NAME: &str = "kept-clone";
 const ALLOWED_KEYS: &str = r"^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)|extensions\.(partialclone|objectformat)|remote\.origin\.(url|fetch|tagopt|promisor|partialclonefilter)|branch\.[^.=]+\.(remote|merge))$";
 
 /// Tests only: a file the test's hanging git writes; each phase's limit counts from it (ADR 0103, "Hang-point signal").
-const CLOCK_MARK: &str = "PADDOCK_KEPT_CLONE_CLOCK_MARK";
+const CLOCK_MARK: &str = PADDOCK_KEPT_CLONE_CLOCK_MARK.name;
 
 /// The bound of a git command outside a phase (reading the work folder, the health probe, the fallback's expansion): the default phase
 /// limit. `PADDOCK_KEPT_CLONE_TIMEOUT` is seconds per phase; the shell runs these reads unbounded, so a short phase limit must not end
@@ -94,13 +100,13 @@ impl PhaseId {
     /// The variable of the phase's own limit.
     fn var(self) -> &'static str {
         match self {
-            PhaseId::Resolve => "PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE",
-            PhaseId::Create => "PADDOCK_KEPT_CLONE_TIMEOUT_CREATE",
-            PhaseId::Clean => "PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN",
-            PhaseId::Fetch => "PADDOCK_KEPT_CLONE_TIMEOUT_FETCH",
-            PhaseId::Checkout => "PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT",
-            PhaseId::Verify => "PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY",
-            PhaseId::Link => "PADDOCK_KEPT_CLONE_TIMEOUT_LINK",
+            PhaseId::Resolve => PADDOCK_KEPT_CLONE_TIMEOUT_RESOLVE.name,
+            PhaseId::Create => PADDOCK_KEPT_CLONE_TIMEOUT_CREATE.name,
+            PhaseId::Clean => PADDOCK_KEPT_CLONE_TIMEOUT_CLEAN.name,
+            PhaseId::Fetch => PADDOCK_KEPT_CLONE_TIMEOUT_FETCH.name,
+            PhaseId::Checkout => PADDOCK_KEPT_CLONE_TIMEOUT_CHECKOUT.name,
+            PhaseId::Verify => PADDOCK_KEPT_CLONE_TIMEOUT_VERIFY.name,
+            PhaseId::Link => PADDOCK_KEPT_CLONE_TIMEOUT_LINK.name,
         }
     }
 }
@@ -419,12 +425,15 @@ pub fn run(env: &HashMap<String, String>, windows: bool, args: &Args, out: &mut 
     }
     let started = Instant::now();
     let limit = Duration::from_secs(
-        env.get("PADDOCK_KEPT_CLONE_TIMEOUT")
+        env.get(PADDOCK_KEPT_CLONE_TIMEOUT.name)
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|n| *n > 0)
             .unwrap_or(900),
     );
-    let max_mib: u64 = env.get("PADDOCK_KEPT_CLONE_MAX_MIB").and_then(|v| v.parse().ok()).unwrap_or(3072);
+    let max_mib: u64 = env
+        .get(PADDOCK_KEPT_CLONE_MAX_MIB.name)
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3072);
     let profile = args.profile.clone();
     let profiles: PathBuf = args
         .profiles
@@ -1011,11 +1020,30 @@ impl Flow {
             ],
         )?;
         let head = self.kc.git(true, &["-C", &t, "rev-parse", "FETCH_HEAD"])?;
-        if head == self.sha {
-            Ok(())
-        } else {
-            Err(format!("FETCH_HEAD is {head}"))
+        if head != self.sha {
+            return Err(format!("FETCH_HEAD is {head}"));
         }
+        self.fetch_history()
+    }
+
+    /// The commits (no trees, no blobs: about 4 MiB for 10 000 commits) of the job's commit and of the server's `main`, and `main` as
+    /// `refs/remotes/origin/main`: what the Linux and Windows legs' full checkout has and a job reads (`git merge-base HEAD origin/main`,
+    /// the plan's base). The commit's own tree came with the depth-1 fetch above, which also cut its history at the commit, so the history
+    /// is fetched after it and unshallows; `main` is named by its full ref because the depth-1 clone's own `origin/main` is only its
+    /// creation-time snapshot of one commit. The refusal is the phase's: a clone that cannot tell its fork point is not held (ER-33).
+    fn fetch_history(&self) -> Result<(), String> {
+        let t = self.stable_text();
+        let shallow = self.kc.git(false, &["-C", &t, "rev-parse", "--is-shallow-repository"])? == "true";
+        let mut args = vec!["-C", &t, "fetch", "-q", "--no-tags", "--filter=tree:0"];
+        if shallow {
+            args.push("--unshallow");
+        }
+        args.extend(["origin", &self.sha, "+refs/heads/main:refs/remotes/origin/main"]);
+        self.kc.git(true, &args)?;
+        self.kc
+            .git(true, &["-C", &t, "merge-base", &self.sha, "refs/remotes/origin/main"])
+            .map(|_| ())
+            .map_err(|e| format!("{NAME}: no merge base of {} with origin/main ({e})", self.sha))
     }
 
     fn checkout(&self) -> Result<(), String> {

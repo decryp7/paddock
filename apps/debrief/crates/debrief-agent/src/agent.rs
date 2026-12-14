@@ -31,7 +31,6 @@ impl Deps {
         Deps {
             job: JobDeps {
                 executor: Arc::new(crate::action::SystemExecutor::with_logman_timeout(cfg.logman_timeout)),
-                probe: Arc::new(crate::lock::SystemProbe),
                 disk: Arc::new(crate::disk::SystemDisks),
                 clock: Arc::new(crate::clock::SystemClock),
                 log,

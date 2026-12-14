@@ -1,0 +1,15 @@
+2026-11-29T13:04:42.5921413Z Job: crate
+2026-11-29T13:05:45.6249696Z [32;1m    Starting[0m [1m2691[0m tests across [1m46[0m binaries
+2026-11-29T13:06:46.0754473Z [32;1m     Summary[0m [  60.451s] [1m2691[0m tests run: [1m2691[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T13:06:49.1987337Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:06:49.2244783Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T13:06:49.2528007Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T13:06:49.2786540Z Success - Post ./dev tool cache
+2026-11-29T13:06:49.2965362Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T13:06:49.3187836Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T13:06:49.3398444Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T13:06:49.3636112Z Success - Post ./dev tool cache
+2026-11-29T13:06:49.3840934Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T13:06:49.5660324Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T13:06:49.5661388Z Cleaning up container for job crate (ubuntu-latest, 2/3)
+2026-11-29T13:06:50.5465532Z Job succeeded

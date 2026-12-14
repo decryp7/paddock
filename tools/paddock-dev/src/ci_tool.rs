@@ -15,14 +15,14 @@
 //! [`ToolCall::run`] logs one `run:` line before (the masked command line and the names, never the values, of the variables it
 //! sets) and one `ran:` line after (how it ended: the exit code, with the NTSTATUS in hex on Windows, the signal on Unix, or the
 //! timeout; and the duration). The caller decides what a failure means and prints exactly one `::error::` line for it with
-//! [`error_line`]: the cause, then `Next step:`.
+//! [`crate::log_text::error_line`]: the cause, then `Next step:`.
 
+use crate::log_text::describe_status;
 use paddock_proc::{KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_waited_noting};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 /// Variables every program keeps besides `paddock_proc::KEPT_ENV`: what Windows programs need to start and find their own
@@ -354,6 +354,28 @@ impl ToolCall {
 /// hundreds of megabytes; the whole file stays on disk for a person.
 pub const FILE_TAIL_BYTES: u64 = 256 * 1024;
 
+/// How many of its last non-blank standard-error lines [`probe_failure`] shows.
+pub const PROBE_TAIL_LINES: usize = 4;
+
+/// The one line for a probe that gave no answer (ER-27): `<what> failed (<how it ended>)`, then `: ` and its last
+/// [`PROBE_TAIL_LINES`] non-blank standard-error lines joined by spaces when it wrote any; `<what> could not start: <why>` when it did
+/// not run. `None` when it succeeded. `conformance/ci/boot-volume.sh`'s `probe` prints the same words for an exit or a signal.
+pub fn probe_failure(what: &str, ran: &Result<Ran, String>) -> Option<String> {
+    match ran {
+        Ok(r) if r.success => None,
+        Ok(r) => {
+            let lines: Vec<&str> = r.stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+            let tail = lines[lines.len().saturating_sub(PROBE_TAIL_LINES)..].join(" ");
+            Some(if tail.is_empty() {
+                format!("{what} failed ({})", r.how)
+            } else {
+                format!("{what} failed ({}): {tail}", r.how)
+            })
+        }
+        Err(e) => Some(format!("{what} could not start: {e}")),
+    }
+}
+
 /// The last `max` bytes of the file at `path` (all of it when it is shorter; lossy UTF-8; empty when it cannot be read). The
 /// first line of a cut text is dropped, as it may start mid-line.
 pub fn read_tail(path: &Path, max: u64) -> String {
@@ -375,32 +397,6 @@ pub fn read_tail(path: &Path, max: u64) -> String {
         text.split_once('\n').map_or(String::new(), |(_, rest)| rest.to_string())
     } else {
         text
-    }
-}
-
-/// `exit <n>` (with the NTSTATUS in hex for a Windows crash code) or `signal <n>`.
-pub fn describe_status(s: ExitStatus) -> String {
-    if let Some(code) = s.code() {
-        return describe_code(code);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(sig) = s.signal() {
-            return format!("signal {sig}");
-        }
-    }
-    "ended without an exit code".to_string()
-}
-
-/// An exit code for a person: Windows reports a crash as an NTSTATUS (0xC0000005 is an access violation, 0xC0000409 a fast
-/// fail), which reads as a huge or negative number in decimal.
-pub fn describe_code(code: i32) -> String {
-    let unsigned = code as u32;
-    if unsigned >= 0xC000_0000 {
-        format!("exit {unsigned} (0x{unsigned:08X}, an NTSTATUS crash code)")
-    } else {
-        format!("exit {code}")
     }
 }
 
@@ -433,11 +429,6 @@ pub fn mask(text: &str, secrets: &[String]) -> String {
     out
 }
 
-/// The one `::error::` line of a failure: the cause, then the next step.
-pub fn error_line(cause: &str, next: &str) -> String {
-    format!("::error::{cause} Next step: {next}")
-}
-
 /// `arg` as one `sh` word: as it is when plain, else in single quotes with a `'` written `'\''`.
 pub fn quote(arg: &str) -> String {
     let plain = !arg.is_empty()
@@ -453,6 +444,32 @@ pub fn quote(arg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
+        use super::{Ran, probe_failure};
+        let ran = |success: bool, how: &str, stderr: &str| -> Result<Ran, String> {
+            Ok(Ran {
+                success,
+                how: how.into(),
+                stdout: "ignored".into(),
+                stderr: stderr.into(),
+            })
+        };
+        assert_eq!(probe_failure("df -P /x", &ran(true, "exit 0", "a warning")), None);
+        assert_eq!(
+            probe_failure("df -P /x", &ran(false, "exit 1", "")).as_deref(),
+            Some("df -P /x failed (exit 1)")
+        );
+        assert_eq!(
+            probe_failure("df -P /x", &ran(false, "signal 9", "1\n\n2\n3\n  \n4\n5\n")).as_deref(),
+            Some("df -P /x failed (signal 9): 2 3 4 5")
+        );
+        assert_eq!(
+            probe_failure("df -P /x", &Err("df is not installed".into())).as_deref(),
+            Some("df -P /x could not start: df is not installed")
+        );
+    }
+
     #[test]
     fn only_the_end_of_a_big_output_file_is_read_back() {
         let d = tempfile::tempdir().unwrap();
@@ -482,16 +499,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_crash_codes_are_named_in_hex() {
-        assert_eq!(describe_code(1), "exit 1");
-        assert_eq!(describe_code(127), "exit 127");
-        assert_eq!(
-            describe_code(-1_073_741_819),
-            "exit 3221225477 (0xC0000005, an NTSTATUS crash code)"
-        );
-    }
-
-    #[test]
     fn the_tail_is_the_last_lines_indented() {
         assert_eq!(tail("a\nb\nc\n", 2), "  b\n  c\n");
         assert_eq!(tail("", 5), "");
@@ -506,11 +513,6 @@ mod tests {
         let t = tail(&many, 1);
         assert_eq!(t.lines().count(), 1 + KEPT_ERRORS + 1 - 1, "{t}");
         assert!(t.contains("::error::e29") && !t.contains("::error::e5\n"), "{t}");
-    }
-
-    #[test]
-    fn an_error_line_has_the_cause_and_the_next_step() {
-        assert_eq!(error_line("x failed.", "do y."), "::error::x failed. Next step: do y.");
     }
 
     fn parent(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -622,6 +624,7 @@ mod tests {
         let file = dir.path().join("out.txt");
         let report = dir.path().join("grandchild.identity");
         let env = parent(&[("PATH", "/usr/bin:/bin")]);
+        let reported_in_time = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         // The grandchild reports its own identity (pid and start time) when it runs: after the run it is gone, and a bare pid of
         // an ended process reads the same as a failed look (rule 53).
         let call = ToolCall::new("sh")
@@ -631,8 +634,26 @@ mod tests {
             ])
             .env(crate::test_sleeper::FILE_VAR, report.display().to_string())
             .timeout(Duration::from_millis(500))
+            // The limit's clock starts after this hook returns (`run_waited_noting`): the run waits here for the grandchild (this
+            // test binary, run again) to report, so the 500 ms is never spent on how fast the binary loads (the same race as
+            // input_hash's test, run 9767). The wait is on the report, with a hang guard.
+            .on_start({
+                let (report, seen) = (report.clone(), std::sync::Arc::clone(&reported_in_time));
+                std::sync::Arc::new(move |_| {
+                    seen.store(
+                        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                            crate::test_sleeper::reported(&report).is_some()
+                        }),
+                        std::sync::atomic::Ordering::SeqCst,
+                    );
+                })
+            })
             .output(Output::File(file));
         let ran = call.run(&env, &mut Vec::new()).unwrap();
+        assert!(
+            reported_in_time.load(std::sync::atomic::Ordering::SeqCst),
+            "the grandchild never reported its identity, so the limit was not tested"
+        );
         assert!(!ran.success);
         assert!(ran.how.starts_with("timed out"), "{}", ran.how);
         assert_eq!(ran.stderr, "started\n");

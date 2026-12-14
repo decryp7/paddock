@@ -69,7 +69,7 @@ fn enter_once(identifier: &str) -> Result<Namespace, CreateError> {
     if boundary.is_null() {
         return Err(CreateError::Os(handle::last_error()));
     }
-    let sid_text = to_wide(handoff::BOUNDARY_SID);
+    let sid_text = to_wide(crate::principals::current().boundary_sid(handoff::BOUNDARY_SID));
     let mut sid: *mut core::ffi::c_void = std::ptr::null_mut();
     // SAFETY: NUL-terminated SID text; the SID is freed below.
     if unsafe { ConvertStringSidToSidW(sid_text.as_ptr(), &mut sid) } == 0 {

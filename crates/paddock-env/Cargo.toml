@@ -7,9 +7,12 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
-# The `create_all_as` and `open_as` seams of `paddock_env::private`, which name the account that is trusted. Never enabled in a
-# shipped build (ADR 0073).
+# The `create_all_as` and `open_as` seams of `paddock_env::private`, which name the account that is trusted, and
+# `VersionedFile::with_clock`. Never enabled in a shipped build (ADR 0073, rule 99; `./dev check test-features`, C170).
 test-support = []
 
 [dependencies]
@@ -26,8 +29,17 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-env = { path = ".", features = ["test-support"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/dirs.rs` reads the running program's own location and `src/private/dir.rs` starts the test binary again (`current_exe`): no
+# repository file.
+test-reads = []

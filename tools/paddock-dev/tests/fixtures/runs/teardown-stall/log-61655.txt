@@ -1,0 +1,8 @@
+2026-12-06T02:22:03.8282854Z Job: gitleaks
+2026-12-06T02:23:49.2862895Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-06T02:23:57.6341517Z ##[error]The action 'Upload the result record' has timed out after 1 minutes.
+2026-12-06T02:23:57.7621283Z Success - Post ./.gitea/actions/job-record
+2026-12-06T02:23:57.7978600Z Success - Post ./.gitea/actions/gitleaks
+2026-12-06T02:23:58.0228173Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T02:23:58.0229499Z Cleaning up container for job gitleaks (secret scan)
+2026-12-06T02:23:58.9105925Z Job succeeded

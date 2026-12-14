@@ -4,7 +4,8 @@
 //! - [`record`]: the `.paddock-owner.toml` in every folder the tooling makes (the source of truth);
 //! - [`index`]: the SQLite cache of folders and size history (rebuilt from the records when missing or corrupt);
 //! - [`scan`], [`measure`], [`state`]: find the folders, measure them in parallel, work out what state each is in;
-//! - [`report`], [`clean`], [`adopt`]: the commands built on them.
+//! - [`report`], [`clean`], [`adopt`]: the commands built on them;
+//! - [`temp`]: the OS temp folder entries our tests and tools leave, declared in `temp-prefixes.toml` and swept past their limits.
 //!
 //! Nothing here deletes without `clean --apply`, and `clean` never touches a folder without a record.
 
@@ -14,12 +15,16 @@ pub mod clean;
 pub mod config;
 pub mod index;
 pub mod measure;
+pub mod orphan;
 pub mod record;
 pub mod report;
 pub mod scan;
+pub mod self_clean;
 pub mod state;
+pub mod temp;
 
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::PADDOCK_AGENT_ID;
 use paddock_cli::{CliError, Report};
 use std::path::PathBuf;
 
@@ -41,6 +46,9 @@ pub enum DiskCommand {
     Adopt(adopt::AdoptArgs),
     /// Write (or, when there is one, touch) the owner record of a folder a tool made, for example a CARGO_TARGET_DIR.
     Record(RecordArgs),
+    /// The OS temp folder: our declared leftovers (src/disk/temp-prefixes.toml) past their count or size limit, oldest first, never
+    /// a young or used one or anything not ours; a warning when the folder holds too many entries. A dry run unless --apply.
+    Temp(temp::TempArgs),
 }
 
 /// `disk scan`'s arguments.
@@ -91,10 +99,12 @@ pub fn command(c: DiskCommand) -> Result<Report, CliError> {
     match c {
         DiskCommand::Check(_) => Err(CliError::failure("`disk check` was dispatched through the report path.")),
         DiskCommand::Report(a) => report::run(&a, &env, &mut say),
+        DiskCommand::Clean(a) if a.scheduled => self_clean::run_scheduled(&a, &env, &mut say),
         DiskCommand::Clean(a) => clean::run(&a, &env, &mut say),
         DiskCommand::Adopt(a) => adopt::run(&a, &env),
         DiskCommand::Scan(a) => scan_command(&a),
         DiskCommand::Record(a) => record_command(&a),
+        DiskCommand::Temp(a) => temp::run(&a, &env, &mut say),
     }
 }
 
@@ -153,7 +163,7 @@ fn record_command(a: &RecordArgs) -> Result<Report, CliError> {
             let owner = a
                 .owner
                 .clone()
-                .or_else(|| env("PADDOCK_AGENT_ID"))
+                .or_else(|| env(PADDOCK_AGENT_ID.name))
                 .unwrap_or_else(|| "unknown".to_string());
             let mut r = record::Record::new(kind, &owner);
             r.branch.clone_from(&a.branch);

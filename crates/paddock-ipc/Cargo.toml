@@ -11,6 +11,9 @@ exclude = ["fuzz"]
 
 # A child process for this crate's own tests (echo, exit at once, never connect, wrong token, a link companion). Never shipped
 # by an app; it only exists so the tests start real processes.
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [[bin]]
 name = "paddock-ipc-test-child"
 path = "src/bin/test_child.rs"
@@ -18,9 +21,12 @@ test = false
 doc = false
 
 [features]
-# Test support for other crates (ADR 0072 WP-0): `testing::endings`, the harness that drives an endpoint through every way a
-# connection ends and the raw-stream client that sees what the peer would. Never enabled in a shipped build.
-testing = []
+# Test support (rule 99; ADR 0072 WP-0): `testing::endings`, the harness that drives an endpoint through every way a
+# connection ends and the raw-stream client that sees what the peer would, and `Host::with_clock`. Enabled from
+# `[dev-dependencies]` only, never in a shipped build (`./dev check test-features`, C170).
+# ADR 0122 adds the queue probe (Winsock's `FIONREAD` for loopback TCP on Windows) and the act gate (`Host::with_act_gate`,
+# `ServerConfig::with_act_gate`).
+test-support = ["windows-sys/Win32_Networking_WinSock"]
 
 [dependencies]
 paddock-env = { workspace = true }
@@ -52,6 +58,22 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+paddock-jobs = { workspace = true, features = ["test-support"] }
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99): `Host::with_clock` and
+# `testing::endings` are test-only and never reach a shipped build.
+paddock-ipc = { path = ".", features = ["test-support"] }
 paddock-testkit = { workspace = true }
 proptest = "1"
 tempfile = "3"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# The endings tests load the register and the ratchet through `Applicability::load_from` and `Ratchet::load_from`, which walk up from
+# `CARGO_MANIFEST_DIR` to the first folder that has them.
+# Root rules (ADR 0116 §6), read site by site: also `.pop()` walks up from the caller's `CARGO_MANIFEST_DIR`, covered by the globs.
+# None is a repository file outside the globs.
+test-reads = [
+    "docs/ipc-endpoints.toml",
+    "docs/ipc-endpoint-ratchet.toml",
+]

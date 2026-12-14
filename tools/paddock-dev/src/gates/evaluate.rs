@@ -9,6 +9,45 @@ use super::register::{self, Date, Entry, Gate, Register, Version};
 use super::tree::{Tree, any_glob, glob_regex};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// The findings and warnings of the register's approvals at `stage` (`base` is the register at the merge base, if it could be read).
+fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage, out: &mut Outcome) {
+    use paddock_approvals::{Severity, Verdict};
+    // A register that cannot be read is already the `register` finding above.
+    let Ok(now) = paddock_approvals::parse_gates(register) else {
+        return;
+    };
+    let base = base.and_then(|t| paddock_approvals::parse_gates(t).ok());
+    for j in paddock_approvals::judge_entries(&now, base.as_ref(), stage) {
+        let (message, fix) = match &j.verdict {
+            Verdict::Missing { line_to_add } => (
+                format!("{} lacks approved", j.subject),
+                format!("The coordinator or the user records it (never an agent for the user, ER-39): {line_to_add}."),
+            ),
+            Verdict::Mismatch { why } => (
+                format!("{}: {why}", j.subject),
+                "Fix the approval; the user alone adopts a ratchet.".to_string(),
+            ),
+            Verdict::Stale { why } => (
+                format!("{} has a stale approval: {why}", j.subject),
+                "Remove the approval.".to_string(),
+            ),
+            Verdict::Approved => continue,
+        };
+        let f = Finding {
+            file: Some(REGISTER.to_string()),
+            line: None,
+            id: "register".to_string(),
+            message,
+            fix,
+            sunset: false,
+        };
+        match j.severity {
+            Severity::Error => out.findings.push(f),
+            Severity::Warning => out.warnings.push(f),
+        }
+    }
+}
+
 /// Everything C100 reads.
 pub struct Input<'a> {
     /// The tracked files.
@@ -39,6 +78,11 @@ pub struct Input<'a> {
     pub history_error: Option<String>,
     /// The checkout is shallow: the register's history and the base are not all there (ER-33: not measured).
     pub shallow: bool,
+    /// Where the check runs: what a missing approval counts as ([`paddock_approvals::severity`]).
+    pub stage: paddock_approvals::Stage,
+    /// What the checks of the register's NEW `[[report_only]]` entries find on the real tree ([`register::new_report_only_ids`], counted by
+    /// [`edge::new_entry_findings`]): the input of rule 118.
+    pub new_entry_findings: BTreeMap<String, register::Count>,
 }
 
 /// One finding.
@@ -54,6 +98,9 @@ pub struct Finding {
     pub message: String,
     /// The next step.
     pub fix: String,
+    /// It is the sunset rule's (ER-41's time rule): an overdue or near report-only entry. A reader tells these from the register's other
+    /// findings by this, never by the message (ER-42).
+    pub sunset: bool,
 }
 
 impl Finding {
@@ -65,6 +112,11 @@ impl Finding {
             _ => String::new(),
         };
         format!("::error{loc}::C100 {} {} Fix: {}", self.id, self.message, self.fix)
+    }
+
+    /// The annotation line of a warning: printed, never failing the run (ER-41's time rule: a date never blocks an unrelated push).
+    pub fn warning(&self) -> String {
+        self.annotation().replacen("::error", "::warning", 1)
     }
 }
 
@@ -84,6 +136,8 @@ pub struct Row {
 pub struct Outcome {
     /// Findings.
     pub findings: Vec<Finding>,
+    /// Warnings: the sunset rule's reminders and its overdue entries that this change does not touch (they never fail the run).
+    pub warnings: Vec<Finding>,
     /// One row per check.
     pub rows: Vec<Row>,
     /// Register problems, kept apart for the summary.
@@ -184,6 +238,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             id: id.to_string(),
             message,
             fix: fix.to_string(),
+            sunset: false,
         });
     };
 
@@ -203,8 +258,54 @@ pub fn evaluate(input: &Input) -> Outcome {
         );
     }
     out.register_errors = reg_errors.len();
+    // The approvals (`approved` of every entry) have one reader and one policy: `paddock_approvals`. An entry the branch adds (the
+    // base register lacks it) without approval is a warning at a push and an error at the member gate and landing.
+    if let Some(t) = &input.register_text {
+        approvals(t, input.base_register_text.as_deref(), input.stage, &mut out);
+    }
     let mut problems = register::check_dates(&reg, input.today);
     problems.extend(register::date_history(&input.history));
+    // The sunset rule (user, 2026-11-24; ER-41's time rule): an overdue report-only entry blocks a release tag of an app it concerns
+    // and a change that touches the entry (or a run whose base register cannot be read: not measured never passes, ER-33); on any
+    // other push it is a warning, as is the reminder before the date.
+    let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
+    problems.extend(register::sunset_limits(&reg, base_reg.as_ref(), input.today, &input.history));
+    problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
+    let tag_app = input
+        .release_tag
+        .as_deref()
+        .map(|t| t.rsplit_once("-v").map(|(a, _)| a.to_string()));
+    for due in register::sunset(&reg, input.today) {
+        let touched = base_reg
+            .as_ref()
+            .is_none_or(|b| b.report_only.iter().find(|e| e.id == due.entry.id) != Some(&due.entry));
+        let tagged = tag_app.as_ref().is_some_and(|app| due.concerns(app.as_deref()));
+        let f = Finding {
+            file: Some(REGISTER.to_string()),
+            line: None,
+            id: "register".to_string(),
+            message: due.message(),
+            fix: due.fix().to_string(),
+            sunset: true,
+        };
+        if due.overdue && (touched || tagged) {
+            out.findings.push(f);
+        } else {
+            out.warnings.push(f);
+        }
+    }
+    // User decision 298: a date of any other kind warns a week ahead, naming the entry, its date and the next step; on and after the
+    // date it blocks as before (`check_dates`). The same warning on every push gate and in the nightly (the one C100 call).
+    for a in register::review_ahead(&reg, input.today) {
+        out.warnings.push(Finding {
+            file: Some(REGISTER.to_string()),
+            line: None,
+            id: "register".to_string(),
+            message: a.message(),
+            fix: a.fix().to_string(),
+            sunset: true,
+        });
+    }
     if let Some(why) = &input.history_error {
         finding(
             &mut out,
@@ -225,7 +326,7 @@ pub fn evaluate(input: &Input) -> Outcome {
             "Check out with fetch-depth: 0 (git fetch --unshallow).",
         );
     }
-    let base = input.base_register_text.as_deref().map(|t| register::parse(t).0);
+    let base = base_reg;
     if !reg.ratchet.is_empty() && base.is_none() && !input.shallow {
         finding(
             &mut out,
@@ -776,7 +877,7 @@ mod tests {
     use crate::gates::tree::MemTree;
 
     const LIST: &str = r#"[{"id":"C06","scope":"root","mode":"gate","needs":"all","file":"conformance/src/checks/C06.mjs"},{"id":"C13","scope":"apps","mode":"gate","needs":"rust","file":"conformance/src/checks/C13.mjs"}]"#;
-    const CI: &str = "on:\n  pull_request:\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node conformance/bin/paddock-conformance.mjs --app paddock --root . --only C06\n      - run: ./dev gates check\n";
+    const CI: &str = "on:\n  pull_request:\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node conformance/bin/paddock-conformance.mjs --app paddock --root . --only C06\n      - run: ./dev gates check\n      - run: ./dev check test-features\n";
     const REG_HEAD: &str = "version = 1\n[docs]\ninclude = [\"AGENTS.md\"]\nexclude = []\n[measurements]\nfiles = [\"notes/*.txt\"]\n";
 
     fn run(register: Option<&str>, files: &[(&str, &str)], contracts: &[(&str, &str)]) -> Outcome {
@@ -805,6 +906,8 @@ mod tests {
             history_error: None,
             warn: false,
             shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         })
     }
 
@@ -859,6 +962,8 @@ mod tests {
             history_error: None,
             warn: false,
             shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         })
     }
 
@@ -893,6 +998,8 @@ mod tests {
             history_error: None,
             warn: false,
             shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
         });
         let m = messages(&o);
         assert!(
@@ -930,6 +1037,156 @@ mod tests {
         let bad = step_register("2026-12-06").replace("step:tools/hooks", "step:tools");
         let m = messages(&run_step(&bad, STEP_CI, Some(STEP_CONTRACT)));
         assert!(m.iter().any(|x| x.contains("is not `step:<project>/<phase>`")), "{m:?}");
+    }
+
+    /// C100 over the wired `step:tools/hooks` entry with an expiry date, on `today`, against `base` and for `tag`.
+    fn run_sunset(register: &str, base: Option<&str>, today: &str, tag: Option<&str>) -> Outcome {
+        let tree = MemTree::new(&[]);
+        let mut sources = Sources::default();
+        sources.workflows.insert(".gitea/workflows/ci.yml".into(), STEP_CI.into());
+        sources.root_contracts.insert("tools".into(), STEP_CONTRACT.into());
+        evaluate(&Input {
+            tree: &tree,
+            sources: &sources,
+            conformance_list: Ok(LIST.into()),
+            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
+            register_text: Some(register.to_string()),
+            base_register_text: base.map(str::to_string),
+            history: Vec::new(),
+            today: Date::parse(today).unwrap(),
+            release_tag: tag.map(str::to_string),
+            planner: &AllMarks,
+            history_error: None,
+            warn: false,
+            shallow: false,
+            stage: paddock_approvals::Stage::Landing,
+            new_entry_findings: Default::default(),
+        })
+    }
+
+    /// C100 over a register with the wired `step:tools/hooks` entry, against `base`, at `stage`.
+    fn run_approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage) -> Outcome {
+        let tree = MemTree::new(&[]);
+        let mut sources = Sources::default();
+        sources.workflows.insert(".gitea/workflows/ci.yml".into(), STEP_CI.into());
+        sources.root_contracts.insert("tools".into(), STEP_CONTRACT.into());
+        evaluate(&Input {
+            tree: &tree,
+            sources: &sources,
+            conformance_list: Ok(LIST.into()),
+            conformance_commands: Some(r#"["list","commands"]"#.into()),
+            dev_commands: ["gates", "gates check"].iter().map(|s| s.to_string()).collect(),
+            register_text: Some(register.to_string()),
+            base_register_text: base.map(str::to_string),
+            history: Vec::new(),
+            today: Date::parse("2026-11-10").unwrap(),
+            release_tag: None,
+            planner: &AllMarks,
+            history_error: None,
+            warn: false,
+            shallow: false,
+            stage,
+            new_entry_findings: Default::default(),
+        })
+    }
+
+    /// The C178/C179 case: a branch adds a report-only entry without `approved`. A push may carry it (a warning); the member gate and
+    /// landing refuse it; an entry main already carries without it is refused at every stage (ER-39, ER-41).
+    #[test]
+    fn a_report_only_entry_the_branch_adds_without_approval_warns_at_a_push_and_fails_the_member_gate() {
+        use paddock_approvals::Stage;
+        let with = step_register("2026-12-06");
+        let without = with.replace("approved = \"coordinator\"\n", "");
+        let lacks = |o: &Outcome| messages(o).iter().any(|m| m.contains("step:tools/hooks") && m.contains("approved"));
+        let warned = |o: &Outcome| {
+            o.warnings
+                .iter()
+                .any(|w| w.message.contains("step:tools/hooks") && w.message.contains("approved"))
+        };
+        let base = Some(REG_HEAD);
+        let push = run_approvals(&without, base, Stage::BranchPush);
+        assert!(!lacks(&push) && warned(&push), "a push: warning only: {:?}", messages(&push));
+        for stage in [Stage::MemberGate, Stage::Landing] {
+            let o = run_approvals(&without, base, stage);
+            assert!(lacks(&o) && !warned(&o), "{stage:?}: {:?}", messages(&o));
+        }
+        // Main carries the entry without approval: an error even at a push.
+        assert!(lacks(&run_approvals(&without, Some(&without), Stage::BranchPush)));
+        // Approved: nothing at any stage; an unknown approver is a mismatch (error) at a push too.
+        assert!(!lacks(&run_approvals(&with, base, Stage::MemberGate)) && !warned(&run_approvals(&with, base, Stage::MemberGate)));
+        let bad = with.replace("\"coordinator\"", "\"agent\"");
+        assert!(lacks(&run_approvals(&bad, base, Stage::BranchPush)));
+    }
+
+    /// The sunset rule in C100 (ER-41's time rule), with its positive controls: an overdue report-only entry is a warning on a push
+    /// that does not touch it, and a finding when the push touches it, when the base register cannot be read and on a release tag;
+    /// the week before the date is a reminder warning; before that, nothing.
+    #[test]
+    fn an_overdue_report_only_entry_blocks_only_its_own_change_and_a_tag() {
+        let reg = step_register("2026-12-08");
+        let sunset = |o: &Outcome| {
+            o.findings
+                .iter()
+                .filter(|f| f.sunset)
+                .map(|f| format!("{} {}", f.id, f.message))
+                .collect::<Vec<_>>()
+        };
+        let warned = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
+        // before the reminder: nothing
+        let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
+        assert!(sunset(&o).is_empty() && warned(&o) == 0, "{:?}", o.warnings);
+        // the reminder week: a warning only
+        let o = run_sunset(&reg, Some(&reg), "2026-12-02", None);
+        assert!(sunset(&o).is_empty() && warned(&o) == 1, "{:?}", o.warnings);
+        assert!(o.warnings[0].message.contains("is near"), "{:?}", o.warnings);
+        assert!(
+            o.warnings[0]
+                .warning()
+                .starts_with("::warning file=docs/gates.toml::C100 register "),
+            "{:?}",
+            o.warnings
+        );
+        // overdue, untouched: a warning, never a finding on an unrelated push
+        let o = run_sunset(&reg, Some(&reg), "2026-12-09", None);
+        assert!(sunset(&o).is_empty() && warned(&o) == 1, "{:?} {:?}", messages(&o), o.warnings);
+        // overdue and touched by this change (the entry differs from the base's): a finding
+        let touched = reg.replace("reason = \"x\"", "reason = \"x, reworded\"");
+        let m = sunset(&run_sunset(&touched, Some(&reg), "2026-12-09", None));
+        assert!(m.iter().any(|x| x.contains("review_by 2026-12-08 has passed")), "{m:?}");
+        // overdue, the base register unreadable: not measured never passes
+        assert_eq!(sunset(&run_sunset(&reg, None, "2026-12-09", None)).len(), 1);
+        // overdue, a release tag: a finding
+        assert_eq!(sunset(&run_sunset(&reg, Some(&reg), "2026-12-09", Some("dyno-v1.2.0"))).len(), 1);
+    }
+
+    /// User decision 298: a `[[not_gated]]` date within a week is a warning naming the entry, its date and the next step; eight days
+    /// ahead nothing; on the date still a warning; the day after it blocks as before. `today` is injected.
+    #[test]
+    fn a_not_gated_review_date_warns_a_week_ahead_and_blocks_after_the_date() {
+        let reg = format!(
+            "{REG_HEAD}\n[[not_gated]]\nid = \"C06\"\nreason = \"x\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-08\napproved = \"coordinator\"\n"
+        );
+        let near = |o: &Outcome| o.warnings.iter().filter(|w| w.sunset).count();
+        let o = run_sunset(&reg, Some(&reg), "2026-11-30", None);
+        assert_eq!(near(&o), 0, "eight days ahead: {:?}", o.warnings);
+        for day in ["2026-12-01", "2026-12-07", "2026-12-08"] {
+            let o = run_sunset(&reg, Some(&reg), day, None);
+            assert_eq!(near(&o), 1, "{day}: {:?}", o.warnings);
+            let w = o.warnings.iter().find(|w| w.sunset).unwrap();
+            assert!(w.message.contains("2026-12-08") && w.fix.contains("Gates-date:"), "{w:?}");
+            assert!(w.warning().starts_with("::warning file=docs/gates.toml::C100 register "), "{w:?}");
+            assert!(!messages(&o).iter().any(|m| m.contains("has passed")), "{day}: {:?}", messages(&o));
+        }
+        let o = run_sunset(&reg, Some(&reg), "2026-12-09", None);
+        assert!(
+            messages(&o)
+                .iter()
+                .any(|m| m.contains("[[not_gated]] C06: review_by 2026-12-08 has passed")),
+            "{:?}",
+            messages(&o)
+        );
+        assert_eq!(near(&o), 0);
     }
 
     #[test]
@@ -1081,6 +1338,6 @@ mod tests {
         let o = run(Some(REG_HEAD), &[], &[]);
         let s = summary(&o.rows);
         assert!(s.contains("| conformance | 2 |"), "{s}");
-        assert!(s.contains("| dev-check | 1 | 1 |"), "{s}");
+        assert!(s.contains("| dev-check | 2 | 2 |"), "{s}");
     }
 }

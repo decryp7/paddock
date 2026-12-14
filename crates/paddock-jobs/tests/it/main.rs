@@ -12,6 +12,7 @@ mod pool;
 mod properties;
 mod reporter_and_jobs;
 mod schedule;
+mod single_flight;
 mod tauri;
 mod tauri_activity;
 mod time;

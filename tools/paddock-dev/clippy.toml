@@ -1,5 +1,10 @@
 # The family's clippy preset (lint/clippy.toml): programs start through paddock-proc.
 disallowed-methods = [
+    # ER-51 (start, hold, watch, end): a dispatch keeps the run it starts. The raw dispatch sends and returns no run, so it is called
+    # only by the two paths that then find the run by its dispatch token: `./dev ci dispatch` (ci_runs::dispatch) and
+    # queue::real::dispatch_held (the landing queue). Each carries #[expect(clippy::disallowed_methods)];
+    # a new caller goes through dispatch_held. Its positive control: conformance/test/dispatch-handle-clippy.test.mjs.
+    { path = "paddock_dev::ci_runs::dispatch::run", reason = "the raw dispatch returns no run: dispatch through queue::real::dispatch_held, which holds the run it starts by its dispatch token (ER-51)" },
     { path = "std::env::vars", reason = "panics on a variable that is not valid Unicode: read the environment through paddock_env::vars (skips and names it)" },
     # ER-47 / rule 84 (ADR 0100): clearing a child's environment strips the variables that restrict it (a download ban, an install ban,
     # an offline switch). paddock_env::clear_env (paddock_proc::clean_env) is the one function that clears, and it passes them.
@@ -10,6 +15,7 @@ disallowed-methods = [
     # it through paddock_testkit::EnvLock (the one site that may), or a justified site carries #[expect(..., reason = "...")].
     { path = "std::env::set_var", reason = "the environment is process-wide: change it through paddock_testkit::EnvLock (ADR 0100), or justify the site with #[expect]" },
     { path = "std::env::remove_var", reason = "the environment is process-wide: change it through paddock_testkit::EnvLock (ADR 0100), or justify the site with #[expect]" },
+    { path = "std::env::set_current_dir", reason = "the working folder is process-wide: start the child in the folder (`current_dir`) instead; a test that moved its process left every later child of a plain test run in a deleted folder (rule 89)" },
     # ADR 0021 amendment 2026-11-11 (D-P2): a canonical path keeps Windows' verbatim `\\?\` prefix and later meets git, cargo, text or a plain path. Go through paddock_env::winpath.
     { path = "std::fs::canonicalize", reason = "use paddock_env::winpath::real_for_tools (programs), real (display, Rust file APIs) or real_verbatim (Win32 long paths, compared only with verbatim paths); ADR 0021 amendment 2026-11-11" },
     { path = "std::path::Path::canonicalize", reason = "use paddock_env::winpath::real_for_tools (programs), real (display, Rust file APIs) or real_verbatim (Win32 long paths, compared only with verbatim paths); ADR 0021 amendment 2026-11-11" },
@@ -24,6 +30,10 @@ disallowed-methods = [
     { path = "nix::sys::signal::killpg", allow-invalid = true, reason = "signals a process group by a bare pid: use paddock_proc::kill_tree with a ProcessId (ADR 0033)" },
     { path = "sysinfo::Process::kill", allow-invalid = true, reason = "ends a process found by pid: use paddock_proc::end with a ProcessId (ADR 0033)" },
     { path = "sysinfo::Process::kill_with", allow-invalid = true, reason = "ends a process found by pid: use paddock_proc::end / ask with a ProcessId (ADR 0033)" },
+    # ADR 0033 (CI run 8694): a parent pid is only a number; on Windows it outlives its process, so the orphans of an earlier
+    # holder of a pid name its new holder as their parent. List rows through paddock_proc::Listed::of and ask parent_of or
+    # descendants, which follow a link only from an older process to a newer one.
+    { path = "sysinfo::Process::parent", allow-invalid = true, reason = "a bare parent pid: build a table (paddock_proc::Listed::of, table_of_listing) and ask paddock_proc::parent_of or descendants (ADR 0033)" },
     # ADR 0057 (rule 72, C99): no shipped process uses the macOS Keychain. Ad-hoc builds lose silent access on every update and
     # a blocked call waits with no window; the admin key and the pasted keys live in owner-only files (paddock-secrets).
     { path = "security_framework::passwords::get_generic_password", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: security-framework is empty off Apple targets, so the path does not resolve on the Linux and Windows legs (it resolves on macOS, measured 2026-11-08)" },

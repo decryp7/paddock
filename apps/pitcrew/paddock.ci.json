@@ -1,6 +1,8 @@
 {
   "$comment": "Pitcrew's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (fmt, clippy, tests, doc tests, deny; then the frontend: audit, lint, build, unit tests) and, for the code that is different there (launch agent, Unix socket, Keychain, SMAppService, named pipe, service), the Rust gates on Windows and macOS. Commands run from the repo root, one per line of a step; one `cd` holds for the lines after it. Installers and the release are .gitea/workflows/pitcrew-release.yml (a pitcrew-v* tag, a push to main, the nightly or a manual run), through the shared app-release.yml.",
+  "releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app pitcrew ("]}, "bundles": {"legs": ["bundle ("]}},
   "cargo": ".",
+  "windowsClippy": true,
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "angularDir": "app",
   "checks": [
@@ -13,10 +15,39 @@
   "ui": [
     "npm run build -w ui",
     "cd apps/pitcrew/app",
-    "node ../../../scripts/npm-audit.mjs",
+    "../../../dev audit npm",
     "npm run lint",
     "npm run lint:report",
     "npx ng build",
     "npx ng test --watch=false --coverage"
+  ],
+  "graph": {
+    "tests": {
+      "vitest": [
+        "app/src/**/*.spec.ts"
+      ],
+      "helpers": [
+        "app/src/testing/**"
+      ]
+    },
+    "smoke": {
+      "phases": [
+        "checks"
+      ],
+      "nextest": "package(=pitcrew-core)"
+    }
+  },
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "pitcrew-app",
+      "test": "service_repair::tests::a_real_running_print_reads_as_running_and_not_stale",
+      "reads": ["crates/paddock-service/tests/fixtures/launchctl-print-running.txt"]
+    },
+    {
+      "package": "pitcrew-app",
+      "test": "service_repair::tests::a_pending_job_with_a_constraint_is_not_stale",
+      "reads": ["crates/paddock-service/tests/fixtures/launchctl-print-running.txt"]
+    }
   ]
 }

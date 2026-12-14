@@ -1,0 +1,2 @@
+2026-11-29T15:36:33.3567453Z Job: crate
+2026-11-29T15:37:40.8680744Z [32;1m    Starting[0m [1m2691[0m tests across [1m46[0m binaries

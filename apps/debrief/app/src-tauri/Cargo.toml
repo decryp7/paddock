@@ -10,6 +10,7 @@ publish = false
 rust-version.workspace = true
 
 [lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "debrief_app_lib"
 # rlib only: the desktop binary links the rlib. Tauri's template also builds a staticlib (iOS) and a cdylib (Android) on
 # every build, which cost 25-38% of an incremental debug rebuild (docs/research/2026-10-29-link-time.md). Add them back
@@ -49,6 +50,8 @@ paddock-env = { path = "../../../../crates/paddock-env" }
 # The shared report redactor (secrets, user names, home folders, e-mail and IP addresses) for problem reports.
 paddock-diag = { path = "../../../../crates/paddock-diag" }
 paddock-proc = { path = "../../../../crates/paddock-proc" }
+# The shared single-flight guard of the live follow-up refresh (Dyno ADR 0034, decision 3).
+paddock-jobs = { path = "../../../../crates/paddock-jobs" }
 # Child-process logs (`debrief_ipc::child_log`) for problem reports.
 debrief-ipc = { path = "../../crates/debrief-ipc" }
 # The store worker's client (ADR 0014): every window's store over the worker; links no database.
@@ -77,7 +80,7 @@ tracing-log = { version = "0.2", default-features = false, features = ["std"] }
 # trust the OS certificate store like the AI downloads (`debrief_ai::net`), so they work behind TLS-inspecting proxies.
 tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 semver.workspace = true
-notify-debouncer-mini = "0.7"
+notify-debouncer-mini = "0.8"
 base64.workspace = true
 sysinfo = { workspace = true, features = ["system"] }
 zip.workspace = true
@@ -88,6 +91,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 tokio = { workspace = true, features = ["sync", "time"] }
 
 [dev-dependencies]
+debrief-store-client = { path = "../../crates/debrief-store-client", features = ["test-support"] }
+debrief-image = { path = "../../crates/debrief-image", features = ["test-support"] }
+debrief-ai = { path = "../../crates/debrief-ai", features = ["test-support"] }
 # A test process stopped by nextest's timeout (SIGTERM) or Ctrl-C removes its temp folders (`test_support::own`).
 ctrlc = { workspace = true, features = ["termination"] }
 # The fake DevTools browser for the research browser's tests (never a real browser).
@@ -102,7 +108,7 @@ debrief-plugin-profiling = { path = "../../crates/debrief-plugin-profiling", def
 # The dump readers as a library, for the dumps store's tests (in Debrief they run in the dumps plugin's process).
 debrief-plugin-dumps = { path = "../../crates/debrief-plugin-dumps", default-features = false }
 # The dump DTOs' TypeScript bindings (`generated_types`).
-debrief-dump = { path = "../../crates/debrief-dump", features = ["ts"] }
+debrief-dump = { path = "../../crates/debrief-dump", features = ["test-support", "ts"] }
 debrief-notes = { path = "../../crates/debrief-notes", features = ["ts"] }
 # The video DTOs' TypeScript bindings (`generated_types`, ADR 0033).
 debrief-video = { path = "../../crates/debrief-video", features = ["ts"] }
@@ -135,3 +141,36 @@ cairo-rs = "0.18"
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
 windows = { workspace = true, features = ["Win32_System_Com", "Win32_System_Console", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/health/commands/tests.rs` runs the store worker binary, built from the worker crate and its dependencies (`cargo build -p
+# debrief-store-worker`; the workspace test build makes it) when it is missing. The other sites: `build.rs` reads this folder's own
+# `windows-app-manifest.xml`; `src/lib.rs` and `src/activity/report/cli.rs` read the process's working folder.
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
+# paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes);
+# `home_dir` (the user's folder). None is a repository file outside the globs.
+test-reads = [
+    "apps/debrief/crates/debrief-store-worker/**",
+    "apps/debrief/crates/debrief-alloc/**",
+    "apps/debrief/crates/debrief-batch/**",
+    "apps/debrief/crates/debrief-budget/**",
+    "apps/debrief/crates/debrief-core/**",
+    "apps/debrief/crates/debrief-dump/**",
+    "apps/debrief/crates/debrief-ipc/**",
+    "apps/debrief/crates/debrief-plugin-api/**",
+    "apps/debrief/crates/debrief-plugin-host/**",
+    "apps/debrief/crates/debrief-plugin-package/**",
+    "apps/debrief/crates/debrief-profile/**",
+    "apps/debrief/crates/debrief-store-client/**",
+    "apps/debrief/crates/debrief-store-duck/**",
+    "apps/debrief/crates/debrief-symbols/**",
+    "crates/paddock-env/**",
+    "crates/paddock-jobs/**",
+    "crates/paddock-limits/**",
+    "crates/paddock-proc/**",
+    "crates/paddock-testkit/**",
+    "crates/paddock-testkit-start/**",
+    "crates/paddock-workspace-hack/**",
+]

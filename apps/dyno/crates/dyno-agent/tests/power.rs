@@ -124,8 +124,20 @@ fn power(r: Reply) -> PowerView {
     }
 }
 
-fn next_view(rx: &Receiver<PowerView>) -> PowerView {
-    rx.recv_timeout(HANG_GUARD).expect("a pushed power view")
+/// The first pushed view that `want` accepts, or a panic naming the views pushed meanwhile. A pushed view is the whole state, and
+/// Dyno ADR 0034 refuses only an older view, not another push of the same state (each caller that sees the view differ from its own
+/// "before" pushes it). So a test waits for the state it expects, never for "the next push": nightly 9727 (macOS) and 1 of 900 local
+/// runs read a push that came before the sleep event's as its answer ("not waiting").
+fn view_where(rx: &Receiver<PowerView>, what: &str, want: impl Fn(&PowerView) -> bool) -> PowerView {
+    let began = std::time::Instant::now();
+    let mut seen = Vec::new();
+    loop {
+        match rx.recv_timeout(HANG_GUARD.saturating_sub(began.elapsed())) {
+            Ok(v) if want(&v) => return v,
+            Ok(v) => seen.push(format!("{:?}", v.awake)),
+            Err(e) => panic!("{what} was not pushed ({e}); the views pushed meanwhile: {seen:?}"),
+        }
+    }
 }
 
 #[test]
@@ -149,14 +161,13 @@ fn a_hold_is_taken_with_the_reason_shown_pushed_and_released_on_stop() {
         panic!("not holding: {:?}", v.awake)
     };
     assert_eq!((held, os_ref.as_str()), (spec, "fake#1"));
-    assert!(
-        matches!(next_view(&pushed).awake, AwakeView::Holding { .. }),
-        "the change is pushed to every app"
-    );
+    view_where(&pushed, "the hold, pushed to every app", |v| {
+        matches!(v.awake, AwakeView::Holding { .. })
+    });
     assert_eq!(h.os.log(), ["acquire#1 SystemAndDisplay keeping awake for 1 h, you asked"]);
     assert!(h.marker().exists(), "a marker says a hold is active");
     assert!(matches!(power(ask(&c, Request::PowerStopKeepAwake).unwrap()).awake, AwakeView::Off));
-    assert!(matches!(next_view(&pushed).awake, AwakeView::Off));
+    view_where(&pushed, "the ended hold", |v| matches!(v.awake, AwakeView::Off));
     assert_eq!(h.os.live(), 0);
     assert!(!h.marker().exists());
 }
@@ -205,18 +216,24 @@ fn the_os_ending_the_hold_is_shown_and_it_is_taken_again_on_wake() {
     let (_w, pushed) = h.watcher();
     let c = h.client();
     ask(&c, Request::PowerKeepAwake { spec: indefinite() }).unwrap();
-    assert!(matches!(next_view(&pushed).awake, AwakeView::Holding { .. }));
+    view_where(&pushed, "the hold", |v| matches!(v.awake, AwakeView::Holding { .. }));
     // The notification arrives once the power thread subscribed; the fake reports whether anyone listens.
     while !h.events.emit(PowerEvent::Sleeping) {
         std::thread::yield_now();
     }
-    let AwakeView::Waiting { why, .. } = next_view(&pushed).awake else {
+    let AwakeView::Waiting { why, .. } =
+        view_where(&pushed, "the hold the OS ended", |v| !matches!(v.awake, AwakeView::Holding { .. })).awake
+    else {
         panic!("not waiting")
     };
     assert_eq!(why, "the computer went to sleep");
     assert_eq!(h.os.live(), 0, "released while asleep");
     assert!(h.events.emit(PowerEvent::Woke));
-    assert!(matches!(next_view(&pushed).awake, AwakeView::Holding { os_ref, .. } if os_ref == "fake#2"));
+    view_where(
+        &pushed,
+        "the hold taken again on wake",
+        |v| matches!(&v.awake, AwakeView::Holding { os_ref, .. } if os_ref == "fake#2"),
+    );
     assert_eq!(h.os.live(), 1);
 }
 
@@ -476,10 +493,7 @@ fn an_idle_computer_gets_a_countdown_and_is_asked_once_at_zero_after_a_fresh_rea
         panic!("no countdown")
     };
     assert_eq!((action, cause), (IdleAction::Sleep, Cause::Idle));
-    let began = std::time::Instant::now();
-    while !matches!(next_view(&pushed).idle, IdleView::Countdown { .. }) {
-        assert!(began.elapsed() < HANG_GUARD, "the countdown was never pushed to the app");
-    }
+    view_where(&pushed, "the countdown", |v| matches!(v.idle, IdleView::Countdown { .. }));
     assert!(h.actions.requests().is_empty(), "nothing happens before zero");
     assert!(matches!(h.tick(10_000), IdleView::Countdown { .. }));
     assert!(matches!(h.tick(25_000), IdleView::Acting { .. }), "zero: re-read, all pass, asked");

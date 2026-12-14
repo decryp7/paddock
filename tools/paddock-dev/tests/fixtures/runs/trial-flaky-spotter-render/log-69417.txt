@@ -1,0 +1,13 @@
+2026-12-12T09:51:31.3780111Z Job: app
+2026-12-12T09:52:32.1647982Z [32;1m    Starting[0m [1m10[0m tests across [1m1[0m binary
+2026-12-12T09:52:36.2937750Z [32;1m     Summary[0m [   4.129s] [1m10[0m tests run: [1m10[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-12T09:53:51.2972265Z [32;1m    Starting[0m [1m13[0m tests across [1m1[0m binary
+2026-12-12T09:53:51.9858600Z [32;1m     Summary[0m [   0.689s] [1m13[0m tests run: [1m13[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-12T09:55:25.0386984Z [32;1m    Starting[0m [1m3040[0m tests across [1m70[0m binaries ([1m16[0m tests [33;1mskipped[0m)
+2026-12-12T09:57:07.7327256Z [32;1m     Summary[0m [ 102.694s] [1m3040[0m tests run: [1m3040[0m [32;1mpassed[0m, [1m16[0m [33;1mskipped[0m
+2026-12-12T09:59:24.2631935Z Success - Post Angular build cache
+2026-12-12T09:59:24.4639110Z Success - Post npm download cache
+2026-12-12T09:59:24.4898251Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T09:59:24.6901333Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T09:59:24.6902681Z Cleaning up container for job app dyno (ubuntu-latest)
+2026-12-12T09:59:35.5813398Z Job succeeded

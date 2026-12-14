@@ -2,3 +2,4 @@
 //! real program against real Win32 objects.
 
 mod contract;
+mod update_signing;

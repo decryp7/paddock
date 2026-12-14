@@ -241,6 +241,18 @@ impl DirFacts for RealDirs {
             let parts = components(&inspected.canonical);
             parts[..parts.len().saturating_sub(1)].join("\\") + "\\"
         };
+        // S2 (test seam): with a user playing Administrators, the seeded Program Files is the root of trust and the user is shown as Administrators.
+        #[cfg(feature = "test-seams")]
+        if let (crate::principals::Mapping::Account { .. }, Some(root)) =
+            (crate::principals::current(), program_files_roots().first())
+        {
+            let mut port = crate::seam_trust::SeamedTrust::new(
+                RealTrust,
+                &strip_prefix(root),
+                crate::principals::current().clone(),
+            );
+            return verify_container(&mut port, &target).map_err(|e| e.to_string());
+        }
         verify_container(&mut RealTrust, &target).map_err(|e| e.to_string())
     }
 }

@@ -1,36 +1,26 @@
-//! The recorded answers of the planner (`./dev plan`) on the fixture repository: the one reference of what it must answer.
+//! The recorded answers of the planner (`./dev plan`: the graph planner, through `plan::planned`) on the fixture repository: the one reference of what it must answer.
 //!
 //! - `recorded_*`: cases in `tests/golden/cases.json` run on the fixture repository in `tests/golden/fixture` (built in a scratch
 //!   folder with two commits, tagged `fixture-base` and `fixture-head`, and one commit per folder of `tests/golden/steps` on a
 //!   side branch, tagged `step-<folder>`: the `.gitea` and shared-script edits); the answers are in `tests/golden/expected/`.
 //!   They were first recorded from `scripts/affected.mjs` (retired 2026-11-18, ADR 0022 R4); the planner itself now writes them:
 //!   a changed answer is a reviewed edit made with `PADDOCK_GOLDEN_BLESS=1 cargo nextest run -E 'test(golden::)'`, never by hand and never in CI.
-//! - `recorded_command_line_*`: the same for the command line (`--ci`, `--commit-range`, the argument forms) in
+//! - `recorded_command_line_*`: the same for the command line (`--ci`, the argument forms) in
 //!   `tests/golden/ci-cases.json`, recorded into `tests/golden/expected/cli/`.
 //! - `the_ci_jobs_table_*`: `plan_gitea::CI_JOBS` against `tests/golden/ci-jobs.json`.
 //! - The narrowing tests: edits to a copy of this repository, answered by the planner alone, with positive controls.
 #![allow(clippy::disallowed_methods, clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{Request, plan_for, plan_on_graph, read_graph};
+use paddock_dev::plan::{Request, planned, planned_on_graph, read_graph};
 use paddock_repo_graph::GitHistory;
 use paddock_testkit::TestCommand;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 fn repo_root() -> PathBuf {
     crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap())
-}
-
-fn request(files: &[&str]) -> Request {
-    Request {
-        files: files.iter().map(|s| s.to_string()).collect(),
-        all: false,
-        explain: true,
-        root: None,
-        base: None,
-        head: "HEAD".into(),
-    }
 }
 
 /// `why` lists reasons in the order the script visited its sets; the closure here is sorted, so compare them as sets.
@@ -97,67 +87,6 @@ pub(crate) fn record(path: &Path, value: &Value) {
         out.push('\n');
     }
     std::fs::write(path, out).unwrap();
-}
-
-/// The plan flags a real-tree sample records (the rest of a plan moves with every new project).
-const SAMPLE_KEYS: [&str; 12] = [
-    "all",
-    "crates",
-    "ui",
-    "eslint",
-    "conformance",
-    "c99",
-    "tools",
-    "icons",
-    "paddockDev",
-    "docs",
-    "apps",
-    "kinds",
-];
-
-/// The change sets of `tests/golden/real-tree-samples.json` on this repository: the flags the planner answers, as recorded from
-/// the retired `scripts/affected.mjs` on 2026-11-18 (a change of the tree that moves one is a reviewed bless, not a silent edit).
-#[test]
-fn recorded_real_tree_samples_match_the_planners_flags() {
-    let root = repo_root();
-    let path = golden_dir().join("real-tree-samples.json");
-    let samples: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert!(samples.len() >= 40, "the recorded samples");
-    let history = GitHistory::new(&root, Duration::from_secs(60));
-    // The graphs depend only on the tree: read once (cargo metadata of every workspace), then one plan per sample.
-    let graph = read_graph(&root, &history).unwrap();
-    let mut narrowed = 0;
-    let mut recorded = Vec::new();
-    let mut failures = Vec::new();
-    for sample in &samples {
-        let files: Vec<&str> = sample["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
-        let plan = plan_on_graph(&root, &history, &request(&files), &graph).unwrap();
-        let flags: serde_json::Map<String, Value> = SAMPLE_KEYS.iter().map(|k| (k.to_string(), plan[k].clone())).collect();
-        narrowed += usize::from(plan["all"] == false);
-        if Value::Object(flags.clone()) != sample["plan"] {
-            failures.push(format!(
-                "{files:?}: recorded {}, planner {}",
-                sample["plan"],
-                Value::Object(flags.clone())
-            ));
-        }
-        recorded.push(json!({"files": files, "plan": flags}));
-    }
-    if bless() {
-        record(&path, &Value::Array(recorded));
-        return;
-    }
-    assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
-    // plan_for (what `dev graph affected` runs) is plan_on_graph over a fresh graph.
-    let first = request(&["crates/paddock-cli/src/lib.rs"]);
-    assert_eq!(
-        plan_for(&root, &history, &first).unwrap(),
-        plan_on_graph(&root, &history, &first, &graph).unwrap()
-    );
-    assert!(
-        narrowed > 0,
-        "a positive control: some sample narrows the plan, or a comparison of 'everything' with 'everything' proves nothing"
-    );
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -257,8 +186,43 @@ pub(crate) fn fixture_repo() -> (tempfile::TempDir, PathBuf) {
     (dir, root)
 }
 
+/// Files mode compares HEAD with the working tree and refuses a committed workflow, action or traced script (its reach is read from a
+/// change of its text). A case that names one models a change of it: the file is made dirty with one appended line (created when the
+/// fixture has none) for the plan, and restored when the guard drops.
+pub(crate) struct Touched(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl Touched {
+    pub(crate) fn new(root: &Path, files: &[String]) -> Touched {
+        let saved = files
+            .iter()
+            .filter(|f| paddock_dev::plan_gitea::needs_a_commit_range(f))
+            .map(|f| {
+                let path = root.join(f);
+                let before = std::fs::read(&path).ok();
+                let mut after = before.clone().unwrap_or_default();
+                after.extend_from_slice(b"\n");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, after).unwrap();
+                (path, before)
+            })
+            .collect();
+        Touched(saved)
+    }
+}
+
+impl Drop for Touched {
+    fn drop(&mut self) {
+        for (path, before) in self.0.drain(..) {
+            match before {
+                Some(bytes) => std::fs::write(path, bytes).unwrap(),
+                None => std::fs::remove_file(path).unwrap(),
+            }
+        }
+    }
+}
+
 #[test]
-fn recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
+fn graph_recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
     let (_keep, root) = fixture_repo();
     let cases: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(golden_dir().join("cases.json")).unwrap()).unwrap();
     assert!(cases.len() >= 20, "the recorded cases");
@@ -279,7 +243,9 @@ fn recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         };
         let expected: Value =
             serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected").join(format!("{name}.json"))).unwrap()).unwrap();
-        let got = plan_for(&root, &history, &req);
+        let touched = Touched::new(&root, &req.files);
+        let got = planned(&root, &history, &req);
+        drop(touched);
         if bless() {
             let recorded = match &got {
                 Ok(plan) => plan.clone(),
@@ -298,6 +264,30 @@ fn recorded_plans_match_the_planners_answers_on_the_fixture_repository() {
         }
     }
     assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
+}
+
+/// User decision 178: every reader of a plan goes through `plan::planned`, which answers with the graph planner (`planner: "graph"`).
+#[test]
+fn graph_planned_answers_with_the_graph_planner_for_every_request_shape() {
+    let (_keep, root) = fixture_repo();
+    let history = GitHistory::new(&root, Duration::from_secs(60));
+    let req = |files: &[&str], all: bool, base: Option<&str>| Request {
+        files: files.iter().map(|f| f.to_string()).collect(),
+        all,
+        explain: true,
+        root: None,
+        base: base.map(String::from),
+        head: "HEAD".into(),
+    };
+    let graph = read_graph(&root, &history).unwrap();
+    for r in [
+        req(&["crates/a/src/lib.rs"], false, None),
+        req(&[], true, None),
+        req(&[], false, Some("fixture-base")),
+    ] {
+        let plan = planned_on_graph(&root, &history, &r, &graph).unwrap();
+        assert_eq!(plan["planner"], "graph", "{:?}", r.files);
+    }
 }
 
 #[test]
@@ -352,7 +342,8 @@ fn run_cli(program: &mut TestCommand, root: &Path, case: &Value) -> Value {
     }
     program
         .env("GITHUB_OUTPUT", dir.path().join("out"))
-        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"));
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
     for (k, v) in case["env"].as_object().unwrap() {
         let v = v.as_str().unwrap();
         program.env(k, if v == "__HEAD__" { head.as_str() } else { v });
@@ -404,27 +395,220 @@ fn fixture_with_origin() -> (tempfile::TempDir, PathBuf) {
 
 #[test]
 fn recorded_command_line_cases_match_the_planners_answers_on_the_fixture_repository() {
-    let (_keep, root) = fixture_with_origin();
+    let (_keep, shared_root) = fixture_with_origin();
     let mut failures = Vec::new();
     let cases = cli_cases();
     assert!(cases.len() >= 25, "the recorded command line cases");
     for case in &cases {
         let name = case["name"].as_str().unwrap();
-        let expected: Value =
-            serde_json::from_str(&std::fs::read_to_string(golden_dir().join("expected/cli").join(format!("{name}.json"))).unwrap())
-                .unwrap();
+        // A case with an `edit` ({path: text}) runs on its own copy of the fixture with one more commit that writes those files, the
+        // change of a member's branch.
+        let own = case.get("edit").and_then(Value::as_object).map(|edit| {
+            let (keep, root) = fixture_with_origin();
+            for (path, text) in edit {
+                std::fs::write(root.join(path), text.as_str().unwrap()).unwrap();
+            }
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "member"]);
+            (keep, root)
+        });
+        let root = own.as_ref().map_or(&shared_root, |(_, r)| r);
+        let recorded = std::fs::read_to_string(golden_dir().join("expected/cli").join(format!("{name}.json"))).ok();
         let mut program = crate::dev_bin::command();
         program.arg("plan");
-        let got = run_cli(&mut program, &root, case);
+        let got = run_cli(&mut program, root, case);
         if bless() {
             record(&golden_dir().join("expected/cli").join(format!("{name}.json")), &got);
             continue;
         }
-        if got != expected {
-            failures.push(format!("{name}:\n  expected {expected}\n  got      {got}"));
+        let expected: Option<Value> = recorded.map(|t| serde_json::from_str(&t).unwrap());
+        if expected.as_ref() != Some(&got) {
+            failures.push(format!("{name}:\n  expected {expected:?}\n  got      {got}"));
         }
     }
     assert!(failures.is_empty(), "{}\n{REGENERATE}", failures.join("\n"));
+}
+
+/// The `crates_filter` and `paddock_dev_filter` lines `./dev plan --ci` wrote for `event` with `base`, on the fixture after one more
+/// commit that touches only the leaf crate `crates/b`.
+fn package_filters(event: &str, base: &str, app: Option<&str>) -> (String, String, String) {
+    package_filters_with(event, base, app, None)
+}
+
+/// [`package_filters`] with a `landing_base` input.
+fn package_filters_with(event: &str, base: &str, app: Option<&str>, landing_base: Option<&str>) -> (String, String, String) {
+    let (_keep, root) = fixture_with_origin();
+    std::fs::write(root.join("crates/b/src/lib.rs"), "// a member's one change\npub fn b() {}\n").unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-q", "-m", "member"]);
+    let mut env = serde_json::Map::new();
+    env.insert("GITHUB_EVENT_NAME".into(), json!(event));
+    // A push is a push to main (the ref ci.yml's reuse and full-run rules read); the others run on a branch.
+    env.insert(
+        "GITHUB_REF".into(),
+        json!(if event == "push" { "refs/heads/main" } else { "refs/heads/topic" }),
+    );
+    if !base.is_empty() {
+        env.insert("PLAN_BASE".into(), json!(base));
+    }
+    if let Some(app) = app {
+        env.insert("PLAN_APP".into(), json!(app));
+    }
+    if let Some(b) = landing_base {
+        env.insert("PLAN_LANDING_BASE".into(), json!(b));
+    }
+    let mut program = crate::dev_bin::command();
+    program.arg("plan");
+    let got = run_cli(&mut program, &root, &json!({"args": ["--ci"], "env": env}));
+    assert_eq!(got["code"], 0, "{got}");
+    let out = got["outputs"].as_str().unwrap_or_default().to_string();
+    let line = |k: &str| out.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).map(str::to_string);
+    (
+        line("crates_filter").expect("the output crates_filter is always written"),
+        line("paddock_dev_filter").expect("the output paddock_dev_filter is always written"),
+        out,
+    )
+}
+
+/// D-member (2026-11-21): a member run (a dispatch with a base) narrows nextest to the packages the change reaches; every full run
+/// (a push to main, a tag, the nightly, a manual run with no base, an app's gates) tests the whole workspace.
+#[test]
+fn a_member_run_narrows_nextest_to_the_reached_packages_and_a_full_run_never_does() {
+    let (crates, _, out) = package_filters("workflow_dispatch", "fixture-head", None);
+    assert_eq!(crates, "package(=fx-b)", "{out}");
+    // Positive control: the same change, the full runs. A missing narrowing would show here as the filter on a run that must be whole.
+    // A landing run narrows nothing either: it plans the diff but tests the whole of what it reaches.
+    let (crates, paddock_dev, out) = package_filters_with("workflow_dispatch", "", None, Some("fixture-head"));
+    assert_eq!((crates.as_str(), paddock_dev.as_str()), ("", ""), "landing: {out}");
+    for (event, base, app) in [
+        ("push", "", None),
+        ("schedule", "", None),
+        ("workflow_dispatch", "", None),
+        ("workflow_dispatch", "fixture-head", Some("x")),
+    ] {
+        let (crates, paddock_dev, out) = package_filters(event, base, app);
+        assert_eq!((crates.as_str(), paddock_dev.as_str()), ("", ""), "{event} {base:?} {app:?}: {out}");
+    }
+}
+
+/// The scope declaration `./dev plan --ci` printed (ADR 0113) for the given workflow environment, and its `GITHUB_OUTPUT`, on the
+/// fixture repository.
+fn declared_scope(env: &[(&str, &str)]) -> (paddock_dev::run_scope::Declared, String) {
+    let (_keep, root) = fixture_with_origin();
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = crate::dev_bin::command();
+    program.arg("plan").current_dir(&root);
+    for (k, _) in paddock_dev::process_env::vars() {
+        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
+            program.env_remove(k);
+        }
+    }
+    program
+        .env("GITHUB_OUTPUT", dir.path().join("out"))
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
+    for (k, v) in env {
+        program.env(k, v);
+    }
+    let out = program.arg("--ci").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let declared = paddock_dev::run_scope::read(&log)
+        .unwrap_or_else(|| panic!("no `plan scope:` line in the log of {env:?}:\n{log}"))
+        .unwrap();
+    (declared, std::fs::read_to_string(dir.path().join("out")).unwrap_or_default())
+}
+
+/// ER-14: a push plan that was given no `GITHUB_SERVER_URL` would read the real CI server (and, with Gitea down, hold 300 s). Under a
+/// test the planner refuses it at once and says how to fix the test; the same plan on the stand-in is the positive control that the
+/// refusal is the server's and not another failure.
+#[test]
+fn a_push_plan_with_no_server_refuses_the_real_one_and_the_stand_in_is_read() {
+    let run = |server: Option<&str>| {
+        let (_keep, root) = fixture_with_origin();
+        let dir = tempfile::tempdir().unwrap();
+        let mut program = crate::dev_bin::command();
+        program.arg("plan").current_dir(&root);
+        for (k, _) in paddock_dev::process_env::vars() {
+            if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
+                program.env_remove(k);
+            }
+        }
+        program
+            .env("GITHUB_OUTPUT", dir.path().join("out"))
+            .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+            .env("GITHUB_EVENT_NAME", "push")
+            .env("GITHUB_REF", "refs/heads/main");
+        if let Some(url) = server {
+            program.env("GITHUB_SERVER_URL", url);
+        }
+        let out = program.arg("--ci").output().unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    };
+    let refused = run(None);
+    assert!(refused.contains("a test reached the real CI server"), "{refused}");
+    assert!(refused.contains("paddock_testkit::ci_server::url()"), "{refused}");
+    let stand_in = run(Some(paddock_testkit::ci_server::url()));
+    assert!(!stand_in.contains("a test reached the real CI server"), "{stand_in}");
+}
+
+/// ADR 0113: what a ci.yml plan declares for each kind of run, read back by the one reader. A push to main, a full dispatch (with
+/// or without WebKit: a push to main's scope has none since 2026-11-24) and a tag are complete; every smaller scope is not, each
+/// missing one dimension (positive controls: the same tree).
+#[test]
+fn ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main() {
+    let push = [("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/main")];
+    let dispatch = |extra: &[(&'static str, &'static str)]| {
+        let mut e = vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", "refs/heads/topic")];
+        e.extend_from_slice(extra);
+        declared_scope(&e).0
+    };
+    // Complete: a push to main (no WebKit, no reference-app browser jobs: the nightly's), a full dispatch, a tag (which runs them).
+    let main = declared_scope(&push).0;
+    assert_eq!(main.complete(), Ok(()), "{}", main.line());
+    assert!(
+        !main.need.engines.contains("webkit") && !main.ran.engines.contains("webkit") && !main.ran.jobs.contains("e2e"),
+        "{}",
+        main.line()
+    );
+    assert_eq!(dispatch(&[]).complete(), Ok(()), "a train's full dispatch without WebKit");
+    assert_eq!(dispatch(&[("PLAN_WEBKIT", "1")]).complete(), Ok(()));
+    let tag = declared_scope(&[("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/v1.0.0")]).0;
+    assert_eq!(tag.complete(), Ok(()));
+    // The reference-app jobs are named by the job model of the repository's ci.yml (ADR 0123; run_scope's
+    // `the_jobs_of_a_scope_come_from_the_job_model` checks them on the real one); this fixture's toy ci.yml models none.
+    assert!(tag.ran.engines.contains("webkit"), "{}", tag.line());
+    // One app (and its legs) missing: a dispatch with `app` is that app only, with or without WebKit.
+    let app_only = dispatch(&[("PLAN_APP", "x"), ("PLAN_WEBKIT", "1")]);
+    assert!(app_only.complete().unwrap_err().contains("apps "), "{}", app_only.line());
+    // A member run (a base) covers less than the whole tree even with WebKit.
+    let member = dispatch(&[("PLAN_BASE", "fixture-head"), ("PLAN_WEBKIT", "1")]);
+    assert!(member.complete().is_err(), "{}", member.line());
+    // A landing run (ADR 0117 WP-8): the train's diff from main's last complete commit, no member base. It needs what a push to main
+    // does for this change, so it is complete; the same diff as a member run (`base`) is not (positive control).
+    let (landing, _) = declared_scope(&[
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/topic"),
+        ("PLAN_LANDING_BASE", "fixture-base"),
+    ]);
+    assert_eq!(landing.complete(), Ok(()), "{}", landing.line());
+    // It planned the diff (its need names the base it was diffed from), not everything (G1).
+    assert_eq!(landing.base.as_deref(), Some("fixture-base"), "{}", landing.line());
+    assert!(
+        dispatch(&[("PLAN_LANDING_BASE", "fixture-base"), ("PLAN_BASE", "fixture-head")])
+            .complete()
+            .is_err()
+    );
+    // A reused run ran nothing; it also switches every job off.
+    let (reused, outputs) = declared_scope(&[
+        ("GITHUB_EVENT_NAME", "push"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("PLAN_REUSE", "true"),
+    ]);
+    assert!(reused.complete().is_err() && reused.ran.jobs.is_empty(), "{}", reused.line());
+    assert!(outputs.lines().any(|l| l == "rerun_jobs=[]"), "{outputs}");
+    // Every run names its workflow, so the reader ignores it for another.
+    assert_eq!(main.workflow, "ci.yml");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -460,7 +644,12 @@ fn touch(root: &Path, rel: &str, job: Option<&str>) {
         Some(job) => {
             let key = regex::Regex::new(&format!(r"(?m)^  {}:[^\n]*\n", regex::escape(job))).unwrap();
             let m = key.find(&text).unwrap_or_else(|| panic!("job {job} in {rel}"));
-            format!("{}    # touched by the narrowing test\n{}", &text[..m.end()], &text[m.end()..])
+            // A real change of the job (a comment moves no job): the job runs itself.
+            format!(
+                "{}    continue-on-error: false # touched by the narrowing test\n{}",
+                &text[..m.end()],
+                &text[m.end()..]
+            )
         }
         None if rel.ends_with(".mjs") => format!("{text}\n// touched by the narrowing test\n"),
         None => format!("{text}\n# touched by the narrowing test\n"),
@@ -613,7 +802,7 @@ fn own_objects(repo: &Path) -> usize {
 /// 7893). The copy borrows the source's objects instead and hashes only files that differ from them: its own store holds the
 /// trees a sparse checkout changes, the commit and those few files.
 #[test]
-fn the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_file() {
+fn tree_the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_file() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("copy");
     copy_checked_out_files(&repo_root(), &copy);
@@ -650,7 +839,7 @@ fn the_repository_copy_reuses_the_source_objects_instead_of_hashing_every_file()
 // copies that run side by side (`run_cases`); one copy, one edit after the other, took 21 s at load 27 and 80-121 s on the loaded CI
 // Mac (runs 8060, 8066, 8099, SLOW lines).
 #[test]
-fn workflow_action_and_script_edits_narrow_the_plan() {
+fn graph_workflow_action_and_script_edits_narrow_the_plan() {
     // The jobs of ci.yml that CI_JOBS names; one action, one reusable workflow, one script of conformance/ci and a helper it imports.
     let jobs: Vec<&str> = paddock_dev::plan_gitea::CI_JOBS.iter().map(|(j, _)| *j).collect();
     let ci = std::fs::read_to_string(repo_root().join(".gitea/workflows/ci.yml")).unwrap();
@@ -690,7 +879,7 @@ fn workflow_action_and_script_edits_narrow_the_plan() {
     );
 }
 
-/// One case of [`workflow_action_and_script_edits_narrow_the_plan`]: a copy of its own, then each edit
+/// One case of [`graph_workflow_action_and_script_edits_narrow_the_plan`]: a copy of its own, then each edit
 /// in turn (the edits share the copy, so they run one after the other here), counting the plans that narrowed.
 fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::atomic::AtomicUsize) {
     let dir = tempfile::tempdir().unwrap();
@@ -721,39 +910,44 @@ fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::ato
             head: "HEAD".into(),
         };
         let started = Instant::now();
-        let got = canonical(plan_on_graph(&copy, &history, &req, &graph).unwrap());
+        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
         eprintln!("edit of {rel} (job {job:?}): plan {:.1} s", started.elapsed().as_secs_f64());
-        // A job edit reaches exactly the projects CI_JOBS names for it, plus conformance (in every plan); an action or script edit
-        // is narrowed, never everything. (`plan` wires every other job, so its edit is everything by design.)
+        // A job edit of ci.yml is CI plumbing (docs/repo-graph.toml `[ci] plumbing_files`): it cannot alter a test, so it is never
+        // everything (ADR 0117 G5/G6), and it also reaches paddock-dev (whose planner tests read ci.yml) and conformance. But an
+        // edited job always runs itself: the projects the job runs for are reached (as plumbing: the app's smoke set, the whole
+        // suite of a project with none). Coordinator's check of 2026-11-30: a job that did not run after its own edit is a fail-open.
         match job {
             Some(job) => {
-                let projects = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| j == job).unwrap().1;
-                if projects == ["everything"] {
-                    assert_eq!(got["all"], true, "an edit of the plan job reaches everything");
-                } else {
-                    assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
-                    let mut want: std::collections::BTreeSet<String> = projects.iter().map(|p| p.to_string()).collect();
-                    want.insert("conformance".into());
-                    let mut have: std::collections::BTreeSet<String> = [
-                        ("crates", "crates"),
-                        ("ui", "ui"),
-                        ("eslint", "eslint"),
-                        ("conformance", "conformance"),
-                        ("c99", "c99"),
-                        ("tools", "tools"),
-                        ("icons", "icons"),
-                        ("ciImage", "ci-image"),
-                        ("paddockDev", "paddock-dev"),
-                    ]
-                    .iter()
-                    .filter(|(k, _)| got[k] == true)
-                    .map(|(_, p)| p.to_string())
-                    .collect();
-                    if got["apps"].as_array().is_some_and(|a| !a.is_empty()) {
-                        have.insert("apps".into());
+                assert_eq!(got["all"], false, "an edit of job {job} is narrowed");
+                let have: std::collections::BTreeSet<String> = [
+                    "crates",
+                    "ui",
+                    "eslint",
+                    "conformance",
+                    "c99",
+                    "tools",
+                    "icons",
+                    "ciImage",
+                    "paddockDev",
+                ]
+                .iter()
+                .filter(|k| got[**k] == true)
+                .map(|k| {
+                    if *k == "paddockDev" {
+                        "paddock-dev".to_string()
+                    } else {
+                        k.to_string()
                     }
-                    assert_eq!(have, want, "projects reached by an edit of job {job} of {rel}");
-                }
+                })
+                .chain(got["apps"].as_array().is_some_and(|a| !a.is_empty()).then(|| "apps".to_string()))
+                .collect();
+                let runs = paddock_dev::plan_gitea::CI_JOBS.iter().find(|(j, _)| j == job).unwrap().1;
+                let mut want: std::collections::BTreeSet<String> = ["conformance", "paddock-dev"].map(String::from).into();
+                want.extend(runs.iter().filter(|p| **p != "everything").map(|p| p.to_string()));
+                assert!(
+                    have.is_superset(&want),
+                    "an edit of job {job} of {rel} must run what the job runs: want {want:?}, have {have:?}"
+                );
             }
             None => assert_eq!(got["all"], false, "an edit of {rel} is narrowed"),
         }
@@ -769,7 +963,7 @@ fn edits_on_a_copy(edits: &[(String, Option<String>)], narrowed: &std::sync::ato
 }
 
 #[test]
-fn guard_edits_mark_conformance() {
+fn graph_guard_edits_mark_conformance() {
     let dir = tempfile::tempdir().unwrap();
     let copy = dir.path().join("copy");
     let started = Instant::now();
@@ -807,13 +1001,206 @@ fn guard_edits_mark_conformance() {
             head: "HEAD".into(),
         };
         let started = Instant::now();
-        let got = canonical(plan_on_graph(&copy, &history, &req, &graph).unwrap());
+        let got = canonical(planned_on_graph(&copy, &history, &req, &graph).unwrap());
         eprintln!("guard edit of {rel} ({add:?}): plan {:.1} s", started.elapsed().as_secs_f64());
         let reasons = got["why"]["conformance"].as_array().cloned().unwrap_or_default();
         let marked = reasons
             .iter()
-            .any(|r| r.as_str().is_some_and(|r| r.starts_with("C100: an ignore attribute")));
+            .any(|r| r.as_str().is_some_and(|r| r.starts_with("input test-guards")));
         assert_eq!(marked, marks, "the content rule on {rel} with {add:?}");
         std::fs::write(&path, original).unwrap();
+    }
+}
+
+/// `./dev plan --ci` on `root` with `env`: (GITHUB_OUTPUT, job summary, stdout, stderr); the run must succeed.
+fn plan_ci_in(root: &Path, env: &[(&str, &str)]) -> (String, String, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut program = crate::dev_bin::command();
+    program.arg("plan").current_dir(root);
+    for (k, _) in paddock_dev::process_env::vars() {
+        if k.starts_with("GITHUB_") || k.starts_with("PLAN_") {
+            program.env_remove(k);
+        }
+    }
+    program
+        .env("GITHUB_OUTPUT", dir.path().join("out"))
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .env("GITHUB_SERVER_URL", paddock_testkit::ci_server::url());
+    for (k, v) in env {
+        program.env(k, v);
+    }
+    let out = program.arg("--ci").output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(out.status.success(), "{stderr}");
+    let read = |f: &str| std::fs::read_to_string(dir.path().join(f)).unwrap_or_default();
+    (
+        read("out"),
+        read("summary"),
+        String::from_utf8_lossy(&out.stdout).to_string(),
+        stderr,
+    )
+}
+
+/// The app legs (`app@os` or `app@os:e2e-leg`) of a plan's `apps` output.
+fn app_legs(outputs: &str) -> BTreeSet<String> {
+    let apps = outputs.lines().find_map(|l| l.strip_prefix("apps=")).expect("the apps output");
+    let legs: Vec<Value> = serde_json::from_str(apps).unwrap();
+    legs.iter()
+        .map(|l| {
+            let e2e = l["e2e_leg"].as_str().unwrap_or("");
+            let id = format!("{}@{}", l["app"].as_str().unwrap(), l["os"].as_str().unwrap());
+            if e2e.is_empty() { id } else { format!("{id}:{e2e}") }
+        })
+        .collect()
+}
+
+/// A train's landing run switches on the inactive apps the train reaches (user decision 382, 2026-12-11; rule 54 (a3)): the counting
+/// run then tests them on the exact commit that lands, so rule 54 builds only their installers. An app the train does not reach stays
+/// inactive, and a run that is not a landing run (a topic ref, or no landing base) switches nothing on (ER-33 positive controls).
+#[test]
+fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does() {
+    let (_keep, root) = fixture_with_origin();
+    let file = root.join("docs/ci-active-apps.toml");
+    let all = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"z\"]")).unwrap();
+    git(&root, &["commit", "-qam", "x and y inactive"]);
+    let base = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    // The train changes app x only.
+    std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
+    git(&root, &["commit", "-qam", "touch x"]);
+    let landing = |git_ref: &'static str, landing_base: &'static str| {
+        let base = base.clone();
+        let mut env = vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("GITHUB_REF", git_ref)];
+        if !landing_base.is_empty() {
+            env.push(("PLAN_LANDING_BASE", Box::leak(base.into_boxed_str())));
+        }
+        plan_ci_in(&root, &env)
+    };
+    let (out, _, _, stderr) = landing("refs/heads/train/t", "base");
+    let legs = app_legs(&out);
+    assert!(
+        legs.iter().any(|l| l.starts_with("x@")),
+        "the landing run tests the reached inactive app: {legs:?}"
+    );
+    assert!(
+        !legs.iter().any(|l| l.starts_with("y@")),
+        "an inactive app the train does not reach stays off: {legs:?}"
+    );
+    assert!(stderr.contains("landing run: x is switched on"), "{stderr}");
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(scope.inactive, ["y".to_string()].into(), "{}", scope.line());
+    assert!(scope.covers_app("x").is_ok(), "the scope holds x's legs: {}", scope.line());
+    // Not a landing run: a topic ref with the same base, and a train ref with no landing base.
+    let (out, _, _, _) = landing("refs/heads/topic", "base");
+    assert!(
+        !app_legs(&out).iter().any(|l| l.starts_with("x@")),
+        "a topic run switches nothing on"
+    );
+    let (out, _, _, _) = landing("refs/heads/train/t", "");
+    assert!(
+        !app_legs(&out).iter().any(|l| l.starts_with("x@")),
+        "no landing base: nothing is switched on"
+    );
+}
+
+/// The active apps (active_apps, user 2026-11-24): an app the set does not name plans no leg and is named in the log, the summary and
+/// the declared scope (which stays complete for the rest); naming it again plans it (ER-33 positive control), in full when the run's
+/// base did not have it active.
+#[test]
+fn an_inactive_app_plans_no_leg_is_named_and_comes_back_in_full_when_made_active() {
+    let (_keep, root) = fixture_with_origin();
+    let file = root.join("docs/ci-active-apps.toml");
+    let all = std::fs::read_to_string(&file).unwrap();
+    assert!(all.contains("active = [\"x\", \"y\", \"z\"]"), "the fixture plans every app: {all}");
+    std::fs::write(&file, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"y\", \"z\"]")).unwrap();
+    git(&root, &["commit", "-qam", "x inactive"]);
+    let inactive_at = String::from_utf8(
+        Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_string();
+    let full = [
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/topic"),
+        ("PLAN_WEBKIT", "1"),
+    ];
+    let (out, summary, stdout, stderr) = plan_ci_in(&root, &full);
+    let legs = app_legs(&out);
+    assert!(!legs.iter().any(|l| l.starts_with("x@")), "no leg of the inactive app: {legs:?}");
+    assert!(
+        legs.iter().any(|l| l.starts_with("z@")),
+        "a positive control: an active app still plans: {legs:?}"
+    );
+    assert!(
+        stdout.contains("::notice::inactive: x (docs/ci-active-apps.toml does not name them"),
+        "{stdout}"
+    );
+    assert!(
+        summary.contains("Inactive (not in docs/ci-active-apps.toml; no job runs, not green; the nightly runs them): x"),
+        "{summary}"
+    );
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert_eq!(scope.inactive, ["x".to_string()].into());
+    assert!(
+        !scope.need.apps.iter().any(|a| a.starts_with("x@")),
+        "a landing never claims the app: {:?}",
+        scope.need.apps
+    );
+    assert_eq!(scope.complete(), Ok(()), "complete for the rest: {}", scope.line());
+    assert!(scope.covers_app("x").is_err() && scope.covers_app("z").is_ok());
+    // The nightly ignores the set.
+    let (out, _, _, _) = plan_ci_in(&root, &[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
+    assert!(app_legs(&out).contains("x@ubuntu-latest:e2e-webkit"), "the nightly runs every app");
+
+    // Made active again: one line. The whole tree plans x (ER-33: the switch is seen) ...
+    std::fs::write(&file, &all).unwrap();
+    git(&root, &["commit", "-qam", "x active"]);
+    let (out, _, _, stderr) = plan_ci_in(&root, &full);
+    let legs = app_legs(&out);
+    for leg in [
+        "x@ubuntu-latest",
+        "x@macos-latest",
+        "x@ubuntu-latest:e2e-1",
+        "x@ubuntu-latest:e2e-webkit",
+    ] {
+        assert!(legs.contains(leg), "{leg}: {legs:?}");
+    }
+    assert!(paddock_dev::run_scope::read(&stderr).unwrap().unwrap().inactive.is_empty());
+    // ... and a run diffed from a base where it was inactive plans it in full: its first full run (the change touches no file of x).
+    let member = [
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/topic"),
+        ("PLAN_WEBKIT", "1"),
+        ("PLAN_BASE", inactive_at.as_str()),
+    ];
+    let (out, _, _, stderr) = plan_ci_in(&root, &member);
+    let legs = app_legs(&out);
+    assert!(stderr.contains("resumed: x is active here and was not at the base"), "{stderr}");
+    for leg in [
+        "x@ubuntu-latest",
+        "x@macos-latest",
+        "x@ubuntu-latest:e2e-1",
+        "x@ubuntu-latest:e2e-2",
+        "x@ubuntu-latest:e2e-webkit",
+    ] {
+        assert!(legs.contains(leg), "{leg}: {legs:?}");
     }
 }

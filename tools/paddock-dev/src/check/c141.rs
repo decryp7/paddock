@@ -8,7 +8,8 @@
 //! them complete. Read with the YAML reader ([`crate::gates::yaml`]), every `.gitea/workflows/*.yml`:
 //!
 //! - every `uses: ./.gitea/actions/setup-rust` (or `./.paddock/.gitea/actions/setup-rust`) step has `sccache-s3-access-key-id` and
-//!   `sccache-s3-secret-access-key` in its `with:`, each `${{ secrets.<name> }}`;
+//!   `sccache-s3-secret-access-key` in its `with:`, each `${{ secrets.<name> }}`, and the store's `sccache-s3-endpoint` and
+//!   `sccache-s3-bucket`, each `${{ vars.<name> }}` ([`VARS`]: a composite action cannot read `vars` either, run 9416);
 //! - every job that calls the reusable `./.gitea/workflows/app-fuzz.yml` or `app-release.yml` passes both secrets in its `secrets:`
 //!   (`secrets: inherit` counts);
 //! - those two reusable workflows declare both under `on.workflow_call.secrets`;
@@ -16,13 +17,16 @@
 //! - the jobs and workflows in [`NO_SECRET`] hold no secret at all: a gates job that must run without any (conformance test
 //!   `the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token`) and the release path, whose kit steps
 //!   run in the shell, where the `s3` backend is the local disk (a key passed there is exposure for nothing);
+//! - the test-result cache's own key (user decision 2026-11-26, ADR 0116 §4: a separate RustFS key for CI's test cache), the two secrets
+//!   [`TEST_CACHE_SECRETS`], appears only in a step that runs `./dev ci test-cache`, and nowhere else (not a workflow- or job-level
+//!   `env:`, not another step, not an action file): [`test_cache_strays`];
 //! - setup-rust's own `action.yml` hands each `inputs.sccache-s3-*` to exactly one step and no step that holds one writes to
 //!   `$GITHUB_ENV` (read with the YAML reader, per step).
 //!
 //! Each finding is one spot, with the exact text to paste and where (after which line, at which indentation). A part the reader finds
 //! but cannot place lines in (a flow mapping, a `uses:` not on its own line) is a finding that says so. No workflow read is not measured.
 //!
-//! **Report-only (warnings) until its first green run on the real tree is recorded here (ER-41).** Recorded: not yet. First count
+//! **Errors, blocking (mode gate) since its first green run on the real tree, ci.yml run 8869 (cdd4c3d10, 2026-11-24; ER-41).** First count
 //! (1ee61a03c, before the integrator pastes the lines): 34 setup-rust steps, 8 calls of the reusable workflows, 2 declarations.
 //!
 //! Rust host only.
@@ -32,13 +36,37 @@ use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{Check, CheckOutput, Control, Ctx};
 use crate::gates::yaml::{self, Node, Value};
+use paddock_ci_config::settings::{
+    PADDOCK_SCCACHE_S3_ACCESS_KEY_ID, PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY,
+    PADDOCK_TEST_CACHE_KEY_ID, PADDOCK_TEST_CACHE_SECRET,
+};
 use std::collections::BTreeSet;
 
 /// The inputs of the setup-rust action and the repository secrets they carry.
 pub const KEYS: [(&str, &str); 2] = [
-    ("sccache-s3-access-key-id", "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID"),
-    ("sccache-s3-secret-access-key", "PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY"),
+    ("sccache-s3-access-key-id", PADDOCK_SCCACHE_S3_ACCESS_KEY_ID.name),
+    ("sccache-s3-secret-access-key", PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY.name),
 ];
+
+/// The setup-rust inputs that carry the store's address, and the repository variables they come from. A composite action cannot
+/// read `vars` (GitHub's action schema; gitea runner 6.1 refuses an action.yml that does, run 9416), so every
+/// setup-rust use that passes the key passes these too, as `${{ vars.<name> }}`.
+pub const VARS: [(&str, &str); 2] = [
+    ("sccache-s3-endpoint", PADDOCK_SCCACHE_S3_ENDPOINT.name),
+    ("sccache-s3-bucket", PADDOCK_SCCACHE_S3_BUCKET.name),
+];
+
+/// The test-result cache's key: two Gitea repository secrets, for the steps that run `./dev ci test-cache` and no other.
+pub const TEST_CACHE_SECRETS: [&str; 2] = [PADDOCK_TEST_CACHE_KEY_ID.name, PADDOCK_TEST_CACHE_SECRET.name];
+/// What a step that may hold [`TEST_CACHE_SECRETS`] runs.
+const TEST_CACHE_COMMAND: &str = "ci test-cache";
+
+/// The CI tier's write token (ADR 0126, decision 2): a Gitea repository secret of a bot that can write only the
+/// organisation `paddock-build-ci`. It may be named only in a step that runs the writer in its CI mode, never in a workflow- or
+/// job-level `env:`, another step or an action file ([`ci_publish_strays`]).
+pub const CI_PUBLISH_SECRET: &str = "DEV_TOOL_CI_PUBLISH_TOKEN";
+/// What a step that may hold [`CI_PUBLISH_SECRET`] runs.
+const CI_PUBLISH_COMMAND: &str = "dev-tool-publish.sh --ci-tier";
 
 const WORKFLOWS: &str = ".gitea/workflows";
 /// The action that receives the key; the only action file that may name the secrets' inputs.
@@ -47,15 +75,14 @@ const ACTION: &str = ".gitea/actions/setup-rust/action.yml";
 const SETUP_USES: [&str; 2] = ["./.gitea/actions/setup-rust", "./.paddock/.gitea/actions/setup-rust"];
 /// The reusable workflows whose setup-rust steps read the secrets their callers pass (app-release.yml does not: it is on the release
 /// path, [`NO_SECRET`]).
-const REUSABLE: [&str; 1] = ["app-fuzz.yml"];
+const REUSABLE: [&str; 2] = ["app-fuzz.yml", "setup-windows-tests.yml"];
 const RULE: u32 = 79;
 
 /// The workflows (`file.yml`) and jobs (`file.yml:job`) that hold no S3 key. Only ever shrinks: a new entry is a decision of the
 /// user (ER-46), and the test `the_no_secret_list_only_shrinks` pins its content so a growing list shows in a diff.
-pub const NO_SECRET: [&str; 7] = [
-    "ci.yml:train-gates",
+pub const NO_SECRET: [&str; 6] = [
     "app-release.yml",
-    "heavy-release.yml",
+    "throttle-release.yml",
     "dyno-release.yml",
     "pitcrew-release.yml",
     "pitwall-release.yml",
@@ -77,6 +104,10 @@ pub enum Edit {
 
 fn secret_value(secret: &str) -> String {
     format!("${{{{ secrets.{secret} }}}}")
+}
+
+fn var_value(var: &str) -> String {
+    format!("${{{{ vars.{var} }}}}")
 }
 
 fn indent_of(line: &str) -> usize {
@@ -188,7 +219,11 @@ pub fn plan(name: &str, text: &str) -> Result<(Vec<Edit>, BTreeSet<usize>), Stri
     let lines: Vec<&str> = text.split('\n').collect();
     let mut edits: Vec<Edit> = Vec::new();
     let mut owned: Vec<(usize, usize)> = Vec::new();
-    let inputs: Vec<(String, String)> = KEYS.iter().map(|(i, s)| (i.to_string(), secret_value(s))).collect();
+    let inputs: Vec<(String, String)> = KEYS
+        .iter()
+        .map(|(i, s)| (i.to_string(), secret_value(s)))
+        .chain(VARS.iter().map(|(i, v)| (i.to_string(), var_value(v))))
+        .collect();
     let passed: Vec<(String, String)> = KEYS.iter().map(|(_, s)| (s.to_string(), secret_value(s))).collect();
 
     for (job_id, job) in doc.get("jobs").map(Node::entries).unwrap_or_default() {
@@ -289,6 +324,57 @@ pub fn stray_lines(text: &str, owned: &BTreeSet<usize>) -> Vec<usize> {
         .collect()
 }
 
+/// The lines of `text` (0-based) that name a [`TEST_CACHE_SECRETS`] secret outside a step that runs `./dev ci test-cache`: a workflow
+/// or job `env:`, another step, a `with:`. A step's text runs from its first line to the next step's or job's. A workflow that cannot
+/// be read is a finding at line 0 of its own (the caller reports it).
+pub fn test_cache_strays(text: &str) -> Result<Vec<usize>, String> {
+    secret_strays(text, &TEST_CACHE_SECRETS, TEST_CACHE_COMMAND)
+}
+
+/// The lines of `text` (0-based) that name [`CI_PUBLISH_SECRET`] outside a step that runs the writer in its CI mode.
+pub fn ci_publish_strays(text: &str) -> Result<Vec<usize>, String> {
+    secret_strays(text, &[CI_PUBLISH_SECRET], CI_PUBLISH_COMMAND)
+}
+
+/// The lines of `text` (0-based) that name one of `secrets` outside a step whose text runs `command`.
+fn secret_strays(text: &str, secrets: &[&str], command: &str) -> Result<Vec<usize>, String> {
+    let doc = yaml::parse(text)?;
+    let lines: Vec<&str> = text.split('\n').collect();
+    // Delimiters: (1-based line, whether a step starts there).
+    let mut marks: Vec<(usize, bool)> = Vec::new();
+    for (_, job) in doc.get("jobs").map(Node::entries).unwrap_or_default() {
+        marks.push((job.line, false));
+        marks.extend(
+            job.get("steps")
+                .map(Node::items)
+                .unwrap_or_default()
+                .iter()
+                .map(|st| (st.line, true)),
+        );
+    }
+    marks.sort();
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        if l.trim_start().starts_with('#') || !secrets.iter().any(|s| l.contains(s)) {
+            continue;
+        }
+        let line = i + 1;
+        let at = marks.iter().rposition(|(m, _)| *m <= line);
+        let ok = at.is_some_and(|k| {
+            let (from, is_step) = marks[k];
+            let to = marks.get(k + 1).map_or(lines.len() + 1, |(n, _)| *n);
+            is_step
+                && lines[from.saturating_sub(1)..(to - 1).min(lines.len())]
+                    .iter()
+                    .any(|t| !t.trim_start().starts_with('#') && t.contains(command))
+        });
+        if !ok {
+            out.push(i);
+        }
+    }
+    Ok(out)
+}
+
 /// The `inputs.sccache-s3-*` of setup-rust's `action.yml` and where they go: exactly one step names each, and no step that names one
 /// writes to `$GITHUB_ENV` (a later step, test or build script would see the key). The findings are `(line, message)`; a file the
 /// reader cannot parse or without steps is a finding too. Read per step: the step's text is from its own first line to the next
@@ -321,7 +407,10 @@ pub fn action_leaks(text: &str) -> Vec<(usize, String)> {
         if holders.len() != 1 {
             out.push((
                 holders.get(1).copied().unwrap_or(1),
-                format!("`{name}` is named by {} steps; exactly one (the step that runs `./dev ci setup-rust`) may name it", holders.len()),
+                format!(
+                    "`{name}` is named by {} steps; exactly one (the step that runs `./dev ci setup-rust`) may name it",
+                    holders.len()
+                ),
             ));
         }
         for from in holders {
@@ -330,7 +419,10 @@ pub fn action_leaks(text: &str) -> Vec<(usize, String)> {
                 .iter()
                 .any(|l| !l.trim_start().starts_with('#') && l.contains("GITHUB_ENV"))
             {
-                out.push((from, format!("the step that names `{name}` also writes to $GITHUB_ENV: a later step would see the key")));
+                out.push((
+                    from,
+                    format!("the step that names `{name}` also writes to $GITHUB_ENV: a later step would see the key"),
+                ));
             }
         }
     }
@@ -342,11 +434,11 @@ fn spot(file: &str, e: &Edit) -> Finding {
     let (line, message) = match e {
         Edit::Insert(at, new) => (
             (*at).max(1),
-            format!("the S3 key lines are missing: paste after line {at}:\n{}", new.join("\n")),
+            format!("the S3 key and store lines are missing: paste after line {at}:\n{}", new.join("\n")),
         ),
         Edit::Replace(i, l) => (i + 1, format!("this line passes another value: replace it with:\n{l}")),
     };
-    Finding::warn(
+    Finding::error(
         "C141",
         RULE,
         file,
@@ -377,7 +469,7 @@ impl Check for C141 {
     }
 
     fn mode(&self) -> super::Mode {
-        super::Mode::ReportOnly
+        super::Mode::Gate
     }
 
     fn control(&self) -> Control {
@@ -385,7 +477,7 @@ impl Check for C141 {
             files: vec![
                 (
                     ".gitea/workflows/wired.yml",
-                    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n",
+                    "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}\n          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}\n          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}\n",
                 ),
                 (
                     ".gitea/workflows/unwired.yml",
@@ -404,6 +496,11 @@ impl Check for C141 {
                     ".gitea/actions/setup-rust/action.yml",
                     "name: setup-rust\nruns:\n  using: composite\n  steps:\n    - name: one\n      env:\n        K: ${{ inputs.sccache-s3-access-key-id }}\n        S: ${{ inputs.sccache-s3-secret-access-key }}\n      run: echo hi\n    - name: leak\n      run: echo \"K=${{ inputs.sccache-s3-secret-access-key }}\" >> \"$GITHUB_ENV\"\n",
                 ),
+                // The test cache's key: right in the test-cache step's env, a stray line in a job env and in another step.
+                (
+                    ".gitea/workflows/tc.yml",
+                    "jobs:\n  a:\n    env:\n      X: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}\n    steps:\n      - run: ./dev ci test-cache record\n        env:\n          ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}\n      - run: echo ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}\n",
+                ),
                 (
                     "docs/not-a-workflow.yml",
                     "jobs:\n  a:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n",
@@ -414,6 +511,8 @@ impl Check for C141 {
                 (".gitea/actions/setup-rust/action.yml", 10),
                 (".gitea/actions/setup-rust/action.yml", 10),
                 (".gitea/workflows/dyno-release.yml", 6),
+                (".gitea/workflows/tc.yml", 4),
+                (".gitea/workflows/tc.yml", 9),
                 (".gitea/workflows/unwired.yml", 4),
             ],
         }
@@ -464,7 +563,7 @@ impl Check for C141 {
                 Ok((edits, owned)) => {
                     findings.extend(edits.iter().map(|e| spot(f, e)));
                     for i in stray_lines(&text, &owned) {
-                        findings.push(Finding::warn(
+                        findings.push(Finding::error(
                             "C141",
                             RULE,
                             f,
@@ -474,7 +573,7 @@ impl Check for C141 {
                         ));
                     }
                 }
-                Err(e) => findings.push(Finding::warn(
+                Err(e) => findings.push(Finding::error(
                     "C141",
                     RULE,
                     f,
@@ -483,10 +582,36 @@ impl Check for C141 {
                     "Write that part as a block on lines of its own.",
                 )),
             }
+            match ci_publish_strays(&text) {
+                Ok(strays) => findings.extend(strays.into_iter().map(|i| {
+                    Finding::error(
+                        "C141",
+                        RULE,
+                        f,
+                        i + 1,
+                        "names the CI tier's write token outside a step that runs `dev-tool-publish.sh --ci-tier`",
+                        "Remove it here: DEV_TOOL_CI_PUBLISH_TOKEN reaches only the CI-tier publish step, in its own `env:` (ADR 0126, decision 2).",
+                    )
+                })),
+                Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the CI tier's token lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),
+            }
+            match test_cache_strays(&text) {
+                Ok(strays) => findings.extend(strays.into_iter().map(|i| {
+                    Finding::error(
+                        "C141",
+                        RULE,
+                        f,
+                        i + 1,
+                        "names the test cache's key secret outside a step that runs `./dev ci test-cache`",
+                        "Remove it here: PADDOCK_TEST_CACHE_KEY_ID and PADDOCK_TEST_CACHE_SECRET reach only the test-cache steps, in their own `env:` (ADR 0116 section 4).",
+                    )
+                })),
+                Err(e) => findings.push(Finding::error("C141", RULE, f, 1, format!("the test cache's key lines cannot be placed: {e}"), "Write that part as a block on lines of its own.")),
+            }
         }
         if let Some(text) = ctx.read(ACTION) {
             for (line, message) in action_leaks(&text) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C141",
                     RULE,
                     ACTION,
@@ -502,7 +627,7 @@ impl Check for C141 {
         {
             let Some(text) = ctx.read(f) else { continue };
             for i in stray_lines(&text, &BTreeSet::new()) {
-                findings.push(Finding::warn(
+                findings.push(Finding::error(
                     "C141",
                     RULE,
                     f,
@@ -510,6 +635,28 @@ impl Check for C141 {
                     "an action other than setup-rust names an S3 key secret",
                     "Remove it: only .gitea/actions/setup-rust/action.yml receives the key.",
                 ));
+            }
+            for (i, l) in text.split('\n').enumerate() {
+                if !l.trim_start().starts_with('#') && TEST_CACHE_SECRETS.iter().any(|s| l.contains(s)) {
+                    findings.push(Finding::error(
+                        "C141",
+                        RULE,
+                        f,
+                        i + 1,
+                        "an action names the test cache's key secret",
+                        "Remove it: the test cache's key is read in the `env:` of the step that runs `./dev ci test-cache`, never by an action.",
+                    ));
+                }
+                if !l.trim_start().starts_with('#') && l.contains(CI_PUBLISH_SECRET) {
+                    findings.push(Finding::error(
+                        "C141",
+                        RULE,
+                        f,
+                        i + 1,
+                        "an action names the CI tier's write token",
+                        "Remove it: DEV_TOOL_CI_PUBLISH_TOKEN is read in the `env:` of the step that runs `dev-tool-publish.sh --ci-tier`, never by an action.",
+                    ));
+                }
             }
         }
         CheckOutput {
@@ -543,6 +690,8 @@ mod tests {
                     "        with:".into(),
                     format!("          {PAIR}"),
                     "          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}".into(),
+                    "          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}".into(),
+                    "          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}".into(),
                 ]
             )]
         );
@@ -555,12 +704,28 @@ mod tests {
         );
     }
 
+    /// Run 9416 (gitea runner 6.1): setup-rust read the store's endpoint and bucket from `vars` in its input defaults, which a
+    /// composite action never gets, and the runner refused the file. The caller passes them, beside the key.
     #[test]
-    fn a_step_with_with_is_told_the_two_lines_after_its_last_entry() {
+    fn a_setup_rust_step_passes_the_s3_endpoint_and_bucket_from_the_repository_variables() {
+        let (edits, _) = plan("ci.yml", STEP_WITH_WITH).unwrap();
+        let Edit::Insert(_, new) = &edits[0] else { panic!("{edits:?}") };
+        assert!(
+            new.contains(&"          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}".to_string()),
+            "{new:?}"
+        );
+        assert!(
+            new.contains(&"          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}".to_string()),
+            "{new:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_with_with_is_told_the_four_lines_after_its_last_entry() {
         let (edits, _) = plan("ci.yml", STEP_WITH_WITH).unwrap();
         assert_eq!(edits.len(), 1);
         let Edit::Insert(at, new) = &edits[0] else { panic!("{edits:?}") };
-        assert_eq!((*at, new.len()), (7, 2));
+        assert_eq!((*at, new.len()), (7, 4));
         assert_eq!(new[0], format!("          {PAIR}"));
     }
 
@@ -568,15 +733,71 @@ mod tests {
     fn a_wired_step_has_no_finding_and_its_lines_are_its_own() {
         let wired = STEP_WITH_WITH.replace(
             "tauri-linux-deps: \"true\"\n",
-            &format!("tauri-linux-deps: \"true\"\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n"),
+            &format!(
+                "tauri-linux-deps: \"true\"\n          {PAIR}\n          sccache-s3-secret-access-key: ${{{{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}}}\n          sccache-s3-endpoint: ${{{{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}}}\n          sccache-s3-bucket: ${{{{ vars.PADDOCK_SCCACHE_S3_BUCKET }}}}\n"
+            ),
         );
         let (edits, owned) = plan("ci.yml", &wired).unwrap();
         assert!(edits.is_empty(), "{edits:?}");
-        assert_eq!(owned, [7, 8].into_iter().collect());
+        assert_eq!(owned, [7, 8, 9, 10].into_iter().collect());
         assert!(stray_lines(&wired, &owned).is_empty());
         let wrong = wired.replace("secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID", "secrets.SOMETHING_ELSE");
         let (edits, _) = plan("ci.yml", &wrong).unwrap();
         assert_eq!(edits, vec![Edit::Replace(7, format!("          {PAIR}"))]);
+    }
+
+    const TC_OK: &str = "jobs:\n  a:\n    steps:\n      - name: Record\n        run: ./dev ci test-cache record --shared\n        env:\n          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}\n          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}\n";
+
+    #[test]
+    fn the_test_cache_key_is_allowed_in_a_test_cache_step_and_nowhere_else() {
+        assert_eq!(test_cache_strays(TC_OK).unwrap(), Vec::<usize>::new());
+        // Positive controls: the same lines in a workflow env, a job env, another step and a `with:` are each found.
+        let job_env = TC_OK.replace("  a:\n", "  a:\n    env:\n      K: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}\n");
+        assert_eq!(test_cache_strays(&job_env).unwrap(), vec![3]);
+        let wf_env = format!("env:\n  K: ${{{{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}}}\n{TC_OK}");
+        assert_eq!(test_cache_strays(&wf_env).unwrap(), vec![1]);
+        let other = TC_OK.replace("./dev ci test-cache record --shared", "cargo test");
+        assert_eq!(test_cache_strays(&other).unwrap(), vec![6, 7]);
+        let with = format!(
+            "{TC_OK}      - uses: ./.gitea/actions/setup-rust\n        with:\n          k: ${{{{ secrets.PADDOCK_TEST_CACHE_SECRET }}}}\n"
+        );
+        assert_eq!(test_cache_strays(&with).unwrap(), vec![10]);
+        // A comment that names it is not a use.
+        assert!(
+            test_cache_strays(&format!("# PADDOCK_TEST_CACHE_SECRET\n{TC_OK}"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    const CI_OK: &str = "jobs:\n  a:\n    steps:\n      - name: Publish\n        run: bash conformance/ci/dev-tool-publish.sh --ci-tier \"$X\"\n        env:\n          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n";
+
+    #[test]
+    fn the_ci_tier_token_is_allowed_in_the_ci_publish_step_and_nowhere_else() {
+        assert_eq!(ci_publish_strays(CI_OK).unwrap(), Vec::<usize>::new());
+        // Positive controls (ER-33): a workflow env, a job env, another step, the main mode's step and a `with:` are each found.
+        let job_env = CI_OK.replace("  a:\n", "  a:\n    env:\n      K: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}\n");
+        assert_eq!(ci_publish_strays(&job_env).unwrap(), vec![3]);
+        let wf_env = format!("env:\n  K: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n{CI_OK}");
+        assert_eq!(ci_publish_strays(&wf_env).unwrap(), vec![1]);
+        let other = CI_OK.replace("dev-tool-publish.sh --ci-tier", "cargo test");
+        assert_eq!(ci_publish_strays(&other).unwrap(), vec![6]);
+        let main_mode = CI_OK.replace("--ci-tier ", "");
+        assert_eq!(
+            ci_publish_strays(&main_mode).unwrap(),
+            vec![6],
+            "the main mode's step never holds the CI token"
+        );
+        let with = format!(
+            "{CI_OK}      - uses: ./.gitea/actions/setup-rust\n        with:\n          k: ${{{{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}}}\n"
+        );
+        assert_eq!(ci_publish_strays(&with).unwrap(), vec![9]);
+        assert!(
+            ci_publish_strays(&format!("# DEV_TOOL_CI_PUBLISH_TOKEN\n{CI_OK}"))
+                .unwrap()
+                .is_empty(),
+            "a comment is not a use"
+        );
     }
 
     #[test]
@@ -624,16 +845,35 @@ mod tests {
         // Pinned: a longer list shows in this diff and needs the user's yes (ER-46).
         assert_eq!(
             NO_SECRET,
-            ["ci.yml:train-gates", "app-release.yml", "heavy-release.yml", "dyno-release.yml", "pitcrew-release.yml", "pitwall-release.yml", "spotter-release.yml"]
+            [
+                "app-release.yml",
+                "throttle-release.yml",
+                "dyno-release.yml",
+                "pitcrew-release.yml",
+                "pitwall-release.yml",
+                "spotter-release.yml"
+            ]
         );
     }
 
     #[test]
     fn a_job_on_the_no_secret_list_is_not_asked_for_the_key_and_a_key_there_is_a_stray_line() {
-        let (edits, _) = plan("ci.yml", "jobs:\n  train-gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n  other:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n").unwrap();
-        assert_eq!(edits.len(), 1, "only `other` is told to pass the key: {edits:?}");
-        let with_key = "jobs:\n  train-gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n";
-        let (edits, owned) = plan("ci.yml", with_key).unwrap();
+        // The list names whole workflows since ci.yml's train-gates job was removed (chore/cut-ci-and-gates): every job of one is a
+        // no-secret job; the same jobs in a workflow off the list are each told to pass the key.
+        let two = "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n  other:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n";
+        let (edits, _) = plan("dyno-release.yml", two).unwrap();
+        assert!(
+            edits.is_empty(),
+            "no job of a no-secret workflow is told to pass the key: {edits:?}"
+        );
+        let (edits, _) = plan("ci.yml", two).unwrap();
+        assert_eq!(
+            edits.len(),
+            2,
+            "both jobs of a workflow off the list are told to pass the key: {edits:?}"
+        );
+        let with_key = "jobs:\n  gates:\n    steps:\n      - uses: ./.gitea/actions/setup-rust\n        with:\n          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}\n";
+        let (edits, owned) = plan("dyno-release.yml", with_key).unwrap();
         assert!(edits.is_empty());
         assert_eq!(stray_lines(with_key, &owned), vec![5], "the key in a no-secret job is a stray line");
     }
@@ -646,12 +886,18 @@ mod tests {
         assert_eq!(action_leaks(&twice).len(), 1, "{:?}", action_leaks(&twice));
         let to_env = ok.replace("run: ./dev", "run: echo \"K=$K\" >> \"$GITHUB_ENV\"");
         assert_eq!(action_leaks(&to_env).len(), 2, "one per input: {:?}", action_leaks(&to_env));
-        assert_eq!(action_leaks("name: x\n").len(), 1, "an action without steps is a finding, not a pass");
+        assert_eq!(
+            action_leaks("name: x\n").len(),
+            1,
+            "an action without steps is a finding, not a pass"
+        );
     }
 
     #[test]
     fn the_real_setup_rust_action_hands_the_keys_to_one_step() {
-        let text = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/setup-rust/action.yml")).unwrap();
+        let text =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/setup-rust/action.yml"))
+                .unwrap();
         assert_eq!(action_leaks(&text), Vec::new());
     }
 }

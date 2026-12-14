@@ -16,5 +16,6 @@
   "notices": { "tool": "cargo-about" },
   "display": true,
   "processPatterns": ["{build}/debug/x-test", "{tmp}/x-it-[^/]+"],
-  "testBrowser": { "envPrefix": "XDEMO", "catalogue": "apps/x/chromium.toml", "noSandboxOnLinux": true }
+  "testBrowser": { "envPrefix": "XDEMO", "catalogue": "apps/x/chromium.toml", "noSandboxOnLinux": true },
+  "textAudits": [{ "package": "x-core", "test": "tests::reads_a", "reads": ["crates/a/src/lib.rs"] }]
 }

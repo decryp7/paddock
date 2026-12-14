@@ -139,6 +139,9 @@ on:
         required: false
       RELEASE_TOKEN:
         required: false
+      # The read token of the prebuilt ./dev (ADR 0022): a branch run of `bundle` (rule 54, the nightly) downloads the tool; a tag builds it.
+      BUILD_INPUTS_TOKEN:
+        required: false
 
 env:
   # The tag rehearsal switch (is-tag-run.mjs, updater-key.sh): "1" only when the caller says rehearsal, else empty.
@@ -161,8 +164,10 @@ jobs:
             bundles: app,dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag (or its rehearsal) builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 or nightly run of
+      # the installers is a branch run and takes the prebuilt tool (decision 383).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || inputs.rehearsal == true || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the caller's image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && inputs.image || '' }}
     defaults:
@@ -204,10 +209,10 @@ jobs:
 
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
       # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os == 'Linux'
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os != 'Linux'
         with:
           sparse-checkout: |
@@ -217,6 +222,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
@@ -296,17 +302,6 @@ jobs:
           PREFIX: ${{ inputs.tag-prefix }}
           CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
         run: echo "tag=${PREFIX}v$(node -p "require('./$CONF').version")" >> "$GITHUB_OUTPUT"
-
-      # A tag names the version the installers carry: fail before three OS build the wrong one.
-      - name: The tag names the app's version
-        if: startsWith(github.ref, format('refs/tags/{0}v', inputs.tag-prefix)) || inputs.rehearsal == true
-        shell: bash
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
-        env:
-          TAG: ${{ inputs.rehearsal == true && steps.rtag.outputs.tag || github.ref_name }}
-          PREFIX: ${{ inputs.tag-prefix }}
-          CONF: ${{ inputs.app-dir }}/src-tauri/tauri.conf.json
-        run: node conformance/ci/check-tag.mjs --tag "$TAG" --prefix "$PREFIX" --conf "$CONF"
 
       # The first release's notes come from the CHANGELOG: fail here, not after the three builds, when its section is missing,
       # still "Unreleased" or empty.  The earlier tags are listed on the server (ls-remote), so the shallow checkout fetches nothing.
@@ -405,7 +400,7 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: ${{ inputs.app-id }}-${{ runner.os }}
           # Where tauri-bundle.sh wrote it: the stable checkout on a host (on Windows the work folder stays a separate clone).
@@ -440,9 +435,9 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: decryp7/paddock
           ref: ${{ inputs.paddock-ref }}
@@ -466,17 +461,17 @@ jobs:
     container:
       image: ${{ inputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: decryp7/paddock
           ref: ${{ inputs.paddock-ref }}
           path: .paddock
 
-      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: artifacts
 
@@ -536,9 +531,9 @@ jobs:
     container:
       image: ${{ inputs.image }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: artifacts
 

@@ -9,7 +9,6 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [
   "x"
  ],
@@ -27,22 +26,52 @@
    "fx-b"
   ]
  },
+ "cargoOnly": [
+  "app:x",
+  "crates"
+ ],
  "why": {
   "app:x": [
-   "cargo apps/x/app/src-tauri reaches crates/a"
+   "nextest:x::bin/x (depends crate:apps/x/app/src-tauri)",
+   "cargo apps/x/app/src-tauri"
   ],
   "c99": [
-   "C99 reads crates/a/src/lib.rs"
+   "input c99-reads (crates/a/src/lib.rs)"
   ],
   "conformance": [
-   "conformance always runs"
+   "input test-guards (crates/a/src/lib.rs)"
   ],
   "crates": [
    "crates/a/src/lib.rs",
-   "cargo crates/b reaches crates/a"
+   "nextest:fx-a (depends crate:crates/a)",
+   "nextest:fx-b (depends crate:crates/b)",
+   "cargo crates/b"
   ],
   "ui": [
-   "ui cause-codes.spec.ts scans crates/a/src/lib.rs"
+   "input cause-code-scan (crates/a/src/lib.rs)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {
+  "apps/x/app/src-tauri": [
+   "x"
+  ],
+  "crates": [
+   "fx-a",
+   "fx-b"
+  ]
+ },
+ "textAudits": [
+  {
+   "app": "x",
+   "workspace": "apps/x/app/src-tauri",
+   "package": "x-core",
+   "test": "tests::reads_a",
+   "files": [
+    "crates/a/src/lib.rs"
+   ]
+  }
+ ]
 }

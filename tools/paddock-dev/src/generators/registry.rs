@@ -46,19 +46,30 @@ pub struct Generator {
     pub regenerate: String,
     /// The folder the commands run in, relative to the repository root.
     pub cwd: String,
-    /// Paths that mark it: a change to any of them (an input or an output) makes the check due.
+    /// Paths that mark it: a change to any of them (an input or an output) makes the check due. The hand list: what the graph
+    /// cannot derive (a lockfile, a data file); what `reads` names is not repeated here.
     pub paths: Vec<String>,
+    /// Model node ids it reads (`script:scripts/notices.sh`, `workflow:ci.yml`): the graph derives everything these import, run or
+    /// depend on, so a change to a module a script imports makes it due without a hand path (ADR 0117 §5, WP-7).
+    pub reads: Vec<String>,
     /// The files it writes: what the conformance check C116 matches generated files against. May be empty (a check only).
     pub outputs: Vec<String>,
     /// Fast or heavy.
     pub cost: Cost,
     /// Files that must exist for the check to be possible on this tree; a missing one is NOT MEASURED ("not on this tree").
     pub requires: Vec<String>,
+    /// Ids of the prerequisites (docs/prerequisites.toml) the check needs on a fresh worktree: a NOT MEASURED result prints
+    /// `./dev worktree ready --needs <ids>` as the next step, and `merge sync-member` makes them before its rows. The check never makes
+    /// them itself (ER-45). `Registry::unknown_needs` finds an id the register does not declare.
+    pub needs: Vec<String>,
     /// Text a failing check prints when the files really are stale (any one of them, searched in all its output). When the entry
     /// names some, a failure without one is NOT MEASURED: a build error or a crash is not drift. Empty: any plain failure is drift.
     pub drift_marker: Vec<String>,
     /// Why there is no automatic check (an entry with `manual` has no `check` and never runs; it is listed when its paths change).
     pub manual: Option<String>,
+    /// Its check is a golden test: the pre-push `goldens` row runs it when a change reaches its inputs (`paths`, `reads`), so a stale
+    /// golden fails the push and not only a CI trial (ER-21). Its `paths` are the golden's declared inputs.
+    pub golden: bool,
     path_res: Vec<Regex>,
     output_res: Vec<Regex>,
 }
@@ -166,6 +177,9 @@ impl Registry {
                 "manual",
                 "drift_marker",
                 "build",
+                "reads",
+                "needs",
+                "golden",
             ];
             for k in t.keys().filter(|k| !known.contains(&k.as_str())) {
                 errors.push(format!("{at}: unknown key `{k}` (known: {})", known.join(", ")));
@@ -178,6 +192,10 @@ impl Registry {
                 )),
                 (Some(_), false) => errors.push(format!("{at}: `manual` and `check` exclude each other")),
                 _ => {}
+            }
+            let golden = t.get("golden").and_then(toml::Value::as_bool).unwrap_or(false);
+            if golden && manual.is_some() {
+                errors.push(format!("{at}: a `golden` entry runs a test, so it has a `check` and no `manual`"));
             }
             let build = strings_of(t, "build");
             if build.is_empty() && compiles(&check) {
@@ -202,8 +220,14 @@ impl Registry {
                 errors.push(format!("{at}: `what` is required: one line saying what it generates"));
             }
             let paths = strings_of(t, "paths");
-            if paths.is_empty() {
-                errors.push(format!("{at}: `paths` must name the paths that mark it (globs)"));
+            let reads = strings_of(t, "reads");
+            if paths.is_empty() && reads.is_empty() {
+                errors.push(format!("{at}: `paths` (globs) or `reads` (model node ids) must name what marks it"));
+            }
+            for r in reads.iter().filter(|r| !r.contains(':') || r.starts_with(':') || r.ends_with(':')) {
+                errors.push(format!(
+                    "{at}: `reads` entry {r:?} is not a model node id (`kind:name`, for example `script:scripts/notices.sh`)"
+                ));
             }
             let cost = match text_of(t, "cost").as_str() {
                 "fast" => Cost::Fast,
@@ -234,10 +258,13 @@ impl Registry {
                 regenerate,
                 cwd,
                 paths,
+                reads,
                 outputs,
                 cost,
                 requires: strings_of(t, "requires"),
+                needs: strings_of(t, "needs"),
                 manual,
+                golden,
                 drift_marker: strings_of(t, "drift_marker"),
                 path_res,
                 output_res,
@@ -253,6 +280,31 @@ impl Registry {
     /// The generators a change to `changed` makes due, in registry order.
     pub fn due<'a>(&'a self, changed: &[String]) -> Vec<&'a Generator> {
         self.generators.iter().filter(|g| changed.iter().any(|p| g.marks(p))).collect()
+    }
+
+    /// The ids of the generators the pre-push `goldens` row runs for a change (decision 228): every entry with an automatic check that the
+    /// hand paths mark or that is in `graph_due` (what the model's `reads` reach), in registry order. A `manual` entry has no check to run
+    /// (`gen check` names it by itself), so it is left out. Lockfiles, notices and goldens alike: the generators a change touches, only those.
+    pub fn row_due(&self, changed: &[String], graph_due: &BTreeSet<String>) -> Vec<String> {
+        self.generators
+            .iter()
+            .filter(|g| g.manual.is_none() && (graph_due.contains(&g.id) || changed.iter().any(|p| g.marks(p))))
+            .map(|g| g.id.clone())
+            .collect()
+    }
+
+    /// Every `needs` entry that names no id of `known` (the prerequisite register's), as `<generator>: <id>` lines: a typo would print a
+    /// next step that does nothing.
+    pub fn unknown_needs(&self, known: &BTreeSet<String>) -> Vec<String> {
+        self.generators
+            .iter()
+            .flat_map(|g| {
+                g.needs
+                    .iter()
+                    .filter(|n| !known.contains(*n))
+                    .map(move |n| format!("{}: {n}", g.id))
+            })
+            .collect()
     }
 
     /// The generator with this id.
@@ -476,6 +528,31 @@ cost = "fast"
         assert!(Registry::parse(&entry(r#"["cargo", "metadata", "--locked"]"#, "")).is_ok());
         assert!(Registry::parse(&entry(r#"["sh", "-c", "cargo hakari verify"]"#, "")).is_ok());
         assert!(Registry::parse(&entry(r#"["node", "x.mjs"]"#, "build = []")).is_ok());
+    }
+
+    #[test]
+    fn reads_name_model_nodes_and_stand_in_for_paths_and_a_bad_id_is_refused() {
+        let entry = |extra: &str| {
+            format!("version = 1\n[[generator]]\nid = \"a\"\nwhat = \"w\"\nregenerate = \"r\"\ncheck = [\"x\"]\ncost = \"fast\"\n{extra}\n")
+        };
+        let ok = Registry::parse(&entry("reads = [\"script:scripts/notices.sh\"]")).unwrap();
+        assert_eq!(ok.generators[0].reads, ["script:scripts/notices.sh"]);
+        assert!(ok.generators[0].paths.is_empty(), "reads alone is enough");
+        let both = Registry::parse(&entry("reads = [\"wf:ci.yml\"]\npaths = [\"a/**\"]")).unwrap();
+        assert!(both.generators[0].marks("a/b") && both.generators[0].reads == ["wf:ci.yml"]);
+        // controls: neither paths nor reads, and an id that is not `kind:name`, are refused
+        assert!(
+            Registry::parse(&entry(""))
+                .unwrap_err()
+                .join("\n")
+                .contains("`paths` (globs) or `reads`")
+        );
+        assert!(
+            Registry::parse(&entry("reads = [\"scripts/notices.sh\"]"))
+                .unwrap_err()
+                .join("\n")
+                .contains("not a model node id")
+        );
     }
 
     #[test]

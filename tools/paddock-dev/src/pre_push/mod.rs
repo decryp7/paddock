@@ -3,7 +3,7 @@
 //!
 //! - [`gates`]: the plan and the changed files become gates (pure).
 //! - the conformance command comes from `conformance/paddock.ci.json` ([`crate::ci_run::contract::conformance_args_at`]): the one copy
-//!   of the check list, which CI's conformance and train-gates jobs run through `./dev ci run conformance paddock` (ADR 0038 §1).
+//!   of the check list, which CI's conformance job runs through `./dev ci run conformance paddock` (ADR 0038 §1).
 //! - [`exec`]: running them, with a fake for tests.
 //!
 //! What is checked. With `--refs-from-stdin` (the hook) exactly the commit being pushed: it is checked out in a throw-away worktree
@@ -12,7 +12,11 @@
 //! [`kept`] keeps bounded after every run)
 //! and every gate runs there, so a dirty tree or another checked-out commit cannot change the answer. Without it, the working tree
 //! as it is (a person's run). Only workspaces that hold a changed file themselves get Clippy and format; the ones reached through
-//! dependencies are CI's (ER-9 overlap), and the Linux Clippy in the CI image (native architecture) runs for every touched workspace.
+//! dependencies are CI's (ER-9 overlap). Linux checks are CI's Linux jobs: no VM or container starts here (user, 2026-11-26).
+//! Only the foundation and the active apps ([`crate::active_apps`], `docs/ci-active-apps.toml`) get their build checks: an inactive
+//! app's rows are shown as `inactive (docs/ci-active-apps.toml)` and counted apart, never as passed; the generators that write into
+//! its folder (its lockfile, Dyno's wire fixtures) still run (ER-40), and `--all-apps` runs every app's rows. The Windows Clippy of an app that
+//! opts in (`windowsClippy`) and the host Clippy run for an inactive app too when the push reaches it (decisions 218 and 229; `gate_rows.rs`, `Inactive::Runs`).
 //!
 //! One table at the end: what ran, what was skipped and why, what could not be measured (ER-33: never a pass), and for each
 //! failure one line with its cause and the next step. Exit 0 all passed, accepted or skipped; 5 something failed; 6 only "not
@@ -21,6 +25,9 @@
 //! listed under it ([`gates::NOT_RUN`]). One named override exists so nobody reaches for `LEFTHOOK=0`:
 //! `PADDOCK_ACCEPT_NOT_MEASURED=<full row ids>` (or `--accept-not-measured`) lets those not-measured rows pass the push; it is
 //! announced at the top of every run it is set in, shown in the table and logged next to the gate logs.
+//!
+//! A row whose key (its input hash plus the tool version) matches an earlier green run of that row on this machine is not run again:
+//! the table says `reused (green at <time>)` ([`reuse`]; `--no-reuse` or `PADDOCK_NO_REUSE=1` runs everything).
 
 pub mod budget;
 pub mod history;
@@ -32,21 +39,29 @@ pub mod watchdog;
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
 pub mod deny;
+pub mod detached_slow;
 pub mod exec;
+pub mod flaky;
 pub mod gates;
-pub mod heavy_tool;
 pub mod kept;
 pub mod known;
-pub mod linux_inputs;
-pub mod members;
+pub mod landing_held;
+pub mod main_guard;
 pub mod outcome;
-pub mod warm;
+pub mod overlap;
+pub mod push_shape;
+pub mod reuse;
+pub mod row_timings;
+pub mod skip;
+pub mod train_split;
 
-use crate::plan::{Request, plan_with_graph};
-use crate::plan_repo::git_text;
+use crate::git::{git_text, state_dir};
+use crate::plan::{Request, planned_with_graph};
+use crate::throttle::ROW_CAP;
 use clap::Args;
-use exec::{BUDGET, Kind, QUEUE_MAX, RealExec, Row, RunOpts, run_all_timed, workers};
+use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
 use gates::{Change, Facts};
+use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_env::winpath;
 use paddock_repo_graph::GitHistory;
@@ -72,7 +87,7 @@ pub struct PrePushArgs {
     /// The remote being pushed to (git's first pre-push argument; the hook passes it): the only remote evidence and bases are read from.
     #[arg(long)]
     pub remote: Option<String>,
-    /// Only the gates named by these selectors, each a whole row name (`doctest crates`) or a row's first word (`fmt,clippy`); the hook always runs them all. A selector that matches no row is an error that lists the valid row names.
+    /// Only the gates named by these selectors, each a whole row name (`clippy crates`) or a row's first word (`fmt,clippy`); the hook always runs them all. A selector that matches no row is an error that lists the valid row names.
     #[arg(long, value_delimiter = ',')]
     pub only: Vec<String>,
     /// Print the gates and their commands; run nothing.
@@ -85,14 +100,46 @@ pub struct PrePushArgs {
     /// per line) and check exactly that commit in a throw-away worktree, not the working tree. The hook passes it.
     #[arg(long)]
     pub refs_from_stdin: bool,
-    /// Also run the repository-wide audits (`member-audits`): set by the member gate of `./dev merge check --gates`
-    /// on the merge commit, not by a developer's push, whose time budget it would grow.
+    /// The member gate of `./dev merge check --gates`, run on the merge commit: the repository-wide audits (`member-audits`) and the
+    /// whole-tree rows run whatever changed. A developer's push runs the source audits (no `graph_`, `tree_` class) unless the change
+    /// is prose no audit reads.
     #[arg(long)]
     pub member_gate: bool,
+    /// Run every app's rows, whatever `docs/ci-active-apps.toml` says: for a release, or for the person bringing an app back. Without
+    /// it an inactive app's own build checks (format, Clippy, the Windows and Linux lints, Pitwall's scripts and deny) are
+    /// not run and are shown as `inactive (docs/ci-active-apps.toml)`, never as passed; the foundation's rows and the generators
+    /// (lockfiles, Dyno's wire fixtures) always run. It also turns off the known-commit shortcut.
+    #[arg(long)]
+    pub all_apps: bool,
     /// Let these not-measured rows (their full ids, for example `clippy-windows apps/dyno`) pass the push; each use is logged.
     /// Also read from PADDOCK_ACCEPT_NOT_MEASURED (comma separated).
     #[arg(long, value_delimiter = ',')]
     pub accept_not_measured: Vec<String>,
+    /// The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is
+    /// dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run
+    /// records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the
+    /// pass record of a whole run.
+    #[arg(long, value_enum, default_value_t = train_split::RowSet::All)]
+    pub set: train_split::RowSet,
+    /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
+    #[arg(long)]
+    pub cancel_ci_run: Option<u64>,
+    /// Who the heavy steps are for: `train` takes the priority lane of `throttle` (before normal waiters; [`crate::priority`]). A push to
+    /// a train, `main` or a release tag takes it without this flag. Pass it for an integrator's `--member-gate` and `--set slow` runs.
+    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
+    pub priority: crate::priority::Priority,
+    /// Run every row even when an earlier green run with the same key is on record ([`reuse`]; `PADDOCK_NO_REUSE=1` is the same switch).
+    #[arg(long)]
+    pub no_reuse: bool,
+    /// Set by `./dev merge sync-member`: the commit the member forked from main. With `--base` the train, the `overlap-tests` row runs the
+    /// tests of the packages that both the member's change (`--base`..HEAD) and main's (this commit..`--base`) reach ([`overlap`]).
+    #[arg(long)]
+    pub overlap_since: Option<String>,
+    /// Set by `./dev merge check --gates` (user decision 323): the member's head, whose finished GREEN slow-row record (a developer's push
+    /// runs the host tests detached and records them) already holds the member's own `tests <ws>` and `text-audits <ws>` rows. This run
+    /// reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs.
+    #[arg(long)]
+    pub slow_held_by: Option<String>,
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -172,14 +219,14 @@ fn sweep_stale(main: &Path, trees: &Path, alive: &dyn Fn(u32, u64) -> bool) -> u
 /// project's worktree root (the one `./dev worktree` uses: git config `paddock.worktreeRoot`, then `PADDOCK_WORKTREE_ROOT`). Never
 /// under the home folder (ER-14, as heavy.sh refuses a build folder there).
 fn work_base(main: &Path, env: &HashMap<String, String>) -> Result<PathBuf, CliError> {
-    let base = if let Some(v) = env.get("PADDOCK_PREPUSH_WORKTREES").filter(|v| !v.is_empty()) {
+    let base = if let Some(v) = env.get(PADDOCK_PREPUSH_WORKTREES.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v)
     } else if let Some(v) = git_text(main, &["config", "--get", "paddock.worktreeRoot"])
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())
     {
         PathBuf::from(v).join("pre-push")
-    } else if let Some(v) = env.get("PADDOCK_WORKTREE_ROOT").filter(|v| !v.is_empty()) {
+    } else if let Some(v) = env.get(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
         PathBuf::from(v).join("pre-push")
     } else {
         return Err(CliError::failure("There is no folder for the pre-push worktrees.").with_hint(
@@ -266,33 +313,31 @@ struct RealLookups {
 
 impl known::Lookups for RealLookups {
     fn ls_remote(&self, remote: &str) -> Option<String> {
-        git_text(&self.root, &["ls-remote", "--", remote])
+        crate::git::Git::new(&self.root)
+            .with_own_environment()
+            .text(&["ls-remote", "--", remote])
+            .ok()
     }
     fn ci_green(&self, sha: &str) -> Result<u64, String> {
         match crate::ci_runs::ci_verdict(known::CI_WORKFLOW, sha) {
-            crate::ci_runs::verdict::Verdict::Green { run } => Ok(run),
+            crate::ci_runs::verdict::Verdict::Green { run } | crate::ci_runs::verdict::Verdict::GreenWithFixItems { run, .. } => Ok(run),
             crate::ci_runs::verdict::Verdict::Red { reason, .. } => Err(format!("red or partial: {reason}")),
             crate::ci_runs::verdict::Verdict::NotMeasured(why) => Err(format!("not measured: {why}")),
         }
     }
-}
-
-/// The repository root: the given folder, else the top of the git checkout the current folder is in.
-pub(crate) fn repo_root(given: &Option<PathBuf>) -> Result<PathBuf, CliError> {
-    match given {
-        Some(r) => Ok(r.clone()),
-        None => {
-            let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
-            git_text(&cwd, &["rev-parse", "--show-toplevel"])
-                .map(|t| PathBuf::from(t.trim()))
-                .ok_or_else(|| CliError::failure("This is not a git checkout.").with_hint("Run it inside the repository."))
-        }
+    fn landing(&self, sha: &str) -> train_split::Landing {
+        landing_held::landing_of(crate::ci_runs::SERVER, crate::ci_server::REPO, known::CI_WORKFLOW, sha, &self.root)
     }
 }
 
 /// The command.
 pub fn command(args: &PrePushArgs) -> Result<Report, CliError> {
-    let root = repo_root(&args.root)?;
+    // A detached slow run (decision 323) holds nothing of the hook that started it: the descriptors git handed the hook are closed
+    // before anything is opened, so the push never waits for them (the contract of paddock_proc::spawn_detached).
+    if paddock_env::vars().any(|(k, _)| k == detached_slow::ENTRY_VAR) {
+        paddock_proc::close_inherited();
+    }
+    let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let stdin = if args.refs_from_stdin { read_stdin()? } else { String::new() };
     // Prepared on first use by a cargo gate, never here and never in `command_in`: a push that runs no cargo gate, and the tests of
     // the push gate, must not start a server on the machine they run on (ER-45).
@@ -322,6 +367,9 @@ impl known::Lookups for OnceLookups<'_> {
     fn ci_green(&self, sha: &str) -> Result<u64, String> {
         self.inner.ci_green(sha)
     }
+    fn landing(&self, sha: &str) -> train_split::Landing {
+        self.inner.landing(sha)
+    }
 }
 
 /// [`command`] with the repository, git's pre-push lines and the outside lookups given, and the executor of the gates (`None`: the
@@ -334,16 +382,37 @@ fn command_in(
     wrapper: crate::local_sccache::Lazy,
     given: Option<&dyn exec::Exec>,
 ) -> Result<Report, CliError> {
-    if args.refs_from_stdin
-        && only_reservation_refs(stdin, &|sha| {
+    // A detached slow run (decision 323) removes its own registry entry however it ends (ER-51); any other run has none.
+    let _entry_guard = paddock_env::vars()
+        .find(|(k, _)| k == detached_slow::ENTRY_VAR)
+        .map(|(_, v)| detached_slow::EntryGuard::new(PathBuf::from(v)));
+    // What the push is decides what runs (push_shape.rs: one table). A person's run, with no stdin, is the full gate.
+    let shape = if args.refs_from_stdin {
+        push_shape::classify(stdin, &|sha| {
             git_text(root, &["cat-file", "-t", sha]).is_some_and(|t| t.trim() == "blob")
         })
+    } else {
+        push_shape::Shape::Branch
+    };
+    let rule = shape.rule();
+    // A push to main lands only a landing-held fast-forward (a delete of it is refused): before any gate, known commit or checkout (ER-49, ER-33).
+    if rule.main_guard
+        && let Some((exit, line)) = main_guard::check(root, stdin, look)
     {
-        return Ok(Report::new(
-            json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
-            "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ that hold a blob (check-id reservations, no commit); nothing to check."
-                .to_string(),
-        ));
+        return Ok(Report::new(json!({"gates": [], "changed": 0, "main_guard": "refused"}), line).with_exit(exit));
+    }
+    if !rule.gate {
+        return Ok(match &shape {
+            push_shape::Shape::DeleteOnly(refs) => Report::new(
+                json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
+                format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
+            ),
+            _ => Report::new(
+                json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
+                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ that hold a blob (check-id reservations, no commit); nothing to check."
+                    .to_string(),
+            ),
+        });
     }
     let look = &OnceLookups {
         inner: look,
@@ -354,9 +423,22 @@ fn command_in(
     let env: HashMap<String, String> = crate::git_env::without(&paddock_env::vars().collect());
     let accept = accepted_ids(&args.accept_not_measured, &env);
     let stop = Arc::new(AtomicBool::new(false));
-    stop_on_signals(&stop);
+    crate::stop_signals::stop_on_signals(&stop);
     let state = state_dir(&root);
-    let pushes = if args.refs_from_stdin { parse_push(stdin) } else { Vec::new() };
+    let pushes = if args.refs_from_stdin {
+        match parse_push(stdin) {
+            Ok(p) => p,
+            Err(why) => {
+                return Ok(Report::new(
+                    json!({"gates": [], "changed": 0, "outcome": "not measured"}),
+                    format!("::error::pre-push: not measured: {why}. Next step: push again; report it if git sent this line."),
+                )
+                .with_exit(Exit::NotMeasured));
+            }
+        }
+    } else {
+        Vec::new()
+    };
     let pushed: Vec<String> = pushes.iter().map(|p| p.sha.clone()).collect();
     // Every pushed commit's base comes first: a pass record counts only when it was measured from that base or an older one.
     let bases: Vec<(String, String)> = match &args.base {
@@ -380,6 +462,12 @@ fn command_in(
     }
     let (change, mut notes, extra) = discover(&root, &base, &args.files, &pushed)?;
     notes.insert(0, format!("base: {base} ({base_why})"));
+    // A person's run says when pushes do not run this gate at all (a missing, lefthook's or a foreign hook).
+    if !args.refs_from_stdin
+        && let Some(w) = crate::hook::install::pre_push_warning(&crate::input_hash::Real, &root)
+    {
+        notes.push(w);
+    }
     let dropped: Vec<&str> = crate::git_env::REPO_VARS
         .iter()
         .copied()
@@ -445,7 +533,7 @@ fn command_in(
         }
     };
     // A value of PADDOCK_GATE_WATCHDOG that is not one of the choices is an error before anything runs (a typo must not read as report-only).
-    let watchdog_mode = stall::Mode::from_env(env.get("PADDOCK_GATE_WATCHDOG").map(String::as_str))
+    let watchdog_mode = stall::Mode::from_env(env.get(PADDOCK_GATE_WATCHDOG.name).map(String::as_str))
         .map_err(|why| CliError::usage(why).with_hint("Set it to `enforce` or `report`, or unset it."))?;
     let real = RealExec {
         root: work.clone(),
@@ -459,51 +547,121 @@ fn command_in(
             mine
         },
         stop: Arc::clone(&stop),
-        built_heavy: Default::default(),
+        built_throttle: Default::default(),
         live_slot: Default::default(),
-        priority: pushes.iter().any(|p| budget::is_landing_ref(&p.remote_ref)),
+        priority: budget::takes_priority_lane(args.priority, &pushes.iter().map(|p| p.remote_ref.as_str()).collect::<Vec<_>>()),
         wrapper,
         watchdog: Arc::new(stall::StallWatchdog::new(
             watchdog_mode,
             stall::GAP,
             Some(Arc::new(history::History::new(state.join("step-history.jsonl")))),
         )),
-        row_cap: exec::ROW_CAP,
+        row_cap: ROW_CAP,
         state: state.clone(),
+        // The user's own worktree (not the throw-away one of a pushed commit, whose folder would be new every run).
+        test_tmp: crate::kept_folders::test_tmp(&root, &|k| env.get(k).cloned()).unwrap_or_else(|why| {
+            notes.push(format!("::warning::{why}: the rows keep the caller's TMPDIR"));
+            None
+        }),
     };
-    let queue = queue_max(&env);
+    let queue_stall = crate::throttle::queue_stall(&env);
     let history = GitHistory::new(&work, GIT_TIMEOUT);
-    let req = Request {
-        files: change.files.clone(),
-        all: false,
-        explain: false,
-        root: None,
-        base: None,
-        head: "HEAD".into(),
-    };
-    let (_, plan) = plan_with_graph(&work, &history, &req).map_err(|e| {
-        CliError::failure(format!("The planner could not plan this change: {e}."))
-            .with_hint("Run `./dev plan --files <a,b>` to see the same error.")
+    // `explain`: the conformance-tests row reads why the change reaches conformance (plan::reaches_conformance).
+    let req = plan_request(&root, &base, &args.files, &pushed, &change);
+    let (graph, plan) = planned_with_graph(&work, &history, &req).map_err(|e| {
+        let hint = if matches!(e, paddock_repo_graph::GraphError::CommittedPath { .. }) {
+            "Commit the uncommitted files (never stash) and run it again, or pass --base for a clean tree."
+        } else {
+            "Run `./dev plan --files <a,b>` to see the same error."
+        };
+        CliError::failure(format!("The planner could not plan this change: {e}")).with_hint(hint)
     })?;
     let mut facts = read_facts(&work, &plan, &env, given.unwrap_or(&real));
+    facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
+    notes.extend(inactive_note(&facts.inactive, args.all_apps));
     // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
     facts.conformance_env = if args.dry_run {
         None
     } else {
         node_env_problem(cfg!(windows) && work != root, &|p| std::fs::read_to_string(work.join(p)).ok())
     };
-    facts.left_out = gates::linux_candidates(&plan, &change)
+    facts.member_gate = args.member_gate;
+    facts.priority = if real.priority {
+        crate::priority::Priority::Train
+    } else {
+        crate::priority::Priority::Normal
+    };
+    facts.kept_targets = kept_targets;
+    // The member gate's tests narrow each workspace to the packages the change reaches, exactly as CI's member run does (one copy).
+    facts.test_filters = gates::workspaces(&plan)
         .into_iter()
-        .map(|ws| {
-            let l = linux_inputs::left_out(&work, &ws);
-            (ws, l)
+        .filter_map(|ws| {
+            let project = crate::plan::project_of_dir(&ws)?;
+            Some((ws.clone(), crate::plan_ci::package_filter(&plan, &graph, &ws, &project, true)))
         })
         .collect();
-    facts.crates_members = Some(members::read_members(&work, "crates"));
-    facts.member_gate = args.member_gate;
-    facts.kept_targets = kept_targets;
+    let reach = crate::plan::reached_workspaces(&plan);
+    facts.reached = facts
+        .test_filters
+        .iter()
+        .filter(|(_, f)| !f.trim().is_empty())
+        .map(|(ws, _)| (ws.clone(), reach.narrowed_names(ws).unwrap_or_default()))
+        .collect();
+    // A FLAKY test of a host-test row is graded against the same plan (user decision 292, ER-12): a plan with no per-workspace package
+    // list says nothing of the reach, which is not measured, never a pass (ER-33).
+    facts.flaky_reach = if reach.listed {
+        Ok(crate::ci_runs::green::Touched::from_plan(&plan).with_graph(&graph))
+    } else {
+        Err("the planner gave no per-workspace package list".into())
+    };
+    facts.goldens = crate::generators::row_due_in(&work, &history, &graph, &change.files);
+    facts.rule54 = rule54_fact(args, &shape, &pushes, &work, &plan);
+    facts.overlap = match (&args.overlap_since, &change.base) {
+        (None, _) => overlap::Overlap::NotAsked,
+        (Some(_), None) => overlap::Overlap::Unknown("the change has no base to measure main's side from".into()),
+        (Some(since), Some(base)) => {
+            let (member_side, main_side) = overlap::requests(base, since);
+            let plan_of = |what: &str, req: &Request| {
+                crate::plan::planned_on_graph(&work, &history, req, &graph).map_err(|e| format!("{what} could not be planned: {e}"))
+            };
+            match (
+                plan_of("the member's side", &member_side),
+                plan_of(&format!("main's side ({since}..{base})"), &main_side),
+            ) {
+                (Ok(member_plan), Ok(main_plan)) => overlap::of_plans(&member_plan, &main_plan),
+                (Err(e), _) | (_, Err(e)) => overlap::Overlap::Unknown(e),
+            }
+        }
+    };
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
+    planned = train_split::select(planned, args.set);
+    if let Some(sha) = &args.slow_held_by {
+        let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
+        planned = rest;
+        if held > 0 {
+            notes.push(format!(
+                "{held} slow row(s) held by the green slow-row record of {} (decision 323); `overlap-tests` runs on this tree",
+                sha.get(..9).unwrap_or(sha)
+            ));
+        }
+    }
+    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); a developer's push leaves the host
+    // tests to the detached run it starts (decision 323); the table says so. The detached run itself (`--set slow`) runs them.
+    if rule.skip_slow && args.set != train_split::RowSet::Slow {
+        let left_out;
+        if rule.detach_slow {
+            (planned, left_out) = push_shape::skip_for_developer(planned);
+            notes.push(format!(
+                "developer push: {left_out} slow row(s) (the host tests) run detached on the pushed commit once these rows are green (user decision 323, 2026-12-08); this run leaves no pass record"
+            ));
+        } else {
+            (planned, left_out) = push_shape::skip_for_scratch(planned);
+            notes.push(format!(
+                "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
+            ));
+        }
+    }
     notes.extend(
         planned
             .iter()
@@ -515,30 +673,48 @@ fn command_in(
     // The gates run on the real machine, or on the executor a test gives: in a unit test the dev binary the gates start is the
     // test harness itself (exec.rs, `harness_as_gate`).
     let ex: &dyn exec::Exec = given.unwrap_or(&real);
+    // The entry makes the tree ready before any row reads it (decision 356, ER-45: a row never prepares anything): the eager prerequisites
+    // and what the generators the change makes due `need`. A tree that is not ready runs no row: each is NOT MEASURED, naming the ids and
+    // the command that makes them.
+    if let Err(why) = ex.readiness() {
+        eprintln!("pre-push: the tree is not made ready here ({why}): the rows read it as it is");
+    }
+    if let Ok(ready) = ex.readiness() {
+        let p = crate::prerequisites::before_rows::prepare(
+            "pre-push",
+            &work,
+            crate::generators::needs_of(&work, &|| Ok(change.files.clone())),
+            ready,
+        );
+        for l in &p.text {
+            eprintln!("{l}");
+        }
+        if let Some(b) = p.blocked {
+            planned = not_ready_rows(planned, &b);
+        }
+    }
     let load = ex.load();
     let n = workers(load, std::thread::available_parallelism().map_or(1, |n| n.get()));
     let mut overridden = String::new();
-    if env.get("PADDOCK_HEAVY").map(|v| v.trim()) == Some("off") && !env.contains_key(exec::TEST_HEAVY_OFF) {
+    if crate::throttle::throttle_override(&env).map(|v| v.trim()) == Some("off") && !env.contains_key(crate::throttle::TEST_THROTTLE_OFF) {
         overridden =
-            "OVERRIDE SET: PADDOCK_HEAVY=off is not allowed outside the tests; every compile (clippy, xwin, Linux) is not measured\n"
-                .into();
-    } else if exec::heavy_prefix(&env, &|p| ex.has_tool(p)).is_empty() {
-        notes.push("no heavy on PATH: the compiles (clippy, xwin, Linux) run through the heavy built from tools/heavy (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
+            "OVERRIDE SET: PADDOCK_THROTTLE=off is not allowed outside the tests; every compile (clippy, xwin) is not measured\n".into();
+    } else if crate::throttle::throttle_prefix(&env, &|p| ex.has_tool(p)).is_empty() {
+        notes.push("no heavy on PATH: the compiles (clippy, xwin) run through the heavy built from tools/throttle (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
     }
     let head = format!(
-        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s) at a time (1-minute load {}); run budget {} min (after it no new row starts; a started row is not cut by it) and a cap of {} min per row, stacks logged before a step is ended; watchdog: {} (time queued for the heavy slot behind other agents is reported apart and bounded on its own: {} min for the whole push; {}); logs in {}\n{}",
+        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s) at a time (1-minute load {}); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for the heavy slot is queue time, reported apart and never run time; it goes on while the queue moves and ends after {} min without progress; {}); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
         change.files.len(),
         n,
         load.map_or("unknown".to_string(), |l| format!("{l:.1}")),
-        BUDGET.as_secs() / 60,
-        exec::ROW_CAP.as_secs() / 60,
+        ROW_CAP.as_secs() / 60,
         real.watchdog.name(),
-        queue.as_secs() / 60,
+        queue_stall.as_secs() / 60,
         if real.priority {
-            "priority lane: this push lands on a train, main or a release tag"
+            "priority lane: this push lands on a train, main or a release tag, or `--priority train` was given"
         } else {
             "normal lane"
         },
@@ -547,20 +723,62 @@ fn command_in(
     );
     // What the run is about (the commit and its tree) is the evidence of every pass, so it is known before the first gate runs.
     let checked = pushed.first().cloned().or_else(|| if clean { head_sha.clone() } else { None });
-    let subject = outcome::subject_of(&root, checked.as_deref());
-    let (mut rows, timings) = run_all_timed(
+    let subject = crate::subject::subject_of(&root, checked.as_deref());
+    // A test's executor runs no real gate, so it never reads or writes the machine's records.
+    let reuse = if given.is_none() {
+        reuse_for(&work, &state, &env, &graph.cargo, args.no_reuse)
+    } else {
+        None
+    };
+    // The slow rows of the train's split are recorded for the commit they check: unfinished until they end (a run that dies is "not held").
+    let slow_sha = checked
+        .clone()
+        .or_else(|| head_sha.clone())
+        .filter(|_| args.set == train_split::RowSet::Slow && !args.dry_run);
+    if let Some(sha) = &slow_sha
+        && let Err(e) = train_split::start(&state, sha)
+    {
+        eprintln!("::warning::pre-push: the slow-row record of {sha} was not started: {e}. A landing reads it as not held.");
+    }
+    let limit = heavy_limit(&env, n);
+    let detail = run_all_limited(
         &planned,
         ex,
         &RunOpts {
             workers: n,
-            budget: BUDGET,
-            queue,
+            queue_stall,
             stop: &stop,
             subject: &subject,
+            reuse: reuse.as_ref(),
         },
+        limit,
     );
+    let row_lines = row_timings::lines(&detail);
+    let exec::RunDetail { mut rows, timings, .. } = detail;
+    if let Some(table) = row_timings::table(&row_lines, limit) {
+        eprint!("pre-push: {table}");
+        // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
+        let _ = std::fs::write(real.logs.join("row-timings.tsv"), row_timings::tsv(&row_lines));
+    }
+    if let Some(r) = &reuse {
+        let gone = r.evict();
+        if gone > 0 {
+            eprintln!("pre-push: result reuse: {gone} old record(s) evicted");
+        }
+    }
     rows.extend(extra_ref_rows(&extra));
+    excuse_advisory(&mut rows);
     accept_not_measured(&mut rows, &accept, &state);
+    if let Some(sha) = &slow_sha {
+        if let Err(e) = train_split::finish(&state, sha, &rows) {
+            eprintln!("::warning::pre-push: the slow-row record of {sha} was not written: {e}. A landing reads it as not held.");
+        }
+        let mut cancel = |id: u64| crate::ci_runs::cancel_by_id(id);
+        if let Some(line) = train_split::cancel_failed_run(&rows, args.cancel_ci_run, &mut cancel) {
+            eprintln!("{line}");
+        }
+    }
+    file_flaky_outside(&root, checked.as_deref().or(head_sha.as_deref()), &rows);
     log_queue_times(&state, checked.as_deref(), &base, &timings);
     // The kept build folders of the throw-away worktrees stay bounded (kept.rs): stale incremental state goes, a folder a build
     // holds is skipped.
@@ -584,9 +802,15 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
-    if let Some(sha) =
-        checked.filter(|_| known::recordable(args, accept.len(), extra.len(), report.exit) && outcome::leaves_record(&run_outcome))
-    {
+    // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
+    let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
+    if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
+        report.text.push_str(&format!("\n{}", started.line));
+        report.data["slow_run"] = json!({"outcome": started.outcome});
+    }
+    if let Some(sha) = checked.filter(|_| {
+        known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
+    }) {
         let passed: Vec<String> = rows
             .iter()
             .filter(|(_, v)| v.kind() == Kind::Passed)
@@ -602,8 +826,102 @@ fn command_in(
     Ok(report)
 }
 
+/// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
+/// Only a whole, green push has a commit whose slow rows mean something: the fast rows passed (`exit` is `Ok`, nothing not measured),
+/// no `--only` or `--files` narrowed the run, it is not a dry run, and it is not itself the slow run (`--set slow` runs the rows it
+/// was started for and starts nothing). `None`: nothing to say.
+#[allow(clippy::too_many_arguments)]
+fn slow_after_fast(
+    rule: push_shape::Rule,
+    args: &PrePushArgs,
+    exit: Exit,
+    push: Option<&Pushed>,
+    starter: Option<&dyn detached_slow::Starter>,
+    root: &Path,
+    stdin: &str,
+    state: &Path,
+) -> Option<detached_slow::Started> {
+    if !rule.detach_slow
+        || args.set != train_split::RowSet::All
+        || !args.only.is_empty()
+        || !args.files.is_empty()
+        || args.dry_run
+        || exit != Exit::Ok
+    {
+        return None;
+    }
+    let (push, starter) = (push?, starter?);
+    Some(detached_slow::start_for_push(
+        starter,
+        &detached_slow::Request {
+            root: root.to_path_buf(),
+            remote_ref: push.remote_ref.clone(),
+            sha: push.sha.clone(),
+            stdin: stdin.to_string(),
+            remote: args.remote.clone(),
+            base: args.base.clone(),
+            all_apps: args.all_apps,
+            state: state.to_path_buf(),
+        },
+    ))
+}
+
+/// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
+/// ([`crate::ci_runs::fix_items`], ER-12, user decision 292). The file is changed in the working tree, never committed here. A failure to
+/// file is a warning that names the tests: the lines of the table are the record then.
+fn file_flaky_outside(root: &Path, sha: Option<&str>, rows: &[(String, exec::Row)]) {
+    let items: Vec<crate::ci_runs::fix_items::LocalItem> = rows
+        .iter()
+        .flat_map(|(id, r)| {
+            r.flaky_outside.iter().map(|o| crate::ci_runs::fix_items::LocalItem {
+                row: id.clone(),
+                test: o.test.clone(),
+                log: r.log.clone(),
+            })
+        })
+        .collect();
+    if items.is_empty() {
+        return;
+    }
+    let tests = items.iter().map(|i| i.test.as_str()).collect::<Vec<_>>().join(", ");
+    let Some(sha) = sha else {
+        eprintln!(
+            "::warning::pre-push: FLAKY tests outside this change were not filed as fix items: the commit is unknown. Tests: {tests}"
+        );
+        return;
+    };
+    match crate::ci_runs::fix_items::record_local(root, sha, &items) {
+        Ok(crate::ci_runs::fix_items::Recorded::Added) => {
+            eprintln!(
+                "pre-push: fix item filed in docs/lessons.md for {tests}; it is an uncommitted change: commit it with your next change"
+            );
+        }
+        Ok(crate::ci_runs::fix_items::Recorded::Already) => eprintln!("pre-push: fix item already filed for {tests}"),
+        Err(e) => eprintln!("::warning::pre-push: FLAKY tests outside this change were not filed as fix items: {e}. Tests: {tests}"),
+    }
+}
+
+/// Reuse of green results for the checkout `work`, records in `state` beside the step history ([`reuse::DIR`]); `None` when it is
+/// switched off. The tool version is the hash of this binary ([`crate::tool_cache::self_exe`]); when it cannot be read, no row is
+/// reused and every row says why.
+fn reuse_for(
+    work: &Path,
+    state: &Path,
+    env: &HashMap<String, String>,
+    cargo: &paddock_repo_graph::Graph,
+    off: bool,
+) -> Option<reuse::Reuse> {
+    if off {
+        return None;
+    }
+    let dev = crate::tool_cache::self_exe()
+        .map_err(|e| e.to_string())
+        .and_then(|p| reuse::Dev::of(&p));
+    reuse::Reuse::new(work, state.join(reuse::DIR), env, exec::run_token(), dev, cargo.clone(), off)
+}
+
 /// One line per run in `queue-times.log` beside the gate logs: the whole push's heavy queue and run time, the measurement the
-/// per-push queue allowance ([`QUEUE_MAX`]) is to be revisited with (its basis so far is per step, ADR 0102 amendment).
+/// stall limit ([`QUEUE_STALL`](crate::throttle::QUEUE_STALL)) can be checked against (the gaps between queue events are in docs/benchmarks.md, ADR 0102 amendment 2026-11-21).
 fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::collections::BTreeMap<String, budget::Timing>) {
     use std::io::Write;
     let queued: f64 = timings.values().map(|t| t.queued).sum();
@@ -625,15 +943,6 @@ fn log_queue_times(state: &Path, sha: Option<&str>, base: &str, timings: &std::c
         .and_then(|mut f| f.write_all(line.as_bytes()));
 }
 
-/// The push's queue allowance (all its heavy steps' waits for the slot together): `PADDOCK_QUEUE_MAX` (seconds, at least 1) or
-/// [`QUEUE_MAX`].
-fn queue_max(env: &HashMap<String, String>) -> Duration {
-    env.get("PADDOCK_QUEUE_MAX")
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .filter(|s| *s >= 1)
-        .map_or(QUEUE_MAX, Duration::from_secs)
-}
-
 /// One not-measured row per pushed commit beyond the first: a run checks a single commit, so the others are never passed.
 fn extra_ref_rows(extra: &[String]) -> Vec<(String, Row)> {
     extra
@@ -653,44 +962,10 @@ fn extra_ref_rows(extra: &[String]) -> Vec<(String, Row)> {
 /// The override's ids: the option and the environment variable, comma separated, trimmed.
 fn accepted_ids(option: &[String], env: &HashMap<String, String>) -> Vec<String> {
     let from_env = env
-        .get("PADDOCK_ACCEPT_NOT_MEASURED")
+        .get(PADDOCK_ACCEPT_NOT_MEASURED.name)
         .map(|v| v.split(',').map(|w| w.trim().to_string()).collect::<Vec<_>>())
         .unwrap_or_default();
     option.iter().cloned().chain(from_env).filter(|w| !w.is_empty()).collect()
-}
-
-/// The exit code of a second Ctrl+C or SIGTERM: 128 + SIGINT.
-#[cfg(unix)]
-const SECOND_SIGNAL_EXIT: i32 = 130;
-
-#[cfg(unix)]
-pub(crate) fn stop_on_signals(stop: &Arc<AtomicBool>) {
-    use signal_hook::consts::{SIGINT, SIGTERM};
-    for sig in [SIGINT, SIGTERM] {
-        // Registered first, so it sees the flag the second signal finds set: the first signal only sets the flag (the gates end,
-        // the table prints), the second one leaves at once.
-        let _ = signal_hook::flag::register_conditional_shutdown(sig, SECOND_SIGNAL_EXIT, Arc::clone(stop));
-        let _ = signal_hook::flag::register(sig, Arc::clone(stop));
-    }
-}
-
-/// Windows: Ctrl+C reaches the whole console group; the handler sets the same flag so the table prints and the gates end.
-#[cfg(windows)]
-pub(crate) fn stop_on_signals(stop: &Arc<AtomicBool>) {
-    let flag = Arc::clone(stop);
-    let _ = ctrlc::set_handler(move || {
-        if flag.swap(true, Ordering::SeqCst) {
-            std::process::exit(130);
-        }
-    });
-}
-
-/// The folder for this checkout's gate logs and override log: `<git common dir>/paddock-pre-push`.
-fn state_dir(root: &Path) -> PathBuf {
-    git_text(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .map(|t| PathBuf::from(t.trim()))
-        .unwrap_or_else(|| root.join(".git"))
-        .join("paddock-pre-push")
 }
 
 /// The most of git's pre-push input that is read (a push of thousands of refs is not a pre-push gate's case).
@@ -741,14 +1016,17 @@ pub struct Pushed {
 }
 
 /// The refs of a push that send a commit (deletions are left out), once per commit.
-pub fn parse_push(input: &str) -> Vec<Pushed> {
+/// A non-blank line that is not git's four words is `Err` naming it (decision 268), never dropped.
+pub fn parse_push(input: &str) -> Result<Vec<Pushed>, String> {
     let mut out: Vec<Pushed> = Vec::new();
-    for l in input.lines() {
+    for l in input.lines().filter(|l| !l.trim().is_empty()) {
         let f: Vec<&str> = l.split_whitespace().collect();
-        if let [local_ref, sha, remote_ref, remote_sha] = f[..]
-            && sha.chars().any(|c| c != '0')
-            && !out.iter().any(|p| p.sha == sha)
-        {
+        let [local_ref, sha, remote_ref, remote_sha] = f[..] else {
+            return Err(format!(
+                "a line of git's pre-push input is not `<local ref> <local sha> <remote ref> <remote sha>`: {l:?}"
+            ));
+        };
+        if sha.chars().any(|c| c != '0') && !out.iter().any(|p| p.sha == sha) {
             out.push(Pushed {
                 local_ref: local_ref.into(),
                 sha: sha.into(),
@@ -757,7 +1035,7 @@ pub fn parse_push(input: &str) -> Vec<Pushed> {
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// Where a push is measured from, and why (printed at the top of the run, ER-27): one definition, as git's pre-push.sample has it.
@@ -1072,23 +1350,6 @@ fn nearest_base(
     }
 }
 
-/// True when git's pre-push lines all create or delete a ref under `refs/paddock/check-ids/` and every created one holds a blob
-/// (`./dev check new-id --reserve` pushes a blob there; `is_blob` asks git for the object's type). A commit pushed to such a ref,
-/// or any other ref, goes through the gates (ER-39).
-pub fn only_reservation_refs(input: &str, is_blob: &dyn Fn(&str) -> bool) -> bool {
-    let mut any = false;
-    for l in input.lines().filter(|l| !l.trim().is_empty()) {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        let [_, sha, remote_ref, _] = f[..] else { return false };
-        let deletion = sha.chars().all(|c| c == '0');
-        if !remote_ref.starts_with("refs/paddock/check-ids/") || !(deletion || is_blob(sha)) {
-            return false;
-        }
-        any = true;
-    }
-    any
-}
-
 /// The commits a push sends, from git's pre-push input: the local sha of every ref that is not a deletion.
 pub fn parse_refs(input: &str) -> Vec<String> {
     let mut shas: Vec<String> = Vec::new();
@@ -1102,6 +1363,48 @@ pub fn parse_refs(input: &str) -> Vec<String> {
         }
     }
     shas
+}
+
+/// Who excuses an advisory row ([`crate::gate_rows::RowKind::advisory_at_push`]): the table, not a person.
+pub const ADVISORY: &str = "the push gate (advisory at push)";
+
+/// What rule 54 says of the pushed branch (user decision 340), for a developer's push or a person's run; `NotAsked` for every other shape,
+/// the member gate and `sync-member`, which read it for a train member themselves (decision 306). A dry run reads no server.
+fn rule54_fact(args: &PrePushArgs, shape: &push_shape::Shape, pushes: &[Pushed], work: &Path, plan: &Value) -> gates::Rule54Fact {
+    if args.member_gate || !matches!(shape, push_shape::Shape::Developer | push_shape::Shape::Branch) {
+        return gates::Rule54Fact::NotAsked;
+    }
+    if args.dry_run {
+        return gates::Rule54Fact::Read(Err("a dry run does not read the trial".into()));
+    }
+    let head = match pushes.first() {
+        Some(p) => Some(p.sha.clone()),
+        None => git_text(work, &["rev-parse", "HEAD"]).map(|t| t.trim().to_string()),
+    };
+    let Some(head) = head.filter(|h| !h.is_empty()) else {
+        return gates::Rule54Fact::Read(Err("the head commit cannot be read".into()));
+    };
+    let branch = match pushes.first() {
+        Some(p) => p.remote_ref.strip_prefix("refs/heads/").map(str::to_string),
+        None => git_text(work, &["symbolic-ref", "--quiet", "--short", "HEAD"]).map(|t| t.trim().to_string()),
+    }
+    .filter(|b| !b.is_empty());
+    gates::Rule54Fact::Read(Ok(crate::merge_check::member_rule54::reach_in_plan(
+        work,
+        &head,
+        branch.as_deref(),
+        plan,
+    )))
+}
+
+/// Excuses the not-measured rows whose table entry says a developer's push goes on without them ([`ADVISORY`]): still not proven and never
+/// a pass, shown with their next step, but not a reason to stop the push (a push cannot hold the trial of its own pushed head).
+pub fn excuse_advisory(rows: &mut [(String, Row)]) {
+    for (id, v) in rows.iter_mut() {
+        if v.kind() == Kind::NotMeasured && crate::gate_rows::advisory_at_push(id) {
+            v.excused_by = Some(ADVISORY.to_string());
+        }
+    }
 }
 
 /// Turns the not-measured rows a person named (by full row id) into accepted ones and logs each use: when, who, which row and why.
@@ -1133,6 +1436,21 @@ pub fn accept_not_measured(rows: &mut [(String, Row)], accept: &[String], state:
     }
 }
 
+/// Every row that would run, as NOT MEASURED because the tree is not ready (`b`): the rows do not run on a tree that lacks what they read.
+fn not_ready_rows(planned: Vec<gates::Planned>, b: &crate::prerequisites::before_rows::Blocked) -> Vec<gates::Planned> {
+    planned
+        .into_iter()
+        .map(|p| match p {
+            gates::Planned::Run(g) => gates::Planned::NotMeasured {
+                id: g.id,
+                reason: format!("environment not ready: {}", b.why),
+                next: b.next(),
+            },
+            other => other,
+        })
+        .collect()
+}
+
 /// The row name of a planned gate.
 fn row_id(p: &gates::Planned) -> &str {
     match p {
@@ -1142,7 +1460,7 @@ fn row_id(p: &gates::Planned) -> &str {
 }
 
 /// `--only`: keep the rows the selectors name (a whole row name such as `clippy crates`, or its first word without a trailing comma).
-/// No selector keeps every row. A selector that names no row is an error, whichever others do: it lists every such selector and the valid
+/// No selector keeps every row. A bare known row kind that nothing reaches is a skip with the reason; any other selector that names no row is an error, whichever others do: it lists every such selector and the valid
 /// row names, so a typo never turns into a smaller run that reads as "passed, safe to push" (ER-33).
 fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gates::Planned>, CliError> {
     if only.is_empty() {
@@ -1156,7 +1474,21 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
         let (full, first) = names(p);
         *w == full || *w == first
     };
-    let unmatched: Vec<&String> = only.iter().filter(|w| !planned.iter().any(|p| hit(w, p))).collect();
+    // A bare selector that names a known row kind (a fixed row or the first word of a per-workspace one) but matches no planned row is a
+    // row nothing reaches (a docs-only change plans no `clippy` row): a skip with the reason, never an error. A plan with no rows at
+    // all is a broken plan, and a typo or a whole name that matches nothing is still an error.
+    let kinds: Vec<String> = crate::gate_rows::kind_names().iter().map(|s| s.to_string()).collect();
+    let (unmatched, absent): (Vec<&String>, Vec<&String>) = only
+        .iter()
+        .filter(|w| !planned.iter().any(|p| hit(w, p)))
+        .partition(|w| planned.is_empty() || !kinds.contains(w));
+    let skips: Vec<gates::Planned> = absent
+        .iter()
+        .map(|w| gates::Planned::Skip {
+            id: (*w).clone(),
+            reason: skip::SkipReason::NotHere(skip::NotHere::NoRowPlanned((*w).clone())),
+        })
+        .collect();
     if !unmatched.is_empty() {
         let mut valid: Vec<&str> = planned.iter().map(row_id).collect();
         valid.sort_unstable();
@@ -1170,7 +1502,9 @@ fn select_rows(planned: Vec<gates::Planned>, only: &[String]) -> Result<Vec<gate
             valid.join("; ")
         )));
     }
-    Ok(planned.into_iter().filter(|p| only.iter().any(|w| hit(w, p))).collect())
+    let mut kept: Vec<gates::Planned> = planned.into_iter().filter(|p| only.iter().any(|w| hit(w, p))).collect();
+    kept.extend(skips);
+    Ok(kept)
 }
 
 fn dry_run(planned: &[gates::Planned]) -> Report {
@@ -1183,8 +1517,9 @@ fn dry_run(planned: &[gates::Planned]) -> Report {
                 data.push(json!({"id": g.id, "action": "run", "command": g.rerun(), "heavy": g.heavy}));
             }
             gates::Planned::Skip { id, reason } => {
-                text.push_str(&format!("skip  {id:<34} {reason}\n"));
-                data.push(json!({"id": id, "action": "skip", "reason": reason}));
+                let reason_text = reason.text();
+                text.push_str(&format!("skip  {id:<34} {reason_text}\n"));
+                data.push(json!({"id": id, "action": "skip", "reason": reason_text, "skip_reason": reason.code()}));
             }
             gates::Planned::NotMeasured { id, reason, .. } => {
                 text.push_str(&format!("NOT MEASURED {id:<31} {reason}\n"));
@@ -1213,6 +1548,8 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     };
     let mut text = format!("{head}\n");
     let (mut ok, mut fail, mut skip, mut unmeasured, mut broken, mut accepted) = (0, 0, 0, 0, 0, 0);
+    // An inactive app's rows (gates::inactive_reason) are counted apart from passes and from other skips: they checked nothing.
+    let mut inactive = 0;
     let mut data = Vec::new();
     let mut ended: Vec<String> = Vec::new();
     let (mut unmeasured_ids, mut failed_ids): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
@@ -1221,7 +1558,14 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         let (line, kind) = match v.kind() {
             Kind::Passed => {
                 ok += 1;
-                (format!("ok            {id:<34} {}", both(id, v.secs)), "passed")
+                match &v.reused {
+                    Some(green) => (format!("ok            {id:<34} {}", green.text()), "passed"),
+                    None => (format!("ok            {id:<34} {}", both(id, v.secs)), "passed"),
+                }
+            }
+            Kind::Skipped if v.skip.as_ref().is_some_and(skip::SkipReason::is_inactive_app) => {
+                inactive += 1;
+                (format!("inactive      {id:<34} {reason}"), "inactive")
             }
             Kind::Skipped => {
                 skip += 1;
@@ -1234,10 +1578,15 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
             }
             Kind::Accepted => {
                 accepted += 1;
-                (
-                    format!("ACCEPTED      {id:<34} not measured ({reason}); named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged"),
-                    "accepted",
-                )
+                let by = if v.excused_by.as_deref() == Some(ADVISORY) {
+                    format!(
+                        "advisory at a push, which cannot hold the trial of its own pushed head, so it does not stop the push (decision 340). Next: {}",
+                        v.next
+                    )
+                } else {
+                    "named by its full id in PADDOCK_ACCEPT_NOT_MEASURED, logged".to_string()
+                };
+                (format!("ACCEPTED      {id:<34} not measured ({reason}); {by}"), "accepted")
             }
             Kind::Failed => {
                 fail += 1;
@@ -1263,10 +1612,43 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         };
         text.push_str(&line);
         text.push('\n');
+        // A host-test row that passed although FLAKY tests outside the change's reach failed once: one loud line each (ER-12, decision 292).
+        for o in &v.flaky_outside {
+            text.push_str(&format!("  {}\n", flaky::line(o)));
+        }
         let mut row = json!({"id": id, "verdict": kind});
+        if let Some(s) = &v.skip {
+            row["skip_reason"] = json!(s.code());
+        }
+        // The cause and the step's log beside the verdict (ER-27): a reader that prints only the verdict (merge sync-member) cannot say
+        // why a row failed, which left a failed `gates-register` with no reason on train z.
+        if !matches!(v.kind(), Kind::Passed | Kind::Skipped) {
+            row["reason"] = json!(reason);
+            row["next"] = json!(v.next);
+            if let Some(l) = &v.log {
+                row["log"] = json!(l);
+            }
+        }
         if let Some(t) = timings.get(id) {
             row["run_secs"] = json!(t.ran);
             row["queued_secs"] = json!(t.queued);
+        }
+        if !v.failed_tests.is_empty() {
+            row["failed_tests"] = json!(v.failed_tests);
+        }
+        if let Some(p) = &v.first_panic {
+            row["first_panic"] = json!(p);
+        }
+        if !v.flaky_outside.is_empty() {
+            row["flaky_outside"] = json!(
+                v.flaky_outside
+                    .iter()
+                    .map(|o| json!({"test": o.test, "why": o.why}))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if let Some(green) = &v.reused {
+            row["reused"] = json!({"green_at": green.time(), "run": green.run});
         }
         if let Some(g) = &v.ended_by {
             row["ended_by"] = json!(g);
@@ -1285,7 +1667,15 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
         text.push_str(&format!("  - {what}: {why}\n"));
     }
     text.push_str(&format!(
-        "pre-push: {ok} passed, {fail} failed, {unmeasured} not measured, {accepted} accepted, {broken} broken, {skip} skipped. {}",
+        "pre-push: {ok} passed, {fail} failed, {unmeasured} not measured, {accepted} accepted, {broken} broken, {skip} skipped{}. {}",
+        if inactive > 0 {
+            format!(
+                ", {inactive} inactive (not checked: {}; the nightly checks them)",
+                crate::active_apps::FILE
+            )
+        } else {
+            String::new()
+        },
         if fail + unmeasured + broken > 0 {
             "Not proven: do not push.".to_string()
         } else if accepted > 0 {
@@ -1313,7 +1703,7 @@ pub fn render_timed(head: &str, rows: &[(String, Row)], timings: &std::collectio
     };
     let not_run: Vec<&str> = gates::NOT_RUN.iter().map(|(w, _)| *w).collect();
     Report::new(
-        json!({ "gates": data, "passed": ok, "failed": fail, "not_measured": unmeasured, "accepted": accepted, "broken": broken, "skipped": skip, "ci_only": not_run }),
+        json!({ "gates": data, "passed": ok, "failed": fail, "not_measured": unmeasured, "accepted": accepted, "broken": broken, "skipped": skip, "inactive": inactive, "ci_only": not_run }),
         text,
     )
     .with_exit(exit)
@@ -1346,9 +1736,9 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             .and_then(|t| t.trim().parse::<u32>().ok())
             .unwrap_or(0)
     };
-    // File names through the shared reader (`merge_check::git::Git`): NUL-separated, never quoted, both names of a move
+    // File names through the shared reader (`git::Git`): NUL-separated, never quoted, both names of a move
     // (`--no-renames`), so a file moved out of a workspace still plans that workspace and a non-ASCII path is the real one.
-    let reader = crate::merge_check::git::Git::new(root);
+    let reader = crate::git::Git::new(root);
     let names = |args: &[&str]| {
         reader
             .paths(args)
@@ -1373,6 +1763,9 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
     let mut changed: Vec<String> = Vec::new();
     let mut ranges = Vec::new();
     let mut extra = Vec::new();
+    // Whether the push renames or deletes a file (git's `-M`, the shared reader's one `--name-status` parse): the `moved-paths` row
+    // runs only then. A read that fails answers "yes": the row runs and says what it cannot measure (ER-33), never a silent skip.
+    let mut moved = false;
     if let Some((tip, rest)) = pushed.split_first() {
         extra.extend(rest.iter().cloned());
         let mb = merge_base(tip)?;
@@ -1381,6 +1774,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
         ));
         changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb, tip])?);
         changed.extend(commit_files(&mb, tip)?);
+        moved = reader.moves(&[&mb, tip]).map_or(true, |m| !m.is_empty());
         if count(&mb, tip) > 0 {
             ranges.push(format!("{mb}..{tip}"));
         }
@@ -1397,6 +1791,7 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             changed.extend(names(&["diff", "--name-only", "--no-renames", "-z", &mb])?);
             changed.extend(commit_files(&mb, "HEAD")?);
             changed.extend(names(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+            moved = reader.moves(&[&mb]).map_or(true, |m| !m.is_empty());
             let dirty = lines(git_text(root, &["status", "--porcelain"]));
             if !dirty.is_empty() {
                 notes.push(format!(
@@ -1419,16 +1814,49 @@ fn discover(root: &Path, base: &str, files: &[String], pushed: &[String]) -> Res
             files: changed,
             ranges,
             base: base_known.then(|| base.to_string()),
+            moved,
         },
         notes,
         extra,
     ))
 }
 
+/// The planner's request for this change. Committed changes are planned from their commit range (base mode): files mode compares HEAD
+/// with the working tree, so it cannot read a committed workflow or traced script and used to answer "everything" for any push that
+/// touched one (ER-21, ER-33). A pushed commit is planned as `<merge base>..<pushed commit>`; a person's run on a clean tree as
+/// `<merge base>..HEAD`. Only a list of files the caller gave, or a run with uncommitted or untracked files, plans files.
+fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], change: &Change) -> Request {
+    let merge_base = |tip: &str| {
+        git_text(root, &["merge-base", base, tip])
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+    };
+    let range = match pushed.first() {
+        Some(tip) => merge_base(tip).map(|mb| (mb, tip.clone())),
+        None if files.is_empty() && git_text(root, &["status", "--porcelain"]).is_some_and(|t| t.trim().is_empty()) => {
+            merge_base("HEAD").map(|mb| (mb, "HEAD".to_string()))
+        }
+        None => None,
+    };
+    let (files, base, head) = match range {
+        Some((mb, tip)) => (Vec::new(), Some(mb), tip),
+        None => (change.files.clone(), None, "HEAD".into()),
+    };
+    Request {
+        files,
+        all: false,
+        explain: true,
+        root: None,
+        base,
+        head,
+    }
+}
+
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.
 fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn exec::Exec) -> Facts {
     let ci = crate::ci_run::contract::conformance_args_at(root);
     let mut windows = std::collections::BTreeSet::new();
+    let mut nextest_config = std::collections::BTreeMap::new();
     for ws in gates::workspaces(plan) {
         let Some(app) = ws.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
             continue;
@@ -1436,11 +1864,13 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         let contract = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        if let Some(cfg) = contract.as_ref().and_then(|c| c["nextestConfig"].as_str()) {
+            nextest_config.insert(ws.clone(), cfg.to_string());
+        }
         if contract.is_some_and(|c| c["windowsClippy"] == true) {
             windows.insert(ws);
         }
     }
-    let version = linux_inputs::ci_version(root);
     let mut tests: Vec<String> = std::fs::read_dir(root.join("apps/pitwall/scripts/ci"))
         .map(|d| {
             d.flatten()
@@ -1455,14 +1885,56 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         conformance: Some(ci),
         conformance_env: None,
         windows_clippy: windows,
-        ci_version: Some(version),
-        left_out: Default::default(),
-        crates_members: None,
         member_gate: false,
         kept_targets: None,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),
         target_dir: env.get("CARGO_TARGET_DIR").cloned(),
+        inactive: Ok(Default::default()),
+        test_filters: Default::default(),
+        flaky_reach: Err("the change's reach was not read".into()),
+        nextest_config,
+        reached: Default::default(),
+        goldens: Ok(Vec::new()),
+        overlap: Default::default(),
+        priority: Default::default(),
+        rule54: Default::default(),
+    }
+}
+
+/// The apps whose own rows this run leaves out: the apps of the tree (`apps/<app>/paddock.ci.json`) that the checked tree's
+/// `docs/ci-active-apps.toml` does not name, read through its one accessor ([`crate::active_apps`], ER-42); none with `--all-apps`.
+/// A set that cannot be read, or that names an app the tree does not have, is an error (the `active-apps` row is broken), never "no
+/// app" and never "every app off".
+pub fn inactive_apps(
+    root: &Path,
+    apps: &std::collections::BTreeSet<String>,
+    all_apps: bool,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    if all_apps {
+        return Ok(Default::default());
+    }
+    let set = crate::active_apps::ActiveApps::load(root)?;
+    set.check_known(apps)?;
+    Ok(crate::active_apps::inactive(&set, apps, false, &[]))
+}
+
+/// The header line that names the apps left out (or says `--all-apps` runs them all).
+pub fn inactive_note(inactive: &Result<std::collections::BTreeSet<String>, String>, all_apps: bool) -> Option<String> {
+    match inactive {
+        _ if all_apps => Some(format!(
+            "--all-apps: every app's rows run, whatever {} says",
+            crate::active_apps::FILE
+        )),
+        Ok(off) if !off.is_empty() => Some(format!(
+            "{}: {}; their own build checks are not run here and are not passes (the nightly runs them; `--all-apps` runs them here)",
+            gates::inactive_label(),
+            off.iter().cloned().collect::<Vec<_>>().join(", ")
+        )),
+        Ok(_) => None,
+        Err(why) => Some(format!(
+            "the active apps cannot be read ({why}): every app's rows run, and the active-apps row is broken"
+        )),
     }
 }
 

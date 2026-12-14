@@ -1,5 +1,8 @@
 //! `pr`: the branch ledger on Gitea pull requests (user decision 2026-11-12; docs/plans/merge-queue.md).
 //!
+//! **Parked (user, 2026-11-24)** with the merge queue ([`crate::queue`]): nothing runs `pr`; the code stays, and its tests (`pr::` here
+//! and in `tests/it/pr.rs`) are left out of the `ci` nextest profile (`.config/nextest.toml`).
+//!
 //! - `pr open <branch> [--labels a,b]`: a draft pull request (`WIP:` title, Gitea's draft prefix) against main, its body the
 //!   branch's commits, labelled `state/built` unless a `state/` label is given;
 //! - `pr label <branch> +x -y`: changes the labels of the branch's open pull request (an exclusive scope keeps one label);
@@ -28,7 +31,7 @@ use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// Where the ledger lives.
 #[derive(Args, Clone)]
@@ -37,7 +40,7 @@ pub struct Common {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The repository checkout (default: the folder containing .git, found from the current folder).
     #[arg(long)]

@@ -6,7 +6,7 @@
 #
 # Expected values come from the environment the Dockerfile sets: EXPECT_NODE_MAJOR, EXPECT_SCCACHE, EXPECT_CHROME,
 # EXPECT_RUST (the rustc version), EXPECT_PLAYWRIGHT, EXPECT_DUCKDB, EXPECT_SHELLCHECK, EXPECT_DRAWIO, EXPECT_NEXTEST, EXPECT_LLVM_COV,
-# EXPECT_DENY (the last three set only by garage-arm64.Dockerfile). An expectation that is not set is not checked.
+# EXPECT_DENY (an expectation is checked only where an image sets it). An expectation that is not set is not checked.
 set -uo pipefail
 
 manifest=/etc/paddock-ci-release
@@ -26,7 +26,7 @@ tool() {
   if ! command -v "$1" >/dev/null 2>&1; then bad "$label is missing"; return 1; fi
   local full
   if ! full=$("$@" 2>&1); then bad "$label is missing or broken ($*)"; return 1; fi
-  OUT=$(printf '%s\n' "$full" | head -1)
+  OUT=${full%%$'\n'*}
   note "$label: ${OUT:-present}"
 }
 
@@ -36,7 +36,7 @@ fi
 tool cargo cargo --version
 tool rustfmt rustfmt --version
 tool cargo-clippy cargo clippy --version
-# garage's cargo tools: checked against a pin only where the image sets one (the local arm64 stand-in, garage-arm64.Dockerfile).
+# garage's cargo tools: checked against a pin only where the image sets one (an image that sets one).
 for t in nextest llvm-cov deny hakari machete; do
   if tool "cargo-$t" cargo "$t" --version; then
     case $t in nextest) want=${EXPECT_NEXTEST:-} ;; llvm-cov) want=${EXPECT_LLVM_COV:-} ;; deny) want=${EXPECT_DENY:-} ;; *) want= ;; esac
@@ -71,7 +71,7 @@ fi
 
 pw=${PLAYWRIGHT_BROWSERS_PATH:-/ms-playwright}
 for b in chromium webkit; do
-  if ls -d "$pw/$b"-* >/dev/null 2>&1; then note "playwright $b: $(ls -d "$pw/$b"-* | head -1)"; else bad "Playwright $b is missing in $pw"; fi
+  if ls -d "$pw/$b"-* >/dev/null 2>&1; then note "playwright $b: $(ls -d "$pw/$b"-* | sed -n 1p)"; else bad "Playwright $b is missing in $pw"; fi
 done
 [ -z "${EXPECT_PLAYWRIGHT:-}" ] || note "playwright pinned: $EXPECT_PLAYWRIGHT"
 
@@ -80,7 +80,7 @@ if [ -n "${EXPECT_CHROME:-}" ]; then
   if [ -z "$chrome" ] || [ ! -x "$chrome" ]; then
     bad "Chrome for Testing is missing (CHROMIUM_TEST_PATH='$chrome')"
   else
-    cv=$("$chrome" --version 2>&1 | head -1)
+    cv=$("$chrome" --version 2>&1); cv=${cv%%$'\n'*}
     case "$cv" in *"$EXPECT_CHROME"*) note "chrome for testing: $cv" ;; *) bad "Chrome for Testing is '$cv', the image pins $EXPECT_CHROME" ;; esac
   fi
 fi

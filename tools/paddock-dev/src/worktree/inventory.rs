@@ -4,7 +4,8 @@
 //! with `git worktree remove` (never `rm`, never `--force`): git itself refuses a locked or modified worktree, so a
 //! mistake in these checks still cannot delete one. Locked ones are listed with their owner note and kept.
 
-use super::git::{Git, Repo, WorkState, WorktreeInfo, worktrees};
+use super::expiry::Life;
+use super::git::{Repo, WorkState, WorktreeInfo, git_at, worktrees};
 use super::note::{Note, format_utc, now_secs};
 use super::ops::{git_failure, owner_failure};
 use super::owners::{Entry, OwnerStore};
@@ -60,6 +61,8 @@ pub struct Row {
     pub dirty: Option<bool>,
     /// A process has its current folder inside (`None`: not known here).
     pub in_use: Option<bool>,
+    /// For a locked worktree: whether its owner's session still exists ([`super::expiry`]); `None` when it is not locked.
+    pub life: Option<Life>,
 }
 
 impl Row {
@@ -110,7 +113,7 @@ pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliE
         let dirty = if w.prunable {
             None
         } else {
-            Git::at(Path::new(&w.path))
+            git_at(Path::new(&w.path))
                 .text(&["status", "--porcelain"])
                 .ok()
                 .map(|s| !s.trim().is_empty())
@@ -119,9 +122,13 @@ pub fn rows(repo: &Repo, base: &str, with_in_use: bool) -> Result<Vec<Row>, CliE
             Some(Ok(f)) if !w.prunable => Some(procs::any_inside(f, &PathBuf::from(&w.path))),
             _ => None,
         };
+        let lock_age = note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c));
+        // per-item: one process look (and, for an old free-text lock, one git call) per locked worktree; the owners differ per row.
+        let life = super::expiry::lock_life(&w, now);
         out.push(Row {
+            life,
             primary: i == 0,
-            lock_age: note.as_ref().and_then(|n| n.created).map(|c| now.saturating_sub(c)),
+            lock_age,
             merged: merged_state(repo, &w, base),
             owner: owners.get(&k).cloned(),
             note,
@@ -196,30 +203,52 @@ pub fn list(repo: &Repo, base: &str) -> Result<Report, CliError> {
     ))
 }
 
-/// Why `clean` keeps a worktree; `None` when it may be removed.
-pub fn keep_reason(r: &Row, base: &str) -> Option<String> {
+/// Why `clean` keeps a worktree; `None` when it may be removed. `landed`: the landing step names this worktree (see [`Landed`]), so a
+/// lock does not keep it and a branch with no commits of its own is no reason either; everything else still does. A lock whose owner is
+/// released ([`Life::releasable`], user decision 380) does not keep it either, and "merged" is replaced by what the caller checks next
+/// for every removal: no commit that no remote has.
+pub fn keep_reason(r: &Row, base: &str, landed: bool) -> Option<String> {
+    keep_reason_in(r, base, landed, false)
+}
+
+/// [`keep_reason`], where `scratch` says the landing names the worktree as one of the train's sync scratch worktrees
+/// ([`Landed::is_scratch`]): those are rebuilt per train, so whether their tip is in the base is no reason to keep them (decision 357);
+/// uncommitted work, a commit no remote has (checked by [`clean`]), a stash and a process inside still are.
+fn keep_reason_in(r: &Row, base: &str, landed: bool, scratch: bool) -> Option<String> {
     if r.primary {
         return Some("the primary checkout".to_string());
     }
     if r.info.prunable {
         return Some("its folder is missing (git worktree prune)".to_string());
     }
-    if let Some(reason) = &r.info.locked {
+    let expired = !landed && r.life.is_some_and(Life::releasable);
+    if let Some(reason) = r.info.locked.as_ref().filter(|_| !landed && !expired) {
+        let why = r.life.map_or(String::new(), |l| format!("; {}", l.describe()));
         return Some(match &r.note {
             Some(n) => format!(
-                "locked: owner {}:{}{}",
+                "locked: owner {}:{}{}{why}",
                 n.role,
                 n.task,
                 r.owner.as_ref().map_or(String::new(), |e| format!(", agent {}", e.agent_id))
             ),
-            None => format!("locked: {}", if reason.is_empty() { "no note" } else { reason }),
+            None => format!("locked: {}{why}", if reason.is_empty() { "no note" } else { reason }),
         });
     }
-    match r.merged {
-        Merged::Yes => {}
-        Merged::No => return Some(format!("not merged into {base}")),
-        Merged::Empty => return Some("no commits yet".to_string()),
-        Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
+    if expired {
+        // A released lock is no merge: the work may sit on a pushed branch only. The pushed check ([`WorkState::unpushed`]) follows in
+        // `clean`; an empty HEAD cannot be checked at all.
+        if r.info.head.is_empty() {
+            return Some("its HEAD is not known".to_string());
+        }
+    } else {
+        match r.merged {
+            _ if landed && scratch => {}
+            Merged::Yes => {}
+            Merged::No => return Some(format!("not merged into {base}")),
+            Merged::Empty if landed => {}
+            Merged::Empty => return Some("no commits yet".to_string()),
+            Merged::Unknown => return Some(format!("cannot tell whether it is merged into {base}")),
+        }
     }
     if r.dirty != Some(false) {
         return Some("uncommitted changes".to_string());
@@ -231,24 +260,240 @@ pub fn keep_reason(r: &Row, base: &str) -> Option<String> {
     }
 }
 
-/// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch.
-pub fn clean(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError> {
+/// What a train's landing names (user decision 235, 2026-12-03): the train's branch, its members' branches and the integrator's sync
+/// branches of those members. `./dev worktree clean --landed` drops these even though they are locked, because the landing step is
+/// the one moment that says their work is in main; the owner map, git's lock and the process check still protect everything else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Landed {
+    /// The train's branch.
+    pub train: String,
+    /// The members' branches (`./dev merge member`'s arguments).
+    pub members: Vec<String>,
+}
+
+/// The member's own branch: a `sync/<member>/<sha>` ref (which `./dev merge member` also takes) names its member.
+fn member_branch(m: &str) -> &str {
+    let Some(rest) = m.strip_prefix("sync/") else { return m };
+    match rest.rsplit_once('/') {
+        Some((name, sha)) if (7..=40).contains(&sha.len()) && sha.bytes().all(|b| b.is_ascii_hexdigit()) => name,
+        _ => rest,
+    }
+}
+
+impl Landed {
+    /// Whether a worktree on `branch` belongs to the landing: the train, a member, or one of the train's sync scratch branches
+    /// ([`Landed::is_scratch`]).
+    pub fn names(&self, branch: &str) -> bool {
+        branch == self.train || self.members.iter().any(|m| branch == member_branch(m)) || self.is_scratch(branch)
+    }
+
+    /// The train's label, the integrator's short name for it: the part after the last `-` of its last path segment
+    /// (`train/2026-12-09-bh` is `bh`). `None` when the name has no such part.
+    fn label(&self) -> Option<&str> {
+        let last = self.train.rsplit('/').next().unwrap_or(&self.train);
+        last.rsplit_once('-').map(|(_, l)| l).filter(|l| !l.is_empty())
+    }
+
+    /// Whether `branch` is one of the train's sync scratch branches (decision 357): `sync/<member>`, `sync/<member>/<sha>` and
+    /// `trial/sync/<member>/<sha>` of a named member, and the integrator's `wip/integrator-<train label>-sync-<n>` worktree branches of
+    /// this train. They are rebuilt per train, so the landing drops them whether their member landed or was pulled.
+    pub fn is_scratch(&self, branch: &str) -> bool {
+        self.members.iter().any(|m| {
+            let m = member_branch(m);
+            branch == format!("sync/{m}") || branch.starts_with(&format!("sync/{m}/")) || branch.starts_with(&format!("trial/sync/{m}/"))
+        }) || self
+            .label()
+            .is_some_and(|l| branch.starts_with(&format!("wip/integrator-{l}-sync-")))
+    }
+}
+
+/// The landing's scratch branches that no worktree has checked out (the worktrees are [`clean`]'s rows): each dropped unless its tip is
+/// on no remote branch or a stash names it, which keep it with the reason (decision 357). Two git reads for all of them and one delete
+/// each; the delete names the tip read, so git refuses a branch that moved since.
+fn clean_scratch_branches(repo: &Repo, l: &Landed, dry_run: bool) -> (Vec<serde_json::Value>, Vec<serde_json::Value>, String) {
+    let git = repo.git();
+    let (mut removed, mut kept, mut text) = (Vec::new(), Vec::new(), String::new());
+    let listed = match git.text(&[
+        "for-each-ref",
+        "--format=%(refname:short)%00%(objectname)%00%(worktreepath)",
+        "refs/heads/sync/",
+        "refs/heads/trial/sync/",
+        "refs/heads/wip/",
+    ]) {
+        Ok(t) => t,
+        Err(e) => {
+            let why = format!("the sync branches could not be listed: {}", e.stderr.trim());
+            text.push_str(&format!("keep every sync branch ({why})\n"));
+            kept.push(json!({"branch": "*", "reason": why}));
+            return (removed, kept, text);
+        }
+    };
+    let found: Vec<(String, String)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split('\0');
+            let (b, sha, wt) = (f.next()?, f.next()?, f.next().unwrap_or(""));
+            (wt.is_empty() && l.is_scratch(b)).then(|| (b.to_string(), sha.to_string()))
+        })
+        .collect();
+    if found.is_empty() {
+        return (removed, kept, text);
+    }
+    // The tips no remote branch holds: `rev-list` lists every commit reachable from them and from no remote, so a tip is unpushed
+    // exactly when it is listed itself.
+    let mut args = vec!["rev-list".to_string()];
+    args.extend(found.iter().map(|(_, sha)| sha.clone()));
+    args.extend(["--not".to_string(), "--remotes".to_string()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let unpushed = match git.text(&args) {
+        Ok(t) => t,
+        Err(e) => {
+            let why = format!("which commits no remote has could not be read: {}", e.stderr.trim());
+            for (b, _) in &found {
+                text.push_str(&format!("keep branch {b} ({why})\n"));
+                kept.push(json!({"branch": b, "reason": why}));
+            }
+            return (removed, kept, text);
+        }
+    };
+    let unpushed: std::collections::HashSet<&str> = unpushed.lines().map(str::trim).collect();
+    let stashes = git.text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
+    // per-item: one `update-ref -d` per branch, each naming the tip read above so git refuses a branch that moved since.
+    for (b, sha) in &found {
+        let why = if unpushed.contains(sha.as_str()) {
+            Some(format!("its tip {} is a commit on no remote branch", &sha[..sha.len().min(9)]))
+        } else if stashes
+            .lines()
+            .any(|s| s.starts_with(&format!("WIP on {b}:")) || s.starts_with(&format!("On {b}:")))
+        {
+            Some(format!("a stash names branch {b} (its work is in no commit)"))
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            text.push_str(&format!("keep branch {b} ({why})\n"));
+            kept.push(json!({"branch": b, "reason": why}));
+            continue;
+        }
+        if dry_run {
+            text.push_str(&format!("would delete branch {b}\n"));
+            removed.push(json!({"branch": b, "sha": sha, "dry_run": true}));
+            continue;
+        }
+        match git.text(&["update-ref", "-d", &format!("refs/heads/{b}"), sha]) {
+            Ok(_) => {
+                text.push_str(&format!("deleted branch {b}\n"));
+                removed.push(json!({"branch": b, "sha": sha}));
+            }
+            Err(e) => {
+                let why = format!("git would not delete it: {}", e.stderr.trim());
+                text.push_str(&format!("keep branch {b} ({why})\n"));
+                kept.push(json!({"branch": b, "reason": why}));
+            }
+        }
+    }
+    (removed, kept, text)
+}
+
+/// The landing step is the integrator's own: refuses a train that is still outside the base, and a caller that is another agent than the
+/// one that owns the train's worktree (the coordinator, with no agent id, may always run it).
+fn authorize_landed(repo: &Repo, base: &str, l: &Landed, rows: &[Row], caller: &super::ops::Caller) -> Result<(), CliError> {
+    let git = repo.git();
+    // A train whose branch is gone was dropped by an earlier call of this command (it keeps the members that stayed): each
+    // worktree's own tip must still be in the base, which `keep_reason` checks for every one of them.
+    let tip = ["refs/heads/", "refs/remotes/origin/"]
+        .iter()
+        .find_map(|p| {
+            git.text(&["rev-parse", "--verify", "--quiet", &format!("{p}{}^{{commit}}", l.train)])
+                .ok()
+        })
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    if let Some(tip) = tip
+        && !git.succeeds(&["merge-base", "--is-ancestor", &tip, base]).unwrap_or(false)
+    {
+        return Err(CliError::refused(format!(
+            "The train {} (at {}) is not in {base} yet; nothing was dropped.",
+            l.train,
+            &tip[..tip.len().min(9)]
+        ))
+        .with_hint("Land it first (land-train step 10), fetch, then drop."));
+    }
+    let owner = rows
+        .iter()
+        .find(|r| r.info.branch.as_deref() == Some(l.train.as_str()))
+        .and_then(|r| r.owner.as_ref());
+    match (owner, &caller.agent) {
+        (Some(e), Some(a)) if e.agent_id != a.id => Err(CliError::refused(format!(
+            "The train's worktree belongs to agent {}; only that integrator (or the coordinator) drops its landing.",
+            e.agent_id
+        ))
+        .with_hint("Run it as the agent that landed the train.")),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a stash names `branch` (git writes `WIP on <branch>:` or `On <branch>:`): its work is in no commit, so the worktree stays.
+fn stash_names(repo: &Repo, branch: &str) -> bool {
+    let subjects = repo.git().text(&["stash", "list", "--format=%gs"]).unwrap_or_default();
+    subjects
+        .lines()
+        .any(|l| l.starts_with(&format!("WIP on {branch}:")) || l.starts_with(&format!("On {branch}:")))
+}
+
+/// `clean`: removes the worktrees [`keep_reason`] frees, with their merged branch. With `landed`, only the worktrees that landing
+/// names are looked at, and a lock does not keep them (git still unlocks and removes without `--force`, and puts the lock back
+/// when it refuses).
+pub fn clean(repo: &Repo, base: &str, dry_run: bool, landed: Option<&Landed>, caller: &super::ops::Caller) -> Result<Report, CliError> {
     let rows = rows(repo, base, true)?;
+    if let Some(l) = landed {
+        authorize_landed(repo, base, l, &rows, caller)?;
+    }
+    clean_rows(repo, base, dry_run, landed, false, &rows)
+}
+
+/// Only the locked worktrees whose owner is released ([`Life::releasable`]), under the same checks as every removal: what `disk clean`
+/// runs before it looks at folders (user decision 380), so the self-clean frees the locks nobody holds any more.
+pub fn release_expired(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError> {
+    let rows = rows(repo, base, true)?;
+    clean_rows(repo, base, dry_run, None, true, &rows)
+}
+
+fn clean_rows(
+    repo: &Repo,
+    base: &str,
+    dry_run: bool,
+    landed: Option<&Landed>,
+    only_expired: bool,
+    rows: &[Row],
+) -> Result<Report, CliError> {
     let store = OwnerStore::open(&repo.common_dir);
     let (mut removed, mut kept) = (Vec::new(), Vec::new());
     let mut text = String::new();
-    for r in rows.iter().filter(|r| !r.primary) {
+    for r in rows
+        .iter()
+        .filter(|r| !r.primary)
+        .filter(|r| landed.is_none_or(|l| r.info.branch.as_deref().is_some_and(|b| l.names(b))))
+        .filter(|r| !only_expired || (r.info.locked.is_some() && r.life.is_some_and(Life::releasable)))
+    {
         let k = r.key();
-        let why = match keep_reason(r, base) {
+        let scratch = landed.is_some_and(|l| r.info.branch.as_deref().is_some_and(|b| l.is_scratch(b)));
+        let why = match keep_reason_in(r, base, landed.is_some(), scratch) {
             Some(w) if w == "uncommitted changes" => Some(match WorkState::of(Path::new(&k)) {
                 Ok(s) if !s.uncommitted().is_empty() => format!("uncommitted changes ({})", s.uncommitted()),
                 _ => w,
             }),
             Some(w) => Some(w),
-            // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays.
+            // Merged into the base is not pushed when the base is a local branch: a commit no remote has stays. For a released lock this
+            // is the whole "pushed" test (HEAD is on some remote branch, user decision 380).
             None => match WorkState::of(Path::new(&k)) {
                 Ok(s) if s.unpushed > 0 => Some(format!("{} commit(s) on no remote branch", s.unpushed)),
-                Ok(_) => None,
+                Ok(_) => r
+                    .info
+                    .branch
+                    .as_deref()
+                    .filter(|b| stash_names(repo, b))
+                    .map(|b| format!("a stash names branch {b} (its work is in no commit)")),
                 Err(e) => Some(format!("its state is unknown: {}", e.stderr.trim())),
             },
         };
@@ -258,35 +503,75 @@ pub fn clean(repo: &Repo, base: &str, dry_run: bool) -> Result<Report, CliError>
             continue;
         }
         if dry_run {
+            let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, true);
+            let released = r.life.filter(|l| landed.is_none() && l.releasable()).map(Life::describe);
             text.push_str(&format!(
-                "would remove {k}{}\n",
-                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}"))
+                "would remove {k}{}{}{kept_text}\n",
+                r.info.branch.as_ref().map_or(String::new(), |b| format!(", branch {b}")),
+                released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
             ));
-            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true}));
+            removed.push(json!({"path": k, "branch": r.info.branch, "dry_run": true, "evicted": kept_data, "lock_released": released}));
             continue;
         }
-        // No --force: git refuses what is modified, and a locked worktree was already kept above.
+        // No --force: git refuses what is modified. A locked worktree reaches here only when its landing named it: unlock, remove,
+        // and put the lock back when git refuses.
+        let relock = r.info.locked.clone();
+        if let Some(reason) = &relock
+            && let Err(e) = repo.git().text(&["worktree", "unlock", &k])
+        {
+            let why = format!("git would not unlock it: {}", e.stderr.trim());
+            text.push_str(&format!("keep {k} ({why})\n"));
+            kept.push(json!({"path": k, "reason": why, "lock": reason}));
+            continue;
+        }
         if let Err(e) = repo.git().text(&["worktree", "remove", &k]) {
-            let why = format!("git would not remove it: {}", e.stderr.trim());
+            let back = relock.as_ref().map_or(String::new(), |reason| {
+                match repo.git().text(&["worktree", "lock", "--reason", reason, &k]) {
+                    Ok(_) => "; the lock was put back".to_string(),
+                    Err(le) => format!(
+                        "; the lock could NOT be put back ({}): run `git worktree lock --reason \"{reason}\" {k}`",
+                        le.stderr.trim()
+                    ),
+                }
+            });
+            let why = format!("git would not remove it: {}{back}", e.stderr.trim());
             text.push_str(&format!("keep {k} ({why})\n"));
             kept.push(json!({"path": k, "reason": why}));
             continue;
         }
         let _ = store.update(|m| m.remove(&k));
+        let (kept_text, kept_data) = super::ops::evict_kept(repo, &k, false);
         let mut branch_note = String::new();
         if let Some(b) = &r.info.branch {
-            // The tip is an ancestor of the base, so no commit is lost; naming the snapshot head makes git refuse if the
-            // branch moved since (`branch -d` would compare with the primary's HEAD instead).
+            // The tip is an ancestor of the base, or (a sync scratch branch) a remote has it, so no commit is lost; naming the
+            // snapshot head makes git refuse if the branch moved since (`branch -d` would compare with the primary's HEAD instead).
             match repo.git().text(&["update-ref", "-d", &format!("refs/heads/{b}"), &r.info.head]) {
                 Ok(_) => branch_note = format!(", branch {b}"),
                 Err(e) => branch_note = format!(", branch {b} kept ({})", e.stderr.trim()),
             }
         }
-        text.push_str(&format!("removed {k}{branch_note}\n"));
-        removed.push(json!({"path": k, "branch": r.info.branch}));
+        let released = match r.life {
+            Some(l) if landed.is_none() && l.releasable() => Some(l.describe()),
+            _ => None,
+        };
+        text.push_str(&format!(
+            "removed {k}{branch_note}{}{kept_text}\n",
+            released.as_ref().map_or(String::new(), |w| format!(" (lock released: {w})"))
+        ));
+        removed.push(json!({"path": k, "branch": r.info.branch, "evicted": kept_data, "lock_released": released}));
     }
+    // The landing's sync branches that no worktree holds (decision 357): after the worktrees, whose branches went with them.
+    let (removed_branches, kept_branches) = match landed {
+        Some(l) => {
+            let (r, k, t) = clean_scratch_branches(repo, l, dry_run);
+            text.push_str(&t);
+            (r, k)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(Report::new(
-        json!({"base": base, "dry_run": dry_run, "removed": removed, "kept": kept}),
+        json!({"base": base, "dry_run": dry_run, "landed": landed.map(|l| l.train.clone()), "removed": removed, "kept": kept,
+               "removed_branches": removed_branches, "kept_branches": kept_branches}),
         text,
     ))
 }
@@ -312,26 +597,28 @@ mod tests {
             merged: Merged::Yes,
             dirty: Some(false),
             in_use: Some(false),
+            life: None,
         }
     }
 
     #[test]
     fn an_idle_clean_merged_unlocked_worktree_is_the_only_one_removed() {
-        assert_eq!(keep_reason(&row(), "origin/main"), None);
+        assert_eq!(keep_reason(&row(), "origin/main", false), None);
     }
 
     #[test]
     fn where_other_processes_cannot_be_read_everything_is_kept() {
         // The Windows branch: `process_folders` is an error there, so `in_use` is `None` for every row.
         let r = Row { in_use: None, ..row() };
-        assert!(keep_reason(&r, "origin/main").unwrap().contains("not known here"));
+        assert!(keep_reason(&r, "origin/main", false).unwrap().contains("not known here"));
         assert!(
             keep_reason(
                 &Row {
                     in_use: Some(true),
                     ..row()
                 },
-                "origin/main"
+                "origin/main",
+                false
             )
             .unwrap()
             .contains("current folder")
@@ -394,8 +681,169 @@ mod tests {
             (Row { dirty: None, ..row() }, "uncommitted"),
         ];
         for (r, want) in cases {
-            let why = keep_reason(&r, b).unwrap_or_default();
+            let why = keep_reason(&r, b, false).unwrap_or_default();
             assert!(why.contains(want), "{want}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_landing_names_the_train_its_members_and_their_sync_branches_only() {
+        let l = Landed {
+            train: "train/2026-12-02-au".into(),
+            members: vec!["fix/a".into(), "sync/fix/b/abc1234".into()],
+        };
+        for named in [
+            "train/2026-12-02-au",
+            "fix/a",
+            "sync/fix/a",
+            "sync/fix/a/abc1234",
+            "trial/sync/fix/a/abc1234",
+            "fix/b",
+        ] {
+            assert!(l.names(named), "{named}");
+        }
+        for other in [
+            "fix/ab",
+            "sync/fix/ab/abc1234",
+            "main",
+            "train/2026-12-02-av",
+            "feat/fix/a",
+            "wip/integrator-av-sync-m1",
+            "wip/integrator-au-other",
+        ] {
+            assert!(!l.names(other), "{other}");
+        }
+    }
+
+    /// Decision 357: the train's sync scratch branches are its members' `sync/` and `trial/sync/` ones and the integrator's
+    /// `wip/integrator-<label>-sync-*` ones of this train; a member's own branch and the train are named but are not scratch.
+    #[test]
+    fn the_scratch_branches_are_the_sync_ones_of_named_members_and_this_trains_integrator_ones() {
+        let l = Landed {
+            train: "train/2026-12-02-au".into(),
+            members: vec!["fix/a".into()],
+        };
+        for scratch in [
+            "sync/fix/a",
+            "sync/fix/a/abc1234",
+            "trial/sync/fix/a/abc1234",
+            "wip/integrator-au-sync-m7",
+        ] {
+            assert!(l.is_scratch(scratch) && l.names(scratch), "{scratch}");
+        }
+        for not in [
+            "fix/a",
+            "train/2026-12-02-au",
+            "wip/integrator-av-sync-m7",
+            "sync/fix/b",
+            "wip/integrator-au-x",
+        ] {
+            assert!(!l.is_scratch(not), "{not}");
+        }
+        let unlabelled = Landed {
+            train: "train".into(),
+            members: Vec::new(),
+        };
+        assert!(!unlabelled.is_scratch("wip/integrator--sync-m1") && !unlabelled.is_scratch("wip/integrator-train-sync-m1"));
+    }
+
+    /// Decision 357: a landing drops a scratch worktree that is not in the base, but nothing else that is not.
+    #[test]
+    fn a_scratch_worktree_goes_unmerged_but_still_stays_dirty_or_busy() {
+        for merged in [Merged::No, Merged::Unknown, Merged::Empty] {
+            let r = Row { merged, ..row() };
+            assert_eq!(keep_reason_in(&r, "origin/main", true, true), None);
+            // Control: a member's own worktree that is not in the base stays (an empty one never did: decision 235).
+            assert_eq!(
+                keep_reason_in(&r, "origin/main", true, false).is_some(),
+                merged != Merged::Empty,
+                "control: a member's own worktree stays"
+            );
+        }
+        let dirty = Row {
+            merged: Merged::No,
+            dirty: Some(true),
+            ..row()
+        };
+        assert!(keep_reason_in(&dirty, "origin/main", true, true).unwrap().contains("uncommitted"));
+        let busy = Row {
+            in_use: Some(true),
+            ..row()
+        };
+        assert!(keep_reason_in(&busy, "origin/main", true, true).unwrap().contains("current folder"));
+        assert!(
+            keep_reason_in(
+                &Row {
+                    merged: Merged::No,
+                    ..row()
+                },
+                "origin/main",
+                false,
+                true
+            )
+            .is_some(),
+            "outside a landing nothing is scratch"
+        );
+    }
+
+    #[test]
+    fn a_landing_overrides_the_lock_and_an_empty_branch_but_nothing_else() {
+        let locked = WorktreeInfo {
+            locked: Some("owner=implementer:a".into()),
+            ..row().info
+        };
+        assert_eq!(
+            keep_reason(
+                &Row {
+                    info: locked.clone(),
+                    ..row()
+                },
+                "origin/main",
+                true
+            ),
+            None
+        );
+        assert!(
+            keep_reason(&Row { info: locked, ..row() }, "origin/main", false)
+                .unwrap()
+                .contains("locked")
+        );
+        assert_eq!(
+            keep_reason(
+                &Row {
+                    merged: Merged::Empty,
+                    ..row()
+                },
+                "origin/main",
+                true
+            ),
+            None
+        );
+        for (r, want) in [
+            (
+                Row {
+                    merged: Merged::No,
+                    ..row()
+                },
+                "not merged",
+            ),
+            (
+                Row {
+                    dirty: Some(true),
+                    ..row()
+                },
+                "uncommitted",
+            ),
+            (
+                Row {
+                    in_use: Some(true),
+                    ..row()
+                },
+                "current folder",
+            ),
+            (Row { primary: true, ..row() }, "primary"),
+        ] {
+            assert!(keep_reason(&r, "origin/main", true).unwrap().contains(want), "{want}");
         }
     }
 }

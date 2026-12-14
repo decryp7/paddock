@@ -19,6 +19,26 @@
   ],
   "deny": [
     "cd crates",
-    "cargo deny check"
-  ]
+    "cargo deny check ${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}"
+  ],
+  "graph": {
+    "smoke": {
+      "phases": [
+        "fmt"
+      ],
+      "nextest": "package(=paddock-proc)"
+    }
+  },
+  "hostTests": {
+    "skip": [
+      {
+        "name": "paddock-service",
+        "modules": [
+          "resume_tests::",
+          "scenarios::"
+        ],
+        "reason": "pure logic of the package (models and scenarios), no OS behaviour: Linux only (OS-scoped tests, user decision 2026-11-22)"
+      }
+    ]
+  }
 }

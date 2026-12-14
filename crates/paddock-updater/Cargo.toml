@@ -7,7 +7,13 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
+# Test support (rule 99): the test-only hooks and fakes (`Updater::with_clock`). Enabled from `[dev-dependencies]` only,
+# never in a shipped build (`./dev check test-features`, C170).
+test-support = []
 # The Tauri adapter (`paddock_updater::tauri`: managed state, commands, the `paddock://updates` event, the automatic check
 # and the exit hook); the core never depends on Tauri.
 tauri = ["dep:tauri", "paddock-commands/tauri", "paddock-jobs/tauri", "paddock-download/tauri", "paddock-download/http"]
@@ -50,6 +56,9 @@ windows-sys = { version = "0.61", optional = true, features = [
 ] }
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-updater = { path = ".", features = ["test-support"] }
+paddock-commands = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 # The never-panics test of the parser (`corpus`, `never_panics`).
 paddock-testkit = { workspace = true }
@@ -57,3 +66,9 @@ paddock-testkit = { workspace = true }
 ts-rs = "11.1"
 # The adapter is tested on Tauri's mock runtime.
 tauri = { workspace = true, features = ["test"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# The tests read fixtures and sources of this crate's own folder, through a helper that joins a name.
+test-reads = []

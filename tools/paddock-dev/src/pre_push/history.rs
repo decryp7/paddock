@@ -146,6 +146,7 @@ impl History {
         );
         let lines: Vec<&str> = text.lines().collect();
         let from = lines.len().saturating_sub(READ_LINES);
+        // skip-ok: samples for a hang limit, not a verdict; a torn or older-shape line only thins them and `limit_from` has a fallback.
         lines[from..]
             .iter()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())

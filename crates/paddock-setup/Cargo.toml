@@ -12,8 +12,20 @@ build = "build.rs"
 # Unfinished until `paddock-proc::installed` (ADR 0053 section 3, plan S1) is on the branch: `stop-all` is compiled in by
 # build.rs (cfg `has_proc_installed`) when that module exists, so no feature has to be named and `--all-features` works.
 scaffold = true
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root. `build.rs` tests whether `../paddock-proc/src/installed.rs` exists (a cfg), through a path built from `CARGO_MANIFEST_DIR`.
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
+# paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes). None is
+# a repository file outside the globs.
+test-reads = ["crates/paddock-proc/src/installed.rs"]
+
+[features]
+# Test-only seams of the Windows tests (user decision 313; docs/plans/setup-vm-tests-unelevated.md): the machine registry root (S1). OFF in every shipped build:
+# `self-test` prints `seams=present` with it, and the release gate (conformance/release/check-per-machine-installer.mjs) refuses that.
+test-seams = []
 
 [lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "paddock_setup"
 path = "src/lib.rs"
 
@@ -52,3 +64,5 @@ windows-sys = { version = "0.61", features = [
 paddock-env = { workspace = true }
 tempfile = "3"
 paddock-testkit = { workspace = true }
+# The Windows tests' throw-away update key (examples/sign_update): Ed25519 from the family's crypto provider (already locked through rustls).
+ring = "0.17"

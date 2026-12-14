@@ -22,12 +22,20 @@ Rules for a crate here:
   version and registry, so the published crate points at the registry).
 - `publish = ["decryp7"]` in every crate. A new crate starts with `[package.metadata.paddock] scaffold = true`, which keeps
   the publish job from uploading it; its work package removes the marker. A new member needs no CI step of its own: the `crate`
-  job's workspace-wide steps (and the coverage job) test every member; `scripts/publish.test.mjs` and conformance C37 fail
+  job's workspace-wide steps (and the coverage job) test every member; `./dev packages publish` (the crate-coverage query) and conformance C37 fail
   when a member is left out (an `--exclude`). A crate whose code changes with an optional feature off joins the job's
   "Tests with the optional features off" step.
+- **Doctests are off** (user, 2026-11-24): every library target in the repository, apps and tools included, has
+  `[lib] doctest = false`, and a doc comment's example is a ```` ```text ```` block (or `ignore` where Rust highlighting is
+  needed), never runnable code. No `cargo test --doc` runs anywhere: not in the push or member gate, not in CI, not in the
+  nightly. Behaviour an example showed is tested by a unit test. This stays so after v1: turn doctests back on for one crate
+  only when that crate is published for others to use, or when its docs become a real user guide. Two checks keep it so:
+  `doctests_off` in tools/paddock-dev's tests (every library target in `cargo metadata` has doctests off; a member audit, so
+  the member gate runs it whatever changed) and `contracts::doc_examples` (no runnable example in a tracked doc comment; in
+  the conformance tests, so every push runs it).
 - Published to the Gitea cargo registry by the tag workflow only (`.gitea/workflows/publish.yml`, rule 9). One repo tag
   `vX.Y.Z` releases everything; each crate bumps its own `version` only when it changes, and a version the registry
-  already has is skipped. `node scripts/publish.mjs` is the local dry run (lists every crate and npm package with what a
+  already has is skipped. `./dev packages publish` is the local dry run (lists every crate and npm package with what a
   tag would publish).
 
 ## Consuming the crates
@@ -113,7 +121,7 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-archive` | safe zip/tar/tar.gz/tar.xz unpacking: limits on entries, sizes and expansion ratio, traversal and link guards, layout and filter, all-or-nothing extract through a staging folder swapped in, progress and Cancel as a paddock-jobs job, fuzz target (plan X24) | yes (Debrief AI/video runtimes, Pitwall engines, Spotter renderer, Pitcrew runners); built |
 | `paddock-bench` | benchmark harness with stored budgets (rule 16): `Recorder` with an injected clock (startup, throughput, first event, query latency, memory), a results file per app, `budgets.toml` with tolerance and regression limit, `check`, and the `paddock-bench` command for the nightly workflow (plan X26) | yes (every app's benchmarks); built |
 | `paddock-cli` | command-line conventions: stable exit codes, errors with a next step, `--json` as one object (errors too), tables as text/CSV/JSON, throttled progress on stderr, `--help`/`--version` style, time and size arguments, the Ctrl+C flag (plan X25) | yes (Pitwall, Dyno, Debrief CLIs; agent and service programs); built |
-| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `vars`, the environment as text that never panics on a non-UTF-8 variable | yes (all apps); built |
+| `paddock-env` | per-OS data, config, cache, log and runtime folders (`<APP>_HOME` override in debug builds, portable mode), `VersionedFile` (atomic write with `.bak`, migrations, damaged or newer handled) (plan X7, D3); `command`: the canonical no-console `Command` constructor, `RESTRICTING` (variables no policy strips from a child, ER-47) and `clear_env`, the one function that clears a child's environment (ADR 0100); `vars`, the environment as text that never panics on a non-UTF-8 variable; `program_file::place`, the one way to put a program file in place to run it (a copy on macOS, else a hard link; rule 112) | yes (all apps); built |
 | `paddock-files` | user files: path grants (open only paths the user chose, canonicalised), validated open/save pickers behind a port, recent lists (recorded only after a granted open, re-granted on use), reveal, open with the default program (never what runs on open) and web addresses (plan X31; from Debrief `paths.rs`, `recent.rs`, `opener.rs`) | yes (all apps; Pacenotes and Sighter from their first commit); built |
 | `paddock-git` | one batched reader of a repository's objects (blobs, trees, existence): in process with gix, else through one long-lived `git cat-file --batch-command` process, with a count of the git processes it started (ADR 0108 G2) | paddock-dev (the merge check); scaffold |
 | `paddock-storage` | what an app keeps on disk and clearing it safely: declared categories (cache the app can rebuild, the user's data), a bounded size walk (entries, time on an injected clock, depth, no links, one volume), a preview that is measured first, a re-check before every delete, confirmation for data, nothing outside the app's own folders, as jobs with progress and Cancel (plan X32; from Debrief `storage/`, Dyno `cleanup/{walk,guard}.rs`, Pitwall `leftovers.rs`, Pitcrew cache clean) | yes (all apps); built |
@@ -129,7 +137,11 @@ Crates, built and planned, with their designs in [`docs/adr/`](../docs/adr/READM
 | `paddock-service` | background services and login items: one `ServiceSpec` rendered as the launchd plist (bundled or file), systemd unit, Windows `Run` value or service and NSIS hooks; registration and repair behind ports (rule 24), registered version, exe-changed restart, launch at login, health entry (plan X4, D4) | yes (Pitwall, Pitcrew, Dyno, Debrief agent); built |
 | `paddock-repo-files` | a bounded, `.gitignore`-aware repository walk and SHA-256 hashing with deterministic results (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes' index later); built |
 | `paddock-repo-graph` | the project graph: Cargo and npm projects and edges (Tauri `frontendDist`, tsconfig, angular.json, ESLint config references), file to project, the affected closure, lockfile differences and a `History` port; git and `cargo metadata` adapters behind features (ADR 0022 §6) | yes (`paddock-dev`; Pacenotes later); built |
+| `paddock-ci-config` | the CI job model: ci.yml's jobs, matrices, `needs` and the projects each job runs for, built once from the workflow text (`jobs::model`, `jobs::render`); the one CI YAML reader (`yaml`) and expression evaluator (`expr`); a pure core with no file or process I/O (ADR 0123) | yes (`paddock-dev`); built |
 | `paddock-slots` | numbered slots over OS file locks the kernel releases when the holder dies, a holder protocol and a typed API: no stale reclaim, so no reclaim race (ADR 0022, the CI kit's job isolation) | yes (`paddock-dev ci slot`); built |
+| `paddock-approvals` | approvals of exceptions as one pure core: a typed record of each approval kind (the gate register's `approved` fields, `[[register_growth]]`, docs/os-removals.toml), one verdict per thing that needs approval (approved, missing, mismatch, stale) and one stage policy (branch push, member gate, landing) | yes (`paddock-dev`: the gates register row, the growth checks, C155); built |
+| `paddock-throttle` | the throttle core: one heavy step at a time per machine; slots as kernel file locks, a FIFO queue, load rules, the priority lane, the CLEF troubleshooting log and per-run logs, and the stall detector; ports for clock, process table and load. The `throttle` program (`tools/throttle`) is the thin binary over it (user decision 77) | yes (`tools/throttle`; `paddock-shim` next); built, moved from the tool |
+| `paddock-shim` | interception and monitoring of heavy tools (cargo, npm, npx, node, playwright, ng) by the name a program is called as: the real tool further along PATH, a throttle slot, the same arguments, streams and exit code, an event stream with sinks (run log line, stall report); install of the links (user decision 77) | yes (`tools/throttle`, as `throttle shims install`); built |
 | `paddock-siblings` | hand-off between the family's apps: the apps and what each accepts (`docs/ecosystem.md`), a typed `Handoff` (open, import files, show an item), discovery of an installed sibling per OS, starting it detached with paths or a deep link, plain "not installed" and "needs update" answers, the receiving side's parsers (plan X45; from Pitcrew's `debrief_link.rs` and `handoff.rs`) | yes (Pitcrew, Dyno, Debrief, Spotter); built |
 | `paddock-names` | identifier search (rule 20): word segmentation, name normalisation (`Path` and `Text` styles), grouping of spellings, ranked and explained matching of parts, joins, separators, case, plurals, filler words, word order and typos, clarifying question on a true tie (plan X18; from Debrief `names/` and Dyno's counter search) | yes (Debrief, Dyno; Pitwall, Spotter, Pacenotes later); built |
 | `paddock-channels` | outbound notification channels: webhook, ntfy and e-mail (STARTTLS, TLS, none), secrets from `paddock-secrets` (scope `channel:<id>`), bounded payloads, retries with the family's back-off on an injected clock, test send before and after saving; ports `HttpPoster`/`MailSender` with real adapters and in-process fakes (plan X17) | yes (Pitcrew, Spotter; Dyno, Debrief later); built |
@@ -169,6 +181,26 @@ tauri::Builder::default()
 - Generated TypeScript in `ui/projects/paddock-ui/shell/jobs/generated/` (`PADDOCK_WRITE_TS=1 cargo test -p paddock-jobs
   --features tauri --test it tauri::generated`): `jobs-commands.ts` (`JOBS_COMMANDS`, `JobsCommand`) and `jobs-fixtures.ts`
   (one snapshot of every shape, written by the real reporter, decoded by the UI's specs).
+
+## `paddock_jobs::SingleFlight` (Dyno ADR 0034, decision 3)
+
+A background loop that runs once at a time and once more for a request that came while it ran. The guard takes the start, the request and the
+decision to end under one lock, so a request between the loop's last look and its end is served, never lost.
+
+```rust
+use paddock_jobs::{Answer, SingleFlight};
+let flight = SingleFlight::<()>::new();                 // P = the request's payload (Debrief: the newest session), () when none
+if flight.ask(()) == Answer::Start {                    // Remember: a running loop serves it; Refuse only from a rule of yours
+    loop {
+        work();
+        if flight.end().is_none() { break }             // Some(p): a request came meanwhile, run once more for p
+    }
+}   // thread did not start: flight.abandon()
+```
+
+- State the rules need under the same lock (a re-read gap) is `S`, read and changed in `ask_with(request, |state, running| Answer)` and
+  `end_with(|state, kept| own_request)`; the rule is a pure function of its facts.
+- Do not keep a `running` flag and an `again` flag of your own: that is the pair this type replaces (docs/known-copies.toml has no entry for it).
 
 ## `paddock_jobs::time` (plan X20)
 
@@ -787,7 +819,7 @@ The shell as one Tauri plugin (ADR 0012 §3, decision D2): `paddock_shell::Build
   command a dialog declares served and open to dialogs, contracts and manifest dialogs the same set, UI health services
   equal to the Rust services, every app settings section with a page and every generic-form page with a section.
 - `shell_version` answers `{ shell, app }`; the crate's version is `@decryp7/paddock-ui`'s (a test reads `package.json`,
-  `scripts/publish.mjs` refuses a difference), and the UI logs a plain error when the plugin differs
+  `./dev packages publish` refuses a difference), and the UI logs a plain error when the plugin differs
   (`checkShellVersion`).
 - Tests on Tauri's mock runtime: every command reaches its handler from a window of a class it is open to, each permission
   set opens exactly the table's classes, a dialog reaches only its contract, window notices reach every window, the update
@@ -1688,8 +1720,7 @@ service.repair(&cancel)?;                       // the Repair button (never depe
 - **The shell demo's agent** (crate `apps/shell-demo/src-tauri/agent`, binary `shell-demo-agent`): a heartbeat-only
   per-user agent, bundled as Tauri's `externalBin` (`agent/sidecar.mjs` builds it per target triple in
   `beforeBuildCommand`; the bundle check starts it from the built app with `--self-test`, rule 23), with its generated
-  plist and NSIS hooks, so the page, the health entry and
-  `scripts/shell-demo/smoke-service-update.sh` (build N, then N+1; disposable Macs only, rule 7) have something real.
+  plist and NSIS hooks, so the page and the health entry have something real.
 - Not here: Task Scheduler entries (no app uses them).
 
 ## `paddock-setup` (family ADR 0053, plan S2 and S3)
@@ -1714,12 +1745,18 @@ version, in `FileVersion`; 1.2.0 because Dyno 1.1.0 installed a 1.1.0 copy and `
   `UpdatePort`, `Refusal` with exit codes and sentences, `Layout`), `handoff` (the mutex name, its descriptor, the owner rule against squatting
   and `still_installing`), `localpath` (the only kind of path the elevated process opens), `log` (`setup.log`, 1 MiB, one rotation, openable only with a
   `CheckedDir`), `stop`, `selftest`, `versionres` (a `.res` writer, no resource compiler needed).
-- **Native glue:** `src/native/` (Windows only, left out of the coverage job), tested on the Windows test VM by
+- **Native glue:** `src/native/` (Windows only, left out of the coverage job), tested on the Windows CI runner by
   `tests/vm/windows.rs`.
-- **No features.** `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
+- **One feature, `test-seams`, off in every shipped build** (user decision 313, `docs/plans/setup-vm-tests-unelevated.md`): S1 maps the program's own
+  `HKEY_LOCAL_MACHINE` to a key below `HKCU\Software\PaddockSetupTest\` named by `PADDOCK_SETUP_TEST_HKLM` (`RegOverridePredefKey`), so the Windows tests need no administrator.
+  `self-test` prints `seams=present` with it and `seams=absent` without; the release gate (`conformance/release/check-per-machine-installer.mjs`) requires `seams=absent`
+  on every shipped program, and refuses a program that says nothing. `stop-all` calls `paddock_proc::installed` when that module is in the tree (build.rs sets the cfg
   `has_proc_installed`), so `--workspace --all-features` builds before and after plan S1 merges.
 - **Windows tests** (`tests/vm`): every test is `#[ignore]` and refuses to run without `PADDOCK_SETUP_VM=1`; they create folders
-  under Program Files and HKLM values and run only on the Windows test VM (ER-14), never in CI.
+  under Program Files and HKLM values (names `PaddockSetupTest...`), so they run only in the Windows CI job
+  `.gitea/workflows/setup-windows-tests.yml` (the nightly and a Dyno or Pitwall release tag), as an administrator, never on a developer's
+  machine (ER-14). `./dev ci setup-windows-tests` checks the machine (`not measured` when it is not an elevated CI runner), builds the
+  programs, signs a fake installer with a throw-away key and, in an `if: always()` step, removes what a killed test left (ER-51).
 - **App side:** `paddock_setup::installer_probe` / `wait_for_installer` (Windows), `handoff::still_installing`, `checkdir::check`
   with `native::RealDirs` for the app's own install folder, and `versioncheck::compare` with `native::fileversion::file_version`
   for the start-up check of `paddock-setup.exe`'s `FileVersion` (`check-version` is the installer's).
@@ -1806,7 +1843,7 @@ let state = Session::new(EngineChoice::Auto).state(&link);   // AiState -> Needs
   `UseFallback` (or `OpenSettings` for an app without an engine) so it never depends on Pitwall (rule 19).
 - `loopback`: the bounded, cancellable `127.0.0.1` HTTP/1.1 transport itself (header, line and body limits, chunked, injection-proof
   headers), reusable for other local servers: Debrief's llama-server client (`debrief-ai-worker/src/http.rs`) moves onto it.
-- `testing` (feature `testing`): `FakePitwall`, an in-process fake with exactly the routes of `PITWALL_ROUTES`, Pitwall's answer and
+- `testing` (feature `test-support`): `FakePitwall`, an in-process fake with exactly the routes of `PITWALL_ROUTES`, Pitwall's answer and
   error shapes, scripted pairing, failures with `Retry-After`, held and dying streams. It waits on conditions, never on the clock.
   `tests/contract.rs` runs the client against it; with `PADDOCK_PITWALL_HTTP_RS=<pitwall>/crates/pitwall-server/src/http.rs` it also
   checks that Pitwall's router still has every route (Pitwall's CI should set it).
@@ -1920,16 +1957,16 @@ scratch.finish()?;                                  // or just drop it: anything
   scratch whose `tmp()` is not empty panics with the names (not while the test is already failing); `finish()` returns them as an
   error to assert on. An unreadable `tmp()` counts as a leftover. `PADDOCK_TESTKIT_KEEP=1` keeps the folder of a failed test.
 - `env_lock()`: a process-wide lock (a lock poisoned by a failed test is recovered); `set`/`remove` restore the original values in
-  reverse order when the guard drops. `hermetic(&scratch)` is the in-process half of C14 (the wrapper `paddock-conformance run --`
-  is the other half).
+  reverse order when the guard drops. `hermetic(&scratch)` points HOME, the XDG folders, APPDATA and TMPDIR into the
+  scratch folder for the test process (rule 7).
 - Golden files: line endings normalised; the failure names the file, the first differing line and the update variable.
 - `FakeRunner`: `on("launchctl", &["print"]).reply(Reply::ok("..."))`, replies queue (`.then(...)`, the last repeats), the first
   matching rule answers, an unscripted command is an error reply, `calls()`/`lines()`/`count()` record. An app implements its own
   runner trait for it in its test module (Dyno's `Runner`).
 - `StandIn`: one stand-in program for any program a test plants (`cargo`, `git`, `npm`, `smartctl`, `df`), the same on every OS, instead of a
-  `#!/bin/sh` fixture (C130 lists the old ones). `StandIn::new(dir, "cargo").stdout("added 3 packages").exit(0).records_args().install()?`
-  hard-links the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
-  prebuilt one built from the same sources, which the kit checks: the Windows test VM has no compiler, `docs/testing/windows-test-vm.md`) under the program's name, writes `<name>.stand-in.json` beside it and returns an `Installed`:
+  `#!/bin/sh` fixture. `StandIn::new(dir, "cargo").stdout("added 3 packages").exit(0).records_args().install()?`
+  puts (`paddock_env::program_file::place`: a hard link, a copy on macOS) the kit's std-only `paddock-stand-in` binary (compiled once per build folder with `rustc`, the one beside `$CARGO`; `PADDOCK_STAND_IN_BIN` names a
+  prebuilt one built from the same sources, which the kit checks: a machine with no compiler) under the program's name, writes `<name>.stand-in.json` beside it and returns an `Installed`:
   `program()`, `dir()`, `calls()` / `invocations()` (arguments with spaces and non-ASCII as given, chosen env vars, stdin). Actions:
   `stdout`, `stderr`, `writes`, `appends`, `sleeps` (at most two minutes), `spawns(&Spawn::new("child").pid_file(..))`, `echoes_stdin`,
   `exit`; `when_args(&["--scan"], Actions::new()...)` and `when_arg_contains("usb-", ..)` answer a call differently (later rules win);
@@ -2095,6 +2132,52 @@ let answer = plugin.invoke("collector", "start", json!({ "folder": path }))?;   
   the OS sandbox. The author's tool is `cargo-paddock-plugin` (below).
 
 
+## `paddock-ci-config` (ADR 0123, WP-1)
+
+The CI job model: every reader of ci.yml asks one typed model instead of re-typing the layout. A pure core (workflow texts and
+declared data are passed in; no file or process I/O), `publish = false`.
+
+- `yaml`: the one YAML reader of the CI model (`parse`, `Node` with its line, `Value`), on `yaml-rust2`; an anchor merge key or an
+  alias of an unknown anchor is an error, never a silent miss. Moved from `paddock-dev`'s `gates/yaml.rs` (ADR 0060).
+- `expr`: the condition and string evaluator for the subset of GitHub/Gitea expressions the workflows use (`eval`, `condition`,
+  `interpolate`; anything outside it is `Val::Unknown`, fail closed). Moved from `gates/expr.rs`.
+- `jobs`: `model(workflow_text, &Declared) -> Result<JobModel, Vec<Problem>>`: per job its id, raw `name:` template, `legs` (`None`,
+  `Static` or `Planned(output)`), `needs`, whether its `if:` asks `rerun_jobs`, whether the dev tool is restored before the first
+  `./dev`, and `projects`: the union of the plan outputs its and its steps' conditions read (`PROJECT_OUTPUTS`, the planner's table,
+  moved here from `plan_ci`) plus the declared ones (`[ci.jobs]` of `docs/repo-graph.toml`). A job left with no project, an output
+  the table does not know or a condition the evaluator cannot read is a `Problem`. `render(job, leg)` evaluates the `name:` template
+  for one leg.
+- Used by `paddock-dev` (`gates`, `repo_model`, `plan_ci`; `tests/it/job_model.rs` keeps the model equal to `plan_gitea::CI_JOBS`
+  until ADR 0117 D12). WP-2 onward moves the run readers onto it.
+
+## `paddock-throttle` (user decision 77, 2026-11-26)
+
+The core of `throttle`, moved out of `tools/throttle` with every behaviour intact so that a second program can take a slot through
+the same code. Library name `paddock_throttle`; modules as in the tool's README (`lock` and `core` admission and the pure slot rule,
+`slotfile` the kernel locks, `gate` load, `runner` the run, `hang` and `waitfor` the stall and queue detectors, `log` and `capture` the
+logs, `cli` the argument parser). The binary and its real-process tests stay in `tools/throttle`; the crate's tests run on a fake
+clock, fake process table and fake load. No Tauri, no feature flags.
+
+## `paddock-shim` (user decision 77, 2026-11-26)
+
+`throttle` called as `cargo`, `npm`, `npx`, `node`, `playwright` or `ng` is that tool's shim, selected by the name it was called as
+(the rustup way). `throttle shims install <dir>` writes the links (Windows: copies) and never replaces a file it did not write; nothing
+installs them on a PATH by itself: put `<dir>` first on PATH to use them, or take it off to stop.
+
+- `resolve::find_real`: the first runnable file of that name on PATH that is not the shim (not its folder, not the same file).
+- `shim::run`: plain pass-through (`exec` on Unix) when `PADDOCK_SHIM=off`, when a `.paddock-shim-off` file is in the project folder
+  or above it up to the `.git` root, or when `THROTTLE_HELD` names a live holder (nested: no second slot, ER-43); otherwise it takes
+  a slot through `paddock_throttle::runner::admit` (normal priority, the train lane when `THROTTLE_PRIORITY=train`), runs the real
+  tool with inherited stdin, stdout and stderr and its exit code, and hands it `THROTTLE_HELD` and the thread share of its slot.
+  Where no slot can be taken (an unwritable lock folder) the tool still runs and the cause is logged.
+- `event`: the stream (`Started`, `Stalled`, `Ended`) and the `Sink` trait. Built now: `sinks::RunLogSink` (one line per run in
+  `<dev-targets>/runs/shim/<day>.log`: tool, project, start, duration, exit code, never the command line, ER-27; mirrored into
+  throttle's troubleshooting log) and `sinks::StallReport` (standard error plus the log). Output capture and Pitcrew are later sinks.
+- Stall detection is `paddock_throttle::hang::HangWatch`, observe-by-default: no CPU in the tool's process tree for
+  `PADDOCK_SHIM_STALL` seconds (default 600, 0 turns it off) is reported and logged, and the tool is ended only with
+  `PADDOCK_SHIM_STALL_ACTION=end`. The tool's streams are its own (not piped), so output cannot show life: CPU time alone is read.
+- The shim says nothing of its own on standard error unless the run waits for a slot.
+
 ## `paddock-repo-files`, `paddock-repo-graph` and `paddock-slots` (ADR 0022 R0)
 
 The shared layers under `tools/paddock-dev` (`./dev`), each with a pure core and a thin adapter:
@@ -2117,3 +2200,30 @@ The shared layers under `tools/paddock-dev` (`./dev`), each with a pure core and
   or written (Windows locks block other handles); `sN.owner` and `sN.release` are information and a request. Reading
   `slot_states` takes a shared lock on `sN.live` for an instant and never touches `sN.lock`, so a status call cannot make an acquirer skip a slot.
   Used by `./dev ci slot acquire|release|status` (see `tools/paddock-dev/src/slots.rs` for the detached-holder design).
+
+## `paddock-approvals` (user decision 2026-11-27)
+
+One pure core for every approval of an exception (ER-46, ER-39, ER-41); no file, git or process access. The caller reads the registers
+and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
+
+- Records, read with the `toml` crate (ER-42): `parse_gates` (docs/gates.toml: the `approved` field of every entry of `ENTRY_TABLES` as an
+  `EntryRecord`, and the `[[register_growth]]` records as `GrowthRecord`) and `parse_os_removals` (docs/os-removals.toml: `OsRemovalRecord`).
+  A text that cannot be read is a `Problem`: a broken register approves nothing.
+- Verdict, one per thing that needs approval: `Verdict::{Approved, Missing { line_to_add }, Mismatch { why }, Stale { why }}` from
+  `EntryRecord::verdict`, `judge_growth` (the additions' count and `growth_digest`) and `judge_os_removals` (per removal key). Stale means
+  the exception it approves is already on the target branch, so the line goes. `Missing` carries the line the approver records; the crate
+  never writes an approval.
+- Stage, `Stage::{BranchPush, MemberGate, Landing}` and `severity(stage, &verdict, added_by_branch)`: Missing on an entry the branch adds is
+  a warning at a push and an error at the member gate and landing (an entry main already carries without it: an error always); Stale is a
+  warning on a branch and an error at landing; Mismatch is always an error. `judge_entries` applies it to a whole register against the
+  target branch's. `Stage::or_strictest(None)` is landing.
+- The kinds that carry one word are judged by the same `Claim::verdict` (user decision 125: one crate judges every approval kind): an npm
+  audit exception's `approvedBy` (`tools/paddock-dev/src/npm_allow.rs`, the one reader since `scripts/npm-audit.mjs` was ported to `./dev audit npm`), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
+  (`date_move_claim`, over the trailer block git's own parser gives: `%(trailers:only,unfold)`, never the message). A `Copies-date:` trailer
+  and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (the copies check was never built), the second is
+  ADR 0075, which the user dropped on 2026-11-11.
+- Used by `paddock-dev` through `check::growth_approval` (a thin adapter), C100's register row (`gates check`) and C155. The stage reaches
+  them through `PADDOCK_APPROVAL_STAGE`, which `./dev check --pre-push` sets (`branch-push`, or `member-gate` with `--member-gate`); in CI,
+  ci.yml declares `PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}` once and `Stage::from_ref` maps it (a `trial/*` or `train/*` branch is
+  the member gate, `main`, a tag and anything else landing); an explicit `PADDOCK_APPROVAL_STAGE` wins.
+  The JavaScript copy of the growth reader stays in `conformance/src/util/baseline.mjs`; a parity test holds both to the same digest and answers.

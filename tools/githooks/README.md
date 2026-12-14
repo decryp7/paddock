@@ -1,11 +1,12 @@
 # tools/githooks
 
-Claude Code's PreToolUse guard (ADR 0083). Three files:
+Claude Code's PreToolUse guard (ADR 0083) and git's pre-push hook. Four files:
 
 | File | What it is |
 |---|---|
 | `claude-pre-tool-use` | The tracked POSIX `sh` shim Claude Code runs for every guarded tool call. It uses shell builtins only (no `git`, no `./dev`): it finds `<git-common-dir>/paddock/hooks/paddock-dev` and `exec`s `paddock-dev hook pre-tool-use`. Without that binary it denies every call except `./dev hooks install` and `./dev hooks install --local`. |
 | `claude-settings.json` | A **proposal** for the tracked `.claude/settings.json`: one PreToolUse entry (`Bash`, `Edit`, `Write`, `NotebookEdit`, `mcp__serena__.*`) that runs the shim. |
+| `pre-push` | Git's pre-push hook (user, 2026-11-29): `./dev hooks install` copies it to `<git-common-dir>/hooks/pre-push`. It runs `./dev check --pre-push --refs-from-stdin --remote "$1"` from the top of the checkout with git's stdin, and refuses the push when `./dev` is missing. It is not a lefthook command: lefthook skips pre-push when its own file list is empty. |
 | `README.md` | This file. |
 
 ## Which settings file lands, and when

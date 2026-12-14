@@ -1,0 +1,26 @@
+2026-12-06T02:22:00.3281970Z Job: crate
+2026-12-06T02:24:39.3473940Z [32;1m    Starting[0m [1m4909[0m tests across [1m105[0m binaries ([1m96[0m tests [33;1mskipped[0m)
+2026-12-06T02:26:27.3721440Z [32;1m     Summary[0m [ 108.025s] [1m4909[0m tests run: [1m4909[0m [32;1mpassed[0m, [1m96[0m [33;1mskipped[0m
+2026-12-06T02:26:41.3186330Z [32;1m    Starting[0m [1m149[0m tests across [1m4[0m binaries
+2026-12-06T02:26:46.0342730Z [32;1m     Summary[0m [   4.716s] [1m149[0m tests run: [1m149[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T02:26:50.1649100Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-12-06T02:26:52.4403910Z [32;1m     Summary[0m [   2.279s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T02:26:54.5855600Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-12-06T02:26:56.6982630Z [32;1m     Summary[0m [   2.113s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T02:27:00.7514940Z [32;1m    Starting[0m [1m129[0m tests across [1m2[0m binaries
+2026-12-06T02:27:01.1563220Z [32;1m     Summary[0m [   0.404s] [1m129[0m tests run: [1m129[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T02:27:02.4496290Z Success - Post ./.gitea/actions/job-record
+2026-12-06T02:27:02.4499970Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T02:27:02.4503380Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T02:27:02.4507460Z Success - Post Chrome for Testing (macOS, Windows)
+2026-12-06T02:27:02.4510560Z Success - Post ./.gitea/actions/host-tools
+2026-12-06T02:27:02.4518240Z Success - Post ./dev tool cache
+2026-12-06T02:27:02.4520750Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T02:27:02.4524540Z Success - Post ./.gitea/actions/build-folder
+2026-12-06T02:27:02.4528000Z Success - Post ./.gitea/actions/kept-clone
+2026-12-06T02:27:02.4530640Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T02:27:02.4534400Z Success - Post ./dev tool cache
+2026-12-06T02:27:02.4535950Z Success - Post ./.gitea/actions/build-jobs
+2026-12-06T02:27:02.9663710Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T02:27:02.9686430Z Cleaning up container for job crate (macos-latest)
+2026-12-06T02:27:02.9861030Z Job succeeded

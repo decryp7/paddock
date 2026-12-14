@@ -1,3 +1,4 @@
+// ci-runs-reader: the queue tests script verdicts and only compare a job-page link of the runs API in a fix item
 //! The queue's tick against an in-memory Gitea (the ledger's fake), real git in temporary repositories (a bare origin, the
 //! queue's checkout and an author's checkout) and a scripted CI and gates. No real server, no network (ER-14).
 
@@ -12,6 +13,7 @@ use crate::pr::labels;
 use paddock_testkit::TestCommand;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = crate::git_env::git()
@@ -146,10 +148,17 @@ impl Train for TestTrain {
 }
 
 struct FakeCi {
-    runs: BTreeMap<(String, String), Vec<CiRun>>,
+    /// The runs the server has: id to `(workflow, head, state)`. A run the queue started and no test scripted is running.
+    runs: BTreeMap<u64, (String, String, RunState)>,
     verdicts: BTreeMap<(String, String), Verdict>,
     workflows_dispatched: Vec<String>,
     busy: Option<String>,
+    /// A guard refuses the dispatch: why, and whether it measured.
+    refused: Option<(String, bool)>,
+    /// The dispatch is sent but its run is not found.
+    lost: Option<String>,
+    /// The id the server gives the next dispatched run.
+    next_run: u64,
     dispatched: Vec<Vec<(String, String)>>,
     failures: BTreeMap<u64, Vec<Failure>>,
 }
@@ -161,6 +170,9 @@ impl FakeCi {
             verdicts: BTreeMap::new(),
             workflows_dispatched: Vec::new(),
             busy: None,
+            refused: None,
+            lost: None,
+            next_run: 8001,
             dispatched: Vec::new(),
             failures: BTreeMap::new(),
         }
@@ -168,8 +180,15 @@ impl FakeCi {
 }
 
 impl Ci for FakeCi {
-    fn runs(&mut self, wf: &str, head: &str) -> Result<Vec<CiRun>, String> {
-        Ok(self.runs.get(&(wf.to_string(), head.to_string())).cloned().unwrap_or_default())
+    fn run(&mut self, wf: &str, head: &str, id: u64) -> Result<CiRun, String> {
+        match self.runs.get(&id) {
+            Some((w, h, state)) if w == wf && h == head => Ok(CiRun { id, state: state.clone() }),
+            Some((w, h, _)) => Err(format!("run {id} is {w} on {h}, not {wf} on {head}")),
+            None => Ok(CiRun {
+                id,
+                state: RunState::Running,
+            }),
+        }
     }
     fn verdict(&mut self, wf: &str, head: &str) -> Verdict {
         self.verdicts
@@ -181,9 +200,20 @@ impl Ci for FakeCi {
         if let Some(who) = &self.busy {
             return Ok(Sent::Busy(who.clone()));
         }
+        if let Some((why, measured)) = &self.refused {
+            return Ok(Sent::Refused {
+                why: why.clone(),
+                measured: *measured,
+            });
+        }
         self.workflows_dispatched.push(wf.to_string());
         self.dispatched.push(inputs.to_vec());
-        Ok(Sent::Yes)
+        if let Some(why) = &self.lost {
+            return Ok(Sent::Lost(why.clone()));
+        }
+        let run = self.next_run;
+        self.next_run += 1;
+        Ok(Sent::Yes { run })
     }
     fn failures(&mut self, run: u64) -> Result<Vec<Failure>, String> {
         self.failures
@@ -199,6 +229,8 @@ struct Hooked<'a> {
     inner: GiteaLedger<'a>,
     reads: usize,
     on_read: Option<fn(usize, &mut Vec<Pull>)>,
+    /// Refuse every comment (the ledger cannot record).
+    fail_comment: bool,
 }
 
 impl Ledger for Hooked<'_> {
@@ -214,7 +246,13 @@ impl Ledger for Hooked<'_> {
         self.inner.relabel(n, c)
     }
     fn comment(&mut self, n: u64, t: &str) -> Result<(), String> {
+        if self.fail_comment {
+            return Err("HTTP 503".into());
+        }
         self.inner.comment(n, t)
+    }
+    fn comments(&mut self, n: u64) -> Result<Vec<String>, String> {
+        self.inner.comments(n)
     }
     fn approved_head(&mut self, pr: &Pull) -> Result<bool, String> {
         self.inner.approved_head(pr)
@@ -233,6 +271,10 @@ fn no_reach(_: &Path, _: &str, _: &str) -> Result<serde_json::Value, String> {
 /// 8110), which took scenarios to nextest's 60 s limit; its own tests (`merge_check`) cover it, and
 /// `one_green_pull_request_is_built_dispatched_and_landed`, the conflict test and every `GitTrain::open` scenario still run the
 /// real one through the queue (docs/benchmarks.md, "Queue scenario tests: git children per test").
+fn no_answers(_: &Path, _: &str) -> Result<Vec<String>, String> {
+    Ok(Vec::new())
+}
+
 fn merges_clean(_: &crate::merge_check::Request) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     Ok(paddock_cli::Report::new(serde_json::json!({}), "clean"))
 }
@@ -246,7 +288,12 @@ struct World {
     workflows: Vec<String>,
     /// The train's merge check: [`merges_clean`] unless the test is about the merge check or sets the real one.
     merge_check: MergeCheckFn,
+    /// The train's reader of a merge's own answers: [`no_answers`] unless the test is about them (the real one costs git children as
+    /// the merge check does).
+    answers: real::AnswersFn,
     on_read: Option<fn(usize, &mut Vec<Pull>)>,
+    /// The ledger refuses comments.
+    fail_comment: bool,
     /// Run the tick on a real `GitTrain::open` (its own clone under this folder) instead of the table-driven one.
     real_train: Option<PathBuf>,
     /// The planner of the real train.
@@ -268,7 +315,9 @@ impl World {
             ci: FakeCi::new(),
             workflows: vec!["ci.yml".into()],
             merge_check: merges_clean,
+            answers: no_answers,
             on_read: None,
+            fail_comment: false,
             real_train: None,
             planner: no_reach,
         }
@@ -311,6 +360,14 @@ impl World {
             .collect()
     }
 
+    /// The comments of a pull request other than the queue's run records.
+    fn notes_of(&self, number: u64) -> Vec<String> {
+        self.comments_of(number)
+            .into_iter()
+            .filter(|c| super::tick::parse_record(c).is_none())
+            .collect()
+    }
+
     fn main(&self) -> String {
         self.repos.origin_ref("refs/heads/main")
     }
@@ -337,11 +394,13 @@ impl World {
                 },
                 reads: 0,
                 on_read: self.on_read,
+                fail_comment: self.fail_comment,
             };
             let mut table = TestTrain {
                 inner: {
                     let mut g = GitTrain::for_clone(self.repos.queue.clone(), self.repos.origin.to_str().unwrap());
                     g.merge_check = self.merge_check;
+                    g.answers = self.answers;
                     g
                 },
                 reach: self.reach.clone(),
@@ -375,8 +434,36 @@ impl World {
         self.run_of("ci.yml", head, id, state);
     }
 
+    /// The run the queue holds for `wf` on `head` is `id` (the server numbered it so), in `state`: the newest record the queue wrote
+    /// for them names `id` from now on, or, when it wrote none (a run started by an earlier tick), a record is added to the train's pull
+    /// requests as that tick would have.
     fn run_of(&mut self, wf: &str, head: &str, id: u64, state: RunState) {
-        self.ci.runs.insert((wf.to_string(), head.to_string()), vec![CiRun { id, state }]);
+        self.ci.runs.insert(id, (wf.to_string(), head.to_string(), state));
+        let mine = |t: &str| super::tick::parse_record(t).filter(|(w, h, _)| w == wf && h == head);
+        let newest = self.gitea.comments.iter().rev().find_map(|(_, t)| mine(t).map(|r| r.2));
+        let record = super::tick::run_record(wf, head, Some(id));
+        match newest {
+            Some(Some(n)) if n == id => {}
+            Some(old) => {
+                for (_, t) in self.gitea.comments.iter_mut() {
+                    if mine(t).is_some_and(|r| r.2 == old) {
+                        *t = record.clone();
+                    }
+                }
+            }
+            None => {
+                let in_train: Vec<u64> = self
+                    .gitea
+                    .pulls
+                    .iter()
+                    .filter(|p| p["labels"].as_array().unwrap().iter().any(|l| l["name"] == label::IN_TRAIN))
+                    .map(|p| p["number"].as_u64().unwrap())
+                    .collect();
+                for n in in_train {
+                    self.gitea.comments.push((n, record.clone()));
+                }
+            }
+        }
     }
 
     fn green(&mut self, wf: &str, head: &str, id: u64) {
@@ -423,6 +510,106 @@ fn one_green_pull_request_is_built_dispatched_and_landed() {
     assert!(w.repos.main_has("crates/x/new.rs"));
     assert_eq!(w.labels_of(1), vec!["state/landed"]);
     assert!(w.comments_of(1).iter().any(|c| c.contains("landed on main")));
+}
+
+fn fix_item() -> crate::ci_runs::green::FixItem {
+    crate::ci_runs::green::FixItem {
+        job: "crate (windows-latest)".into(),
+        job_id: 44761,
+        test: "paddock-chromium::it real_browser::a_browser_ended_by_force_leaves_nothing_behind".into(),
+        url: "https://gitea.invalid/example/paddock/actions/runs/8001/jobs/44761".into(),
+    }
+}
+
+#[test]
+fn a_failed_run_that_is_green_with_fix_items_lands_and_records_them() {
+    // ADR 0117 WP-4, train 19's 8610: the landing run failed only in FLAKY tests of untouched targets (ER-12); the one reader says
+    // so, and the queue writes the fix items (run, job, test, link) to the pull request before it lands, and again in the landing.
+    let mut w = World::new();
+    w.approved(1, "crates/x/new.rs", &["x"]);
+    let Tick::Built { head, .. } = w.tick() else { panic!() };
+    w.tick();
+    w.run(&head, 8001, RunState::Failed("failure".into()));
+    w.ci.verdicts.insert(
+        ("ci.yml".to_string(), head.clone()),
+        Verdict::GreenWithFixItems {
+            run: 8001,
+            items: vec![fix_item()],
+        },
+    );
+    assert_eq!(
+        w.tick(),
+        Tick::Landed {
+            head: head.clone(),
+            prs: vec![1]
+        }
+    );
+    assert_eq!(w.repos.origin_ref("refs/heads/main"), head);
+    let comments = w.comments_of(1);
+    let at = |needle: &str| comments.iter().position(|c| c.contains(needle));
+    let (before, after) = (at("landing on runs that are green with fix items"), at("landed on main"));
+    assert!(
+        before.is_some() && before < after,
+        "the fix items are written before the landing comment: {comments:?}"
+    );
+    let recorded = &comments[before.unwrap()];
+    for needle in [
+        "ci.yml",
+        "run 8001",
+        "crate (windows-latest)",
+        "44761",
+        "a_browser_ended_by_force",
+        "/actions/runs/8001/jobs/44761",
+    ] {
+        assert!(recorded.contains(needle), "{needle}: {recorded}");
+    }
+    let landed = comments.iter().find(|c| c.contains("landed on main")).expect("the landing comment");
+    assert!(landed.contains("run 8001") && landed.contains("44761"), "{landed}");
+    // A plain green records nothing.
+}
+
+#[test]
+fn a_retried_tick_does_not_write_the_fix_items_twice() {
+    // The first tick wrote the comment and ended before the landing; the retry finds it on the pull request and writes nothing again.
+    let mut w = World::new();
+    w.approved(1, "crates/x/new.rs", &["x"]);
+    let Tick::Built { head, .. } = w.tick() else { panic!() };
+    w.tick();
+    w.run(&head, 8001, RunState::Failed("failure".into()));
+    let items = vec![fix_item()];
+    w.ci.verdicts.insert(
+        ("ci.yml".to_string(), head.clone()),
+        Verdict::GreenWithFixItems {
+            run: 8001,
+            items: items.clone(),
+        },
+    );
+    let text = super::tick::fix_comment(&vec![("ci.yml".to_string(), 8001, items)]);
+    w.gitea.comments.push((1, text.clone()));
+    assert!(matches!(w.tick(), Tick::Landed { .. }));
+    let n = w.comments_of(1).iter().filter(|c| c.as_str() == text).count();
+    assert_eq!(n, 1, "{:?}", w.comments_of(1));
+}
+
+#[test]
+fn nothing_lands_on_green_with_fix_items_that_could_not_be_recorded() {
+    let mut w = World::new();
+    w.approved(1, "crates/x/new.rs", &["x"]);
+    let Tick::Built { head, .. } = w.tick() else { panic!() };
+    w.tick();
+    w.run(&head, 8001, RunState::Failed("failure".into()));
+    w.ci.verdicts.insert(
+        ("ci.yml".to_string(), head.clone()),
+        Verdict::GreenWithFixItems {
+            run: 8001,
+            items: vec![fix_item()],
+        },
+    );
+    let before = w.repos.origin_ref("refs/heads/main");
+    w.fail_comment = true;
+    let e = w.try_tick_hour(Some(12)).expect_err("the tick fails");
+    assert!(e.contains("could not be recorded"), "{e}");
+    assert_eq!(w.repos.origin_ref("refs/heads/main"), before, "main did not move");
 }
 
 #[test]
@@ -602,8 +789,8 @@ fn a_busy_runner_means_no_dispatch_and_the_next_tick_looks_again() {
     let mut w = World::new();
     w.approved(1, "crates/x/new.rs", &["x"]);
     w.tick();
-    w.ci.busy = Some("run 7959 on d7-mac-mini".into());
-    assert_eq!(w.tick(), Tick::RunnerBusy("run 7959 on d7-mac-mini".into()));
+    w.ci.busy = Some("run 7959 on runner-a".into());
+    assert_eq!(w.tick(), Tick::RunnerBusy("run 7959 on runner-a".into()));
     assert!(w.ci.dispatched.is_empty());
     w.ci.busy = None;
     assert!(matches!(w.tick(), Tick::Dispatched { .. }));
@@ -720,12 +907,38 @@ fn the_marker_round_trips_and_rows_name_their_projects() {
     assert_eq!(real::parse_marker(text), Some(m));
     assert_eq!(real::parse_marker("feat: nothing\n"), None);
     use crate::ci_runs::triage::Test;
+    let entry = |job: &str, app: Option<&str>| crate::run_scope::Expected {
+        job: job.into(),
+        leg: app.map(|a| ("app".to_string(), a.to_string())).into_iter().collect(),
+        ..Default::default()
+    };
+    let expected = crate::run_scope::ExpectedMap::from([
+        ("crate (ubuntu-latest)".to_string(), entry("crate", None)),
+        ("app dyno (macos-latest)".to_string(), entry("app", Some("dyno"))),
+        ("ui (tokens, contrast)".to_string(), entry("ui", None)),
+    ]);
     assert_eq!(
-        real::projects_of_row("crate (ubuntu-latest)", &Test::Named("paddock-service per_machine::t".into())),
+        real::projects_of_row(
+            &expected,
+            "crate (ubuntu-latest)",
+            &Test::Named("paddock-service per_machine::t".into())
+        ),
         set(&["paddockservice"])
     );
-    assert_eq!(real::projects_of_row("app dyno (macos-latest)", &Test::WholeJob), set(&["dyno"]));
-    assert_eq!(real::projects_of_row("ui", &Test::WholeJob), set(&["ui"]));
+    assert_eq!(
+        real::projects_of_row(&expected, "app dyno (macos-latest)", &Test::WholeJob),
+        set(&["dyno"])
+    );
+    // The job id from the line, not the text of the name.
+    assert_eq!(
+        real::projects_of_row(&expected, "ui (tokens, contrast)", &Test::WholeJob),
+        set(&["ui"])
+    );
+    // A job the line does not hold falls back to the first word of its name.
+    assert_eq!(
+        real::projects_of_row(&crate::run_scope::ExpectedMap::new(), "ui", &Test::WholeJob),
+        set(&["ui"])
+    );
     let plan = serde_json::json!({"all": false, "crates": true, "ui": false, "paddockDev": true, "apps": ["dyno"], "packages": {"crates/paddock-service": ["paddock-service"]}});
     assert_eq!(
         real::projects_of_plan(&plan),
@@ -947,7 +1160,10 @@ fn every_reached_workflow_must_be_full_green_before_main_moves() {
     assert!(matches!(w.tick(), Tick::Dispatched { .. }));
     assert_eq!(w.ci.dispatched.last().unwrap(), &vec![("bundles".to_string(), "true".to_string())]);
     assert_eq!(w.repos.origin_ref("refs/heads/main"), before);
+    // The queue holds the full run it just started (8003), not the older partial one: until it ends, it waits.
+    assert_eq!(w.tick(), Tick::Waiting(8003));
     // Not measured for the second workflow: never lands.
+    w.run_of("debrief.yml", &head, 8003, RunState::Success);
     w.ci.verdicts
         .insert(("debrief.yml".into(), head.clone()), Verdict::NotMeasured("log".into()));
     assert!(matches!(w.tick(), Tick::Stuck { measured: false, .. }));
@@ -1101,6 +1317,64 @@ fn a_merge_the_merge_check_flags_is_dropped_and_left_out_of_the_train() {
     );
 }
 
+/// A pull request whose own commit takes out lines an earlier commit of main added (f.txt). Returns its head.
+fn deleting_pull_request(w: &mut World) -> String {
+    let a = w.repos.author.clone();
+    let old = "alpha\nbeta\ngamma\ndelta\n";
+    git(&a, &["checkout", "--quiet", "-B", "main", "origin/main"]);
+    std::fs::write(a.join("f.txt"), old).unwrap();
+    git(&a, &["add", "."]);
+    git(&a, &["commit", "--quiet", "-m", "feat: f"]);
+    std::fs::write(a.join("f.txt"), format!("{old}one one\ntwo two\nthree three\nfour four\n")).unwrap();
+    git(&a, &["commit", "--quiet", "-am", "feat: more f"]);
+    git(&a, &["push", "--quiet", "origin", "main"]);
+    git(&a, &["checkout", "--quiet", "-B", "feat/pr1", "main"]);
+    std::fs::write(a.join("f.txt"), old).unwrap();
+    git(&a, &["commit", "--quiet", "-am", "fix: take the lines out"]);
+    git(&a, &["push", "--quiet", "origin", "feat/pr1"]);
+    let head = git(&a, &["rev-parse", "HEAD"]);
+    w.gitea.pull(1, "feat/pr1", &head, "open", None, &["state/approved"]);
+    w.approve(1, &head);
+    w.reach.insert(head.clone(), set(&["x"]));
+    head
+}
+
+/// Decision 337: the queue's merge carries the branch's own answers, written by the one entry as a trial's and a train merge's are, so
+/// the real merge check judges it as it judges them. The control: without the answers the same pull request is dropped.
+#[test]
+fn a_pull_request_that_deletes_what_main_added_is_merged_with_its_own_answer() {
+    let mut control = World::new();
+    control.merge_check = crate::merge_check::command;
+    deleting_pull_request(&mut control);
+    let t = control.tick();
+    assert!(
+        matches!(&t, Tick::Dropped { dropped, .. } if dropped == &[1]),
+        "without the answers the check sees the deletion: {t:?}"
+    );
+
+    let mut w = World::new();
+    w.merge_check = crate::merge_check::command;
+    w.answers = crate::merge_check::answer_lines;
+    let pr = deleting_pull_request(&mut w);
+    let t = w.tick();
+    let Tick::Built { head, prs, dropped } = t else {
+        panic!("built: {t:?}")
+    };
+    assert_eq!(prs, vec![1], "merged with its answer: {dropped:?}");
+    let merge = git(&w.repos.origin, &["rev-parse", &format!("{head}^")]);
+    let message = git(&w.repos.origin, &["show", "-s", "--format=%B", &merge]);
+    assert!(
+        message.contains("Paddock-Member: feat/pr1") && message.contains("Reverted: f.txt: ") && message.contains("(own deletion)"),
+        "{message}"
+    );
+    assert_eq!(git(&w.repos.origin, &["rev-parse", &format!("{merge}^2")]), pr);
+    // The queue reads the train it built as its own: the next tick dispatches it, it is not rebuilt.
+    assert!(
+        matches!(w.tick(), Tick::Dispatched { .. }),
+        "the train with the answers is the queue's own"
+    );
+}
+
 #[test]
 fn a_merge_check_that_could_not_look_stops_the_tick_with_an_error() {
     let mut w = World::new();
@@ -1153,6 +1427,8 @@ fn a_flaky_failure_is_still_red_and_blamed_unless_it_also_failed_on_main() {
         }),
         Blame::OnMain
     );
+    assert_eq!(real::blame_of(&Status::FlakyThisRun { also_on_baseline: false }), Blame::Flaky);
+    assert_eq!(real::blame_of(&Status::FlakyThisRun { also_on_baseline: true }), Blame::OnMain);
     assert_eq!(real::blame_of(&Status::OnBaseline), Blame::OnMain);
     assert_eq!(
         real::blame_of(&Status::Failed {
@@ -1198,11 +1474,12 @@ fn an_unknown_row_blames_nobody_and_stops_the_queue() {
 fn the_queue_stops_asking_for_runs_after_three_on_one_head() {
     let mut w = World::new();
     let head = dispatched_train(&mut w, &[(1, "crates/x/a.rs", &["x"])]);
-    let run = |id| CiRun {
-        id,
-        state: RunState::Success,
-    };
-    w.ci.runs.insert(("ci.yml".into(), head.clone()), vec![run(3), run(2), run(1)]);
+    // The dispatch of `dispatched_train` is the first run; two more are held, all three finished.
+    w.run(&head, 1, RunState::Success);
+    for id in [2, 3] {
+        w.gitea.comments.push((1, super::tick::run_record("ci.yml", &head, Some(id))));
+        w.ci.runs.insert(id, ("ci.yml".into(), head.clone(), RunState::Success));
+    }
     w.ci.verdicts.insert(
         ("ci.yml".into(), head.clone()),
         Verdict::Red {
@@ -1213,7 +1490,9 @@ fn the_queue_stops_asking_for_runs_after_three_on_one_head() {
     let n = w.ci.dispatched.len();
     assert!(matches!(w.tick(), Tick::Stuck { measured: true, .. }));
     assert_eq!(w.ci.dispatched.len(), n, "no fourth run");
-    w.ci.runs.insert(("ci.yml".into(), head), vec![run(2), run(1)]);
+    w.gitea
+        .comments
+        .retain(|(_, t)| super::tick::parse_record(t).is_none_or(|r| r.2 != Some(3)));
     assert!(
         matches!(w.tick(), Tick::Dispatched { .. }),
         "two runs: the full one is still asked for"
@@ -1616,12 +1895,37 @@ fn open_makes_its_own_clone_of_the_given_url_and_resets_a_wrong_origin() {
         "a clone of its own, not the job's checkout"
     );
     git(&g.root, &["remote", "set-url", "origin", "https://example.invalid/evil.git"]);
+    drop(g); // the clone is held by one run at a time
     let g = GitTrain::open(url, scratch.path(), None, false, true).unwrap();
     assert_eq!(
         git(&g.root, &["remote", "get-url", "origin"]),
         url,
         "the URL is the queue's, whatever the clone says"
     );
+}
+
+/// ER-51: the trial clone is one folder every agent's trial shares; one lock is held for the whole use of it.
+#[test]
+fn a_second_run_cannot_use_the_clone_while_the_first_holds_it_and_gets_it_once_the_first_lets_go() {
+    let w = World::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let url = w.repos.origin.to_str().unwrap();
+    let wait = Duration::from_millis(300);
+    let mut first = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
+    let err = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait)
+        .err()
+        .expect("the clone is held");
+    assert!(
+        err.contains("is held by another run") && err.contains(&format!("pid {}", std::process::id())),
+        "{err}"
+    );
+    // The wait ends at its limit, never before, and says which run holds the clone.
+    first.release_clone();
+    let again = GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
+    assert!(again.clone_hold.is_some(), "the second run now holds it");
+    drop(again);
+    // A hold ends with its holder: a run that died leaves nothing to clean up.
+    GitTrain::open_waiting(url, scratch.path(), None, false, true, wait).unwrap();
 }
 
 #[test]
@@ -1776,14 +2080,14 @@ fn a_train_that_fails_only_on_mains_own_tests_is_blocked_not_triaged_again_and_a
     w.ci.failures.insert(9100, vec![failure("x t", &["x"], Blame::OnMain)]);
     assert!(matches!(w.tick(), Tick::Stuck { measured: true, .. }));
     assert_eq!(w.labels_of(1), vec!["state/in-train", "queue/blocked"]);
-    assert_eq!(w.comments_of(1).len(), 1);
+    assert_eq!(w.notes_of(1).len(), 1);
     // The next ticks do not triage (the failures are no longer even scripted) and do not comment again.
     w.ci.failures.clear();
     for _ in 0..3 {
         let t = w.tick();
         assert!(matches!(&t, Tick::Stuck { why, .. } if why.contains("blocked")), "{t:?}");
     }
-    assert_eq!(w.comments_of(1).len(), 1);
+    assert_eq!(w.notes_of(1).len(), 1);
     // A pull request that fixes main is approved: the train is released and everything is built together.
     w.approved(2, "docs/fix.md", &["docs"]);
     assert!(matches!(w.tick(), Tick::Idle(_)));
@@ -1882,77 +2186,11 @@ fn a_train_whose_main_moved_is_rebuilt_even_when_its_pull_requests_did_not_chang
     );
 }
 
-// ---- the gates the tick no longer runs are jobs of the dispatched workflow ------------------------------------------------------------
+// ---- the workflow the tick dispatches -------------------------------------------------------------------------------------------------
 
 /// ci.yml as the tests read it: a Windows checkout has CRLF line endings (`core.autocrlf`), and every search below is for `\n`.
 fn ci_yml() -> String {
     include_str!("../../../../.gitea/workflows/ci.yml").replace("\r\n", "\n")
-}
-
-fn job_block(yml: &str, job: &str) -> String {
-    let head = format!("\n  {job}:\n");
-    let start = yml.find(&head).unwrap_or_else(|| panic!("ci.yml has no job {job}")) + 1;
-    let rest = &yml[start..];
-    let end = rest[head.len() - 1..]
-        .find("\n  ")
-        .and_then(|_| {
-            // The next job starts at a line indented by exactly two spaces that is a key.
-            rest.lines()
-                .skip(1)
-                .scan(rest.lines().next().map_or(0, |l| l.len() + 1), |off, l| {
-                    let at = *off;
-                    *off += l.len() + 1;
-                    Some((at, l))
-                })
-                .find(|(_, l)| {
-                    l.len() > 2
-                        && l.starts_with("  ")
-                        && !l.starts_with("   ")
-                        && l.trim_end().ends_with(':')
-                        && !l.trim_start().starts_with('#')
-                })
-                .map(|(at, _)| at)
-        })
-        .unwrap_or(rest.len());
-    rest[..end].to_string()
-}
-
-#[test]
-fn the_local_gates_are_the_first_jobs_of_a_trains_dispatch_run_and_run_without_a_token() {
-    let ci = ci_yml();
-    let gates = job_block(&ci, "train-gates");
-    for needle in [
-        "./dev gates check",
-        "./dev ci run conformance paddock",
-        "cargo hakari generate --diff",
-        "cargo metadata --locked --format-version 1",
-        "node scripts/publish.mjs --offline",
-        "./dev gen check --base \"$TRAIN_BASE\"",
-        "github.event.inputs.base != ''",
-        "needs: [plan]",
-    ] {
-        assert!(gates.contains(needle), "train-gates lacks `{needle}`:\n{gates}");
-    }
-    assert!(
-        !gates.contains("secrets.") && !gates.to_lowercase().contains("token"),
-        "the gates job holds no token"
-    );
-    // The conformance list is in one place, the contract (conformance/paddock.ci.json), run by both jobs through the executor.
-    assert_eq!(
-        ci.matches("--only C06").count(),
-        0,
-        "ci.yml holds no copy of the conformance arguments"
-    );
-    assert!(job_block(&ci, "conformance").contains("./dev ci run conformance paddock"));
-    assert!(
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../conformance/paddock.ci.json"))
-            .unwrap()
-            .contains("\"only\": [")
-    );
-    // The commit lint is the commits job, which runs on every dispatch.
-    assert!(job_block(&ci, "commits").contains("commit-lint"));
-    // The planner's table knows the job, so a rerun of its failure plans it.
-    assert!(crate::plan_gitea::CI_JOBS.iter().any(|(j, _)| *j == "train-gates"));
 }
 
 #[test]
@@ -1963,7 +2201,7 @@ fn ci_yml_is_read_only_and_its_checkouts_keep_no_credentials() {
         top.contains("\npermissions:\n  contents: read\n  actions: read\n"),
         "workflow-level read-only permissions"
     );
-    let checkouts = ci.matches("uses: actions/checkout@v4").count();
+    let checkouts = ci.matches("uses: actions/checkout@").count();
     assert!(checkouts > 0);
     assert_eq!(
         ci.matches("persist-credentials: false").count(),
@@ -1971,133 +2209,6 @@ fn ci_yml_is_read_only_and_its_checkouts_keep_no_credentials() {
         "every checkout drops its credentials, as tag.yml's does"
     );
     // Repeated keys (run 7998: two `with:` in a checkout step) are C111's: it parses every workflow with unique keys.
-}
-
-/// The shell of a step: the `run:` text of the step named `name` in a job block.
-fn step_run(block: &str, name: &str) -> String {
-    let at = block.find(&format!("- name: {name}")).unwrap_or_else(|| panic!("no step {name}"));
-    let rest = &block[at..];
-    let run = rest.find("run:").unwrap_or_else(|| panic!("step {name} has no run"));
-    let body = &rest[run + 4..];
-    let end = body.find("\n      - ").unwrap_or(body.len());
-    let text = &body[..end];
-    // `run: |` blocks: strip the indentation; a one-liner is the rest of the line.
-    if let Some(block) = text.trim_start().strip_prefix('|') {
-        block.lines().map(|l| l.trim_start_matches(' ')).collect::<Vec<_>>().join("\n")
-    } else {
-        text.trim().to_string()
-    }
-}
-
-fn repo_root() -> PathBuf {
-    paddock_env::winpath::real(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap()
-}
-
-#[test]
-fn the_lockfile_loop_of_the_train_gates_runs_on_the_real_repository_and_visits_no_fixture() {
-    let ci = ci_yml();
-    let script = step_run(
-        &job_block(&ci, "train-gates"),
-        "Lockfiles are current (cargo metadata of every workspace)",
-    );
-    // The real loop, on the real repository, with a cargo that only says where it was run.
-    let shim = tempfile::tempdir().unwrap();
-    let log = shim.path().join("visited");
-    paddock_testkit::StandIn::new(shim.path(), "cargo")
-        .answers(paddock_testkit::Actions::new().appends_with(&log.display().to_string(), "{cwd}\n"))
-        .install()
-        .unwrap();
-    let shims_dir = shim.path().to_path_buf();
-    let out = TestCommand::new("sh")
-        .args(["-ec", &script])
-        .current_dir(repo_root())
-        .path_first(&shims_dir)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    // The stand-in writes its working folder as the OS names it (`C:\...\crates` on Windows; run 8327): compare with `/`.
-    let visited: String = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|l| paddock_env::winpath::lexical_text(Path::new(l), paddock_env::Os::current()) + "\n")
-        .collect();
-    assert!(
-        visited.lines().any(|l| l.ends_with("/crates")) && visited.lines().any(|l| l.ends_with("/tools/paddock-dev")),
-        "{visited}"
-    );
-    assert!(
-        !visited.contains("tests/golden/fixture"),
-        "the golden fixture is a repository inside the repository, not a workspace:\n{visited}"
-    );
-    // And every folder it visits is one `cargo metadata` can resolve, not a fixture a test makes.
-    for dir in visited.lines() {
-        assert!(Path::new(dir).join("Cargo.toml").exists(), "{dir} has no Cargo.toml");
-    }
-}
-
-#[test]
-fn the_publish_dry_run_of_the_train_gates_installs_and_builds_what_it_needs() {
-    let ci = ci_yml();
-    let gates = job_block(&ci, "train-gates");
-    let publish = gates.find("node scripts/publish.mjs").expect("a publish dry run");
-    assert!(
-        !gates[publish..].lines().next().unwrap().contains("--skip-build"),
-        "there is no ui/dist here: --skip-build would fail"
-    );
-    let install = gates.find("run: npm ci").expect("npm ci");
-    assert!(install < publish, "the packages are installed before the dry run builds them");
-    // The script accepts exactly the arguments the step gives it.
-    let script = std::fs::read_to_string(repo_root().join("scripts/publish.mjs")).unwrap();
-    assert!(script.contains("'--offline'") && script.contains("'--skip-build'"));
-}
-
-#[test]
-fn the_commits_job_lints_a_real_train_with_the_base_the_tick_dispatches() {
-    use crate::plan_ci::{LintInput, commit_lint_range};
-    let mut w = World::new();
-    w.approved(1, "crates/x/a.rs", &["x"]);
-    w.approved(2, "ui/b.ts", &["ui"]);
-    let Tick::Built { head, .. } = w.tick() else { panic!() };
-    assert!(matches!(w.tick(), Tick::Dispatched { .. }));
-    let base = w.ci.dispatched[0]
-        .iter()
-        .find(|(k, _)| k == "base")
-        .map(|(_, v)| v.clone())
-        .unwrap();
-    let known = |_: &str| true;
-    let input = |base: &str, sha: &str| {
-        commit_lint_range(
-            &LintInput {
-                event: "workflow_dispatch",
-                reference: "refs/heads/train/queue",
-                before: "",
-                sha: Some(sha),
-                base,
-                base_ref: "",
-                app: "",
-            },
-            &known,
-        )
-    };
-    // What the job asks `./dev plan --commit-range` with the dispatched value: a range, which the real lint accepts.
-    let range = input(&base, &head).unwrap().expect("a train's dispatch is linted");
-    assert_eq!(range.range, format!("{base}..{head}"));
-    git(&w.repos.queue, &["fetch", "--quiet", "origin"]);
-    let lint = repo_root().join("conformance/bin/paddock-conformance.mjs");
-    let out = TestCommand::new("node")
-        .arg(&lint)
-        .args(["commit-lint", "--range", &range.range])
-        .current_dir(&w.repos.queue)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "the commit lint of a real train failed:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    // The old input was a ref name, which the range refuses: every train run went red on it.
-    assert!(input("origin/main", &head).is_err());
 }
 
 // ---- a train is a train only when its structure says so -------------------------------------------------------------------------------
@@ -2161,7 +2272,7 @@ fn forge(w: &World, f: Forged) -> String {
         if let Some(x) = m.extra {
             put(x);
         }
-        let msg = format!("Merge {} ({}) into train", m.branch, &m.msg_head[..9]);
+        let msg = real::merge_message(m.branch, m.msg_head);
         git(a, &["commit", "--quiet", "-m", &msg]);
     }
     let mut body = format!("Queue-Prs: {}\nQueue-Round: 1", f.prs);
@@ -2629,7 +2740,7 @@ fn the_planner_child_runs_in_the_trusted_checkout_without_the_token() {
 #[test]
 fn the_merge_checks_git_children_have_hooks_off_and_no_token() {
     let root = tempfile::tempdir().unwrap();
-    let g = crate::merge_check::git::Git::new(root.path());
+    let g = crate::git::Git::new(root.path());
     let parent: Vec<String> = ["GITEA_TOKEN", "QUEUE_BOT_TOKEN", "SOME_SECRET"]
         .iter()
         .map(|s| s.to_string())
@@ -2737,4 +2848,236 @@ fn the_planner_runs_cargo_only_in_the_checkout_of_main_never_in_the_merge_clone(
         assert_eq!(d, &scratch.path().join("trusted"), "the planner runs in the checkout of main only");
     }
     assert!(!sentinel.exists(), "cargo never ran a pull request's code");
+}
+
+// ---- the run the queue started is held, never searched for (ER-51) ------------------------------------------------------------
+
+#[test]
+fn the_queue_records_the_run_it_started_and_follows_that_run_only() {
+    let mut w = World::new();
+    w.approved(1, "crates/x/a.rs", &["x"]);
+    w.approved(2, "crates/x/b.rs", &["x"]);
+    let Tick::Built { head, .. } = w.tick() else { panic!("built") };
+    let t = w.tick();
+    assert!(matches!(&t, Tick::Dispatched { run: 8001, .. }), "{t:?}");
+    assert!(t.text().contains("as run 8001"), "{}", t.text());
+    // The handle is written to every pull request of the train, and read back by the next tick.
+    let record = super::tick::run_record("ci.yml", &head, Some(8001));
+    for n in [1, 2] {
+        assert!(w.comments_of(n).contains(&record), "{:?}", w.comments_of(n));
+    }
+    assert_eq!(
+        super::tick::parse_record(&record),
+        Some(("ci.yml".to_string(), head.clone(), Some(8001)))
+    );
+    assert_eq!(w.tick(), Tick::Waiting(8001));
+    // Another run on the same head, which the queue did not start, is not followed: no record names it.
+    w.ci.runs.insert(9999, ("ci.yml".into(), head.clone(), RunState::Success));
+    assert_eq!(w.tick(), Tick::Waiting(8001));
+    // A record that names a run of another commit (a forged or stale comment) is refused before anything acts on it.
+    w.ci.runs.insert(8001, ("ci.yml".into(), "f".repeat(40), RunState::Success));
+    let t = w.tick();
+    assert!(matches!(&t, Tick::Stuck { measured: false, why } if why.contains("8001")), "{t:?}");
+    // Positive control: without the record the queue holds nothing and starts a run again (the server numbers it 8002).
+    w.gitea.comments.clear();
+    let n = w.ci.dispatched.len();
+    assert!(matches!(w.tick(), Tick::Dispatched { run: 8002, .. }));
+    assert_eq!(w.ci.dispatched.len(), n + 1);
+}
+
+#[test]
+fn a_dispatch_whose_run_is_not_found_is_recorded_and_never_sent_again() {
+    let mut w = World::new();
+    w.approved(1, "crates/x/a.rs", &["x"]);
+    let Tick::Built { head, .. } = w.tick() else { panic!("built") };
+    w.ci.lost = Some("no run showed dispatch id 0123456789abcdef.member within 2m".into());
+    let t = w.tick();
+    assert!(
+        matches!(&t, Tick::Stuck { measured: false, why } if why.contains("not found")),
+        "{t:?}"
+    );
+    assert!(
+        w.comments_of(1)
+            .iter()
+            .any(|c| super::tick::parse_record(c) == Some(("ci.yml".into(), head.clone(), None))),
+        "{:?}",
+        w.comments_of(1)
+    );
+    // The next ticks do not dispatch again: a person finds the run and records it.
+    w.ci.lost = None;
+    for _ in 0..2 {
+        assert!(matches!(w.tick(), Tick::Stuck { measured: false, .. }));
+    }
+    assert_eq!(w.ci.dispatched.len(), 1, "sent once");
+    // Positive control: a person records the run (the line the queue would have written); the queue follows it.
+    w.gitea.comments.push((1, super::tick::run_record("ci.yml", &head, Some(8123))));
+    w.gitea
+        .comments
+        .retain(|(_, t)| super::tick::parse_record(t).is_none_or(|r| r.2.is_some()));
+    assert_eq!(w.tick(), Tick::Waiting(8123));
+}
+
+#[test]
+fn a_dispatch_a_guard_refuses_records_nothing_and_stops_the_tick() {
+    let mut w = World::new();
+    w.approved(1, "crates/x/a.rs", &["x"]);
+    let Tick::Built { .. } = w.tick() else { panic!("built") };
+    w.ci.refused = Some(("dispatch: refused by guard green-main: main is red".into(), true));
+    let t = w.tick();
+    assert!(
+        matches!(&t, Tick::Stuck { measured: true, why } if why.contains("green-main")),
+        "{t:?}"
+    );
+    assert!(w.comments_of(1).iter().all(|c| super::tick::parse_record(c).is_none()));
+    // A guard that could not look stops it as not measured.
+    w.ci.refused = Some(("not measured".into(), false));
+    assert!(matches!(w.tick(), Tick::Stuck { measured: false, .. }));
+    // Positive control: once the guard lets it go, the run is started and held.
+    w.ci.refused = None;
+    assert!(matches!(w.tick(), Tick::Dispatched { run: 8001, .. }));
+}
+
+/// The real adapter's dispatch over a scripted server: a run is listed with the dispatch token only after the dispatch was posted.
+struct Server {
+    posted: Vec<serde_json::Value>,
+    /// Whether the server ever lists the run.
+    lists_run: bool,
+}
+
+impl crate::http::Http for Server {
+    fn get_json(&mut self, url: &str, _token: &str) -> Result<serde_json::Value, String> {
+        if url.contains("/branches/") {
+            return Ok(serde_json::json!({"commit": {"id": "a".repeat(40)}}));
+        }
+        if url.contains("/actions/runs?") {
+            let token = self
+                .posted
+                .last()
+                .and_then(|b| b["inputs"]["dispatch_id"].as_str().map(str::to_string));
+            let runs: Vec<serde_json::Value> = match token {
+                Some(t) if self.lists_run && url.contains("event=workflow_dispatch") && !url.contains("branch=") => vec![
+                    serde_json::json!({"id": 9002, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
+                                       "display_title": "chore(train): the newest run, not ours"}),
+                    serde_json::json!({"id": 9001, "path": "ci.yml@refs/heads/train/queue", "status": "queued", "event": "workflow_dispatch",
+                                       "display_title": format!("ci [dispatch {t}]")}),
+                ],
+                _ => Vec::new(),
+            };
+            return Ok(serde_json::json!({"total_count": runs.len(), "workflow_runs": runs}));
+        }
+        Err(format!("HTTP 404 ({url})"))
+    }
+    fn send_json(&mut self, method: &str, url: &str, _token: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value, String> {
+        assert!(
+            method == "POST" && url.ends_with("/actions/workflows/ci.yml/dispatches"),
+            "{method} {url}"
+        );
+        self.posted.push(body.cloned().unwrap_or_default());
+        Ok(serde_json::Value::Null)
+    }
+}
+
+struct StepClock(std::time::Duration);
+impl crate::wait::Clock for StepClock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.0
+    }
+    fn sleep(&mut self, d: std::time::Duration) {
+        self.0 += d;
+    }
+}
+
+fn adapter_root(register: Option<&str>) -> tempfile::TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join(".gitea/workflows")).unwrap();
+    std::fs::write(
+        tmp.path().join(".gitea/workflows/ci.yml"),
+        "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\n      since_run:\n        default: \"\"\n      base:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n",
+    )
+    .unwrap();
+    if let Some(text) = register {
+        std::fs::create_dir_all(tmp.path().join("docs")).unwrap();
+        std::fs::write(tmp.path().join(crate::registers::DISPATCH_GUARDS), text).unwrap();
+    }
+    tmp
+}
+
+fn adapter_dispatch(server: &mut Server, root: &Path) -> (Result<Sent, String>, String) {
+    let target = crate::ci_runs::dispatch::Target {
+        server: "https://gitea.invalid",
+        repo: "decryp7/paddock",
+        token: "t",
+    };
+    let d = real::HeldDispatch {
+        target,
+        root,
+        git_ref: TRAIN_BRANCH,
+        max_wait: std::time::Duration::from_secs(60),
+        find_max: std::time::Duration::from_secs(30),
+        find_interval: std::time::Duration::from_secs(5),
+        quiet: None,
+    };
+    let mut log = Vec::new();
+    let mut clock = StepClock(std::time::Duration::ZERO);
+    let base = vec![("base".to_string(), "b".repeat(40))];
+    let r = real::dispatch_held(server, &d, "ci.yml", &base, &mut clock, None, &mut log);
+    (r, String::from_utf8(log).unwrap())
+}
+
+#[test]
+fn the_real_adapter_sends_a_token_runs_the_guards_and_returns_the_run_that_carries_it() {
+    let root = adapter_root(None);
+    let mut server = Server {
+        posted: Vec::new(),
+        lists_run: true,
+    };
+    let (r, log) = adapter_dispatch(&mut server, root.path());
+    assert_eq!(
+        r.unwrap(),
+        Sent::Yes { run: 9001 },
+        "the run with the token, not the newest (9002): {log}"
+    );
+    let token = server.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string();
+    assert!(token.ends_with(".member"), "{token}");
+    assert_eq!(server.posted[0]["ref"], TRAIN_BRANCH);
+    // The guards ran (report-only here: no register): green-main could not see a nightly and said so.
+    assert!(log.contains("::warning::dispatch guard green-main (report-only"), "{log}");
+    // A server that never lists the run: the dispatch was sent once and is lost, never "the newest run".
+    let mut silent = Server {
+        posted: Vec::new(),
+        lists_run: false,
+    };
+    let (r, _) = adapter_dispatch(&mut silent, root.path());
+    assert!(
+        matches!(r.unwrap(), Sent::Lost(why) if why.contains(&silent.posted[0]["inputs"]["dispatch_id"].as_str().unwrap().to_string()))
+    );
+    assert_eq!(silent.posted.len(), 1);
+}
+
+#[test]
+fn a_blocking_guard_stops_the_real_adapter_before_anything_is_sent() {
+    let root = adapter_root(Some("[first_green]\n\"green-main\" = 1\n"));
+    let mut server = Server {
+        posted: Vec::new(),
+        lists_run: true,
+    };
+    let (r, log) = adapter_dispatch(&mut server, root.path());
+    assert!(
+        matches!(r.unwrap(), Sent::Refused { measured: false, ref why } if why.contains("green-main")),
+        "{log}"
+    );
+    assert!(server.posted.is_empty(), "nothing sent");
+}
+
+#[test]
+fn the_queues_merge_message_names_its_member_in_trailers_the_one_reader_reads() {
+    let head = "a".repeat(40);
+    let m = real::merge_message("feat/pr1", &head);
+    assert_eq!(
+        m.lines().next(),
+        Some(format!("Merge feat/pr1 ({}) into train", "a".repeat(9)).as_str())
+    );
+    let block = m.split_once("\n\n").unwrap().1;
+    let read = crate::trailers::merge_member("x", block);
+    assert_eq!((read.branch.as_str(), read.sync_sha.as_deref()), ("feat/pr1", Some(head.as_str())));
 }

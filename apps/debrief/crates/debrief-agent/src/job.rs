@@ -5,7 +5,7 @@ use crate::action::ActionExecutor;
 use crate::clock::Clock;
 use crate::config::{AgentConfig, Schedule};
 use crate::disk::{check_free, DiskProbe};
-use crate::lock::{LockError, ProcessProbe, RunLock};
+use crate::lock::{LockError, RunLock};
 use crate::log::AgentLog;
 use crate::run::{create_run_dir, dir_size, write_manifest, ActionRecord, ActionStatus, RunManifest, RunReason, RunStatus};
 use serde_json::Value;
@@ -16,7 +16,6 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct JobDeps {
     pub executor: Arc<dyn ActionExecutor>,
-    pub probe: Arc<dyn ProcessProbe>,
     pub disk: Arc<dyn DiskProbe>,
     pub clock: Arc<dyn Clock>,
     pub log: Arc<AgentLog>,
@@ -36,7 +35,7 @@ pub fn run_schedule(cfg: &AgentConfig, schedule: &Schedule, reason: RunReason, d
     let log = &deps.log;
     let name = Value::from(schedule.name.as_str());
     let started = deps.clock.now();
-    let _lock = match RunLock::acquire(&cfg.state_dir.join("locks"), &schedule.name, started.as_millisecond(), &*deps.probe) {
+    let _lock = match RunLock::acquire(&cfg.state_dir.join("locks"), &schedule.name) {
         Ok(l) => l,
         Err(e) => {
             let why = e.to_string();
@@ -144,7 +143,7 @@ mod tests {
     use crate::config::{Action, AgentConfigFile, When};
     use crate::run::read_manifest;
     use crate::schedule::Timer;
-    use crate::testing::{AliveProbe as Probe, FakeClock, FakeExecutor, FixedDisk as Disk, MemorySink};
+    use crate::testing::{FakeClock, FakeExecutor, FixedDisk as Disk, MemorySink};
     use std::path::Path;
     use std::time::Duration;
 
@@ -162,7 +161,6 @@ mod tests {
         let exec = Arc::new(FakeExecutor::new(panic_on));
         let deps = JobDeps {
             executor: exec.clone(),
-            probe: Arc::new(Probe),
             disk: Arc::new(Disk(free)),
             clock: FakeClock::at(2026, 10, 17, 2, 0),
             log: Arc::new(AgentLog::with_sink(Box::new(sink.clone()), crate::config::LogLevel::Debug, false)),
@@ -192,8 +190,8 @@ mod tests {
             msgs.contains(&"Run started".to_string()) && msgs.contains(&"Run finished".to_string()),
             "{msgs:?}"
         );
-        // The lock is released afterwards.
-        assert!(!cfg.state_dir.join("locks/nightly.lock").exists());
+        // The lock is released afterwards (the file stays; only the kernel lock on it is held).
+        drop(RunLock::acquire(&cfg.state_dir.join("locks"), "nightly").expect("the run's lock was released"));
     }
 
     #[test]
@@ -223,7 +221,7 @@ mod tests {
         assert!(sink.messages().iter().any(|m| m.contains("not enough free disk space")));
 
         let (cfg, deps, _, exec) = setup(out.path(), None, None);
-        let held = RunLock::acquire(&cfg.state_dir.join("locks"), "nightly", 0, &Probe).unwrap();
+        let held = RunLock::acquire(&cfg.state_dir.join("locks"), "nightly").unwrap();
         let Outcome::Skipped(why) = run_schedule(&cfg, s, RunReason::Manual, &deps, &AtomicBool::new(false)) else {
             panic!()
         };

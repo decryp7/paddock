@@ -1,0 +1,12 @@
+2026-12-06T02:22:03.7118133Z Job: crates
+2026-12-06T02:23:11.9203309Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m442[0m tests [33;1mskipped[0m)
+2026-12-06T02:23:12.0438767Z [32;1m     Summary[0m [   0.123s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m442[0m [33;1mskipped[0m
+2026-12-06T02:24:06.8203061Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-06T02:24:15.8410243Z ##[error]The action 'Upload the result record' has timed out after 1 minutes.
+2026-12-06T02:24:15.9953079Z Success - Post ./.gitea/actions/job-record
+2026-12-06T02:24:16.0366962Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T02:24:16.0809181Z Success - Post ./dev tool cache
+2026-12-06T02:24:16.1131673Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T02:24:16.3776005Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T02:24:16.3777758Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-06T02:24:18.6340636Z Job succeeded

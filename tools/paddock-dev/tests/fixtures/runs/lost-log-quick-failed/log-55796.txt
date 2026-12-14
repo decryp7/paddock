@@ -1,0 +1,7 @@
+2026-11-29T13:27:05.8890733Z Job: tools
+2026-11-29T13:32:00.3911510Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T13:32:00.4509562Z Success - Post ./dev tool cache
+2026-11-29T13:32:00.4892556Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T13:32:00.7343182Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T13:32:00.7344623Z Cleaning up container for job tools and shared scripts
+2026-11-29T13:32:02.1554136Z Job succeeded

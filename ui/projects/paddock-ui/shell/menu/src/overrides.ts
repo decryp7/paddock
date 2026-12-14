@@ -1,5 +1,5 @@
 import { normalizeKey, pressedKeys, type KeybindingDef } from '@decryp7/paddock-ui/shell';
-import type { KeyPlatform } from './keys';
+import type { KeyPlatform } from '@decryp7/paddock-ui/shell/platform';
 
 /**
  * User key bindings over the ones contributions declare: an override maps a command id to a binding, or to `null` for

@@ -119,8 +119,8 @@ export function demoEngineReport(now: number): EngineReport {
       { what: 'Build Cache', total: 212, active: 0, bytes: 9.6 * GB, reclaimableBytes: 9.6 * GB },
     ],
     folders: [
-      { label: 'Action checkouts (act)', path: 'C:\\Users\\decryp7\\.cache\\act', exists: true, bytes: 2.7 * GB, entries: 61, truncated: false },
-      { label: 'Cache server (default)', path: 'C:\\Users\\decryp7\\.cache\\actcache', exists: true, bytes: 6.8 * GB, entries: 143, truncated: false },
+      { label: 'Action checkouts (act)', path: 'C:\\Users\\ana\\.cache\\act', exists: true, bytes: 2.7 * GB, entries: 61, truncated: false },
+      { label: 'Cache server (default)', path: 'C:\\Users\\ana\\.cache\\actcache', exists: true, bytes: 6.8 * GB, entries: 143, truncated: false },
     ],
     at: now,
   };

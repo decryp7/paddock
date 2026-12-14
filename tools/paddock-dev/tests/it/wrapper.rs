@@ -350,6 +350,23 @@ fn a_config_that_only_names_the_build_folder_does_not_change_the_hash() {
         )
         .unwrap();
         assert_eq!(f.both(&[]), plain, "a build folder ({slot}) is not part of the hash");
+        // The same file with the remap of that folder (user decision 142), and a container's remap alone: the folder is still the
+        // only thing it names, so a slot's own folder in the flag never changes the hash (both implementations, as the wrapper's awk).
+        std::fs::write(
+            &ci,
+            format!(
+                "# Written by `./dev ci build-folder` for this CI job (git-ignored).\n[build]\ntarget-dir = 'C:/ci/target-paddock-{slot}'\n\
+                 [target.'cfg(all())']\nrustflags = ['--remap-path-prefix=C:/ci/target-paddock-{slot}=/paddock-target']\n"
+            ),
+        )
+        .unwrap();
+        assert_eq!(f.both(&[]), plain, "the remap of the build folder ({slot}) is not part of the hash");
+        std::fs::write(
+            &ci,
+            format!("[target.'cfg(all())']\r\nrustflags = ['--remap-path-prefix=/work/ws-{slot}/target=/paddock-target']\r\n"),
+        )
+        .unwrap();
+        assert_eq!(f.both(&[]), plain, "nor a container's remap alone ({slot})");
     }
     std::fs::write(f.cargo_home.path().join("config.toml"), "build.target-dir = \"/elsewhere\"\n").unwrap();
     assert_eq!(f.both(&[]), plain, "nor as a dotted key in $CARGO_HOME's config");
@@ -360,6 +377,12 @@ fn a_config_that_only_names_the_build_folder_does_not_change_the_hash() {
         "[build]\ntarget-dir = 'x'\n[profile.release]\nlto = true\n",
         "[profile.release]\ntarget-dir = 'x'\n",
         "build = { target-dir = 'x' }\n",
+        // Only the remap of the build folder to the one fixed name is skipped: another flag, another target or another table counts.
+        "[target.'cfg(all())']\nrustflags = ['-Dwarnings']\n",
+        "[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=x=/elsewhere']\n",
+        "[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=x=/paddock-target', '-Dwarnings']\n",
+        "[target.'cfg(unix)']\nrustflags = ['--remap-path-prefix=x=/paddock-target']\n",
+        "[target.'cfg(all())']\nlinker = 'x'\n",
     ] {
         std::fs::write(&ci, other).unwrap();
         assert_ne!(f.both(&[]).0, plain.0, "{other:?} is hashed");
@@ -483,7 +506,12 @@ fn run_wrapper_with_cargo(
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         // `dev` changes its messages and defaults on a CI runner; a test opts in through `extra_env`.
-        .env_remove("GITHUB_ACTIONS");
+        .env_remove("GITHUB_ACTIONS")
+        // What decides whether a cold build goes through the compile cache (a developer's shim, a tag run's ref).
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("GITHUB_REF")
+        .env_remove("PADDOCK_TAG_REHEARSAL")
+        .env_remove("PADDOCK_DEV_SELFBUILD_CACHE");
     cmd.envs(extra_env.iter().map(|(k, v)| (*k, v.as_str())));
     let out = cmd.output().unwrap();
     (
@@ -1309,19 +1337,73 @@ fn two_wrappers_with_different_hashes_on_one_kept_mount_each_cache_their_own_bin
     }
 }
 
+/// One build of a hash per host (user, 2026-11-26): two jobs on one host that need the same new hash built it at once (on 48 h of
+/// runs, 38 such pairs, about 144 runner-min). The second wrapper waits for the first one's build lock, says so, and then runs the binary
+/// the first one published: one build. Control: the first wrapper is held inside `cargo` until the second one is waiting, so a wrapper
+/// without the lock would be inside `cargo` too (two builds) before either can publish.
 #[cfg(unix)]
 #[test]
-fn two_wrappers_with_the_same_hash_on_one_kept_mount_both_succeed_and_leave_one_verified_binary() {
-    let probe = Fixture::new();
-    let tmp = tempfile::tempdir().unwrap();
-    let (a, _) = rustcs(tmp.path());
-    let (hash, _) = probe.both(&[("RUSTC", a.clone())]);
-    let (scratch, outs, _f) = run_overlapping(&[&a, &a], 2, false);
+fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_it() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let (a, _) = rustcs(scratch.path());
+    let (hash, _) = f.both(&[("RUSTC", a.clone())]);
+    let mount = scratch.path().join("mount");
+    let barrier = scratch.path().join("barrier");
+    std::fs::create_dir_all(&mount).unwrap();
+    std::fs::create_dir_all(&barrier).unwrap();
+    install_cargo(&f.cargo_home.path().join("shims"), true, |c| building(c, barrier_cargo()));
+    let shims_dir = f.cargo_home.path().join("shims").to_path_buf();
+    let said_b = scratch.path().join("b.err");
+    let start = |i: usize, err: Option<&Path>| {
+        let mut cmd = TestCommand::new_in("sh", &scratch.path().join(format!("child-{i}")));
+        match err {
+            Some(e) => cmd.args(["-c", "exec sh \"$0\" hello 2>\"$1\""]).arg(f.root().join("dev")).arg(e),
+            None => cmd.arg(f.root().join("dev")).arg("hello"),
+        };
+        cmd.current_dir(f.root())
+            .path_first(&shims_dir)
+            .env("HOME", scratch.path().join("home"))
+            .env("CARGO_HOME", f.cargo_home.path())
+            .env("RUSTC", &a)
+            .env("GITHUB_ACTIONS", "true")
+            .env("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:9/generic")
+            .env("PADDOCK_DEV_HOME", mount.join("paddock-dev"))
+            .env("PADDOCK_DEV_TARGET_DIR", scratch.path().join(format!("target-{i}")))
+            .env("BARRIER", &barrier);
+        cmd.output_child()
+    };
+    let builds = || {
+        std::fs::read_dir(&barrier)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("built-"))
+            .count()
+    };
+    let first = start(0, None);
+    assert!(
+        paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || builds() >= 1),
+        "the first build never started"
+    );
+    let second = start(1, Some(&said_b));
+    let waiting = || {
+        std::fs::read_to_string(&said_b)
+            .unwrap_or_default()
+            .contains("waiting for its build")
+    };
+    // The second wrapper either waits for the lock (it says so) or, without one, builds too.
+    let settled = paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || waiting() || builds() >= 2);
+    std::fs::write(barrier.join("go"), "").unwrap();
+    let outs = [first.wait_with_output().unwrap(), second.wait_with_output().unwrap()];
+    let said = std::fs::read_to_string(&said_b).unwrap_or_default();
+    assert!(settled, "the second wrapper neither waited nor built in 60 s: {said}");
     for o in &outs {
-        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(o.status.code(), Some(0), "{}{said}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "built-by-shim");
     }
-    assert_cached(&scratch.path().join("mount"), &hash);
+    assert_eq!(builds(), 1, "one build of the hash on this host; the second wrapper said: {said}");
+    assert!(waiting(), "the second wrapper says it waits for the first one's build: {said}");
+    assert_cached(&mount, &hash);
 }
 
 #[cfg(unix)]
@@ -1820,18 +1902,38 @@ fn a_lock_of_a_gone_owner_or_of_a_reused_pid_is_taken_over_whatever_its_age() {
         c.wait().unwrap();
         pid
     };
-    for (pid, stamp) in [
-        (dead, "Mon Jan 1 00:00:00 2001".to_string()),
-        (me, "Mon Jan 1 00:00:00 2001".to_string()),
-    ] {
+    // The record of an older ./dev (two lines) names a pid that is gone; a pid that runs is never taken on its local-time stamp alone
+    // (dev_toolchain_lock.rs). A pid reused by another process is told apart by the new record's lines: `flock` (the kernel lock is
+    // ours) or the UTC stamp (`mkdir`, with the /proc form pinned off so the `ps` form is the one on every OS).
+    let old_stamp = "Mon Jan 1 00:00:00 2001";
+    let cases: [(Vec<String>, &str); 3] = [
+        (vec![dead.to_string(), old_stamp.into()], "a gone owner"),
+        (
+            vec![me.to_string(), old_stamp.into(), "flock".into(), old_stamp.into()],
+            "a reused pid under a free kernel lock",
+        ),
+        (
+            vec![me.to_string(), old_stamp.into(), "mkdir".into(), old_stamp.into()],
+            "a reused pid by its UTC stamp",
+        ),
+    ];
+    for (lines, what) in cases {
         let f = Fixture::new();
         let scratch = tempfile::tempdir().unwrap();
         let (_, log) = rustup_without_toolchain(&f, Rustup::Installs);
-        install_lock(&f, pid, &stamp);
-        let (code, _, err) = run_wrapper(&f, &scratch.path().join("home"), &[("PADDOCK_DEV_DOWNLOAD", "0".to_string())]);
-        assert_eq!(code, 0, "pid {pid}: {err}");
-        assert!(err.contains("taking it over"), "{err}");
-        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"));
+        let lock = install_lock(&f, 0, "");
+        std::fs::write(lock.join("owner"), format!("{}\n", lines.join("\n"))).unwrap();
+        let (code, _, err) = run_wrapper(
+            &f,
+            &scratch.path().join("home"),
+            &[
+                ("PADDOCK_DEV_DOWNLOAD", "0".to_string()),
+                ("PADDOCK_DEV_PROC_ROOT", scratch.path().join("no-proc").display().to_string()),
+            ],
+        );
+        assert_eq!(code, 0, "{what}: {err}");
+        assert!(err.contains("taking it over"), "{what}: {err}");
+        assert!(std::fs::read_to_string(log).unwrap().contains("toolchain install"), "{what}");
     }
 }
 
@@ -1867,17 +1969,89 @@ fn a_cached_tool_that_a_run_holds_is_never_pruned() {
     old_entries(&home, &names, "paddock-dev-test-host");
     // A run holds the oldest (a hard link under held/, as tool_cache::hold makes): it is still running it.
     std::fs::create_dir_all(home.join("held")).unwrap();
+    // conformance: not-a-program — the flat hard-linked hold an older paddock-dev made, which the prune still reads; never started
     std::fs::hard_link(home.join("bin/old-0/paddock-dev-test-host"), home.join("held/paddock-dev-1-1")).unwrap();
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
     let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
     assert_eq!(code, 0, "{err}");
     assert!(home.join("bin/old-0").exists(), "a held tool is kept, whatever its age: {err}");
-    assert!(err.contains("a run holds it"), "the kept entry is said (ER-27): {err}");
+    assert!(
+        err.contains("kept 1 cached tools held by live runs; stale holds not swept"),
+        "the kept entry is said once, and a tool without the sweep says it was not measured (ER-27, ER-33): {err}"
+    );
     assert_eq!(
         std::fs::read_dir(home.join("bin")).unwrap().count(),
         6,
         "the five newest and the held one"
     );
+}
+
+/// Rule 112: on macOS a hold is a copy (a removed hard link of a program that starts gets its siblings
+/// killed there), so it adds no link to count; it sits in `held/<entry>/`, and that folder keeps the entry. When the prune removes an
+/// entry nobody holds, it removes the entry's empty folder under held/ with it.
+#[cfg(unix)]
+#[test]
+fn a_cached_tool_held_by_a_copy_in_its_entrys_folder_is_never_pruned_and_a_pruned_entry_takes_its_empty_folder() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let names: Vec<String> = (0..7).map(|i| format!("old-{i}")).collect();
+    old_entries(&home, &names, "paddock-dev-test-host");
+    std::fs::create_dir_all(home.join("held/old-0")).unwrap();
+    std::fs::copy(
+        home.join("bin/old-0/paddock-dev-test-host"),
+        home.join("held/old-0/paddock-dev-1-1"),
+    )
+    .unwrap();
+    // old-1 had a hold that ended: its folder is empty.
+    std::fs::create_dir_all(home.join("held/old-1")).unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let (code, _, err) = run_wrapper(&f, &home, &[("RUSTC", rustc)]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        home.join("bin/old-0").exists(),
+        "a tool held by a copy is kept, whatever its age: {err}"
+    );
+    assert!(err.contains("kept 1 cached tools held by live runs"), "{err}");
+    assert!(!home.join("bin/old-1").exists(), "an entry nobody holds goes: {err}");
+    assert!(!home.join("held/old-1").exists(), "with its empty folder under held/: {err}");
+    assert!(home.join("held/old-0/paddock-dev-1-1").exists());
+}
+
+/// Five held tools past the five newest make ONE summary line, not one line each, and the number the tool's `self sweep-holds` reports
+/// is the one printed (2026-11-30: 176 lines on one `./dev setup`).
+#[cfg(unix)]
+#[test]
+fn many_held_tools_make_one_summary_line_with_the_sweep_counts() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let home = scratch.path().join("home");
+    let names: Vec<String> = (0..10).map(|i| format!("old-{i}")).collect();
+    old_entries(&home, &names, "paddock-dev-test-host");
+    std::fs::create_dir_all(home.join("held")).unwrap();
+    for (i, n) in names.iter().take(5).enumerate() {
+        // conformance: not-a-program — flat hard-linked holds an older paddock-dev made, which the prune still reads; never started
+        std::fs::hard_link(
+            home.join("bin").join(n).join("paddock-dev-test-host"),
+            home.join(format!("held/paddock-dev-1-{i}")),
+        )
+        .unwrap();
+    }
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let tool = built_tool("built", "{env:PADDOCK_DEV_HASH}").when_args(&["self", "sweep-holds"], Actions::new().stdout("swept 7 2 3"));
+    let (code, _, err) = run_wrapper_with_cargo(&f, &home, &[("RUSTC", rustc)], |c| {
+        building(c, cargo_builds(BUILD_FOLDER, Actions::new(), &tool))
+    });
+    assert_eq!(code, 0, "{err}");
+    let lines: Vec<&str> = err.lines().filter(|l| l.contains("cached tools held by live runs")).collect();
+    assert_eq!(
+        lines,
+        [
+            "dev: kept 5 cached tools held by live runs; removed 7 stale holds; 2 holds could not be verified and stay; 3 holds from other runs' namespaces kept."
+        ],
+        "{err}"
+    );
+    assert!(!err.contains("a run holds it"), "no line per kept tool: {err}");
 }
 
 #[cfg(unix)]
@@ -1888,8 +2062,8 @@ fn other_tools_in_the_cache_are_not_counted_as_the_wrappers_own_and_keep_five_of
     let home = scratch.path().join("home");
     let mine: Vec<String> = (0..3).map(|i| format!("old-{i}")).collect();
     old_entries(&home, &mine, "paddock-dev-test-host");
-    let heavy: Vec<String> = (0..7).map(|i| format!("heavy-{i:040x}")).collect();
-    old_entries(&home, &heavy, "heavy");
+    let heavy: Vec<String> = (0..7).map(|i| format!("throttle-{i:040x}")).collect();
+    old_entries(&home, &heavy, "throttle");
     let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
     let (hash, _) = f.both(&[("RUSTC", rustc.clone())]);
     // A legacy build folder named like a heavy entry is not the wrapper's to remove for it.
@@ -1949,29 +2123,62 @@ fn the_cached_tool_holds_itself_for_its_run_and_completes_when_its_cache_entry_i
     std::fs::copy(crate::dev_bin::PATH, &cached).unwrap();
     let signal = scratch.path().join("signal.log");
     std::fs::write(&signal, "").unwrap();
+    let repo = scratch.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let init = TestCommand::new("git").args(["init", "-q"]).current_dir(&repo).output().unwrap();
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
     let mut run = TestCommand::new(&cached)
         .args(["wait", "--file"])
         .arg(&signal)
         .args(["--line", "^go$", "--include-past", "--max", "60s", "--interval", "100ms"])
+        // `wait` keeps its one-waiter lock in the git folder of the repository it runs in: run it in a repository of the test's own,
+        // never the checkout (ER-45; the checkout is read-only in the Linux container, where the lock write failed the run).
+        .current_dir(&repo)
+        // The harness points the lock folder at the test's private folder (STATE_FOLDERS); this test is about the repository's own, so the
+        // setting is removed (the repository is the test's own, never the checkout).
+        .env_remove("PADDOCK_WAIT_STATE")
         .env("PADDOCK_DEV_HOME", &home)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     // The hold is made before the command runs, and `wait` says it is waiting once it runs: one line read is the event.
-    let held = |home: &Path| std::fs::read_dir(home.join("held")).map(|d| d.count()).unwrap_or(0);
+    // The holds: files in held/ and in each entry's folder there (tool_cache::hold).
+    let held = |home: &Path| {
+        let files = |dir: &Path| {
+            std::fs::read_dir(dir)
+                .map(|d| d.flatten().filter(|e| e.path().is_file()).count())
+                .unwrap_or(0)
+        };
+        let folders: Vec<_> = std::fs::read_dir(home.join("held"))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files(&home.join("held")) + folders.iter().filter(|p| p.is_dir()).map(|p| files(p)).sum::<usize>()
+    };
     let mut err = std::io::BufReader::new(run.stderr.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut err, &mut first).unwrap();
     assert!(first.contains("waiting for a line"), "{first}");
     assert_eq!(held(&home), 1, "the run holds its own binary");
-    {
-        use std::os::unix::fs::MetadataExt;
-        assert!(
-            std::fs::metadata(&cached).unwrap().nlink() > 1,
-            "so `./dev`'s prune would keep the entry"
-        );
-    }
+    let waits = repo.join(".git/paddock/waits");
+    // The per-target lock is a file here; the worktree's lock is in the `worktrees` folder beside it.
+    let locks = std::fs::read_dir(&waits)
+        .map(|d| d.filter(|e| e.as_ref().is_ok_and(|e| e.path().is_file())).count())
+        .unwrap_or(0);
+    assert_eq!(
+        locks,
+        1,
+        "the waiter's lock is in the test's own repository ({}), not the checkout's",
+        waits.display()
+    );
+    // In the entry's folder under held/, so `./dev`'s prune keeps the entry (a copy on macOS adds no link to count).
+    assert_eq!(
+        std::fs::read_dir(home.join("held").join(entry.file_name().unwrap()))
+            .map(|d| d.count())
+            .unwrap_or(0),
+        1,
+        "so `./dev`'s prune would keep the entry"
+    );
     // Another run's prune (or a failed probe) removes the cache entry in the middle of the run; the run still completes.
     std::fs::remove_dir_all(&entry).unwrap();
     std::fs::write(&signal, "go\n").unwrap();
@@ -2003,4 +2210,149 @@ fn empty_cache_folders_are_a_group_of_their_own_and_never_take_the_cache_with_th
     assert!(home.join("bin").join(&hash).is_dir(), "the tool just built is still cached: {err}");
     let empty_left = (0..7).filter(|i| home.join(format!("bin/empty-{i}")).exists()).count();
     assert_eq!(empty_left, 5, "the empty folders keep five, like any tool");
+}
+
+/// What a stand-in `sccache` answers to `--show-stats` in the self-build tests: the counters the wrapper reports, without cache paths.
+#[cfg(unix)]
+const SELF_BUILD_STATS: &str = "Compile requests                    385
+Compile requests executed           316
+Cache hits                          312
+Cache misses                          1
+Cache hits rate                  99.68 %
+";
+
+/// One run of the wrapper in a cold CI job (`GITHUB_ACTIONS`, a kept volume, a stand-in `sccache`) with a stand-in `cargo` that logs the
+/// compile-cache variables it was started with and its arguments. Returns (exit code, wrapper output, cargo's log, sccache's calls).
+#[cfg(unix)]
+fn self_build(extra_env: &[(&str, String)], sccache_start_fails: bool) -> (i32, String, String, String) {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let mount = scratch.path().join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let (cargo_log, sccache_log) = (scratch.path().join("cargo-log"), scratch.path().join("sccache-log"));
+    let call = |a: Actions| a.appends_with(&sccache_log.display().to_string(), "{args}\n");
+    let mut sccache = stand_in_at(&f.cargo_home.path().join("shims").join("sccache"))
+        .answers(call(Actions::new()))
+        .when_args(&["--show-stats"], call(Actions::new()).stdout(SELF_BUILD_STATS));
+    if sccache_start_fails {
+        sccache = sccache.when_args(&["--start-server"], call(Actions::new()).stderr("cannot bind").exit(1));
+    }
+    sccache.install().unwrap();
+    // The lock itself is the kernel's (util-linux `flock`, on the Linux CI image): macOS has none, and a stand-in that succeeds lets
+    // the test see what the wrapper runs under it.
+    stand_in_at(&f.cargo_home.path().join("shims").join("flock")).install().unwrap();
+    let mut env = vec![
+        ("RUSTC", rustc),
+        ("GITHUB_ACTIONS", "true".to_string()),
+        ("PADDOCK_SCCACHE_MOUNT", mount.display().to_string()),
+        // A download that cannot connect (nothing listens on port 1): the wrapper then builds, and no test reaches the network.
+        ("PADDOCK_DEV_DOWNLOAD", "1".to_string()),
+        ("PADDOCK_DEV_PACKAGES", "http://127.0.0.1:1".to_string()),
+        ("CARGO_BUILD_JOBS", "3".to_string()),
+    ];
+    env.extend(extra_env.iter().map(|(k, v)| (*k, v.clone())));
+    let log = cargo_log.display().to_string();
+    let (code, out, err) = run_wrapper_with_cargo(&f, &scratch.path().join("home"), &env, |c| {
+        building(
+            c,
+            cargo_builds(
+                BUILD_FOLDER,
+                Actions::new().appends_with(
+                    &log,
+                    "wrapper={env:RUSTC_WRAPPER|unset} dir={env:SCCACHE_DIR|unset} jobs={env:CARGO_BUILD_JOBS|unset} incr={env:CARGO_INCREMENTAL|unset} args={args}\n",
+                ),
+                &built_tool("built-by-shim", "{env:PADDOCK_DEV_HASH}"),
+            ),
+        )
+    });
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+    assert_eq!(code, 0, "{out}{err}");
+    (code, format!("{out}{err}"), read(&cargo_log), read(&sccache_log))
+}
+
+/// The cold self-build of a CI job on a runner with the kept volume compiles through a local-disk sccache in a folder of that volume:
+/// the dependencies come from it, so only the tool's own crate compiles (docs/benchmarks.md, 2026-11-27, "the tool's own build").
+/// The server runs for this build alone (started, then stopped), and the counters are printed for the job log (ER-27).
+#[cfg(unix)]
+#[test]
+fn a_cold_self_build_in_a_ci_job_compiles_through_the_kept_local_sccache() {
+    let (_, said, cargo, sccache) = self_build(&[], false);
+    assert!(
+        cargo.contains("wrapper=sccache") && cargo.contains("/mount/paddock-dev-build-cache ") && cargo.contains("incr=0"),
+        "{cargo}"
+    );
+    // The job count goes by flag: sccache hashes CARGO_BUILD_JOBS into its keys, which then differ from runner to runner.
+    assert!(cargo.contains("jobs=unset") && cargo.contains("-j 3"), "{cargo}");
+    let calls: Vec<&str> = sccache.lines().collect();
+    assert_eq!(
+        calls,
+        ["--stop-server", "--start-server", "--show-stats", "--stop-server"],
+        "a stale server is stopped, ours runs for this build, and ends with it"
+    );
+    assert!(
+        said.contains("compile cache") && said.contains("312 hits") && said.contains("1 misses"),
+        "{said}"
+    );
+}
+
+/// The wrapper's hash does not know about the compile cache: the same inputs name the same tool with or without it (the dev-tool
+/// store and the Actions cache are keyed by it).
+#[cfg(unix)]
+#[test]
+fn the_compile_cache_does_not_change_the_hash() {
+    let f = Fixture::new();
+    let scratch = tempfile::tempdir().unwrap();
+    let rustc = fake_rustc(scratch.path(), "rustc", "1.90.0", "aaaa", "test-host");
+    let plain = f.both(&[("RUSTC", rustc.clone())]);
+    let cached = f.both(&[
+        ("RUSTC", rustc),
+        ("GITHUB_ACTIONS", "true".to_string()),
+        ("RUSTC_WRAPPER", "sccache".to_string()),
+        ("SCCACHE_DIR", "/sccache/x".to_string()),
+        ("CARGO_INCREMENTAL", "0".to_string()),
+        ("PADDOCK_SCCACHE_MOUNT", scratch.path().display().to_string()),
+    ]);
+    assert_eq!(plain, cached);
+}
+
+/// An explicit `RUSTC_WRAPPER` wins (the job's own setup-rust, a developer's shim), and so do the cases where the cache must not be
+/// read: not a CI job, no kept volume, a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085), the switch off.
+#[cfg(unix)]
+#[test]
+fn an_explicit_wrapper_and_every_release_or_missing_volume_case_leave_the_build_as_it_was() {
+    let none = |s: &str| ("PADDOCK_SCCACHE_MOUNT", s.to_string());
+    let cases: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("explicit wrapper", vec![("RUSTC_WRAPPER", "/opt/my-wrapper".to_string())]),
+        ("not a CI job", vec![("GITHUB_ACTIONS", "false".to_string())]),
+        ("no kept volume", vec![none("/nonexistent/volume")]),
+        ("a release or rule 54 run", vec![("PADDOCK_DEV_DOWNLOAD", "0".to_string())]),
+        ("a tag run", vec![("GITHUB_REF", "refs/tags/v1.2.3".to_string())]),
+        ("a tag rehearsal", vec![("PADDOCK_TAG_REHEARSAL", "1".to_string())]),
+        ("switched off", vec![("PADDOCK_DEV_SELFBUILD_CACHE", "off".to_string())]),
+    ];
+    for (what, env) in cases {
+        let (_, said, cargo, sccache) = self_build(&env, false);
+        let want = env
+            .iter()
+            .find(|(k, _)| *k == "RUSTC_WRAPPER")
+            .map_or("unset".to_string(), |(_, v)| v.clone());
+        assert!(cargo.contains(&format!("wrapper={want} ")), "{what}: {cargo}");
+        assert!(
+            cargo.contains("jobs=3") && !cargo.contains("-j 3"),
+            "{what}: the job count stays in the environment: {cargo}"
+        );
+        assert_eq!(sccache, "", "{what}: sccache was not started");
+        assert!(!said.contains("compile cache"), "{what}: {said}");
+    }
+}
+
+/// The cache slows a build down, never fails it: a server that does not start leaves the build as it was, with one notice.
+#[cfg(unix)]
+#[test]
+fn a_server_that_does_not_start_leaves_the_build_without_the_compile_cache() {
+    let (_, said, cargo, sccache) = self_build(&[], true);
+    assert!(cargo.contains("wrapper=unset ") && cargo.contains("jobs=3"), "{cargo}");
+    assert!(said.contains("::notice::") && said.contains("did not start"), "{said}");
+    assert!(sccache.contains("--start-server") && !sccache.contains("--show-stats"), "{sccache}");
 }

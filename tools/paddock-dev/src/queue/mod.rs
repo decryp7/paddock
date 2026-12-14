@@ -1,6 +1,11 @@
 //! `queue tick|hold|unhold`: one step of the merge queue (docs/plans/merge-queue.md, slices 1 to 4 without rule 54, plan-status and the
 //! tags). Reads `GITEA_TOKEN` (queue-bot's, with write on the repository; the queue never pushes tags).
 //!
+//! **Parked (user, 2026-11-24).** Trains are built by hand (the integrator's member gate); nothing runs `queue`. The code stays, but no
+//! CI path keeps it maintained: the tick's tests (`queue::tests`) are left out of the `ci` nextest profile
+//! (`.config/nextest.toml`). The adapters in [`real`] and [`blame`] are still used by `ci dispatch --trial` and `ci triage --members`
+//! and stay tested.
+//!
 //! - [`ports`]: the three ports (ledger, train repository, CI); the tick runs no code of any pull request, so there are no local
 //!   gates: they are the first jobs of the dispatched workflow;
 //! - [`tick`]: the pure state machine over them;
@@ -20,7 +25,7 @@ use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
 
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// `queue`'s commands.
 #[derive(Subcommand)]
@@ -54,7 +59,7 @@ pub struct Common {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The checkout holding .gitea/labels.toml (default: found from the current folder).
     #[arg(long)]
@@ -88,7 +93,7 @@ pub struct TickArgs {
     #[arg(long, default_value = SERVER)]
     server: String,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// A checkout of main holding `.gitea/labels.toml` and the workflow files (default: found from the current folder). It is only
     /// read: the queue merges in its own clone under --scratch.
@@ -163,7 +168,9 @@ pub fn command(c: QueueCommand) -> Result<Report, CliError> {
                 ci: &mut ci,
             };
             let env = tick::Env {
-                hour: a.hour.or_else(|| singapore_hour(std::time::SystemTime::now())),
+                hour: a
+                    .hour
+                    .or_else(|| singapore_hour(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))),
             };
             let t = tick::tick(&mut ports, &env).map_err(|e| {
                 CliError::failure(format!("queue tick: {e}"))

@@ -7,14 +7,22 @@
 //! runs both on one repository. When an input has uncommitted changes (`git status --porcelain --untracked-files=all`), the
 //! hash cannot describe the files and the wrapper builds.
 
+use paddock_ci_config::settings::PADDOCK_DEV_WRAPPER_HASH;
 use paddock_cli::{CliError, Report};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The hash the binary was built from, when the wrapper passed it (`PADDOCK_DEV_HASH`).
-pub const EMBEDDED: Option<&str> = option_env!("PADDOCK_DEV_EMBEDDED_HASH");
+pub const EMBEDDED: Option<&str> = embedded_from(include_str!(concat!(env!("OUT_DIR"), "/embedded_hash.txt")));
+
+/// The hash in the file build.rs writes to OUT_DIR from `PADDOCK_DEV_HASH`: empty when the wrapper passed none (`option_env!` takes
+/// only a literal, so the source names no variable, C175).
+pub const fn embedded_from(file: &str) -> Option<&str> {
+    if file.is_empty() { None } else { Some(file) }
+}
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -86,16 +94,24 @@ fn config_digest(exec: &dyn Exec, root: &Path, text: &str) -> Result<String, Cli
     Ok(out.trim().to_string())
 }
 
-/// Whether a config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level dotted `build.target-dir`),
-/// besides blank lines and comments: such a file is not hashed, because the build folder never changes the binary (as
-/// `CARGO_TARGET_DIR` does not), and CI's build-folder action writes one next to the tool in the middle of a job. Read line by
-/// line exactly as the wrapper's awk does (`only_build_folder`), so any other table, key or an inline table counts.
+/// Whether a config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level dotted `build.target-dir`, and the
+/// path remap of that folder that `ci_host::build_folder` writes next to it), besides blank lines and comments: such a file is not
+/// hashed, because the build folder never changes the binary (as `CARGO_TARGET_DIR` does not; the remap only renames the folder in
+/// the paths the binary embeds), and CI's build-folder action writes one next to the tool in the middle of a job. The remap is the one
+/// line `rustflags = ['--remap-path-prefix=<folder>=/paddock-target']` under `[target.'cfg(all())']`; any other key there counts.
+/// Read line by line exactly as the wrapper's awk does (`only_build_folder`), so any other table, key or an inline table counts.
 pub fn only_names_build_folder(config: &str) -> bool {
+    use crate::cargo_target::{REMAP_TABLE, REMAP_TARGET};
     let text = config.replace('\r', "");
     let mut section = String::new();
     let assigns = |line: &str, key: &str| {
         line.strip_prefix(key)
             .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with('='))
+    };
+    let remap_line = |line: &str| {
+        line.strip_prefix("rustflags = ['--remap-path-prefix=")
+            .and_then(|rest| rest.strip_suffix(&format!("={REMAP_TARGET}']")))
+            .is_some_and(|folder| !folder.contains('\''))
     };
     for line in text.lines().map(|l| l.trim_start_matches([' ', '\t'])) {
         if line.is_empty() || line.starts_with('#') {
@@ -103,13 +119,14 @@ pub fn only_names_build_folder(config: &str) -> bool {
         }
         if line.starts_with('[') {
             section = line.chars().filter(|c| !matches!(c, ' ' | '\t')).collect();
-            if section != "[build]" {
+            if section != "[build]" && section != REMAP_TABLE {
                 return false;
             }
             continue;
         }
-        let build_folder =
-            (section == "[build]" && assigns(line, "target-dir")) || (section.is_empty() && assigns(line, "build.target-dir"));
+        let build_folder = (section == "[build]" && assigns(line, "target-dir"))
+            || (section.is_empty() && assigns(line, "build.target-dir"))
+            || (section == REMAP_TABLE && remap_line(line));
         if !build_folder {
             return false;
         }
@@ -215,8 +232,25 @@ const MAX_REPLY: usize = 64 << 20;
 /// its tree ended by identity at the limit, output read while it runs). A child still running at `limit`, or one that writes more
 /// than [`MAX_REPLY`], is an error; a timeout names the last of its error output.
 fn run_input(cmd: std::process::Command, bytes: &[u8], limit: Duration) -> std::io::Result<paddock_proc::Output> {
-    let out = paddock_proc::run_bounded_with_input(cmd, bytes.to_vec(), Limits::new(limit).max_output(MAX_REPLY).stop_on_cap())
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    run_input_noting(cmd, bytes, limit, &|_| {})
+}
+
+/// [`run_input`] that tells `on_start` the program's identity once it has started. The limit's clock starts after `on_start` returns,
+/// so a test waits in it for the event its limit must come after (a helper process having reported) and never races the limit
+/// against how fast the helper starts.
+fn run_input_noting(
+    cmd: std::process::Command,
+    bytes: &[u8],
+    limit: Duration,
+    on_start: &dyn Fn(Option<paddock_proc::ProcessId>),
+) -> std::io::Result<paddock_proc::Output> {
+    let out = paddock_proc::run_bounded_with_input_noting(
+        cmd,
+        bytes.to_vec(),
+        Limits::new(limit).max_output(MAX_REPLY).stop_on_cap(),
+        on_start,
+    )
+    .map_err(|e| std::io::Error::other(e.to_string()))?;
     match out.outcome {
         paddock_proc::Outcome::Exited(_) => Ok(out),
         paddock_proc::Outcome::OutputCap => Err(std::io::Error::other(format!("it wrote more than {} MiB", MAX_REPLY >> 20))),
@@ -284,6 +318,30 @@ pub struct InputHash {
     pub inputs: Vec<String>,
 }
 
+/// The toolchain half of every hash this module builds: the `commit-hash:` and `release:` lines of the `rustc` cargo will use, run in
+/// `cwd`, and [`flag_lines`] (the hashed environment variables and a digest of each cargo config). The tool's own hash and the
+/// repository model's node hashes (ADR 0117 §5) share it.
+pub fn toolchain(
+    exec: &dyn Exec,
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &[(String, String)],
+    root: &Path,
+    cwd: &Path,
+) -> Result<(String, String), CliError> {
+    let configs: Vec<String> = config_files(root, env)
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    let rustc = resolve_rustc(env, &configs);
+    let compiler = compiler_lines(&exec.run(&rustc, &["-vV"], cwd, None)?);
+    let digests = configs
+        .iter()
+        .filter(|c| !only_names_build_folder(c))
+        .map(|c| config_digest(exec, root, c))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((compiler, flag_lines(vars, &digests)))
+}
+
 /// Computes the hash for the repository at `root`.
 pub fn compute(
     exec: &dyn Exec,
@@ -294,7 +352,7 @@ pub fn compute(
     compute_for(exec, env, vars, root, "tools/paddock-dev")
 }
 
-/// [`compute`] for another tool of the repository (`tools/heavy`): the same hash over the `inputs.txt` in its folder `tool_dir`
+/// [`compute`] for another tool of the repository (`tools/throttle`): the same hash over the `inputs.txt` in its folder `tool_dir`
 /// (relative to `root`), so a tool built on demand is cached under its own content address.
 pub fn compute_for(
     exec: &dyn Exec,
@@ -308,21 +366,10 @@ pub fn compute_for(
         CliError::failure(format!("{tool_dir}/inputs.txt could not be read: {e}.")).with_hint("Run ./dev inside the Paddock repository.")
     })?;
     let inputs = parse_inputs(&list)?;
-    let configs: Vec<String> = config_files(root, env)
-        .iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
-        .collect();
-    let rustc = resolve_rustc(env, &configs);
-    let compiler = compiler_lines(&exec.run(&rustc, &["-vV"], &tool, None)?);
+    let (compiler, flags) = toolchain(exec, env, vars, root, &tool)?;
     let mut git_args: Vec<&str> = vec!["ls-tree", "HEAD", "--"];
     git_args.extend(inputs.iter().map(String::as_str));
     let tree = exec.run("git", &git_args, root, None)?;
-    let digests = configs
-        .iter()
-        .filter(|c| !only_names_build_folder(c))
-        .map(|c| config_digest(exec, root, c))
-        .collect::<Result<Vec<_>, _>>()?;
-    let flags = flag_lines(vars, &digests);
     let hash = exec
         .run(
             "git",
@@ -353,7 +400,7 @@ pub fn command() -> Result<Report, CliError> {
         .map_err(|e| e.with_hint("Run ./dev inside the Paddock repository."))?;
     let vars: Vec<(String, String)> = crate::process_env::vars().collect();
     let h = compute(&Real, &env, &vars, Path::new(root.trim()))?;
-    let wrapper = env("PADDOCK_DEV_WRAPPER_HASH");
+    let wrapper = env(PADDOCK_DEV_WRAPPER_HASH.name);
     let text = format!(
         "hash     {}\nwrapper  {}\nembedded {}\ndirty    {}",
         h.hash,
@@ -367,13 +414,55 @@ pub fn command() -> Result<Report, CliError> {
     ))
 }
 
+/// SHA-256 over length-prefixed fields, as lower-case hex: two field lists differ in the key whenever they differ in any field or in
+/// where the fields split.
+pub fn digest(fields: &[String]) -> String {
+    let mut h = Sha256::new();
+    for f in fields {
+        h.update((f.len() as u64).to_le_bytes());
+        h.update(f.as_bytes());
+    }
+    hex(&h.finalize())
+}
+
+/// Lower-case hex of `bytes`.
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    /// The binary embeds the `PADDOCK_DEV_HASH` the build ran with (cargo gives rustc the same environment, and build.rs keeps
+    /// `rerun-if-env-changed` for it), and nothing when none was passed.
+    #[test]
+    fn the_embedded_hash_is_the_build_time_hash_variable() {
+        let built = option_env!("PADDOCK_DEV_HASH").filter(|h| !h.is_empty());
+        assert_eq!(EMBEDDED, built);
+    }
+
+    /// Case: the wrapper passed no hash, the file is empty, nothing is embedded.
+    #[test]
+    fn an_empty_hash_file_embeds_nothing() {
+        assert_eq!(embedded_from(""), None);
+    }
+
+    /// Case: the wrapper passed `PADDOCK_DEV_HASH=abc123`, the file holds it, and it is the embedded hash.
+    #[test]
+    fn a_hash_in_the_file_is_the_embedded_hash() {
+        assert_eq!(embedded_from("abc123"), Some("abc123"));
+    }
+
     /// The child echoes more than a pipe holds: its output must be read while it runs, or it blocks until the limit.
     #[cfg(unix)]
+    #[test]
+    fn the_digest_depends_on_where_fields_split() {
+        assert_ne!(digest(&["ab".into(), "c".into()]), digest(&["a".into(), "bc".into()]));
+        assert_eq!(digest(&["a".into()]), digest(&["a".into()]));
+    }
+
     #[test]
     fn a_run_with_input_reads_a_large_reply_while_the_child_runs() {
         let bytes = vec![b'x'; 1 << 20];
@@ -594,12 +683,25 @@ mod tests {
         );
         let mut cmd = proc_command("sh");
         cmd.args(["-c", &script]).env(crate::test_sleeper::FILE_VAR, &report);
-        let started = std::time::Instant::now();
-        let err = run_input(cmd, b"x", Duration::from_millis(500)).unwrap_err();
+        // The limit's clock starts after this hook returns: the run waits here for the grandchild (this test binary, run again)
+        // to report, so the 500 ms limit is never spent on how fast the binary loads, which is what failed on a loaded runner
+        // (run 9767). The wait is on the report, with a hang guard; it ends the test with its own message when none comes.
+        let reported_in_time = std::cell::Cell::new(false);
+        let wait_for_grandchild = |_: Option<paddock_proc::ProcessId>| {
+            reported_in_time.set(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+                crate::test_sleeper::reported(&report).is_some()
+            }));
+        };
+        let err = run_input_noting(cmd, b"x", Duration::from_millis(500), &wait_for_grandchild).unwrap_err();
+        assert!(
+            reported_in_time.get(),
+            "the grandchild never reported its identity, so the limit was not tested"
+        );
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
         assert!(err.to_string().contains("stuck-here"), "the stderr tail is in the error: {err}");
-        // The grandchild holds the pipes open for its whole life: the limit must still end the call, and end the grandchild too.
-        assert!(started.elapsed() < Duration::from_secs(5), "took {:?}", started.elapsed());
+        // The grandchild holds the pipes open for its whole life: the call returning at all is the proof that the limit ended it (a
+        // call that waited for the pipes would hang; the runner's hang detector ends that), and the grandchild is checked below.
+        // No wall-time assertion: a busy machine never fails a test (ER-12).
         // It reported its own identity (pid and start time) when it ran: once it is gone a bare pid reads the same as a failed
         // look, and the wait below would pass on nothing (rule 53).
         let grandchild = crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit");

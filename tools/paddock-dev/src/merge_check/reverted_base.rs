@@ -13,8 +13,9 @@
 //! merge, or a reverted commit that is not a merge, says nothing. It never fails the check: one `::warning::` line per reverted
 //! branch, with the next step.
 
-use super::git::{Git, short};
 use super::{Merge, generator_step::Step};
+use crate::git::{Git, short};
+use crate::trailers::{self, TRAILERS_FORMAT, merge_member};
 use paddock_cli::Exit;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -30,7 +31,7 @@ pub struct Names<'a> {
 }
 
 /// The commit names a message reverts, from git's own line `This reverts commit <hex>` (7 to 64 hex digits, as written).
-pub(super) fn trailer_targets(message: &str) -> Vec<String> {
+pub(crate) fn trailer_targets(message: &str) -> Vec<String> {
     const KEY: &str = "This reverts commit ";
     message
         .lines()
@@ -91,42 +92,13 @@ fn live_reverts(edges: &[(String, String)]) -> Vec<(String, String)> {
     out
 }
 
-/// The branch a merge commit's subject names: `Merge branch 'x'`, `... merge x into train N`, `Merge x (hex) into trial of y`;
-/// a trailing `(hex)` is dropped; else the subject itself.
-pub(super) fn branch_of(subject: &str) -> String {
-    let subject = strip_hex_suffix(subject.trim());
-    if let Some(rest) = subject.split("Merge branch '").nth(1)
-        && let Some((name, _)) = rest.split_once('\'')
-    {
-        return name.to_string();
-    }
-    let named = subject
-        .split(": merge ")
-        .nth(1)
-        .or_else(|| subject.strip_prefix("Merge ").filter(|r| r.contains(" into ")));
-    match named {
-        Some(rest) => strip_hex_suffix(rest.split(" into ").next().unwrap_or(rest).trim()).to_string(),
-        None => subject.to_string(),
-    }
-}
-
-/// `name (abc1234)` becomes `name`.
-fn strip_hex_suffix(s: &str) -> &str {
-    if let Some(body) = s.strip_suffix(')')
-        && let Some((head, hex)) = body.rsplit_once(" (")
-        && hex.len() >= 7
-        && hex.chars().all(|c| c.is_ascii_hexdigit())
-    {
-        return head.trim_end();
-    }
-    s
-}
-
 /// One commit of `member..target`, newest first.
 struct Commit {
     sha: String,
     is_merge: bool,
     message: String,
+    /// The trailer block git read from the message ([`TRAILERS_FORMAT`]).
+    trailers: String,
 }
 
 /// A reverted merge the member holds.
@@ -165,8 +137,14 @@ fn by_subject(git: &Git, from: &str, subject: &str) -> Result<Option<String>, St
         .map(|(sha, _)| sha.to_string()))
 }
 
-fn subject_of(git: &Git, sha: &str) -> Result<String, String> {
-    git.text(&["show", "-s", "--format=%s", sha]).map(|s| s.trim().to_string())
+/// A commit's subject and the member its trailers (or, for a merge made by hand, its subject) name: one read, one reader
+/// ([`merge_member`]).
+pub(super) fn subject_and_member(git: &Git, sha: &str) -> Result<(String, trailers::MergeMember), String> {
+    let out = git.text(&["show", "-s", &format!("--format=%s%x00{TRAILERS_FORMAT}"), sha])?;
+    let (subject, block) = out.split_once('\0').unwrap_or((out.as_str(), ""));
+    let subject = subject.trim().to_string();
+    let member = merge_member(&subject, block);
+    Ok((subject, member))
 }
 
 /// Whether `member` holds `merge` or any commit it brought in (the commits reachable from it and not from its first parent).
@@ -186,31 +164,66 @@ fn holds(git: &Git, merge: &str, member: &str) -> Result<bool, String> {
     Ok(count(true)? < count(false)?)
 }
 
+/// A live revert of a merge the member holds: `(merge, revert, merge subject, branch)`.
+pub(super) type LiveRevert = (String, String, String, String);
+
 /// The live reverts of merges that `member` holds, as `(merge, revert, merge subject, branch)`, oldest revert first (the order
 /// they were made on the train): what `merge sync-member` lists. Reads the same history as the report-only step ([`run`]).
-pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<(String, String, String, String)>, String> {
+pub(super) fn live_for_member(git: &Git, target: &str, member: &str) -> Result<Vec<LiveRevert>, String> {
+    look(git, target, member).map(|(live, _)| live)
+}
+
+/// [`live_for_member`] and the reverts it could not resolve (a revert whose target this clone lacks): a reader that reports must say
+/// what it could not read (ER-33).
+pub(super) fn look(git: &Git, target: &str, member: &str) -> Result<(Vec<LiveRevert>, Vec<String>), String> {
     let found = find(git, target, member)?;
     let mut out = Vec::new();
     for r in found.reverted.iter().rev() {
-        out.push((r.merge.clone(), r.revert.clone(), subject_of(git, &r.merge)?, r.branch.clone()));
+        out.push((
+            r.merge.clone(),
+            r.revert.clone(),
+            subject_and_member(git, &r.merge)?.0,
+            r.branch.clone(),
+        ));
     }
-    Ok(out)
+    Ok((out, found.unresolved))
+}
+
+/// Whether a commit in `after..head` re-applies `revert` (git's `This reverts commit <revert>`: the `git revert <revert>` that
+/// `merge sync-member` tells the author to run). The one reader of "already re-applied" for `sync-member` and the intake warning.
+pub(super) fn reapplied(git: &Git, revert: &str, after: &str, head: &str) -> Result<bool, String> {
+    let hits = git.text(&[
+        "log",
+        "-n",
+        "1",
+        "--format=%H",
+        "--fixed-strings",
+        "--grep",
+        &format!("This reverts commit {revert}"),
+        &format!("{after}..{head}"),
+    ])?;
+    Ok(!hits.trim().is_empty())
 }
 
 fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
     if git.is_shallow()? {
         return Err("this clone is shallow, so the history that shows a revert may be missing (run `git fetch --unshallow`)".into());
     }
-    let log = git.text(&["log", "--format=%H%x00%P%x00%B%x01", &format!("{member}..{target}")])?;
+    let log = git.text(&[
+        "log",
+        &format!("--format=%H%x00%P%x00{TRAILERS_FORMAT}%x00%B%x01"),
+        &format!("{member}..{target}"),
+    ])?;
     let commits: Vec<Commit> = log
         .split('\u{1}')
         .filter_map(|rec| {
-            let mut f = rec.trim_start().splitn(3, '\0');
-            let (sha, parents, body) = (f.next()?, f.next()?, f.next()?);
+            let mut f = rec.trim_start().splitn(4, '\0');
+            let (sha, parents, block, body) = (f.next()?, f.next()?, f.next()?, f.next()?);
             Some(Commit {
                 sha: sha.to_string(),
                 is_merge: parents.split_whitespace().count() > 1,
                 message: body.to_string(),
+                trailers: block.to_string(),
             })
         })
         .collect();
@@ -240,12 +253,12 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
         if line.split_whitespace().count() < 3 {
             continue; // not a merge: nothing was brought in
         }
-        let branch = branch_of(&subject_of(git, &merge)?);
+        let branch = subject_and_member(git, &merge)?.1.branch;
         // A later merge of the same branch (newer than the revert, in member..target) re-landed it.
         let relanded = position.get(revert.as_str()).is_some_and(|&r| {
             commits[..r]
                 .iter()
-                .any(|c| c.is_merge && c.sha != merge && branch_of(c.message.lines().next().unwrap_or("")) == branch)
+                .any(|c| c.is_merge && c.sha != merge && merge_member(c.message.lines().next().unwrap_or(""), &c.trailers).branch == branch)
         });
         if relanded || !holds(git, &merge, member)? {
             continue;
@@ -390,16 +403,5 @@ mod tests {
             live_reverts(&[edge(r1, A), edge(r2, r1), edge(r3, r2)]),
             vec![edge(A, r1), edge(r2, r3)]
         );
-    }
-
-    #[test]
-    fn the_branch_is_named_from_the_merge_subject() {
-        assert_eq!(branch_of("Merge branch 'feat/x' into main"), "feat/x");
-        assert_eq!(branch_of("chore(train): merge feat/x into train 12"), "feat/x");
-        assert_eq!(branch_of("chore(train): merge feat/x (abc1234) into train 12"), "feat/x");
-        assert_eq!(branch_of("Merge feat/x (abc1234def) into trial of main"), "feat/x");
-        assert_eq!(branch_of("chore(train): merge feat/x (abc1234)"), "feat/x");
-        assert_eq!(branch_of("something else"), "something else");
-        assert_eq!(branch_of("fix: a (note)"), "fix: a (note)");
     }
 }

@@ -11,6 +11,9 @@ description = "Debrief's DuckDB store (ADR 0014): events as zstd Parquet segment
 # It links the official prebuilt libduckdb (never `bundled`, which needs several GB of RAM to compile):
 #   eval "$(crates/debrief-store-duck/scripts/fetch-libduckdb.sh "$HOME/.cache/debrief-libduckdb")"
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [dependencies]
 debrief-core = { path = "../debrief-core" }
 # Gives freed memory back to the OS when an import or an index build ends (`debrief_alloc::release`).
@@ -30,6 +33,10 @@ rayon.workspace = true
 # Full-text index (MIT).
 tantivy = { workspace = true, features = ["mmap", "lz4-compression"] }
 
+[build-dependencies]
+# The build script stages the libduckdb runtime library with `program_file::place` (a copy on macOS: rule 112).
+paddock-env = { path = "../../../../crates/paddock-env" }
+
 [features]
 # Test-only helpers (`test_scratch`) for this crate's integration tests; enabled by its own dev-dependency below.
 test-support = []
@@ -40,9 +47,12 @@ exit-hold = []
 [dev-dependencies]
 # The shared scratch_dir for fixtures that hand out a path.
 debrief-ipc = { path = "../debrief-ipc", features = ["test-support"] }
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
 debrief-store-duck = { path = ".", features = ["test-support"] }
 # The condition poll the exit test waits with (rule 49).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+# The tests include build/runtime_lib.rs, which stages libduckdb with `program_file::place` (as the build script does).
+paddock-env = { path = "../../../../crates/paddock-env" }
 # The worker's allocator environment (`allocator::worker_env`), so the memory budget test measures what ships.
 debrief-store-client = { path = "../debrief-store-client" }
 # Current resident set size on Windows, macOS and Linux (MIT OR Apache-2.0), for the memory budget test.
@@ -53,3 +63,12 @@ zip.workspace = true
 tempfile.workspace = true
 # Generates the big `.gz` of tests/regress_1_2.rs at test time.
 flate2.workspace = true
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `build.rs` stages the prebuilt libduckdb from the folder `DUCKDB_LIB_DIR` names (a machine folder; the variable is in the key).
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
+# paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes). None is
+# a repository file outside the globs.
+test-reads = []

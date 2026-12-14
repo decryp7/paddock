@@ -76,6 +76,9 @@ fn fixture() -> Fx {
     fx
 }
 
+/// Files up to this many bytes are compared as text by [`tree`], bigger ones by length.
+const TEXT_LIMIT: u64 = 4096;
+
 /// What a run leaves: the exit code, the normalised output and the files the job reads, and the folders' state.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
@@ -93,6 +96,8 @@ fn norm(text: &str, fx: &Fx) -> String {
     let dur = regex::Regex::new(r" in \d+ s\b").unwrap();
     let private = regex::Regex::new(r"<ROOT>/tmp/(tmp\.[A-Za-z0-9]+|guardian-as-user\.[0-9]+\.[0-9]+)").unwrap();
     let secs_cell = regex::Regex::new(r"\| \d+ s \|").unwrap();
+    // The guardian's failure line: `(exit 3, 1 s)`.
+    let secs_paren = regex::Regex::new(r", \d+ s\)").unwrap();
     let sizes = regex::Regex::new(r"(is|still) \d+( \(cap|;)").unwrap();
     let bash_killed = regex::Regex::new(r": line \d+: +\d+ Killed ").unwrap();
     // A hung git ends at its limit (the Rust git's own, outside a clock mark) or, with a clock mark, when the abandoned phase ends it
@@ -126,6 +131,7 @@ fn norm(text: &str, fx: &Fx) -> String {
             // The guardian step's private folder: `mktemp -d` in the shell, `guardian-as-user.<pid>.<n>` in Rust.
             let l = private.replace_all(&l, "<PRIVATE>").to_string();
             let l = secs_cell.replace_all(&l, "| N s |").to_string();
+            let l = secs_paren.replace_all(&l, ", N s)").to_string();
             // The shell says `cargo test --no-run failed`, the Rust command quotes the command (backticks) and names how it ended.
             let l = l.replace(
                 "`cargo test --no-run` failed (exit 101; output above).",
@@ -201,7 +207,11 @@ fn tree(fx: &Fx) -> Vec<String> {
             } else {
                 // The size of a file is its content: a blob compares by length, text by text.
                 let len = std::fs::metadata(&p).unwrap().len();
-                let content = if len < 400 {
+                // Text up to TEXT_LIMIT compares as text, with the fixture's folder and the step's own name normalised; a bigger file
+                // (a blob) compares by length. The limit was 400 bytes: `ci.toml` holds the fixture's folder twice and is 403 bytes
+                // (shell) against 411 (Rust, a longer header) under a test temp folder of this length, so its length differed
+                // by design and the test failed only for a longer `$TMPDIR` (the dev volume's, WP-1 of fseventsd-growth-2026-11-30).
+                let content = if len < TEXT_LIMIT {
                     let text = std::fs::read_to_string(&p)
                         .unwrap_or_default()
                         .replace(&root.display().to_string(), "<ROOT>");
@@ -328,22 +338,34 @@ fn run_one(fx: &Fx, step: &Step, rust: bool) -> Seen {
 }
 
 /// Runs both on a fresh fixture each (made by `setup`) and demands they agree; returns what the Rust command left.
+///
+/// Both fixtures are made, and their stand-ins written, here on the calling thread before either side starts a program. Written on
+/// the two threads, a stand-in's copy (`StandIn::install` falls back to a copy where the stub's folder is on another file system, as in
+/// the Linux container) can still have its write descriptor open when the other side forks, and the child keeps that copy until it
+/// execs: the shell's own exec of the stand-in then fails with "Text file busy" (ETXTBSY), which only the test kit's spawns retry
+/// (`paddock_env::text_busy`), not a script. With every write finished before the first fork there is no such window; the sides
+/// still run side by side (ADR 0103), and the setup is a few small files.
 fn same(setup: &(dyn Fn(&Fx) + Sync), step: &Step) -> Seen {
-    // The two implementations share nothing, so they run side by side (ADR 0103): the test takes the slower one, not the sum.
-    let (shell, rust) = paddock_testkit::both(
-        || {
-            let a = fixture();
-            setup(&a);
-            run_one(&a, step, false)
-        },
-        || {
-            let b = fixture();
-            setup(&b);
-            run_one(&b, step, true)
-        },
-    );
+    let (a, b) = (fixture(), fixture());
+    setup(&a);
+    setup(&b);
+    let (shell, rust) = paddock_testkit::both(|| run_one(&a, step, false), || run_one(&b, step, true));
     assert_eq!(shell, rust, "the shell (left) and the Rust command (right) differ");
     rust
+}
+
+#[test]
+fn both_fixtures_are_set_up_on_the_calling_thread_before_either_side_runs() {
+    // ETXTBSY (see `same`): a stand-in written on one side's thread while the other side forks is a program the shell cannot exec. The
+    // reproduction is the cause, not the symptom: the symptom needs a fork inside the copy's window, which a test cannot place.
+    let seen = std::sync::Mutex::new(Vec::new());
+    same(&|_| seen.lock().unwrap().push(std::thread::current().id()), &sccache_stats(None));
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(
+        seen.iter().all(|t| *t == std::thread::current().id()),
+        "setup ran on a side's own thread: {seen:?}"
+    );
 }
 
 // ---- stable-workspace ----
@@ -556,13 +578,27 @@ fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
         "the token never reaches sccache"
     );
     assert!(own.stdout.contains("Compile requests 10"), "{own:?}");
+    // No port of the job's own: sccache is never called (a server on the default port is not this job's), and the line says so.
     let default_port = same(&shim, &sccache_stats(None));
-    assert_eq!(
-        default_port.calls, "sccache --show-stats token=",
-        "a server on the default port is left running"
+    assert_eq!(default_port.calls, "", "no call without the job's port");
+    assert!(
+        default_port
+            .stdout
+            .contains("not measured: the job's server did not start (setup-rust set no server port)"),
+        "{default_port:?}"
+    );
+    assert!(!default_port.stdout.contains("Compile requests"), "{default_port:?}");
+    let mut off = sccache_stats(Some("4501"));
+    off.env.push(("PADDOCK_SCCACHE_STATE", "off:start-failed-twice".to_string()));
+    let off = same(&shim, &off);
+    assert_eq!(off.calls, "", "an off state asks nobody, whatever port the environment carries");
+    assert!(
+        off.stdout
+            .contains("not measured: the job's server did not start (start-failed-twice)"),
+        "{off:?}"
     );
     same(&|_| {}, &sccache_stats(None));
-    let broken = same(&|fx| fx.shim("sccache", |a| a.exit(2)), &sccache_stats(None));
+    let broken = same(&|fx| fx.shim("sccache", |a| a.exit(2)), &sccache_stats(Some("4501")));
     assert!(broken.stdout.contains("::notice::sccache statistics are unavailable"), "{broken:?}");
 }
 
@@ -599,8 +635,11 @@ fn build_folder_writes_the_kept_folder_to_the_included_ci_toml_and_target_in_a_c
     let host = same(&|fx| cargo_ws(fx, true), &build_folder("macOS", "spotter-rust", "s1"));
     assert!(
         host.tree.iter().any(|l| l.starts_with("f ws/.cargo/ci.toml")
-            && l.ends_with("[build]\\ntarget-dir = '<ROOT>/home/.paddock-ci/target-spotter-rust-s1'\\n\"")),
-        "cargo reads the folder from the included ci.toml: {:?}",
+            && l.contains("[build]\\ntarget-dir = '<ROOT>/home/.paddock-ci/target-spotter-rust-s1'\\n")
+            && l.ends_with(
+                "[target.'cfg(all())']\\nrustflags = ['--remap-path-prefix=<ROOT>/home/.paddock-ci/target-spotter-rust-s1=/paddock-target']\\n\""
+            )),
+        "cargo reads the folder from the included ci.toml, and the folder is remapped to one fixed name: {:?}",
         host.tree
     );
     // A container, a second slot, a config without the include, a bad name and a host job without a slot.
@@ -1032,6 +1071,8 @@ fn kept_fixture(fx: &Fx) {
             &format!("file://{}", paddock_testkit::path::text(&origin)),
         ],
     );
+    // The server's main (the branch every CI job's base is): the fixture's first commit is on it, whatever the local default branch is.
+    git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
     fx.write("profiles.txt", KEPT_PROFILES);
     std::fs::remove_dir_all(fx.p("work/abc/hostexecutor")).unwrap();
     bootstrap_at(fx, &git(fx, &repo, &["rev-parse", "HEAD"]));
@@ -1144,6 +1185,20 @@ fn kept_facts(fx: &Fx) -> Vec<String> {
             q(&["status", "--porcelain", "--ignored"]).lines().collect::<Vec<_>>()
         ),
         format!("facts: marker {}", stable.join(".git/paddock-kept-clone").exists()),
+        // What the Linux legs' full checkout has and a job reads (`git merge-base HEAD origin/main`): `none` when git cannot say.
+        format!(
+            "facts: merge-base with origin/main {}",
+            Some(q(&["merge-base", "HEAD", "origin/main"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
+        // The commit's first parent: what `baseline::merge_base` reads where HEAD is main's tip (`none` when git cannot say).
+        format!(
+            "facts: first parent of HEAD {}",
+            Some(q(&["rev-parse", "--verify", "-q", "HEAD^1"]).trim().to_string())
+                .filter(|m| !m.is_empty())
+                .unwrap_or("none".into())
+        ),
         format!("facts: remote {}", q(&["config", "remote.origin.url"]).trim()),
     ]
 }
@@ -1256,6 +1311,87 @@ fn kept_clone_reuses_the_clone_and_leaves_a_clean_tree_whatever_the_last_job_lef
         "{:?}",
         seen.tree
     );
+}
+
+/// A job on a branch commit has the server's main in its kept clone, and git can tell the branch's fork point from it (what the Linux legs'
+/// full checkout gives): `git merge-base HEAD origin/main` is the commit the branch left main at. The clone is shallow and blobless (depth 1,
+/// the speed reasons of ADR 0025), so main arrives as commits only. Nightly 9578, job 56989 (macOS paddock-dev, C186's live test): the
+/// kept clone had no usable `origin/main`, `git merge-base HEAD origin/main` failed.
+#[test]
+fn kept_clone_has_the_servers_main_and_a_merge_base_with_it_for_a_branch_commit() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let fork = std::sync::Mutex::new(String::new());
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            // Main moves on; the next job runs at a commit of a branch that left main at the first commit.
+            *fork.lock().unwrap() = git(fx, &repo, &["rev-parse", "HEAD"]);
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            git(fx, &repo, &["checkout", "-q", "-b", "side", fork.lock().unwrap().as_str()]);
+            fx.write("work-repo/crates/a/side.rs", "side");
+            git(fx, &repo, &["add", "-A"]);
+            git(fx, &repo, &["commit", "-qm", "side"]);
+            git(fx, &repo, &["push", "-q", "origin", "HEAD:refs/heads/side"]);
+        },
+        &step,
+    );
+    let fork = fork.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {fork}")),
+        "merge-base HEAD origin/main is the fork point {fork}: {:?}",
+        seen.tree
+    );
+}
+
+/// A job on main's own tip (a nightly of main): HEAD is its own merge base with `origin/main`, so the shrink-only checks
+/// (`baseline::merge_base`) take `HEAD^1`. The reused clone has the first parent after several commits landed since it was made, and the
+/// merge base is the tip. Control: a plain depth-1 clone of the same origin has no `HEAD^1`, so the probe can see the fault (nightlies 9578
+/// and 9661 reported "shrink-only rule is not enforced here" for that).
+#[test]
+fn kept_clone_has_the_first_parent_of_main_tip_after_a_reused_clone_and_several_landings() {
+    let step = kept_step("macOS", "lean", vec![]);
+    let tip = std::sync::Mutex::new((String::new(), String::new()));
+    let seen = kept_twice(
+        &step,
+        &|fx| {
+            let repo = fx.p("work-repo");
+            kept_commit(fx, "crates/a/lib.rs", "two", "two");
+            kept_commit(fx, "crates/a/lib.rs", "three", "three");
+            kept_commit(fx, "crates/a/lib.rs", "four", "four");
+            let head = kept_commit(fx, "crates/a/lib.rs", "five", "five");
+            let parent = git(fx, &repo, &["rev-parse", "HEAD^1"]);
+            *tip.lock().unwrap() = (head, parent);
+        },
+        &step,
+    );
+    let (head, parent) = tip.lock().unwrap().clone();
+    assert_eq!(seen.code, 0, "{seen:?}");
+    assert!(
+        seen.tree.contains(&format!("facts: merge-base with origin/main {head}")),
+        "HEAD is main's tip and its own merge base: {:?}",
+        seen.tree
+    );
+    assert!(
+        seen.tree.contains(&format!("facts: first parent of HEAD {parent}")),
+        "the first parent is there for baseline::merge_base: {:?}",
+        seen.tree
+    );
+    // The positive control: the old behaviour (a depth-1 clone of the commit) has no first parent.
+    let fx = fixture();
+    kept_fixture(&fx);
+    kept_commit(&fx, "crates/a/lib.rs", "two", "two");
+    let url = format!("file://{}", paddock_testkit::path::text(fx.p("origin.git")));
+    git(&fx, &fx.root(), &["clone", "-q", "--depth=1", "--no-tags", &url, "shallow"]);
+    let old = paddock_proc::command("git")
+        .args(["rev-parse", "--verify", "-q", "HEAD^1"])
+        .current_dir(fx.p("shallow"))
+        .env("HOME", fx.p("home"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!old.status.success(), "a depth-1 clone has no first parent");
 }
 
 // The kept clone is made again, never reused, when it is foreign, unmarked, too big, broken or locked, and on a tag run. One test per
@@ -1739,12 +1875,16 @@ struct Mac {
     no_plist: bool,
     /// What `getconf DARWIN_USER_TEMP_DIR` prints (`<ROOT>` filled in); empty: it fails.
     getconf: &'static str,
+    /// The program (`df`, `diskutil` or `getconf`) whose every call says `<name>: about to go` on stderr and is then killed by signal 9,
+    /// as macOS killed stand-ins run through a fresh hard link (docs/lessons.md, 2026-12-06); empty: none.
+    dies: &'static str,
 }
 
 const MAC: Mac = Mac {
     no_mount: false,
     no_plist: false,
     getconf: "<ROOT>/home/internal-temp/",
+    dies: "",
 };
 
 fn boot_machine(fx: &Fx, mac: &Mac) {
@@ -1787,6 +1927,12 @@ fn boot_machine(fx: &Fx, mac: &Mac) {
         Actions::new().stdout(&fill(mac.getconf, fx))
     };
     fx.stand_in("bin/getconf").answers(getconf).install().unwrap();
+    if !mac.dies.is_empty() {
+        fx.stand_in(&format!("bin/{}", mac.dies))
+            .answers(Actions::new().stderr(&format!("{}: about to go", mac.dies)).kills_itself())
+            .install()
+            .unwrap();
+    }
 }
 
 fn boot(args: &[&'static str], extra: Vec<(&'static str, String)>) -> Step {
@@ -1841,24 +1987,59 @@ fn boot_volume_says_which_volume_a_folder_is_on_and_where_the_boot_volumes_temp_
             "{getconf}: {seen:?}"
         );
     }
-    // What cannot be judged is internal, with the reason on standard error; a failing diskutil is internal without one.
+    // What cannot be judged is internal, with the reason on standard error; a failing diskutil is internal, and says how it ended.
     let nomount = same(&mac(Mac { no_mount: true, ..MAC }), &boot(&["external", "<ROOT>/ext/tmp"], vec![]));
     assert_eq!(nomount.code, 1);
     assert!(nomount.stdout.contains("df names no mount; treated as internal"), "{nomount:?}");
     let noplist = same(&mac(Mac { no_plist: true, ..MAC }), &boot(&["external", "<ROOT>/ext/tmp"], vec![]));
-    assert_eq!((noplist.code, noplist.stdout.as_str()), (1, ""));
+    assert_eq!(
+        (noplist.code, noplist.stdout.as_str()),
+        (1, "boot-volume: diskutil info -plist /Volumes/Ext Disk failed (exit 1)")
+    );
+}
+
+#[test]
+fn boot_volume_names_a_probe_that_dies_with_its_signal_and_its_last_words() {
+    // ER-27: `df`, `diskutil` or `getconf` killed by signal 9 is named, the same way by the shell and the Rust command, before the
+    // judgement that follows from it. The shell hid the status (`2>/dev/null`) and the Rust probe sent it to a sink, so a stand-in
+    // killed under load read as "df names no mount" with no cause (2026-12-06).
+    let mac = |m: Mac| move |fx: &Fx| boot_machine(fx, &m);
+    for (dies, said) in [
+        ("df", "boot-volume: df -P <ROOT>/ext/tmp failed (signal 9): df: about to go"),
+        (
+            "diskutil",
+            "boot-volume: diskutil info -plist /Volumes/Ext Disk failed (signal 9): diskutil: about to go",
+        ),
+        (
+            "getconf",
+            "boot-volume: getconf DARWIN_USER_TEMP_DIR failed (signal 9): getconf: about to go",
+        ),
+    ] {
+        let seen = same(&mac(Mac { dies, ..MAC }), &boot(&["temp", "<ROOT>/ext/tmp"], vec![]));
+        assert!(seen.stdout.lines().any(|l| l == said), "{dies}: {seen:?}");
+        assert!(seen.stdout.ends_with("\n<ROOT>/ext/tmp"), "{dies}: the folder stays: {seen:?}");
+    }
 }
 
 // ---- guardian-as-user ----
 
-/// A `crates` folder with a `cargo` that builds two unit-test binaries (fake programs) and a private temp folder. `proc_exit` is what
-/// the paddock-proc test binary exits with; a failing one leaves the guardian's log, as the real tests do.
+/// A `crates` folder with a `cargo` that archives the unit tests, builds the stand-in and runs nextest, and a private temp folder.
+/// `proc_exit` is what `cargo nextest run` exits with; a failing one leaves the guardian's log, as the real tests do.
 fn guardian_machine(fx: &Fx, proc_exit: i32) {
     std::fs::create_dir_all(fx.p("tmp")).unwrap();
+    std::fs::create_dir_all(fx.p("crates")).unwrap();
+    open_to_the_test_user(fx);
     // `cargo build` of the test kit's stand-in (the step builds it before it drops to the test user, ci.yml 8359) answers with
-    // cargo's artifact line; every other cargo call is the unit-test build. Both are recorded in `calls`, as `shim` does.
+    // cargo's artifact line; the nextest archive and the nextest run are the other two calls. All are recorded in `calls`, as `shim` does.
     let calls = || Actions::new().appends_with(&fx.p("calls").display().to_string(), "{name} {args} token={env:GITHUB_TOKEN}\n");
     let stand_in = fx.p("crates/target/debug/paddock-stand-in").display().to_string();
+    let run = calls().stdout_with("nextest tests: {args}");
+    let run = if proc_exit == 0 {
+        run
+    } else {
+        run.writes_with("{env:PADDOCK_PROC_GUARDIAN_LOG}", "guardian said no\n")
+            .exit(proc_exit)
+    };
     fx.stand_in("bin/cargo")
         .when_args(
             &["build"],
@@ -1866,35 +2047,44 @@ fn guardian_machine(fx: &Fx, proc_exit: i32) {
                 "{{\"reason\":\"compiler-artifact\",\"target\":{{\"name\":\"paddock-stand-in\"}},\"executable\":\"{stand_in}\"}}"
             )),
         )
-        .answers(
-            calls()
-                .stdout("   Compiling paddock-proc v0.1.0")
-                // conformance: layout-guess — a sample of cargo's own output, or the test binary it names; not a computed layout
-                .stderr("  Executable unittests src/lib.rs (target/debug/deps/paddock_proc-0123abcd)")
-                // conformance: layout-guess — a sample of cargo's own output, or the test binary it names; not a computed layout
-                .stderr("  Executable tests/it/main.rs (target/debug/deps/it-ff)")
-                // conformance: layout-guess — a sample of cargo's own output, or the test binary it names; not a computed layout
-                .stderr("  Executable unittests src/lib.rs (target/debug/deps/paddock_chromium-9f8e7d)"),
-        )
+        .when_args(&["nextest", "run"], run)
+        .answers(calls().stderr("   Archiving 4 binaries"))
         .install()
         .unwrap();
-    let proc = Actions::new().stdout_with("proc tests: {args}");
-    let proc = if proc_exit == 0 {
-        proc
-    } else {
-        proc.writes_with("{env:PADDOCK_PROC_GUARDIAN_LOG}", "guardian said no\n")
-            .exit(proc_exit)
-    };
-    // conformance: layout-guess — a sample of cargo's own output, or the test binary it names; not a computed layout
-    fx.stand_in("crates/target/debug/deps/paddock_proc-0123abcd")
-        .answers(proc)
-        .install()
-        .unwrap();
-    // conformance: layout-guess — a sample of cargo's own output, or the test binary it names; not a computed layout
-    fx.stand_in("crates/target/debug/deps/paddock_chromium-9f8e7d")
-        .answers(Actions::new().stdout_with("chromium tests: {args}"))
-        .install()
-        .unwrap();
+}
+
+/// Whether this test process is root (`id -u`; the step then takes its `setpriv` path). No `unsafe` in tests.
+fn running_as_root() -> bool {
+    TestCommand::new("id")
+        .arg("-u")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "0")
+        .unwrap_or(false)
+}
+
+/// As root the step drops to the test user (uid 65534 by default) through `setpriv`, and its stand-in cargo must then append to
+/// `<ROOT>/calls`: open the fixture (its folder, the calls file and the working folders) to every user. A user's own fixture is left as is.
+fn open_to_the_test_user(fx: &Fx) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !running_as_root() {
+            return;
+        }
+        std::fs::write(fx.p("calls"), "").unwrap();
+        for (rel, mode) in [
+            ("", 0o777),
+            ("calls", 0o666),
+            ("tmp", 0o777),
+            ("crates", 0o777),
+            ("bin", 0o755),
+            ("home", 0o755),
+        ] {
+            std::fs::set_permissions(fx.p(rel), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = fx;
 }
 
 fn guardian() -> Step {
@@ -1911,15 +2101,6 @@ fn guardian() -> Step {
     }
 }
 
-/// bash before 4.4 (macOS ships 3.2) fails `"${as_user[@]}"` of an empty array under `set -u`: the script is for the Linux image (bash 5).
-fn bash_too_old_for_the_script() -> bool {
-    let out = TestCommand::new("bash")
-        .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().unwrap_or(0) < 404
-}
-
 /// The Rust command alone on a fixture (the checks of its own output).
 fn guardian_rust(setup: &dyn Fn(&Fx)) -> Seen {
     let fx = fixture();
@@ -1932,47 +2113,58 @@ fn guardian_broken_build(fx: &Fx) {
     fx.shim("cargo", |a| a.stderr("error[E0425]: nothing here").exit(101));
 }
 
-/// The script against the command on the same three fixtures. On a bash older than 4.4 the shell side cannot run, so the case is not
-/// measured: it returns early with the reason printed (an env-gated test in the gate register, like the repo's other environment-gated
-/// tests) unless `PADDOCK_REQUIRE_SHELL_PARITY` is set, which turns "not measured" into a failure (a Linux leg sets it).
+/// The script against the command on the same three fixtures. Linux only (ER-52): the script is for the Linux image (bash 5; bash before
+/// 4.4, as macOS ships 3.2, fails `"${as_user[@]}"` of an empty array under `set -u`), so the test runs where the script runs: the
+/// Linux leg of the `paddock-dev` job in `.gitea/workflows/ci.yml` (`runs-on: ${{ matrix.os }}` with the `paddock-ci` container) compiles
+/// and runs this binary. It has no early return, so it can never pass unmeasured (ER-33).
+#[cfg(target_os = "linux")]
 #[test]
 fn guardian_as_user_matches_the_shell() {
-    if bash_too_old_for_the_script() {
-        assert!(
-            std::env::var_os("PADDOCK_REQUIRE_SHELL_PARITY").is_none(),
-            "NOT MEASURED: bash is older than 4.4 and PADDOCK_REQUIRE_SHELL_PARITY demands the shell side"
-        );
-        eprintln!(
-            "NOT MEASURED: guardian-as-user.sh parity (bash < 4.4: empty-array expansion under set -u); set PADDOCK_REQUIRE_SHELL_PARITY=1 to fail instead"
-        );
-        return;
-    }
     same(&|fx| guardian_machine(fx, 0), &guardian());
     same(&|fx| guardian_machine(fx, 3), &guardian());
     same(&guardian_broken_build, &guardian());
 }
 
+/// Every duration the two sides print is masked: the guardian's failure line names its run time (`(exit 3, 1 s)`), and two runs of
+/// one fixture can take 0 s and 1 s (the parity test above failed so in the CI image, 2026-11-25). Never a wall-time comparison (ER-12).
 #[test]
-fn guardian_as_user_builds_the_unit_tests_and_runs_the_two_guardian_cases_as_the_calling_user() {
-    // Run by a user (the test is not root: no setpriv, no sudo, ER-14), the tests run directly; the root path is the unit tests' (a fake
-    // machine records the setpriv command line).
+fn norm_masks_the_run_time_in_the_guardians_failure_line() {
+    let fx = fixture();
+    let line = |secs: u32| format!("::error::guardian-as-user: `guardian::` failed as uid 1000 (exit 3, {secs} s): x --exact.");
+    assert_eq!(norm(&line(0), &fx), norm(&line(1), &fx));
+    assert_eq!(
+        norm(&line(12), &fx),
+        "::error::guardian-as-user: `guardian::` failed as uid 1000 (exit 3, N s): x --exact."
+    );
+}
+
+#[test]
+fn guardian_as_user_archives_the_unit_tests_and_runs_the_guardian_cases_under_nextest_as_the_calling_user() {
+    // Run by a user, the tests run directly (no setpriv, no sudo, ER-14); run as root (CI's Linux image), the step drops to uid 65534
+    // through setpriv and the fixture is opened to that user. Both paths are asserted where they can run.
     let seen = guardian_rust(&|fx| guardian_machine(fx, 0));
     assert_eq!(seen.code, 0, "{seen:?}");
-    assert!(
-        seen.stdout.contains("Building the paddock-proc and paddock-chromium unit tests"),
+    assert_eq!(
+        seen.stdout.contains("Running as uid 65534: setpriv "),
+        running_as_root(),
         "{seen:?}"
     );
-    assert!(seen.stdout.contains("proc tests: guardian::"), "{seen:?}");
+    assert!(
+        seen.stdout.contains("Archiving the paddock-proc and paddock-chromium unit tests"),
+        "{seen:?}"
+    );
+    assert!(seen.stdout.contains("nextest tests: nextest run --archive-file "), "{seen:?}");
     assert!(
         seen.stdout
-            .contains("chromium tests: launch::tests::a_browser_whose_owner_is_killed"),
+            .contains(" --profile ci --no-tests=fail -E (package(paddock-proc) & test(guardian::))"),
         "{seen:?}"
     );
+    assert!(seen.stdout.contains("launch::tests::a_browser_whose_owner_is_killed"), "{seen:?}");
     assert!(seen.stdout.contains("The guardian's acting tests passed as uid "), "{seen:?}");
     assert!(seen.github_path.contains("| `guardian::` | uid "), "{seen:?}");
     assert!(
         seen.calls
-            .starts_with("cargo test --no-run --all-features -p paddock-proc -p paddock-chromium"),
+            .starts_with("cargo nextest archive --all-features -p paddock-proc -p paddock-chromium --archive-file "),
         "{seen:?}"
     );
     // A failing test: its guardian log, one error line with the command, the summary row.
@@ -1990,7 +2182,7 @@ fn guardian_as_user_builds_the_unit_tests_and_runs_the_two_guardian_cases_as_the
     assert_eq!(broken.code, 1);
     assert!(broken.stdout.contains("error[E0425]: nothing here"), "{broken:?}");
     assert!(
-        broken.stdout.contains("::error::guardian-as-user: cargo test --no-run failed"),
+        broken.stdout.contains("::error::guardian-as-user: cargo nextest archive failed"),
         "{broken:?}"
     );
 }

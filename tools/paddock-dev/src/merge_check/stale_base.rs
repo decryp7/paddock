@@ -1,6 +1,8 @@
 //! A member should be built on the train's base: the newest commit of the train's base line that the train has merged so far.
-//! **Report-only** ([`ENFORCED`] is false, ER-41, like `gates::ENFORCED`): a member that lacks it gets a `::warning::` and the
-//! exit code is unchanged, until the check has run green on a real train and the change that records it flips the switch.
+//! **Blocking** ([`ENFORCED`] is true): a member that lacks it is refused with one `::error::` line and the exit code `Findings`;
+//! the user approved the block on 2026-11-25 (the "old-base block"), after four train members built on an older main were pulled in
+//! one day (a renamed feature, the ADR 0119 job API, train l's reuse tests, the heavy share design). It ran report-only before
+//! (ER-41). The emergency override is `--old-base-anyway "<reason>"`: the member passes and the result prints the reason.
 //!
 //! The base line is declared by the train's own history, not by a second list (ER-42): a train stacked on another carries
 //! re-merge commits `chore(train): merge train/<previous> (<sha>) into train N` (also `Merge train/<previous> (<sha>) into
@@ -14,10 +16,14 @@
 //! commit ([`Base::Unknown`], ER-33); a target that is main or `origin/main` by name, or not ahead of `origin/main`
 //! ([`Base::NotATrain`]).
 
-use super::git::{Git, short};
+use crate::git::{Git, short};
 
-/// Whether a member without the base fails the check. False until a green run on a real train is recorded (ER-41).
-pub const ENFORCED: bool = false;
+/// Whether a member without the base fails the check. True by the user's decision of 2026-11-25 (the old-base block; ER-41's
+/// report-only phase is over); turning it off again is a change of that record too.
+pub const ENFORCED: bool = true;
+
+// The block is the user's decision; a build that switches it off fails here, as `gates::ENFORCED` does.
+const _: () = assert!(ENFORCED);
 
 /// The newest commits of the first-parent line that are read for a re-merge commit.
 const DEPTH: &str = "2000";
@@ -41,7 +47,12 @@ fn is_main_name(name: &str) -> bool {
 /// The earlier train a re-merge subject names (`train/<name>`), `None` when the subject is no re-merge of a train. Any case. After
 /// `merge ` comes the name, in one of three spellings: `train/<name>` (the integrator's), `branch 'train/<name>'` (git's default
 /// message) or `remote-tracking branch 'origin/train/<name>'` (the remote prefix is dropped); a trailing `(sha)` is not part of it.
-fn remerged_line(subject: &str) -> Option<String> {
+fn remerged_line(subject: &str, trailers: &str) -> Option<String> {
+    // A merge made by `merge member` says its member in a trailer, whatever its subject says; the subject is the fallback.
+    let said = crate::trailers::merge_member(subject, trailers);
+    if said.from_trailer {
+        return said.branch.to_ascii_lowercase().starts_with("train/").then_some(said.branch);
+    }
     let lower = subject.to_ascii_lowercase();
     let mut at = lower.find("merge ")? + "merge ".len();
     let mut remote = false;
@@ -83,19 +94,20 @@ pub fn base_of(git: &Git, head: &str, target_name: &str) -> Result<Base, String>
         "--first-parent".into(),
         "-n".into(),
         DEPTH.into(),
-        "--format=%H%x00%P%x00%s".into(),
+        format!("--format=%H%x00%P%x00%s%x00{}%x01", crate::trailers::TRAILERS_FORMAT),
         head.into(),
     ];
     args.extend(main.iter().chain(local_main.iter()).map(|m| format!("^{m}")));
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    for rec in git.text(&args)?.lines() {
-        let mut f = rec.splitn(3, '\0');
-        let (Some(_), Some(parents), Some(subject)) = (f.next(), f.next(), f.next()) else {
+    // Records end in \x01: a trailer block spans lines.
+    for rec in git.text(&args)?.split('\u{1}') {
+        let mut f = rec.trim_start().splitn(4, '\0');
+        let (Some(_), Some(parents), Some(subject), Some(block)) = (f.next(), f.next(), f.next(), f.next()) else {
             continue;
         };
         let parents: Vec<&str> = parents.split_whitespace().collect();
         if parents.len() == 2
-            && let Some(line) = remerged_line(subject)
+            && let Some(line) = remerged_line(subject, block)
         {
             return Ok(Base::Commit {
                 sha: parents[1].to_string(),
@@ -121,17 +133,28 @@ pub fn base_of(git: &Git, head: &str, target_name: &str) -> Result<Base, String>
     Ok(Base::Commit { sha, line: "main".into() })
 }
 
-/// The text of the problem: a warning with the report-only note, or (`enforced`) an error.
+/// The text of the problem: a warning with the report-only note, or (`enforced`) an error naming the member, the base it lacks
+/// and the next step.
 fn render(sha: &str, line: &str, train: &str, member: &str, enforced: bool) -> String {
     let level = if enforced { "error" } else { "warning" };
+    let from = if line == "main" { "origin/main" } else { line };
     format!(
-        "::{level}::merge check: {member} is built on an old base: it does not contain {}, the newest commit of {line} that {train} has merged. Next step: run `./dev merge sync-member {train}` before you merge the train into it (it lists what to re-apply), merge the train, push, then check it again.{}",
+        "::{level}::merge check: {member} is built on an old base: it does not contain {}, the newest commit of {line} that {train} has merged. Next step: merge {from} into {member} and re-run its gate (`./dev check --pre-push --member-gate --base origin/main`); `./dev merge sync-member {train}` lists what to re-apply; in an emergency pass `--old-base-anyway \"<reason>\"`.{}",
         short(sha),
         if enforced {
             ""
         } else {
             " (report-only: the exit code is unchanged)"
         }
+    )
+}
+
+/// The line printed when `--old-base-anyway` lets an old-base member through: the problem as a warning, then the reason.
+pub fn overridden(problem: &str, reason: &str) -> String {
+    format!(
+        "{} (--old-base-anyway: {})",
+        problem.replacen("::error::", "::warning::", 1).trim_end(),
+        reason.trim()
     )
 }
 
@@ -169,7 +192,7 @@ mod tests {
             ("Merge train/x (abc1234) into train/y", "train/x"),
             ("CHORE(TRAIN): MERGE TRAIN/Old (abc1234) INTO TRAIN 3", "TRAIN/Old"),
         ] {
-            assert_eq!(remerged_line(s).as_deref(), Some(want), "{s}");
+            assert_eq!(remerged_line(s, "").as_deref(), Some(want), "{s}");
         }
         for s in [
             "chore(train): merge feat/x (abc1234) into train 14",
@@ -179,7 +202,7 @@ mod tests {
             "Merge remote-tracking branch 'origin/feat/x' into train/y",
             "Merge branch 'origin/train/x' into train/y",
         ] {
-            assert_eq!(remerged_line(s), None, "{s}");
+            assert_eq!(remerged_line(s, ""), None, "{s}");
         }
     }
 

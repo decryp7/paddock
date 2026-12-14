@@ -1,0 +1,23 @@
+2026-11-29T08:15:24.2337950Z Job: crate
+2026-11-29T08:16:41.5560880Z [32;1m    Starting[0m [1m149[0m tests across [1m4[0m binaries
+2026-11-29T08:16:45.9665970Z [32;1m     Summary[0m [   4.411s] [1m149[0m tests run: [1m149[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:16:46.4717790Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-11-29T08:16:48.3637230Z [32;1m     Summary[0m [   1.892s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:16:48.8386700Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-11-29T08:16:50.8841400Z [32;1m     Summary[0m [   2.046s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:16:51.4023360Z [32;1m    Starting[0m [1m124[0m tests across [1m2[0m binaries
+2026-11-29T08:16:51.7807210Z [32;1m     Summary[0m [   0.378s] [1m124[0m tests run: [1m124[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:16:52.7498300Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T08:16:52.7501690Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T08:16:52.7505920Z Success - Post Chrome for Testing (macOS, Windows)
+2026-11-29T08:16:52.7510390Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T08:16:52.7519010Z Success - Post ./dev tool cache
+2026-11-29T08:16:52.7520740Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T08:16:52.7530760Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T08:16:52.7537470Z Success - Post ./.gitea/actions/kept-clone
+2026-11-29T08:16:52.7540110Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T08:16:52.7543330Z Success - Post ./dev tool cache
+2026-11-29T08:16:52.7544600Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T08:16:53.1913840Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T08:16:53.1922340Z Cleaning up container for job crate (macos-latest)
+2026-11-29T08:16:53.2089630Z Job succeeded

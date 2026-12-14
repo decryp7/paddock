@@ -7,7 +7,14 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
+# Test support (rule 99): the test-only hooks and fakes (`Manager::with_clock`, `fake_systemd`,
+# `privileged::trust_fake`). Enabled from `[dev-dependencies]` only, never in a shipped build (`./dev check
+# test-features`, C170).
+test-support = []
 # The Tauri adapter (`paddock_service::tauri`): the managed `ServiceControl`, the commands `service_status`,
 # `service_repair`, `service_install` and `open_login_items`, the `paddock://service` event and the health wiring. The
 # core never depends on Tauri.
@@ -58,6 +65,10 @@ windows = { version = "0.62", features = [
 windows-service = "0.8"
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-service = { path = ".", features = ["test-support"] }
+paddock-health = { workspace = true, features = ["test-support"] }
+paddock-commands = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 # The never-panics test of the parser (`corpus`, `never_panics`).
 paddock-testkit = { workspace = true }
@@ -67,3 +78,16 @@ ts-rs = "11.1"
 tauri = { workspace = true, features = ["test"] }
 # Every rendered plist must parse as a property list.
 plist = "1"
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/per_machine/tests.rs` checks every adopting app's Windows installer files against the canonical include.
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output).
+# None is a repository file outside the globs.
+test-reads = [
+    "apps/*/app/src-tauri/windows/*",
+    "apps/*/app/src-tauri/tauri.conf.json",
+    "apps/*/app/src-tauri/tauri.windows.conf.json",
+    "crates/paddock-setup/nsis/paddock-per-machine.nsh",
+]

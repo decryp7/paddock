@@ -1,6 +1,7 @@
 //! add, claim, reassign, release and drop: ADR 0083 §1 and R8's worktree cases.
 use super::Fixture;
 use paddock_testkit::{Actions, Case};
+use std::path::Path;
 
 fn p(path: &std::path::Path) -> &str {
     path.to_str().unwrap()
@@ -610,6 +611,42 @@ fn drop_removes_the_owners_clean_review_copy_with_its_lock_and_entry() {
 }
 
 #[test]
+fn drop_removes_the_build_folders_recorded_for_that_worktree_and_no_others() {
+    use paddock_dev::disk::record::{self, Kind, Record};
+    let fx = Fixture::new();
+    let path = add_copy(&fx, "copy", "agent-R");
+    let other = add_copy(&fx, "other", "agent-R");
+    // The dev-targets folder is the parent of the worktree root: the fixture's own folder.
+    let record_for = |rel: &str, wt: Option<&Path>| {
+        let dir = fx.root.join(rel);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("artifact"), vec![1u8; 8192]).unwrap();
+        if let Some(wt) = wt {
+            let mut r = Record::new(Kind::Build, "dev:gen-check");
+            r.link = wt.display().to_string();
+            record::write(&dir, &r).unwrap();
+        }
+        dir
+    };
+    let mine = record_for("gen-check/copy-aaaa", Some(&path));
+    let mine_top = record_for("copy-crates-target", Some(&path));
+    let theirs = record_for("gen-check/other-bbbb", Some(&other));
+    let unrecorded = record_for("copy-unrecorded", None);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-R"]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    assert!(!path.exists());
+    assert!(
+        !mine.exists() && !mine_top.exists(),
+        "the dropped worktree's own folders go: {}",
+        r.json
+    );
+    assert!(theirs.exists(), "another worktree's folder stays");
+    assert!(unrecorded.exists(), "a folder with no owner record is never touched");
+    assert_eq!(r.json["evicted"]["removed"].as_array().unwrap().len(), 2, "{}", r.json);
+    assert!(r.json["evicted"]["bytes"].as_u64().unwrap() >= 2 * 8192, "{}", r.json);
+}
+
+#[test]
 fn drop_refuses_what_it_does_not_own() {
     let fx = Fixture::new();
     let mine = add_copy(&fx, "copy", "agent-R");
@@ -901,6 +938,57 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
 }
 
 #[test]
+fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktree() {
+    // The CI failure (run 9539, macOS): while the first add is inside `git worktree add`, git has made `.git/worktrees/<name>`
+    // but not yet its `commondir`, and `git worktree list` (the nesting check) fails on it with exit 1. The same path is already
+    // reserved, so the second add must say "being made" (exit 4) before it lists anything. Git's own docs say nothing of
+    // concurrent adds (git-worktree(1)); the half-made admin folder is made by `add_worktree` in builtin/worktree.c.
+    let fx = Fixture::new();
+    let (path_env, reached) = fx.fake_slow_add("half");
+    let slow = fx
+        .cmd(
+            &fx.primary,
+            &[
+                "worktree",
+                "add",
+                "half",
+                "--base",
+                "origin/main",
+                "--owner",
+                "a:b",
+                "--agent",
+                "agent-S",
+            ],
+        )
+        .path_first(&path_env)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    fx.wait_inside_add(&reached);
+    let admin = fx.primary.join(".git/worktrees/half-made");
+    std::fs::create_dir_all(&admin).unwrap();
+    std::fs::write(admin.join("gitdir"), format!("{}\n", fx.path("half-made").join(".git").display())).unwrap();
+    // A folder where git expects the `commondir` file makes the read fail the same way (fatal, exit 1) without a timing window.
+    std::fs::create_dir_all(admin.join("commondir")).unwrap();
+    let dup = fx.dev(&[
+        "worktree",
+        "add",
+        "half",
+        "--base",
+        "origin/main",
+        "--owner",
+        "a:b",
+        "--agent",
+        "agent-T",
+    ]);
+    std::fs::remove_dir_all(&admin).unwrap();
+    assert_eq!(dup.code, 4, "{} {}", dup.json, dup.err);
+    assert!(dup.err.contains("being made"), "{}", dup.err);
+    assert!(slow.wait_with_output().unwrap().status.success());
+}
+
+#[test]
 fn a_failed_add_removes_its_reservation() {
     let fx = Fixture::new();
     assert_eq!(add_branch(&fx, "other", "taken", &[]).code, 0);
@@ -1129,4 +1217,74 @@ fn claim_takes_a_worktree_name_as_well_as_its_path() {
     assert_eq!(fx.owner_of(&path).as_deref(), Some("agent-A"));
     let unknown = fx.dev(&["worktree", "claim", "no-such-name", "--agent", "agent-A"]);
     assert_ne!(unknown.code, 0, "{} {}", unknown.json, unknown.err);
+}
+
+/// `worktree add` of `name` on branch `branch` from `base`, as the coordinator, with a `--json` run: the full result.
+fn add_from(fx: &Fixture, name: &str, branch: &str, base: &str, owner: &str) -> super::Run {
+    let r = fx.dev(&["worktree", "add", name, "-b", branch, "--base", base, "--owner", owner]);
+    assert_eq!(r.code, 0, "{} {}", r.json, r.err);
+    r
+}
+
+/// A branch `feat/base-work` off `origin/main` with one unlanded commit that changes `shared.txt`.
+fn base_branch_with_shared_file(fx: &Fixture) {
+    fx.git(&fx.primary, &["checkout", "-q", "-b", "feat/base-work", "origin/main"]);
+    std::fs::write(fx.primary.join("shared.txt"), "x\n").unwrap();
+    fx.git(&fx.primary, &["add", "."]);
+    fx.git(&fx.primary, &["commit", "-q", "-m", "feat: base work"]);
+    fx.git(&fx.primary, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn add_warns_naming_the_other_worktree_its_owner_and_the_shared_files_and_still_makes_the_worktree() {
+    let fx = Fixture::new();
+    base_branch_with_shared_file(&fx);
+    let first = fx.path("first");
+    add_from(&fx, "first", "feat/first-job", "origin/main", "implementer:T-7");
+    std::fs::write(first.join("shared.txt"), "edit\n").unwrap();
+    let r = add_from(&fx, "second", "feat/second-job", "feat/base-work", "implementer:T-8");
+    let warn = r.json["overlap"].as_str().unwrap();
+    assert!(
+        warn.contains("::warning::worktree add:")
+            && warn.contains(p(&first))
+            && warn.contains("implementer:T-7")
+            && warn.contains("shared.txt")
+            && warn.contains("nothing was refused"),
+        "{warn}"
+    );
+    assert!(fx.path("second").is_dir(), "a warning never blocks");
+}
+
+#[test]
+fn add_warns_for_unlanded_commits_and_for_the_same_topic_and_is_silent_otherwise() {
+    let fx = Fixture::new();
+    base_branch_with_shared_file(&fx);
+    let first = fx.path("first");
+    add_from(&fx, "first", "feat/overlap-job", "origin/main", "implementer:T-7");
+    std::fs::write(first.join("shared.txt"), "committed\n").unwrap();
+    fx.git(&first, &["add", "."]);
+    fx.git(&first, &["commit", "-q", "-m", "feat: first"]);
+    // A commit not on origin/main overlaps the base's file; no uncommitted change is needed.
+    let a = add_from(&fx, "second", "feat/other-thing", "feat/base-work", "implementer:T-8");
+    assert!(a.json["overlap"].as_str().unwrap().contains("shared.txt"), "{}", a.json);
+    // Same topic stem, nothing shared (the base is main).
+    let b = add_from(&fx, "third", "fix/overlap-job-again", "origin/main", "implementer:T-9");
+    let w = b.json["overlap"].as_str().unwrap();
+    assert!(w.contains(p(&first)) && w.contains("same topic"), "{w}");
+    // Nothing shared and another topic: silent.
+    let c = add_from(&fx, "fourth", "feat/something-else", "origin/main", "implementer:T-10");
+    assert_eq!(c.json["overlap"], "", "{}", c.json);
+    assert!(!c.err.contains("overlap"), "{}", c.err);
+}
+
+#[test]
+fn add_ignores_an_unlocked_worktree() {
+    let fx = Fixture::new();
+    base_branch_with_shared_file(&fx);
+    let first = fx.path("first");
+    add_from(&fx, "first", "feat/first-job", "origin/main", "implementer:T-7");
+    std::fs::write(first.join("shared.txt"), "edit\n").unwrap();
+    fx.git(&fx.primary, &["worktree", "unlock", p(&first)]);
+    let r = add_from(&fx, "second", "feat/first-job-two", "feat/base-work", "implementer:T-8");
+    assert_eq!(r.json["overlap"], "", "an unlocked worktree is nobody's: {}", r.json);
 }

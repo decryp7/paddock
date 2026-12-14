@@ -183,7 +183,7 @@ export function checkNsisVersion({ bytes, name }) {
   return maj > NSIS_MIN[0] || (maj === NSIS_MIN[0] && min >= NSIS_MIN[1]) ? [] : [`${name} was made by NSIS ${v}, below ${NSIS_MIN.join('.')}: a $PLUGINSDIR privilege escalation fixed in 3.11 and 3.12 (NSIS changelog) is present. Use a Tauri CLI whose bundler downloads NSIS ${NSIS_MIN.join('.')} or later`];
 }
 
-/** What the embedded program's `self-test` must say: the app's identifier, and `stop_all=present` (a build without the stopper
+/** What the embedded program's `self-test` must say: the app's identifier, `seams=absent`, and `stop_all=present` (a build without the stopper
  * would fail `stop-all` at install time). With `keyId` (a tag run: the minisign key id of the updater public key the app
  * carries, ADR 0085 D7), its `key_fingerprint` must be that key, so the program verifies updates with the app's own key. */
 export function checkSelfTest({ stdout, status, identifier, name, keyId }) {
@@ -191,6 +191,8 @@ export function checkSelfTest({ stdout, status, identifier, name, keyId }) {
   if (status !== 0) return [`${name}: paddock-setup.exe self-test did not run or failed (exit ${status ?? 'none'})`];
   const f = [];
   if (!out.includes(identifier)) f.push(`${name}: paddock-setup.exe self-test does not name ${identifier} (output: ${out.trim()})`);
+  // The test seams (cargo feature `test-seams` of paddock-setup, user decision 313) swap the registry root and the trusted accounts: never in a shipped program.
+  if (!/^seams=absent\s*$/m.test(out)) f.push(`${name}: paddock-setup.exe self-test does not say seams=absent: a program with the test seams (or one that does not say) must not ship`);
   if (!/^stop_all=present\s*$/m.test(out)) f.push(`${name}: paddock-setup.exe self-test does not say stop_all=present: this build cannot stop other sessions' programs`);
   if (keyId) {
     const got = /^key_fingerprint=(\S+)\s*$/m.exec(out)?.[1] ?? 'missing';

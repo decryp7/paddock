@@ -27,6 +27,7 @@
 //! slot is skipped (exit 0, `"ran": false`). The command sees `PADDOCK_CI_IDLE_SLOT=sN`.
 
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_CI_IDLE_SLOT;
 use paddock_cli::{CliError, Report};
 use paddock_env::winpath;
 use paddock_slots::{Announcement, FsLocks, SlotError, SlotId, SlotLocks, release as release_slot, slot_states, with_idle};
@@ -76,6 +77,9 @@ pub struct AcquireArgs {
     /// How long the holder keeps trying while every slot looks busy before it says so (milliseconds; tests shorten it).
     #[arg(long, default_value_t = DEFAULT_GRACE_MS, hide = true)]
     acquire_grace_ms: u64,
+    /// The kind of job (workflow, job and OS): its last slot is tried first, so the kept folders and the compile cache stay warm.
+    #[arg(long)]
+    key: Option<String>,
 }
 
 impl AcquireArgs {
@@ -90,6 +94,7 @@ impl AcquireArgs {
             max_hold_secs: DEFAULT_MAX_HOLD_SECS,
             holder_timeout_secs: DEFAULT_FIRST_LINE_SECS,
             acquire_grace_ms: DEFAULT_GRACE_MS,
+            key: None,
         }
     }
 }
@@ -171,6 +176,9 @@ pub struct HoldArgs {
     /// How long to keep trying while every slot looks busy (milliseconds).
     #[arg(long, default_value_t = DEFAULT_GRACE_MS, hide = true)]
     acquire_grace_ms: u64,
+    /// The kind of job whose last slot is tried first (see `acquire`).
+    #[arg(long)]
+    key: Option<String>,
 }
 
 fn check_max(max: u32) -> Result<(), CliError> {
@@ -195,7 +203,7 @@ pub fn parse_announcement(line: &str) -> Result<Announcement, CliError> {
 
 /// The holder's command line.
 pub fn holder_args(a: &AcquireArgs, owner: &Path) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "ci".into(),
         "slot".into(),
         "hold".into(),
@@ -211,7 +219,11 @@ pub fn holder_args(a: &AcquireArgs, owner: &Path) -> Vec<String> {
         a.max_hold_secs.to_string(),
         "--acquire-grace-ms".into(),
         a.acquire_grace_ms.to_string(),
-    ]
+    ];
+    if let Some(key) = &a.key {
+        args.extend(["--key".to_string(), key.clone()]);
+    }
+    args
 }
 
 /// The holder must run from somewhere that does not stand in the job folder's way: a process whose working folder or program
@@ -308,6 +320,8 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
     std::fs::create_dir_all(&a.root).map_err(|e| {
         CliError::failure(format!("{} cannot be created: {e}.", a.root.display())).with_hint("Pass a writable CI home with --root.")
     })?;
+    // Read before the holder starts (it records the slot it takes): only for the notice, the holder reads the record itself.
+    let before = a.key.as_deref().and_then(|k| FsLocks::new(&a.root).last_slot(k));
     // The holder must not inherit the runner's pipes (run 8019): a holder that keeps the step's pipe is ended with the step.
     // `spawn_detached_clearing_handles` fails closed: no holder at all rather than one that frees the slot in the middle of the job.
     let mut child =
@@ -338,6 +352,9 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
         Announcement::Slot(id, token) => {
             // The holder lives on by itself; reap nothing, wait for nothing.
             drop(child);
+            if let Some(line) = cold_slot_notice(before, id, a.max) {
+                eprintln!("{line}");
+            }
             Ok(Report::new(
                 json!({
                     "slot": id.to_string(),
@@ -361,8 +378,37 @@ pub fn acquire_with(a: &AcquireArgs, exe: &Path) -> Result<Report, CliError> {
     }
 }
 
+/// The one `::notice::` line when a job did not get the slot its kind held last (it was busy, or the pool shrank): that slot's
+/// kept folders and compile cache are not the ones this job uses, so its first build is cold. `None`: no earlier slot is known, or
+/// the job has it.
+pub fn cold_slot_notice(last: Option<SlotId>, got: SlotId, max: u32) -> Option<String> {
+    let last = last.filter(|l| *l != got)?;
+    let why = if last.number() > max {
+        format!("it is beyond the pool of {max}")
+    } else {
+        "another job holds it".to_string()
+    };
+    Some(format!(
+        "::notice::slot-affinity: this kind of job last ran in slot {last} ({why}); it runs in {got}, so its kept folders and compile cache are cold"
+    ))
+}
+
 fn holder_pid(root: &Path, id: SlotId) -> Value {
     FsLocks::new(root).read_owner(id).map_or(Value::Null, |o| json!(o.pid))
+}
+
+/// Whether the holder's lifeline still runs, asked once per look (ER-51, rule 89): `pid` is `paddock_env::lifeline`'s, the test process
+/// that started this holder through the programs above it (every test command names it; production never does, and then this always
+/// answers yes). Its identity is taken here, once, while it is waiting on the command that started this holder; a pid already gone
+/// means the test ended first, so the hold ends at its first look. From then on the identity decides, never the bare pid (rule 53):
+/// only a confirmed end counts (`has_ended`), so a process table that cannot be read keeps the slot.
+fn lifeline(pid: Option<u32>) -> impl FnMut() -> bool {
+    let id = pid.map(paddock_proc::ProcessId::of);
+    move || match id {
+        None => true,
+        Some(None) => false,
+        Some(Some(id)) => !id.has_ended(),
+    }
 }
 
 /// `dev ci slot hold` (the holder).
@@ -371,13 +417,16 @@ pub fn hold(a: &HoldArgs) -> Result<Report, CliError> {
     // Before anything else: descriptors inherited from the job (a pipe the runner waits on) must not outlive the step.
     paddock_proc::close_inherited();
     let locks = FsLocks::new(&a.root);
-    let end = paddock_slots::hold_with(
+    let mut alive = lifeline(paddock_env::lifeline::from_env());
+    let end = paddock_slots::hold_while(
         &locks,
         a.max,
         &a.owner,
         Duration::from_millis(a.poll_ms.max(1)),
         (a.max_hold_secs > 0).then(|| Duration::from_secs(a.max_hold_secs)),
         Duration::from_millis(a.acquire_grace_ms),
+        a.key.as_deref(),
+        &mut alive,
         &mut std::io::stdout(),
     )
     .map_err(failure)?;
@@ -460,7 +509,7 @@ pub fn release(a: &ReleaseArgs) -> Result<Report, CliError> {
 }
 
 /// The variable that tells an `idle-run` command which slot it holds.
-pub const IDLE_SLOT_VAR: &str = "PADDOCK_CI_IDLE_SLOT";
+pub const IDLE_SLOT_VAR: &str = PADDOCK_CI_IDLE_SLOT.name;
 
 /// `dev ci slot idle-run`.
 pub fn idle_run(a: &IdleRunArgs) -> Result<Report, CliError> {
@@ -532,10 +581,37 @@ mod tests {
         assert!(parse_announcement("hello").is_err());
     }
 
+    /// The lifeline answers: none is always alive (production), this very process is alive, and a pid nobody holds is gone at once.
+    #[test]
+    fn the_lifeline_is_alive_while_its_process_runs_and_absent_means_always() {
+        assert!(lifeline(None)(), "no lifeline: the other ends decide");
+        assert!(lifeline(Some(std::process::id()))(), "this test process runs");
+        // A child that ran and was reaped: its pid names nobody now (a new process would need the pid space to wrap meanwhile).
+        let mut done = paddock_proc::command(if cfg!(windows) { "cmd" } else { "true" });
+        if cfg!(windows) {
+            done.args(["/C", "exit"]);
+        }
+        let mut child = done.spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!lifeline(Some(pid))(), "a pid nobody holds: the starter is gone");
+    }
+
     #[test]
     fn max_is_bounded() {
         assert!(check_max(1).is_ok() && check_max(MAX_SLOTS).is_ok());
         assert!(check_max(0).is_err() && check_max(MAX_SLOTS + 1).is_err());
+    }
+
+    #[test]
+    fn the_cold_slot_notice_names_both_slots_and_appears_only_when_they_differ() {
+        let s = |n| SlotId::new(n).unwrap();
+        assert_eq!(cold_slot_notice(None, s(1), 4), None, "no record: nothing to compare");
+        assert_eq!(cold_slot_notice(Some(s(2)), s(2), 4), None, "the same slot: warm");
+        let busy = cold_slot_notice(Some(s(2)), s(1), 4).unwrap();
+        assert!(busy.starts_with("::notice::") && busy.contains("s2") && busy.contains("s1") && busy.contains("another job holds it"));
+        assert!(!busy.contains('\n'), "one line");
+        assert!(cold_slot_notice(Some(s(7)), s(1), 4).unwrap().contains("beyond the pool of 4"));
     }
 
     #[test]
@@ -548,12 +624,14 @@ mod tests {
             max_hold_secs: 9,
             holder_timeout_secs: 30,
             acquire_grace_ms: 1234,
+            key: Some("CI/crate/macOS".into()),
         };
         let args = holder_args(&a, Path::new("/abs/o"));
         assert_eq!(args[..3], ["ci", "slot", "hold"]);
         assert!(args.windows(2).any(|w| w == ["--owner", "/abs/o"]));
         assert!(args.windows(2).any(|w| w == ["--poll-ms", "7"]));
         assert!(args.windows(2).any(|w| w == ["--max-hold-secs", "9"]));
+        assert!(args.windows(2).any(|w| w == ["--key", "CI/crate/macOS"]));
         assert!(args.windows(2).any(|w| w == ["--acquire-grace-ms", "1234"]));
     }
 
@@ -628,6 +706,7 @@ mod tests {
             max_hold_secs: 0,
             holder_timeout_secs: 30,
             acquire_grace_ms: 50,
+            key: None,
         }
     }
 

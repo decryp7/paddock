@@ -14,14 +14,14 @@
 //! is `1`, which is set after the first green run of each job. The tools are `cargo deny` (every Cargo.lock that has a Cargo.toml
 //! and a deny.toml beside it) and `npm audit` (every package-lock.json).
 
-mod allow;
 mod judge;
 mod parse;
+pub mod plain;
 #[cfg(test)]
 mod tests;
 
 use crate::locks::program_for;
-pub use allow::{ALLOW_FILE, Exception, parse_allow};
+pub use crate::npm_allow::{self as allow, ALLOW_FILE, Exception, parse_allow};
 use clap::{Args, Subcommand};
 pub use judge::{Mode, Verdict, lines};
 use paddock_cli::{CliError, Exit, Report};
@@ -43,6 +43,8 @@ pub enum AuditCommand {
     Nightly(AuditArgs),
     /// Audit this tree and the merge base with `--base`: only an advisory the change adds fails, one main has too warns.
     Compare(CompareArgs),
+    /// The apps' plain npm audit of production dependencies with the family's approved exceptions (run in an app folder).
+    Npm(plain::NpmArgs),
 }
 
 /// Arguments of both commands.
@@ -364,8 +366,9 @@ impl GitBase {
 
 impl Base for GitBase {
     fn prepare(&self) -> Result<PathBuf, String> {
+        let tip = crate::base_ref::resolve(&self.root, &self.base)?;
         let sha = self
-            .git(&["merge-base", "HEAD", &self.base])
+            .git(&["merge-base", "HEAD", &tip])
             .map_err(|e| format!("{e}; fetch the history (fetch-depth 0) and the branch {}", self.base))?;
         let sha = sha.trim();
         self.release();
@@ -404,12 +407,13 @@ impl Base for GitBase {
 }
 
 fn root_of(given: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    crate::gates::command::repo_root(given.as_deref())
+    crate::repo_root::repo_root(given.as_deref())
 }
 
 /// `audit nightly` and `audit compare`.
 pub fn command(c: AuditCommand) -> Result<Report, CliError> {
     match c {
+        AuditCommand::Npm(a) => plain::command(a),
         AuditCommand::Nightly(a) => {
             let npm = a.npm();
             let root = root_of(a.root)?;

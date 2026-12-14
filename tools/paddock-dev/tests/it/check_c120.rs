@@ -76,7 +76,11 @@ fn every_shape_gives_the_same_findings_in_both_hosts() {
     );
     assert_eq!(at("scripts/c120_bad.sh"), [3, 4, 5, 8, 9]);
     assert!(at("scripts/c120_good.sh").is_empty());
-    assert_eq!(a["errors"], 0, "report-only: warnings never fail");
+    assert_eq!(
+        a["errors"], 28,
+        "blocking since ci.yml 8869 (ER-41): every unwaived site is an error"
+    );
+    assert_eq!(a["warnings"], 0);
     // A waived site is counted as waived (with its reason), not as a finding: the site's own reason beats the file's, the file's
     // reason covers `#[cfg(test)]` modules and files under tests/, and production code of the same file is still reported.
     let waived = |file: &str| -> Vec<(u64, String)> {
@@ -123,12 +127,13 @@ fn every_shape_gives_the_same_findings_in_both_hosts() {
 }
 
 #[test]
-fn this_working_tree_run_is_sound() {
+fn tree_this_working_tree_run_is_sound() {
     let root = repo();
     crate::recorded::assert_live_tree_sound("c120", &full(&root));
     assert_eq!(rust(&root)["warnings"], 0, "every site carries a waiver with a reason, or is fixed");
     assert!(
-        rust(&root)["waived"].as_array().unwrap().len() >= 20,
+        // Not a count of the tree's waivers (deleting code that carried them would fail it): one is enough to show they are listed.
+        !rust(&root)["waived"].as_array().unwrap().is_empty(),
         "the waived sites stay visible in the report"
     );
 }

@@ -11,9 +11,10 @@
 //!
 //! Names are compared without their file or module, so a test that moved is not lost.
 
-use super::diff::FileDiff;
-use super::git::{Git, short};
-use super::{Ctx, Finding, Kind, testnames, trailers};
+use super::{Ctx, Finding, Kind, testnames};
+use crate::git::{Git, short};
+use crate::git_diff::FileDiff;
+use crate::trailers;
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -190,6 +191,7 @@ pub fn check(cx: &Ctx, index: usize, base: &str, to_result: &[FileDiff]) -> Resu
             continue;
         }
         out.push(Finding {
+            commit: None,
             kind: Kind::LostTest,
             subject: name.clone(),
             detail: format!(

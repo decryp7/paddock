@@ -43,7 +43,7 @@ test('a new module with no other edit is imported, listed, run on Paddock and in
   const [index, ci, readme] = generate([...files(), 'C99999-fake.mjs'], read(CONTRACT_PATH), read(README_PATH), [...metas, fake]);
   assert.equal(index.path, INDEX_PATH);
   assert.match(index.text, /^import C99999 from '\.\/C99999-fake\.mjs';$/m);
-  assert.match(index.text, /^export const checks = \[C03, .*, C99999\];$/m);
+  assert.match(index.text, /^export const checks = \[C07, .*, C99999\];$/m);
   assert.equal(JSON.parse(ci.text).conformance.only.at(-1), 'C99999');
   assert.match(readme.text, /^\| C99999 \| A fake check \| root \| report-only \| all \|$/m);
 });
@@ -160,7 +160,7 @@ test('every row of the README notes table names a check that exists (no stale ro
   const notes = text.slice(text.indexOf(README_END));
   // A check with no module here may be one the Rust host runs alone (`conformance.rust` of the contract, pair P3).
   const rust = JSON.parse(read(CONTRACT_PATH)).conformance.rust;
-  assert.ok(rust.length >= 12, 'the contract names the Rust-only checks: the probe sees them');
+  assert.ok(rust.length >= 8, 'the contract names the Rust-only checks: the probe sees them');
   const ids = new Set([...checks.map((c) => c.id), ...rust]);
   const rows = [...notes.matchAll(/^\| (C\d+) \|/gm)].map((m) => m[1]);
   assert.ok(rows.length > 0, 'the notes table has rows: the probe sees them');

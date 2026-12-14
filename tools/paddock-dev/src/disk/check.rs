@@ -7,6 +7,7 @@
 use super::config::{CommonArgs, Settings, gib};
 use super::index::Index;
 use clap::Args;
+use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_proc::{Limits, command, run_bounded};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -75,6 +76,32 @@ pub fn free_bytes(path: &Path, df: &str) -> Result<u64, String> {
     parse_df(&out.stdout_text())
 }
 
+/// How full the disk may be (ER-24: disks stay under 70% full); `./dev disk clean --apply` says so when it leaves the disk above.
+pub const TARGET_USED_PERCENT: u8 = 70;
+
+/// The capacity column of `df -Pk` output: how many percent of the disk is used.
+pub fn parse_used_percent(text: &str) -> Result<u8, String> {
+    let line = text.lines().nth(1).ok_or("df printed no data line")?;
+    line.split_whitespace()
+        .find(|t| t.len() > 1 && t.ends_with('%') && t[..t.len() - 1].bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|t| t[..t.len() - 1].parse().ok())
+        .ok_or_else(|| "df's line has no capacity column".to_string())
+}
+
+/// How full the disk holding `path` is, asking `df` (`PADDOCK_DF` overrides the program). Not measured on Windows (the caller says so).
+pub fn used_percent(path: &Path, df: &str) -> Result<u8, String> {
+    if cfg!(windows) {
+        return Err("the used percentage is read from df, which Windows has not".to_string());
+    }
+    let mut cmd = command(df);
+    cmd.arg("-Pk").arg(path);
+    let out = run_bounded(cmd, Limits::new(Duration::from_secs(30)).max_output(1 << 16)).map_err(|e| format!("df did not run: {e}"))?;
+    if !out.success() {
+        return Err(format!("df failed: {}", out.stderr_text().trim()));
+    }
+    parse_used_percent(&out.stdout_text())
+}
+
 fn largest(s: &Settings) -> Vec<String> {
     let Some(index) = s.index.as_deref() else {
         return vec![format!(
@@ -106,7 +133,7 @@ fn largest(s: &Settings) -> Vec<String> {
 /// Runs the check; returns the exit code (0, or 1 when a disk is below the refusal level).
 pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let s = Settings::resolve(&a.common, env);
-    let df = env("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+    let df = env(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let paths = if a.paths.is_empty() {
         vec![std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))]
     } else {
@@ -169,6 +196,15 @@ pub fn run(a: &CheckArgs, env: &dyn Fn(&str) -> Option<String>, out: &mut dyn Wr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_used_percent_reads_the_capacity_column() {
+        let df =
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk7s1 3906000000 1900000000 2000000000 49% /Volumes/v\n";
+        assert_eq!(parse_used_percent(df), Ok(49));
+        assert!(parse_used_percent("Filesystem\n").is_err());
+        assert!(parse_used_percent("h\n/dev/x 1 2 3 mounted\n").is_err());
+    }
+
     use super::*;
     use crate::disk::index::{Index, SizeRow};
     use paddock_testkit::StandIn;

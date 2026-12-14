@@ -1,0 +1,8 @@
+2026-12-06T12:15:07.5398070Z Job: ui
+2026-12-06T12:19:06.6217383Z Success - Post ./.gitea/actions/job-record
+2026-12-06T12:19:06.6436975Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T12:19:06.6658014Z Success - Post ./dev tool cache
+2026-12-06T12:19:06.6869662Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T12:19:06.8677225Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:19:06.8677869Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-12-06T12:19:07.8976740Z Job succeeded

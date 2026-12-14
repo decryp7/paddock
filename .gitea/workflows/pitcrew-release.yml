@@ -15,12 +15,18 @@
 # (a Gitea access token with write:repository) and, once there is a Developer ID, APPLE_SIGNING_IDENTITY.
 
 name: pitcrew-release
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   push:
     tags: ["pitcrew-v*"]
   workflow_dispatch:
     inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
       gates:
         description: "Also run Pitcrew's gates (ci.yml legs) before the installers"
         type: boolean
@@ -42,10 +48,13 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      # 'true' when the app is not active (docs/ci-active-apps.toml): the verdict says so instead of failing a manual run.
+      inactive: ${{ steps.plan.outputs.inactive }}
     env:
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
@@ -62,7 +71,7 @@ jobs:
           tag-pattern: pitcrew-v*
           nightly-marker: "false"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          release: "true"
+          workflow: pitcrew-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/pitcrew-v') || github.event.inputs.gates == 'true' }}
 
@@ -114,6 +123,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -146,6 +156,7 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
@@ -162,10 +173,11 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.gitea/actions/release-verdict
         with:
           app: pitcrew
           plan-run: ${{ needs.plan.outputs.run }}
+          skip-reason: ${{ needs.plan.outputs.inactive == 'true' && 'inactive' || '' }}
           release-result: ${{ needs.release.result != 'skipped' && needs.release.result || needs.installers.result }}
           gates-result: ${{ needs.gates.result }}

@@ -1,0 +1,371 @@
+[
+ {
+  "name": "fixture: a high advisory is a finding",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{\"picomatch\":{\"name\":\"picomatch\",\"severity\":\"high\",\"isDirect\":false,\"via\":[{\"source\":1,\"name\":\"picomatch\",\"dependency\":\"picomatch\",\"title\":\"picomatch vulnerable to ReDoS\",\"url\":\"https://github.com/advisories/GHSA-fc5q-39xc-vjpf\",\"severity\":\"high\",\"range\":\"<=4.0.7\"}],\"effects\":[\"fdir\"]},\"fdir\":{\"name\":\"fdir\",\"severity\":\"high\",\"isDirect\":true,\"via\":[\"picomatch\"],\"effects\":[]}},\"metadata\":{\"dependencies\":{\"total\":120}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: GHSA-fc5q-39xc-vjpf high in picomatch: picomatch vulnerable to ReDoS https://github.com/advisories/GHSA-fc5q-39xc-vjpf. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "fixture: positive control: the same report without the advisory finds nothing",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{},\"metadata\":{\"dependencies\":{\"total\":120}}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "npm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "fixture: a moderate advisory is below the level",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{\"picomatch\":{\"name\":\"picomatch\",\"severity\":\"moderate\",\"isDirect\":false,\"via\":[{\"source\":1,\"name\":\"picomatch\",\"dependency\":\"picomatch\",\"title\":\"picomatch vulnerable to ReDoS\",\"url\":\"https://github.com/advisories/GHSA-fc5q-39xc-vjpf\",\"severity\":\"moderate\",\"range\":\"<=4.0.7\"}],\"effects\":[\"fdir\"]},\"fdir\":{\"name\":\"fdir\",\"severity\":\"moderate\",\"isDirect\":true,\"via\":[\"picomatch\"],\"effects\":[]}},\"metadata\":{\"dependencies\":{\"total\":120}}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "npm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "fixture: a critical advisory is a finding",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{\"picomatch\":{\"name\":\"picomatch\",\"severity\":\"critical\",\"isDirect\":false,\"via\":[{\"source\":1,\"name\":\"picomatch\",\"dependency\":\"picomatch\",\"title\":\"picomatch vulnerable to ReDoS\",\"url\":\"https://github.com/advisories/GHSA-fc5q-39xc-vjpf\",\"severity\":\"critical\",\"range\":\"<=4.0.7\"}],\"effects\":[\"fdir\"]},\"fdir\":{\"name\":\"fdir\",\"severity\":\"critical\",\"isDirect\":true,\"via\":[\"picomatch\"],\"effects\":[]}},\"metadata\":{\"dependencies\":{\"total\":120}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: GHSA-fc5q-39xc-vjpf critical in picomatch: picomatch vulnerable to ReDoS https://github.com/advisories/GHSA-fc5q-39xc-vjpf. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "fixture: no vulnerabilities key is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"metadata\":{}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit's answer has no `vulnerabilities` object. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: vulnerabilities that is not an object is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":[],\"metadata\":{}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit's answer has no `vulnerabilities` object. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: vulnerabilities null is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":null,\"metadata\":{}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit's answer has no `vulnerabilities` object. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: an error object is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"error\":{\"code\":\"ENOTFOUND\",\"summary\":\"request to https://registry.npmjs.org failed\"}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit answered with request to https://registry.npmjs.org failed. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: zero dependencies is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{},\"metadata\":{\"dependencies\":{\"total\":0}}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit saw no dependencies (metadata.dependencies.total is 0). A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: an unknown severity is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"auditReportVersion\":2,\"vulnerabilities\":{\"picomatch\":{\"name\":\"picomatch\",\"severity\":\"catastrophic\",\"isDirect\":false,\"via\":[{\"source\":1,\"name\":\"picomatch\",\"dependency\":\"picomatch\",\"title\":\"picomatch vulnerable to ReDoS\",\"url\":\"https://github.com/advisories/GHSA-fc5q-39xc-vjpf\",\"severity\":\"catastrophic\",\"range\":\"<=4.0.7\"}],\"effects\":[\"fdir\"]},\"fdir\":{\"name\":\"fdir\",\"severity\":\"catastrophic\",\"isDirect\":true,\"via\":[\"picomatch\"],\"effects\":[]}},\"metadata\":{\"dependencies\":{\"total\":120}}}",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit named an unknown severity (\"catastrophic\") for picomatch. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: a report that is not an object is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "[1]",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit's answer has no `vulnerabilities` object. A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "fixture: text that is not JSON is not measured",
+  "allow": {
+   "allow": []
+  },
+  "report": "npm error network",
+  "today": "2026-11-20",
+  "exit": 6,
+  "stdout": "",
+  "stderr": "::error::npm-audit: NOT MEASURED: npm audit printed no JSON (npm error network). A missing measurement never counts as a pass. Next step: run `npm audit --omit=dev` in <CWD> where npm and the network work, or pass a saved report.\n"
+ },
+ {
+  "name": "a clean report",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{},\"metadata\":{\"dependencies\":{\"total\":3}}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "npm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "one blocked finding",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-zzzz-zzzz-zzzz\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: GHSA-zzzz-zzzz-zzzz high in picomatch: ReDoS https://github.com/advisories/GHSA-zzzz-zzzz-zzzz. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "one allowed finding",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "npm-audit: GHSA-aaaa-bbbb-cccc (picomatch, high) allowed until 2026-12-18: build tool only (approved by user, 2026-11-18)\nnpm-audit: 1 high or critical advisory(ies), 1 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "allowed on the day before the review day",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-12-17",
+  "exit": 0,
+  "stdout": "npm-audit: GHSA-aaaa-bbbb-cccc (picomatch, high) allowed until 2026-12-18: build tool only (approved by user, 2026-11-18)\nnpm-audit: 1 high or critical advisory(ies), 1 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "on the review day the entry expired and the finding blocks",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-12-18",
+  "exit": 1,
+  "stdout": "::error::npm-audit: the exception for GHSA-aaaa-bbbb-cccc expired on 2026-12-18. Next step: renew it with the user's approval (ER-46) or remove it in scripts/npm-audit-allow.json.\n::error::npm-audit: GHSA-aaaa-bbbb-cccc high in picomatch: ReDoS https://github.com/advisories/GHSA-aaaa-bbbb-cccc. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 1 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "after the review day",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2027-01-05",
+  "exit": 1,
+  "stdout": "::error::npm-audit: the exception for GHSA-aaaa-bbbb-cccc expired on 2026-12-18. Next step: renew it with the user's approval (ER-46) or remove it in scripts/npm-audit-allow.json.\n::error::npm-audit: GHSA-aaaa-bbbb-cccc high in picomatch: ReDoS https://github.com/advisories/GHSA-aaaa-bbbb-cccc. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 1 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "an entry that matches nothing is unused",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "::warning::npm-audit: GHSA-aaaa-bbbb-cccc is allowed but no longer found here; remove it from scripts/npm-audit-allow.json when no app reports it.\nnpm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "an expired entry that matches nothing",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{}}",
+  "today": "2026-12-18",
+  "exit": 1,
+  "stdout": "::error::npm-audit: the exception for GHSA-aaaa-bbbb-cccc expired on 2026-12-18. Next step: renew it with the user's approval (ER-46) or remove it in scripts/npm-audit-allow.json.\nnpm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 1 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "moderate is no finding",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"moderate\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"moderate\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"moderate\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 0,
+  "stdout": "npm-audit: 0 high or critical advisory(ies), 0 allowed, 0 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "critical blocks",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"critical\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"critical\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-yyyy-yyyy-yyyy\"}]},\"fdir\":{\"severity\":\"critical\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: GHSA-yyyy-yyyy-yyyy critical in picomatch: ReDoS https://github.com/advisories/GHSA-yyyy-yyyy-yyyy. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "an advisory without a GHSA url takes npm-<source>",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://example.org/a\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: npm-1 high in picomatch: ReDoS https://example.org/a. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "no url at all",
+  "allow": {
+   "allow": []
+  },
+  "report": "{\"vulnerabilities\":{\"a\":{\"severity\":\"high\",\"via\":[{\"source\":9,\"name\":\"a\",\"severity\":\"high\"}]}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "::error::npm-audit: npm-9 high in a:  . Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 1 high or critical advisory(ies), 0 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "two findings, one allowed",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]},\"other\":{\"severity\":\"critical\",\"via\":[{\"source\":2,\"name\":\"other\",\"severity\":\"critical\",\"title\":\"RCE\",\"url\":\"https://github.com/advisories/GHSA-wwww-wwww-wwww\"}]}}}",
+  "today": "2026-11-20",
+  "exit": 1,
+  "stdout": "npm-audit: GHSA-aaaa-bbbb-cccc (picomatch, high) allowed until 2026-12-18: build tool only (approved by user, 2026-11-18)\n::error::npm-audit: GHSA-wwww-wwww-wwww critical in other: RCE https://github.com/advisories/GHSA-wwww-wwww-wwww. Next step: update the dependency, or ask the user to approve an exception in scripts/npm-audit-allow.json (ER-46).\nnpm-audit: 2 high or critical advisory(ies), 1 allowed, 1 not allowed, 0 expired exception(s).\n",
+  "stderr": ""
+ },
+ {
+  "name": "broken allow list (not user)",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "coordinator",
+     "approved": "2026-11-18",
+     "reviewBy": "2026-12-18"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 2,
+  "stdout": "",
+  "stderr": "::error::npm-audit: <ALLOW> is broken: entry 1 (GHSA-aaaa-bbbb-cccc): approvedBy = \"coordinator\" but this needs the user. Next step: fix the entry (id, reason, approvedBy, approved, reviewBy).\n"
+ },
+ {
+  "name": "broken allow list (91 days)",
+  "allow": {
+   "allow": [
+    {
+     "id": "GHSA-aaaa-bbbb-cccc",
+     "reason": "build tool only",
+     "approvedBy": "user",
+     "approved": "2026-11-18",
+     "reviewBy": "2027-02-17"
+    }
+   ]
+  },
+  "report": "{\"vulnerabilities\":{\"picomatch\":{\"severity\":\"high\",\"via\":[{\"source\":1,\"name\":\"picomatch\",\"severity\":\"high\",\"title\":\"ReDoS\",\"url\":\"https://github.com/advisories/GHSA-aaaa-bbbb-cccc\"}]},\"fdir\":{\"severity\":\"high\",\"via\":[\"picomatch\"]}}}",
+  "today": "2026-11-20",
+  "exit": 2,
+  "stdout": "",
+  "stderr": "::error::npm-audit: <ALLOW> is broken: entry 1 (GHSA-aaaa-bbbb-cccc): the review day is more than 90 days after the approval day. Next step: fix the entry (id, reason, approvedBy, approved, reviewBy).\n"
+ }
+]

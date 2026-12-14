@@ -1,0 +1,254 @@
+# Mutation testing of the landed diff (user decision 143, 2026-11-28; the check itself is decision 127): cargo-mutants `--in-diff`
+# over the Rust functions of tools/paddock-dev and crates/ that a landing changed, to find a test or a guard that never reaches the code
+# it claims to check (`./dev mutants gate`, tools/paddock-dev/src/mutants_gate.rs).
+#
+# It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made trains queue
+# 43 to 62 minutes. It runs after a landing (a push to main) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
+# `::warning::` annotation naming the function and the mutation, and the run stays green. A shard whose positive control fails, and a run
+# that measured nothing, end red (rule 113: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
+#
+# What it does:
+#   plan    the base (the push's `before`, else the `base` input, else the commit's first parent), then `./dev mutants plan`: how many
+#           mutants the diff has; at most MAX_PER_LANDING (60) of them are chosen, round-robin over the changed functions (user decision
+#           2026-11-28), the rest NOT MEASURED; the chosen are split in slices (one more for each SHARD_TARGET mutants up to MAX_SHARDS, then as
+#           many as keep each within MAX_PER_SHARD). Every shard makes the same choice from its own listing of the same diff.
+#   shards  one leg per started slice, TWO AT A TIME (`max-parallel: 2`, user decision 2026-11-28), each `./dev mutants gate --shard k/n`; each prints one
+#           `mutants shard result:` line. A mutant's tests stop at the first failure and its build is incremental (mutants_gate.rs,
+#           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
+#   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
+#
+# How it yields to trains, and never holds capacity one needs (ER-43): the Linux runner has 3 slots (conformance/ci/runner-slots.json).
+#   1. The plan job and every shard first ask `./dev ci schedule-skip --any-event`: while a train's dispatch run on `train/*` is queued or
+#      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
+#      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
+#      the record line: dispatch this workflow again with `base` set to it.
+#   2. At most two shards run at once (Gitea Actions has no "parallel only when idle": each shard's own check above is what makes the
+#      second one yield, since it runs that check when it starts), so this workflow holds at most two of the three slots: a train queued
+#      meanwhile starts on the third at once, the shards still waiting end at their check, and a train job that needs a second slot waits
+#      for at most one shard (SHARD_TARGET mutants, about 35 minutes expected, `timeout-minutes` below). No job of this workflow waits on a
+#      slot (ER-43).
+#   3. A newer landing queues behind a running run (`concurrency`, no cancel: cancelling would lose the older diff).
+# A run that cannot read the Actions runs proceeds (fail open, with a warning), as the scheduled runs do.
+
+name: mutants
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+      base:
+        description: "Diff from this commit (empty: the commit's first parent). Use it for a diff a run skipped for a train."
+        required: false
+        default: ""
+
+concurrency:
+  group: mutants
+  cancel-in-progress: false
+
+env:
+  # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 40
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+      selected: ${{ steps.plan.outputs.selected }}
+      slices: ${{ steps.plan.outputs.slices }}
+      base: ${{ steps.base.outputs.base }}
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      # The whole history: the base is a commit of main's past.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      - name: Yield to a train
+        id: yield
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+        run: |
+          out=$(mktemp)
+          if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow mutants.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::mutants: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
+          echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
+      - name: The base of the diff
+        id: base
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        env:
+          INPUT_BASE: ${{ github.event.inputs.base }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          base="$INPUT_BASE"
+          if [ -z "$base" ]; then base="$BEFORE"; fi
+          # A push that creates a branch has an all-zero `before`; a dispatch without a base has none: the commit's first parent.
+          if [ -z "$base" ] || [ -z "${base//0/}" ]; then base=$(git rev-parse HEAD^1) || { echo "::error::mutants: no base to diff from (no input, no push before, no parent). Next step: dispatch with a base"; exit 1; }; fi
+          case "$base" in -*) echo "::error::mutants: base '$base' is not a commit"; exit 1 ;; esac
+          git rev-parse --verify --quiet "$base^{commit}" >/dev/null || { echo "::error::mutants: base '$base' is not a commit of this checkout. Next step: dispatch with a commit of main"; exit 1; }
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "mutants: diff $base..$(git rev-parse HEAD)"
+      # The pinned cargo-mutants (ER-26): the version is `mutants_gate::PIN`, read through `./dev mutants pin` (one definition), built
+      # with `cargo install --locked` (compiled through sccache).
+      - name: Install the pinned cargo-mutants
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        run: |
+          pin=$(./dev mutants pin)
+          if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
+            cargo install cargo-mutants --version "$pin" --locked
+          fi
+      - name: Plan the shards from the mutant count
+        id: plan
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        env:
+          BASE: ${{ steps.base.outputs.base }}
+        run: ./dev mutants plan --base "$BASE"
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+  shards:
+    name: mutants (shard ${{ matrix.shard }})
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    # Two shards at once (user decision 2026-11-28): at most two of the three Linux slots, so a train always finds one, and each shard
+    # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # Root in the Linux container: Chromium needs the opt-in to start without its sandbox, as in ci.yml's crates job. Without it every
+      # real-browser test of paddock-chromium failed the unmutated tree, so no mutant of `crates` was measured (run 9400, shard 0/12).
+      PADDOCK_BROWSER_NO_SANDBOX: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # A train may have been dispatched since the plan: this shard then ends here, before it builds anything.
+      - name: Yield to a train
+        id: yield
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+        run: |
+          out=$(mktemp)
+          if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow mutants.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::mutants: ./dev ci schedule-skip did not run; this shard proceeds (fail open)"; skip=false; fi
+          echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned cargo-mutants
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        run: |
+          pin=$(./dev mutants pin)
+          if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
+            cargo install cargo-mutants --version "$pin" --locked
+          fi
+      # The inputs and generator tests read the cargo metadata of tools/throttle offline: its packages must be in the job's cargo home
+      # (as the paddock-dev job fetches them); without them the unmutated tree's tests fail ("no matching package named `utf_types`", trial 9334).
+      - name: Fetch the other tools' dependencies
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        working-directory: tools
+        run: |
+          for t in throttle; do
+            (cd "$t" && cargo fetch --locked) || { echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
+          done
+      - name: Mutants in the changed functions (report-only)
+        if: ${{ steps.yield.outputs.skip != 'true' }}
+        env:
+          BASE: ${{ needs.plan.outputs.base }}
+          SHARD: ${{ matrix.shard }}
+        run: ./dev mutants gate --base "$BASE" --shard "$SHARD"
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+  # The record the coordinator reads: what was planned (or why nothing ran) and, per planned shard, whether it measured all of its slice,
+  # part of it, or nothing (`./dev mutants record`, src/mutants_gate/record.rs: each shard's result line, read from its job log through the
+  # Actions API). A shard that yielded to a train, was cancelled or refused its slice is NOT MEASURED there by name, with the base to dispatch
+  # again (runs 9393 and 9400 lost ten and eleven shards behind a green "shards success"). The findings are the `::warning file=...::mutants:
+  # MISSED in ...` annotations of each shard job.
+  record:
+    name: record
+    needs: [plan, shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: 15
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - name: Nothing planned
+        if: ${{ needs.plan.outputs.base == '' }}
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          PLAN: ${{ needs.plan.result }}
+        run: |
+          line="mutants record: $HEAD_SHA NOT MEASURED: the plan did not run its diff (plan $PLAN): yielded to a train or failed. Next step: dispatch mutants.yml with base set to the previous main tip"
+          echo "::warning::$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+          # Rule 113: a run that measured nothing is not measured (6), never green.
+          exit 6
+      - name: No mutants
+        if: ${{ needs.plan.outputs.base != '' && needs.plan.outputs.run != 'true' }}
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          BASE: ${{ needs.plan.outputs.base }}
+          COUNT: ${{ needs.plan.outputs.count }}
+        run: |
+          line="mutants record: $BASE..$HEAD_SHA planned ${COUNT:-0} mutants, no shard (the plan's own lines say why)"
+          echo "::notice::$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: ${{ needs.plan.outputs.run == 'true' }}
+        with:
+          persist-credentials: false
+      - uses: ./.gitea/actions/setup-rust
+        if: ${{ needs.plan.outputs.run == 'true' }}
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      - name: Record
+        if: ${{ needs.plan.outputs.run == 'true' }}
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.sha }}
+          BASE: ${{ needs.plan.outputs.base }}
+          COUNT: ${{ needs.plan.outputs.count }}
+          SELECTED: ${{ needs.plan.outputs.selected }}
+          SLICES: ${{ needs.plan.outputs.slices }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+        run: ./dev mutants record --base "$BASE" --head "$HEAD_SHA" --count "${COUNT:-0}" --selected "${SELECTED:-0}" --slices "${SLICES:-0}" --shards "$SHARDS"

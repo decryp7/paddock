@@ -8,7 +8,7 @@
 "conclusion": "success",
 "started_at": "2026-11-09T06:00:11+08:00",
 "completed_at": "2026-11-09T06:00:26+08:00",
-"runner_name": "Gitea Action Runner (d-gtr9)",
+"runner_name": "Gitea Action Runner (box-1)",
 "steps": [
 {
 "name": "Run actions/checkout@v4",
@@ -145,7 +145,7 @@
 "conclusion": "success",
 "started_at": "2026-11-09T06:07:39+08:00",
 "completed_at": "2026-11-09T06:08:30+08:00",
-"runner_name": "Gitea Action Runner (d-gtr9)",
+"runner_name": "Gitea Action Runner (box-1)",
 "steps": [
 {
 "name": "Run actions/checkout@v4",

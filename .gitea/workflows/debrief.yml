@@ -20,6 +20,8 @@
 # updater key (PADDOCK_TAURI_SIGNING_PRIVATE_KEY, _PASSWORD and PADDOCK_TAURI_UPDATER_PUBKEY).
 
 name: debrief
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   push:
@@ -27,8 +29,12 @@ on:
     tags: ["debrief-v*"]
   # Nightly on the default branch (main), with the installers. Scheduled runs start at night local time (UTC+8). The
   # Windows legs start after the Proxmox backup window (00:00 to 04:00 local) and are staggered; see docs/ci-schedules.md.
+  # Weekly, Sunday 08:03 UTC+8 (user decision 193, 2026-11-30, ER-33): the one scheduled FULL run of Debrief, whatever docs/ci-active-apps.toml
+  # says (a schedule event plans every app, active_apps::every_app). It starts after the Proxmox window and its 05:00 Windows margin, and
+  # after the nightly's longest run (05:30 + 123 min = 07:33); it still yields to a train. There is no daily run that ends with only its plan
+  # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 22 * * *" # 06:03 UTC+8, Windows leg
+    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -37,6 +43,10 @@ on:
         default: false
       since_run:
         description: "Rerun only what failed in this finished debrief.yml run (its API id, as ./dev ci dispatch and ./dev wait --ci-run print it; not its run number): the failed jobs, the failed e2e shards, inside rust tests only the failed nextest tests and inside the frontend job only the failed vitest files (./dev plan --ci --app debrief; ER-10). A full run's failures need bundles: true too. A full run before landing catches the rest."
+        required: false
+        default: ""
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
         required: false
         default: ""
 
@@ -83,6 +93,10 @@ jobs:
       rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}
       rust_test_filter: ${{ steps.plan.outputs.rust_test_filter }}
       rust_test_macos_filter: ${{ steps.plan.outputs.rust_test_macos_filter }}
+      # OS-scoped tests (apps/debrief/paddock.ci.json `hostTests`, ./dev plan --ci --app debrief): the packages the macOS tests job builds
+      # and tests, those with OS-specific code; Linux tests every crate. Empty: every crate (and in a rerun, the failed tests name themselves).
+      host_packages_macos: ${{ steps.plan.outputs.host_packages_macos }}
+      host_filter_macos: ${{ steps.plan.outputs.host_filter_macos }}
       frontend_include: ${{ steps.plan.outputs.frontend_include }}
       e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
       full: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/debrief-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
@@ -90,7 +104,7 @@ jobs:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       # The whole history: the plan's base can be any older commit.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
@@ -107,18 +121,42 @@ jobs:
           path: .nightly-green
           key: debrief-nightly-green-${{ github.sha }}
           lookup-only: true
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.green.outcome != 'skipped'
+        with:
+          name: debrief-green
+          key: debrief-nightly-green-${{ github.sha }}
+          hit: ${{ steps.green.outputs.cache-hit }}
+          matched: ${{ steps.green.outputs.cache-matched-key }}
+          saved: n/a
 
-      # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12).
+      # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
+          max-gap-hours: "192"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
+      # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
+      # dispatch, when main fast-forwards to its head) ends early. Only a full green run with no FLAKY test counts (tag.yml's verdict
+      # reader needs one); anything unreadable runs the commit (./dev ci reuse fails open).
+      - name: Reuse a full green run of this commit
+        id: reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        shell: bash
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        run: ./dev ci reuse --workflow debrief.yml
 
       - name: Decide
         id: plan
         shell: bash
         env:
+          REUSE: ${{ steps.reuse.outputs.reuse }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
@@ -135,8 +173,10 @@ jobs:
           # at the end says whether the run was complete.
           PLAN_MODE_FULL: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/debrief-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
         run: |
-          echo "plan mode: full=$PLAN_MODE_FULL"
           run=$(./dev plan --ci --app debrief)
+          # Only the affected tests (the graph planner's `partial`): never a full run; the mode line says so (P2-4).
+          if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
+          echo "plan mode: full=$PLAN_MODE_FULL"
           if [ "$EVENT" = schedule ] && [ "$GREEN" = true ]; then
             run=false
             echo "::notice::main has not changed since the last green run ($SHA); skipping."
@@ -153,13 +193,25 @@ jobs:
               echo "::notice::commit is tagged $tag; the tag run is the gate."
             fi
           fi
+          if [ "$REUSE" = true ]; then
+            run=false
+            echo "::notice::a full green run already tested this commit; this run reuses it."
+          fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          # The line `./dev ci verdict` trusts (plan_since::COMPLETE_LINE), printed after every decision above: the plan ran its jobs,
-          # this is not a rerun of failures and the mode is full. The scope line at the top is logged before these decisions, so a
-          # run skipped for a train or an unchanged main, or a since_run dispatch, would pass for full on it.
+          # The scope this run declares, printed after every decision above (ADR 0113): what the run did against what a push to main
+          # does, which `./dev ci verdict` compares. A run skipped for a train, an unchanged main, a tagged commit or a reuse ran
+          # nothing (run=false); a since_run dispatch is a rerun; a run that is not full tests one engine, a full run both.
+          # REPORT-ONLY PHASE (ER-41, ADR 0113): until docs/ci-scope-first-runs.toml names debrief.yml, `./dev ci verdict` still decides on
+          # the line below and prints the scope view as a notice. Recording the first green scope run (`./dev ci scope-record`) switches
+          # the reader; the block is deleted in the same change.
           complete=false
           if [ "$run" = true ] && [ -z "$PLAN_SINCE_RUN" ] && [ "$PLAN_MODE_FULL" = true ]; then complete=true; fi
           echo "plan verdict: complete=$complete"
+          # OS-scoped tests (hostTests): this run's macOS tests covered only the packages with OS-specific code when the plan named some;
+          # a tag then cannot rest on it (`ci verdict --tag`).
+          os_scoped=false
+          if [ -n "$(sed -n 's/^host_packages_macos=//p' "$GITHUB_OUTPUT")" ]; then os_scoped=true; fi
+          ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped" --full-engines chromium,webkit --legs "e2e_shards=$(sed -n 's/^e2e_shards=//p' "$GITHUB_OUTPUT" | tail -1)"
 
       # ADR 0060 3.2: the lint-adoption ratchet of Debrief (docs/gates.toml [[ratchet]] C13) must be empty before the release it names
       # (debrief-v1.2.0) or a later one is tagged. A tag run refuses at once, before anything is built. Only the ratchets of this
@@ -168,6 +220,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
         if: startsWith(github.ref, 'refs/tags/debrief-v')
       - name: Refuse the tag while the lint adoption list is not empty (C100 ratchet)
         if: startsWith(github.ref, 'refs/tags/debrief-v')
@@ -189,13 +243,15 @@ jobs:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: ./.gitea/actions/setup-rust
         with:
           components: clippy rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # Cheap and first: a formatting slip fails in seconds.
       - name: Format
@@ -234,11 +290,14 @@ jobs:
       DEBRIEF_TEST_APP_BUDGETS: ${{ github.event_name == 'schedule' && '1' || '0' }}
       # A missing test browser fails the real-browser tests instead of skipping them.
       DEBRIEF_REQUIRE_TEST_BROWSER: "1"
+      # A missing libduckdb fails the real store worker test instead of leaving it not measured (a developer machine's `./dev debrief test-setup`
+      # makes the worker and the library; CI's libduckdb step and the test's own build make them here).
+      DEBRIEF_REQUIRE_STORE_WORKER: "1"
       # Chromium refuses to run as root, which the job's container is: the explicit root-only opt-in to start without the
       # sandbox (a user's browser keeps it). The window needs a display: the Tests step runs on a virtual one.
       DEBRIEF_BROWSER_NO_SANDBOX: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
       # and the leak check never touch a folder other runs use. The socket folder goes with the job's last step.
@@ -248,6 +307,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # The pinned cargo-nextest (the image's; the step fails when it is another version).
       - uses: ./.gitea/actions/host-tools
@@ -284,21 +345,23 @@ jobs:
       - name: Tests (workspace)
         env:
           RERUN_FILTER: ${{ needs.plan.outputs.rust_test_filter }}
-        run: xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
+        run: |
+          # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
+          if [ -n "$RERUN_FILTER" ]; then
+            cargo nextest list --workspace -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
+          fi
+          xvfb-run -a cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
 
       - name: Test report (JUnit)
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: rust-tests-junit
           path: apps/debrief/target/nextest/ci/junit.xml
           if-no-files-found: ignore
 
-      # nextest does not run doc tests. This step and the next ones run even after the tests failed (each names what broke).
-      - name: Doc tests (workspace)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
-        run: cargo test --workspace --doc
-
+      # The next steps run even after the tests failed (each names what broke). No doc tests: they are off (crates/README.md, "Doctests").
       # Tests clean up after themselves (docs/testing/temp-leaks.md): a debrief-* / imt-* folder left behind fails the job.
       - name: No temp folders left behind
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
@@ -308,12 +371,16 @@ jobs:
       # (DuckDB's jemalloc is the allocator there; the test skips itself in debug builds).
       # Non-blocking until Debrief 1.2 WP D-0 (user decision 2026-10-27): since the permanent entity catalogue the peak is
       # about 338 MB against 315 and `compare` runs out of DuckDB memory at 64 MB (bisected to the catalogue, already in 1.1.1).
-      # The test still runs and its failure shows as a warning; D-0 fixes the catalogue's memory and removes continue-on-error.
+      # The test still runs and its failure shows as a warning (exit 0), but a build that broke or no test run ends the step red (7)
+      # or not measured (6): `./dev ci nextest-exit` turns nextest's exit code into that, so the step has no `continue-on-error` (rule
+      # 113, user decision 288). D-0 fixes the catalogue's memory and makes it a gate.
       # Debrief 1.2.0 does not ship while this step fails.
       - name: Memory budget
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_filter == '' }}
-        continue-on-error: true
-        run: cargo test --release -p debrief-store-duck --test analysis_memory -- --nocapture
+        run: |
+          code=0
+          cargo nextest run --profile bench --release -p debrief-store-duck --test analysis_memory --no-capture || code=$?
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci nextest-exit --code "$code" --name "Memory budget"
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
@@ -337,13 +404,15 @@ jobs:
       # Read credential and tag rule for ./dev's prebuilt download (ADR 0022 R0b; a tag run builds from source).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # As in rust-test: a missing libduckdb fails the real store worker test instead of leaving it not measured.
+      DEBRIEF_REQUIRE_STORE_WORKER: "1"
     timeout-minutes: 120
     defaults:
       run:
         shell: bash
         working-directory: apps/debrief
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
@@ -359,6 +428,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
 
@@ -397,12 +468,27 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
         env:
           RERUN_FILTER: ${{ needs.plan.outputs.rust_test_macos_filter }}
-        run: cargo nextest run --workspace --profile ci ${RERUN_FILTER:+-E "$RERUN_FILTER"}
-
-      - name: Doc tests (workspace)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.rust_test_macos_filter == '' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: cargo test --workspace --doc
+          HOST_PACKAGES: ${{ needs.plan.outputs.host_packages_macos }}
+          HOST_FILTER: ${{ needs.plan.outputs.host_filter_macos }}
+        run: |
+          # A rerun names its failed tests; otherwise only the packages with OS-specific code are built and tested here (hostTests).
+          sel=(--workspace); filter=()
+          if [ -n "$RERUN_FILTER" ]; then
+            # Each failed test the rerun names must still select a test (./dev ci rerun-check): a renamed one fails here, never a warning.
+            cargo nextest list "${sel[@]}" -E "$RERUN_FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$RERUN_FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
+            filter=(-E "$RERUN_FILTER")
+          else
+            if [ -n "$HOST_PACKAGES" ]; then echo "::notice::only the packages with OS-specific code are tested on this runner (hostTests): $HOST_PACKAGES"; sel=(); for p in $HOST_PACKAGES; do sel+=(-p "$p"); done; fi
+            if [ -n "$HOST_FILTER" ]; then filter=(-E "$HOST_FILTER"); fi
+          fi
+          # chromium-driver's real-browser tests open real (windowed) Chrome windows: launch.rs has no headless mode. The CI Mac is a
+          # LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), so they run on Linux only (`rust tests`, under
+          # xvfb-run); on macOS they are a local run on a Mac with a login session.
+          no_window='not (package(chromium-driver) & test(/^real_browser::/))'
+          if [ ${#filter[@]} -gt 0 ]; then filter=(-E "(${filter[1]}) & $no_window"); else filter=(-E "$no_window"); fi
+          echo "::notice::not run on this runner (no window server): chromium-driver's real_browser:: tests"
+          cargo nextest run "${sel[@]}" --profile ci "${filter[@]}"
 
       - name: No temp folders left behind
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
@@ -433,12 +519,14 @@ jobs:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # The new projects share one build folder, as cargo configuration above them (never CARGO_TARGET_DIR: sccache hashes
       # it), so their common dependencies build once. They live outside the repo, so they do not see the repo's
@@ -479,7 +567,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # Full history so pull requests can check every commit message.
           fetch-depth: 0
@@ -487,7 +575,7 @@ jobs:
       # cargo-deny comes with the image; cargo-about does not. Pinned: the committed notices are its output, and a new
       # release can find more licence texts (0.9.3 found five more than 0.9.2 on 2026-10-28); bump it together with
       # scripts/notices/generate.sh's output.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-about@0.9.2
 
@@ -505,6 +593,7 @@ jobs:
       # cache both download everything on every run. The image's CARGO_HOME is /usr/local/cargo. Saved on every run (a
       # new key each time), so the advisory database stays fresh.
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache2
         with:
           path: |
             /usr/local/cargo/registry/index
@@ -512,11 +601,19 @@ jobs:
             /usr/local/cargo/advisory-dbs
           key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
           restore-keys: debrief-licences-${{ runner.os }}-
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache2.outcome != 'skipped'
+        with:
+          name: debrief-licences
+          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
+          hit: ${{ steps.cache2.outputs.cache-hit }}
+          matched: ${{ steps.cache2.outputs.cache-matched-key }}
+          saved: n/a
 
       # The binary, not the Docker-based action: no image to pull on every run. Every workspace crate, not just
       # the root package.
       - name: Licences, advisories and sources
-        run: cargo deny --all-features --workspace check
+        run: cargo deny --all-features --workspace check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
       - name: Third-party notices are up to date
         run: |
@@ -527,6 +624,7 @@ jobs:
           cd ../.. && scripts/notices.sh debrief --check
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache3
         if: always()
         with:
           path: |
@@ -534,6 +632,12 @@ jobs:
             /usr/local/cargo/registry/cache
             /usr/local/cargo/advisory-dbs
           key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache3.outcome != 'skipped'
+        with:
+          name: debrief-licences
+          key: debrief-licences-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
+          save-outcome: ${{ steps.cache3.outcome }}
 
   frontend:
     name: frontend build, lint + unit tests
@@ -542,11 +646,19 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # Read credential and tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     defaults:
       run:
         working-directory: apps/debrief/app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # VITEST_MAX_WORKERS: this job's share of the host's cores (ER-48). Without it Vitest starts cores - 1 workers, 29 on d-gtr9
+      # beside five other lanes, and the slowest specs ran past the 20 s test timeout (run 8753).
+      - uses: ./.gitea/actions/build-jobs
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
       # and the leak check never touch a folder other runs use. The socket folder goes with the job's last step.
@@ -563,7 +675,7 @@ jobs:
         run: |
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
-          node ../../../scripts/npm-audit.mjs
+          ../../../dev audit npm
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
@@ -645,11 +757,18 @@ jobs:
         # Every shard; a since_run rerun only the failed ones (the plan job writes all four otherwise). The `include` form of
         # ci.yml's crate legs, proven on this Gitea.
         include: ${{ fromJSON(needs.plan.outputs.e2e_shards) }}
+    env:
+      # Read credential and tag rule for ./dev's prebuilt download, which build-jobs runs (ADR 0022 R0b; a tag run builds from source).
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     defaults:
       run:
         working-directory: apps/debrief/app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # PADDOCK_E2E_WORKERS: this shard's share of the host's cores (ER-48); e2eWorkers takes the smaller of it and the config's 2.
+      - uses: ./.gitea/actions/build-jobs
 
       - uses: ./.gitea/actions/node-caches
         with:
@@ -677,7 +796,7 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: playwright-report-${{ matrix.shard }}
           path: apps/debrief/app/playwright-report
@@ -697,11 +816,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS has no WebDriver for WKWebView: its leg builds the .app, starts every sidecar from it and asserts that the
-        # app stays up and quits within 10 s (scripts/ci/macos-smoke.sh). The v1.0.1 store-worker abort reached users
-        # because no macOS job ever started the sidecars.
+        # macOS has no WebDriver for WKWebView: its leg builds the .app, checks its seal and load (macos-verify-bundle.sh) and
+        # starts every sidecar from it (scripts/ci/macos-smoke.sh). The v1.0.1 store-worker abort reached users because no
+        # macOS job ever started the sidecars. It no longer launches the app itself (the launch-and-quit check and the macOS
+        # start-up benchmark): the CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25: one
+        # runner, no GUI lane), where a WKWebView app cannot start. Those two run on a Mac with a login session only
+        # (docs/testing-manual.md of Debrief; apps/debrief/docs/performance.md).
         os: [ubuntu-latest, windows-latest, macos-latest]
-    # paddock-timing-job: macos — the start-up benchmark and the quit-within-10-s check read the clock (C113)
+    # paddock-timing-job: macos — the sidecar start checks have a 40 s limit each (C113)
     runs-on: ${{ matrix.os }}
     env:
       # Read credential and tag rule for ./dev's prebuilt download (ADR 0022 R0b; a tag run builds from source).
@@ -718,7 +840,7 @@ jobs:
     # msedgedriver enables remote debugging); the debug build hands those arguments to WebView2 itself, so both legs
     # are required. Each run keeps Debrief's folders in a temp DEBRIEF_DATA_DIR (see app/e2e-tauri/wdio.conf.ts).
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it. The npm cache lives in
       # a host folder that outlives the job (npm ci then installs from disk).
@@ -761,6 +883,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # One kept build folder per job on a host (the smoke and installer jobs run at the same time and would otherwise wait
       # for each other on the cargo lock), as cargo configuration (the shared build-folder action): PADDOCK_BUILD_FOLDER and
@@ -842,7 +966,7 @@ jobs:
           npm run e2e:tauri:build
 
       # macOS: a real debug .app (ad-hoc sealed by tauri.macos.conf.json) with the sidecars and libduckdb inside, the same
-      # layout the installer ships; then the signature/Team-ID/load checks and the launch-and-quit smoke.
+      # layout the installer ships; then the signature/Team-ID/load checks and the sidecar starts (no launch: no window server).
       - name: Debug .app (macOS)
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
@@ -854,11 +978,14 @@ jobs:
           (cd ../../.. && npm run build -w ui)
           npx tauri build --debug --bundles app --config src-tauri/tauri.sidecars.conf.json
 
-      - name: Smoke test, sidecars and quit within 10 s (macOS)
+      - name: Smoke test, sidecars only (macOS)
         if: runner.os == 'macOS'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
+        env:
+          # The launch-and-quit half needs a window server, which the CI Mac (a LaunchDaemon, ADR 0120) does not have.
+          SMOKE_LAUNCH: "0"
         run: |
-          app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
+          app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app'); app=${app%%$'\n'*}
           [ -d "$app" ] || { echo "::error::no debug .app was built"; exit 1; }
           node --test scripts/ci/macos-smoke.test.mjs
           bash scripts/ci/macos-verify-bundle.sh "$app"
@@ -907,7 +1034,7 @@ jobs:
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).
       - name: Smoke test failures
         if: failure()
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: tauri-smoke-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app/e2e-tauri/.artifacts
@@ -918,22 +1045,15 @@ jobs:
 
       # The start-up benchmark (Paddock rule 16; startup_timings.rs): five everyday starts of the built app after a
       # first run, each one's "Startup timings" line read and the medians checked against scripts/ci/startup-budgets.json.
-      # Nightly and manual runs, and on macOS every debrief-v tag (a release needs a measured benchmark). macOS has measured
-      # budgets; Linux reports until its first nightly numbers are in.
+      # Nightly and manual runs, on Linux, which reports until its first nightly numbers are in. The macOS benchmark (the measured
+      # budgets, formerly also on every debrief-v tag) no longer runs in CI since 2026-11-25: the CI Mac is a LaunchDaemon with no
+      # window server (ADR 0120, user decision 2026-11-25), where the app cannot start. It is a manual step of the release checklist,
+      # on a Mac with a login session (user decision 2026-11-25; apps/debrief/docs/releasing.md, "Before tagging").
       # Verdict on a busy host (scripts/bench/busy-host.mjs; apps/debrief/docs/performance.md, "Start-up benchmark on a busy
       # host"): the benchmark is always taken, and the host's CPU idle and load are recorded with every start. It fails (exit 1,
       # on every run, tag or not) only when the started tree's CPU time is over its limit (the tight one on a quiet host, else
       # the coarse one) or a wall mark is over its ceiling; a slow wall mark, a wide spread and the host load are notes. NOT
       # MEASURED (exit 6, an ::error::) only when the app produced no timings (ER-33).
-      - name: Start-up benchmark (macOS)
-        timeout-minutes: 20
-        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/debrief-v')) && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'macOS'
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief
-        run: |
-          app=$(find "$PADDOCK_BUILD_FOLDER/debug/bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
-          node --test scripts/ci/startup-bench.test.mjs
-          node scripts/ci/startup-bench.mjs "$app" --runs 5 --out "${RUNNER_TEMP:-/tmp}/startup-timings.json"
-
       - name: Start-up benchmark (Linux, report only)
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux'
         env:
@@ -948,7 +1068,7 @@ jobs:
 
       - name: Start-up timings
         if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/debrief-v')) && !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Windows'
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: startup-timings-${{ runner.os }}
           path: ${{ runner.temp }}/startup-timings.json
@@ -987,8 +1107,10 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
+      # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     defaults:
@@ -996,7 +1118,7 @@ jobs:
         shell: bash
         working-directory: apps/debrief
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # Host-mode Windows runners may not have Git's bash on PATH; actions and `shell: bash` need it.
       - name: Git bash on PATH (Windows)
@@ -1036,6 +1158,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # The release build folder as cargo configuration (the shared build-folder action): PADDOCK_BUILD_FOLDER.
       - uses: ./.gitea/actions/build-folder
@@ -1189,14 +1313,16 @@ jobs:
         run: |
           bundle="$PADDOCK_BUILD_FOLDER/dist/bundle"
           if [ "$RUNNER_OS" = Linux ]; then
-            deb=$(find "$bundle/deb" -name '*.deb' | head -n 1)
+            debs=$(find "$bundle/deb" -name '*.deb')
+            deb=${debs%%$'\n'*}
             tree=$(mktemp -d)
             dpkg-deb -x "$deb" "$tree"
             bin="$tree/usr/bin/debrief-store-worker"; lib=libduckdb.so; origin='$ORIGIN'
             readelf -d "$bin" | grep -E 'R(UN)?PATH' || true
             paths=$(readelf -d "$bin" | sed -n 's/.*(R\(UN\)\{0,1\}PATH).*\[\(.*\)\]/\2/p')
           else
-            app=$(find "$bundle/macos" -maxdepth 1 -name '*.app' | head -n 1)
+            apps=$(find "$bundle/macos" -maxdepth 1 -name '*.app')
+            app=${apps%%$'\n'*}
             bin="$app/Contents/MacOS/debrief-store-worker"; lib=libduckdb.dylib; origin='@executable_path'
             otool -L "$bin" | grep duckdb
             paths=$(otool -l "$bin" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | paste -sd: -)
@@ -1237,8 +1363,8 @@ jobs:
           stale="$(ls dist | grep -E '_[0-9]+\.[0-9]+\.[0-9]+' | grep -v "_${version}_" || true)"
           if [ -n "$stale" ]; then echo "::error::Installers from another version: $stale"; exit 1; fi
 
-      # Gitea Actions supports upload/download-artifact v3.
-      - uses: actions/upload-artifact@v3
+      # Gitea 28 lists only v4 artifacts: the Gitea fork of the v4 actions (docs/research/2026-11-ci-artifacts-v4.md).
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: debrief-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/dist/*
@@ -1268,7 +1394,7 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: ./.gitea/actions/keychain
         with:
@@ -1285,14 +1411,14 @@ jobs:
       # A release job: ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
       PADDOCK_DEV_DOWNLOAD: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in ci_build_jobs.rs: Linux 6 jobs on 30 cores).
+      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
       - uses: ./.gitea/actions/build-jobs
 
-      - uses: actions/download-artifact@v3
+      - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4
         with:
           path: apps/debrief/artifacts
 
@@ -1333,7 +1459,7 @@ jobs:
           # http address, which the updater must never be given.
           BASE_URL: https://dev.decryptology.net/${{ github.repository }}/releases/download/${{ github.ref_name }}
         run: |
-          if ! find artifacts -name '*.sig' | grep -q .; then
+          if [ -z "$(find artifacts -name '*.sig')" ]; then
             echo '::warning::No signed updater artifacts; latest.json is not published (installed apps will not see this release).'
             exit 0
           fi
@@ -1375,12 +1501,28 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green
           echo "${{ github.sha }}" > .nightly-green/sha
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache4
         with:
           path: .nightly-green
           key: debrief-nightly-green-${{ github.sha }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache4.outcome != 'skipped'
+        with:
+          name: debrief-green
+          key: debrief-nightly-green-${{ github.sha }}
+          save-outcome: ${{ steps.cache4.outcome }}

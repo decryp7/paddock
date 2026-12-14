@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "id": 97283,
+      "name": "plan-record",
+      "size_in_bytes": 1629,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/97283",
+      "archive_download_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/97283/zip",
+      "expired": false,
+      "workflow_run": {
+        "id": 9510,
+        "url": "",
+        "previous_attempt_url": null,
+        "html_url": "",
+        "jobs_url": "",
+        "logs_url": "",
+        "artifacts_url": "",
+        "cancel_url": "",
+        "rerun_url": "",
+        "display_title": "",
+        "path": "",
+        "event": "",
+        "run_attempt": 0,
+        "run_number": 0,
+        "repository_id": 426,
+        "head_sha": "49384f7c614c9a0d35d7fb584c5fb77a13fe268c",
+        "status": "",
+        "pull_requests": null,
+        "created_at": "0001-01-01T00:00:00Z",
+        "updated_at": "0001-01-01T00:00:00Z",
+        "started_at": "0001-01-01T00:00:00Z",
+        "completed_at": "0001-01-01T00:00:00Z"
+      },
+      "created_at": "2026-11-29T23:31:05+08:00",
+      "updated_at": "2026-11-29T23:31:05+08:00",
+      "expires_at": "2026-12-13T23:31:05+08:00"
+    }
+  ],
+  "total_count": 1
+}

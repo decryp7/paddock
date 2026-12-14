@@ -1,0 +1,9 @@
+2026-12-06T12:15:02.7109157Z Job: app
+2026-12-06T12:17:05.3091920Z [1m[91merror[E0433][0m[1m[97m: cannot find type `CacheReason` in this scope[0m
+2026-12-06T12:17:05.3101435Z [1m[91merror[E0433][0m[1m[97m: cannot find type `CacheReason` in this scope[0m
+2026-12-06T12:17:17.5354641Z ::error::failed (exit 101): cargo nextest run --workspace --profile ci
+2026-12-06T12:17:17.6083869Z ##[error]Process completed with exit code 1.
+2026-12-06T12:17:17.6126188Z ##[error]Process completed with exit code 1.
+2026-12-06T12:17:55.0828744Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:17:55.0828744Z Cleaning up container for job app pitcrew (windows-latest)
+2026-12-06T12:17:57.9359859Z Job failed

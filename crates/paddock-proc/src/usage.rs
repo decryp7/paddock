@@ -109,23 +109,137 @@ pub fn snapshot() -> Table {
     snapshot_with(System::new)
 }
 
+static TABLE_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts one read of the whole process table (a snapshot, the names for a log line, [`crate::own::look`]).
+pub(crate) fn note_table_read() {
+    TABLE_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// How many times this process has read the whole process table, for budget tests (ER-20: N members of a scope cost a fixed
+/// number of reads, not N).
+pub fn table_reads() -> u64 {
+    TABLE_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// [`snapshot`] over a constructor; an empty table when it fails.
 pub(crate) fn snapshot_with(make: impl FnOnce() -> Result<System, sysinfo::Error>) -> Table {
+    note_table_read();
     let Some(mut sys) = new_system_with(make) else {
         return Table::default();
     };
+    let listed_at = listing_started();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
         true,
         ProcessRefreshKind::nothing().with_memory(),
     );
-    table_from(sys.processes().iter().map(|(pid, p)| ProcEntry {
-        pid: pid.as_u32(),
-        parent: p.parent().map(Pid::as_u32),
-        rss: p.memory(),
-        started: crate::sys::start_time(pid.as_u32()),
-        is_thread: p.thread_kind().is_some(),
-    }))
+    table_of_listing(listed_at, sys.processes().values().map(Listed::of))
+}
+
+/// The time to read just before a caller reads a process list itself (its own sysinfo `System`), for
+/// [`table_of_listing`]: a process that started before it was in the list.
+pub fn listing_started() -> StartTime {
+    crate::sys::listing_clock()
+}
+
+/// The [`Table`] of a process list the caller read itself, between [`listing_started`] (`listed_at`) and this call: each
+/// process's start time is read once now and paired with its listed parent as [`snapshot`] does, so a parent link and an
+/// identity always describe one process (a pid handed on after the list is unknown, never a stranger with the old parent).
+/// One bulk call per list; thread entries are skipped.
+pub fn table_of_listing(listed_at: StartTime, listed: impl IntoIterator<Item = Listed>) -> Table {
+    table_from(
+        listed
+            .into_iter()
+            .map(|l| entry_of(l, crate::sys::look(l.pid), listed_at)),
+    )
+}
+
+/// One process as the OS list showed it, before its identity is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listed {
+    /// Process or thread id.
+    pub pid: u32,
+    /// The parent pid the list gave.
+    pub parent: Option<u32>,
+    /// Resident bytes.
+    pub rss: u64,
+    /// Linux thread entry.
+    pub is_thread: bool,
+}
+
+impl Listed {
+    /// The row of a process in a refreshed sysinfo list (its memory read with it, or 0). Its parent pid is only a number: give
+    /// the rows to [`table_of_listing`] and ask [`parent_of`] or [`descendants`], never follow it directly (ADR 0033).
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of sysinfo's parent pid: it goes into a table, where parent_of judges it"
+    )]
+    pub fn of(p: &sysinfo::Process) -> Listed {
+        Listed {
+            pid: p.pid().as_u32(),
+            parent: p.parent().map(Pid::as_u32),
+            rss: p.memory(),
+            is_thread: p.thread_kind().is_some(),
+        }
+    }
+}
+
+/// What one read of a single process gave, after the list: when the process that holds the pid now started, and its parent
+/// pid when the same read carries it (Linux `/proc/<pid>/stat`); `None` where it does not (Windows, macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Look {
+    /// When the process that holds the pid now started.
+    pub started: StartTime,
+    /// Its parent pid from the same read, or `None` when the read did not carry it.
+    pub parent: Option<Option<u32>>,
+}
+
+/// The table entry of a listed process. Its parent link and its identity must describe one process: the list is read first
+/// and each start time after, and a pid the list showed may since have been handed on (Windows does so at once). The pair
+/// sysinfo's parent and a later start time would then name a stranger as a child of the listed parent, and a tree walk would
+/// end it (run 8674). So the parent comes from the read that gave the start time where that read carries one; otherwise the
+/// start time counts only if the process started before the list was read (`listed_at`, on [`crate::sys::listing_clock`]):
+/// such a process held the pid when it was listed, so the listed parent is its own. A later start is unknown, which no tree
+/// walk counts (a child born while the list was read is missed, never a stranger taken).
+pub(crate) fn entry_of(listed: Listed, look: Option<Look>, listed_at: StartTime) -> ProcEntry {
+    let (parent, started) = match look {
+        None => (listed.parent, None),
+        Some(Look {
+            started,
+            parent: Some(parent),
+        }) => (parent, Some(started)),
+        Some(Look {
+            started,
+            parent: None,
+        }) => (listed.parent, (started < listed_at).then_some(started)),
+    };
+    ProcEntry {
+        pid: listed.pid,
+        parent,
+        rss: listed.rss,
+        started,
+        is_thread: listed.is_thread,
+    }
+}
+
+/// The parent of `pid` in `table` when the link is sound: both processes are in the table with known start times and
+/// the child started no earlier than the parent. A parent pid is only a number: on Windows it outlives its process, so a
+/// process whose parent ended names whatever holds that pid now, and that process's "children" would be strangers (an
+/// orphaned compiler server and everything it runs taken for a runner's job, CI run 8694). The same rule as
+/// [`descendants`], for a caller that walks or asks about direct children itself.
+pub fn parent_of(table: &Table, pid: u32) -> Option<u32> {
+    let row = table.get(&pid)?;
+    let parent = row.parent.filter(|&p| p != pid)?;
+    let started = row.started?;
+    let parent_started = table.get(&parent)?.started?;
+    follows(started, parent_started).then_some(parent)
+}
+
+/// Whether a process that started at `child` can be the child of one that started at `parent`: not before it (equal is
+/// allowed, Windows stamps both with one coarse clock tick).
+fn follows(child: StartTime, parent: StartTime) -> bool {
+    child >= parent
 }
 
 /// The process in `table` with this pid, by identity.
@@ -157,7 +271,7 @@ pub fn descendants(table: &Table, root: ProcessId) -> Vec<ProcessId> {
     let mut frontier = vec![(root, root_until)];
     while let Some((p, until)) = frontier.pop() {
         for &kid in children.get(&p.pid()).into_iter().flatten() {
-            let after_parent = kid.started() >= p.started();
+            let after_parent = follows(kid.started(), p.started());
             let before_successor = until.is_none_or(|u| kid.started() < u);
             if after_parent && before_successor && seen.insert(kid.pid()) {
                 out.push(kid);
@@ -241,8 +355,12 @@ fn proportional(_pid: u32) -> Option<u64> {
 pub trait ProcessSource {
     /// What `pid` really uses (see [`process_memory`]); `None` when there is no such process.
     fn memory(&self, pid: u32) -> Option<u64>;
-    /// The direct children of `pid`.
-    fn children(&self, pid: u32) -> Vec<u32>;
+    /// The raw listing of the pids that name `pid` as their parent. Only a hint: a parent pid is just a number, and on Windows it
+    /// outlives its process, so the list can hold the orphans of an earlier holder of the pid (ADR 0033; CI runs 6603, 7448, 9168).
+    /// Implementors supply it; nobody calls it but [`ProcessSource::children`], which keeps the children by identity. A Clippy ban
+    /// (`crates/clippy.toml`) refuses any other call, and `a_raw_listing_is_what_the_clippy_ban_catches` is its positive control.
+    #[doc(hidden)]
+    fn listed_children(&self, pid: u32) -> Vec<u32>;
     /// When the process that holds `pid` now started; `None` when there is none (ADR 0033: a walk follows a parent link
     /// only to a child that started no earlier than its parent).
     fn started(&self, pid: u32) -> Option<StartTime>;
@@ -264,6 +382,30 @@ pub trait ProcessSource {
     /// process started after it was handed on since and is not the scanned child. `None` (the default) for a live listing.
     fn listed_by(&self) -> Option<StartTime> {
         None
+    }
+    /// The direct children of `parent`, by identity (ADR 0033): empty when the pid now names another process than `parent`; a listed
+    /// pid whose process is gone, started before `parent`, or started after the scan that listed it ([`ProcessSource::listed_by`])
+    /// is a stranger's and is left out. The one listing the tree walk and every caller use.
+    fn children(&self, parent: ProcessId) -> Vec<ProcessId> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the one filter over the raw listing: every other caller goes through children"
+        )]
+        let listed = self.listed_children(parent.pid());
+        // The listing is of whoever holds the pid now: if that is no longer `parent`, the children are a stranger's.
+        if self.started(parent.pid()) != Some(parent.started()) {
+            return Vec::new();
+        }
+        let listed_by = self.listed_by();
+        listed
+            .into_iter()
+            .filter_map(|kid| {
+                let started = self.started(kid).filter(|s| {
+                    follows(*s, parent.started()) && listed_by.is_none_or(|t| *s <= t)
+                })?;
+                Some(ProcessId::new(kid, started))
+            })
+            .collect()
     }
 }
 
@@ -333,7 +475,7 @@ impl ProcessSource for OsSource {
         proportional(pid).or_else(|| resident(pid))
     }
 
-    fn children(&self, pid: u32) -> Vec<u32> {
+    fn listed_children(&self, pid: u32) -> Vec<u32> {
         children_or_scan((self.list)(pid), || self.scan.children(pid, self.scan_with))
     }
 
@@ -432,30 +574,17 @@ fn tree_fold(
     let mut seen = std::collections::HashSet::from([root.pid()]);
     let mut frontier = vec![root];
     while let Some(p) = frontier.pop() {
-        let kids = source.children(p.pid());
-        // The listing is of whoever holds the pid now: if that is no longer `p`, the children are a stranger's.
-        if source.started(p.pid()) != Some(p.started()) {
-            continue;
-        }
-        for kid in kids {
+        for kid in source.children(p) {
             if seen.len() >= MAX_TREE {
                 return Some(total);
             }
-            if !seen.insert(kid) {
+            if !seen.insert(kid.pid()) {
                 continue;
             }
-            // A child that is gone, older than its parent, or younger than the scan that listed it counts nothing and is not
-            // walked.
-            let listed_by = source.listed_by();
-            let Some(started) = source
-                .started(kid)
-                .filter(|s| *s >= p.started() && listed_by.is_none_or(|t| *s <= t))
-            else {
-                continue;
-            };
-            if let Some(m) = read(kid, started) {
+            // `children` left out a child that is gone, older than its parent, or younger than the scan that listed it.
+            if let Some(m) = read(kid.pid(), kid.started()) {
                 total = total.saturating_add(m);
-                frontier.push(ProcessId::new(kid, started));
+                frontier.push(kid);
             }
         }
     }
@@ -643,7 +772,7 @@ mod tests {
         fn memory(&self, pid: u32) -> Option<u64> {
             Some(u64::from(pid))
         }
-        fn children(&self, pid: u32) -> Vec<u32> {
+        fn listed_children(&self, pid: u32) -> Vec<u32> {
             match pid {
                 1 => vec![2],
                 2 => vec![3],
@@ -889,6 +1018,48 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         }
     }
 
+    /// Regression (CI run 8694): a caller that asks for direct children by parent pid (Pitcrew's usage tree and its "the
+    /// runner has a job" check) took the orphans of an earlier holder of the runner's pid for the runner's job: 178
+    /// processes and 4.2 GB, the runner stayed Busy and its exited job child seemed never to leave the count.
+    #[test]
+    fn a_parent_link_counts_only_when_the_child_started_after_its_parent() {
+        let table = table_from([
+            row(10, 1, Some(100)),
+            // The runner's own child.
+            row(11, 10, Some(200)),
+            // Same clock tick as its parent (Windows' coarse clock): a child.
+            row(12, 10, Some(100)),
+            // An orphan of an earlier holder of pid 10, and its child.
+            row(13, 10, Some(50)),
+            row(14, 13, Some(60)),
+            // Start time unknown (handed on after the list, or unreadable).
+            row(15, 10, None),
+            // A parent that is not in the table (ended).
+            row(16, 99, Some(300)),
+            // Its own parent.
+            row(17, 17, Some(300)),
+        ]);
+        let sound: Vec<(u32, Option<u32>)> = (10..=17).map(|p| (p, parent_of(&table, p))).collect();
+        assert_eq!(
+            sound,
+            vec![
+                (10, None),
+                (11, Some(10)),
+                (12, Some(10)),
+                (13, None),
+                (14, Some(13)),
+                (15, None),
+                (16, None),
+                (17, None),
+            ],
+            "only links from an older to a newer process count"
+        );
+        assert_eq!(parent_of(&table, 42), None, "a pid not in the table");
+        // The same answer as the tree walk.
+        let root = ProcessId::new(10, StartTime::from_micros(100));
+        assert_eq!(pids(descendants(&table, root)), vec![11, 12]);
+    }
+
     /// Regression (ADR 0033): on Windows a parent pid outlives its process. A process that started before its "parent" is
     /// the orphan of an earlier holder of that pid, not a child, and must not be counted or ended with the tree.
     #[test]
@@ -977,7 +1148,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             self.memory_reads.set(self.memory_reads.get() + 1);
             self.tree.get(&pid).map(|e| e.1)
         }
-        fn children(&self, pid: u32) -> Vec<u32> {
+        fn listed_children(&self, pid: u32) -> Vec<u32> {
             self.children_reads.set(self.children_reads.get() + 1);
             self.tree.get(&pid).map(|e| e.0.clone()).unwrap_or_default()
         }
@@ -1080,7 +1251,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             fn memory(&self, pid: u32) -> Option<u64> {
                 (pid != 9).then_some(5)
             }
-            fn children(&self, _pid: u32) -> Vec<u32> {
+            fn listed_children(&self, _pid: u32) -> Vec<u32> {
                 vec![2]
             }
             fn started(&self, pid: u32) -> Option<StartTime> {
@@ -1116,7 +1287,7 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             fn memory(&self, _pid: u32) -> Option<u64> {
                 Some(5)
             }
-            fn children(&self, pid: u32) -> Vec<u32> {
+            fn listed_children(&self, pid: u32) -> Vec<u32> {
                 if pid == 1 { vec![2, 3] } else { vec![] }
             }
             fn started(&self, pid: u32) -> Option<StartTime> {
@@ -1273,6 +1444,73 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         Err(sysinfo::Error::Unsupported)
     }
 
+    /// Regression (run 8674): the list said pid 11 is a child of the root (pid 10); by the time 11's start time was read the
+    /// child had ended and Windows had handed 11 to another job's process, started after the list. The parent link and the
+    /// identity then named two processes, the tree walk took the stranger as the root's child, and `kill_tree` ended it.
+    #[test]
+    fn a_pid_handed_on_between_the_list_and_its_start_time_is_not_a_child() {
+        let at = |us: u64| StartTime::from_micros(us);
+        let root = ProcessId::new(10, at(100));
+        let listed = |pid, parent| Listed {
+            pid,
+            parent: Some(parent),
+            rss: 1,
+            is_thread: false,
+        };
+        let listed_at = at(1_000);
+        let look = |pid: u32| match pid {
+            10 => Some(Look {
+                started: at(100),
+                parent: None,
+            }),
+            // The child that was listed started at 200 and ended; the stranger that holds 11 now started at 1_500.
+            11 => Some(Look {
+                started: at(1_500),
+                parent: None,
+            }),
+            // A real child, started before the list was read.
+            12 => Some(Look {
+                started: at(300),
+                parent: None,
+            }),
+            _ => None,
+        };
+        let table = table_from(
+            [listed(10, 1), listed(11, 10), listed(12, 10)]
+                .map(|l| entry_of(l, look(l.pid), listed_at)),
+        );
+        assert_eq!(
+            pids(descendants(&table, root)),
+            vec![12],
+            "11 now names a stranger"
+        );
+        assert_eq!(
+            table[&11].started, None,
+            "its identity is unknown, so nothing acts on it"
+        );
+
+        // Where one read gives both (Linux /proc/<pid>/stat), the parent is the new holder's own and the start time counts.
+        let same_read = entry_of(
+            listed(11, 10),
+            Some(Look {
+                started: at(1_500),
+                parent: Some(Some(77)),
+            }),
+            listed_at,
+        );
+        assert_eq!(
+            (same_read.parent, same_read.started),
+            (Some(77), Some(at(1_500)))
+        );
+        let t = table_from([entry_of(listed(10, 1), look(10), listed_at), same_read]);
+        assert!(
+            descendants(&t, root).is_empty(),
+            "the stranger's own parent is not the root"
+        );
+        // An unreadable process is unknown.
+        assert_eq!(entry_of(listed(13, 10), None, listed_at).started, None);
+    }
+
     #[test]
     fn a_failed_process_table_gives_an_empty_snapshot_no_resident_size_and_no_system() {
         assert!(snapshot_with(broken).is_empty());
@@ -1307,35 +1545,110 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
         assert_eq!(resident(u32::MAX - 1), None);
     }
 
+    /// Regression (run 9168): a listing under a reused parent pid holds the orphans of the earlier holder (older than the new
+    /// holder) and a child that has since ended; `children` keeps only the real child. Runs on every OS: the listing is a fake.
+    #[test]
+    fn a_listing_under_a_reused_parent_pid_keeps_only_the_children_that_started_after_it() {
+        struct Reused;
+        impl ProcessSource for Reused {
+            fn memory(&self, _pid: u32) -> Option<u64> {
+                None
+            }
+            fn listed_children(&self, pid: u32) -> Vec<u32> {
+                if pid == 1 { vec![2, 3, 4, 5] } else { vec![] }
+            }
+            fn started(&self, pid: u32) -> Option<StartTime> {
+                match pid {
+                    1 => Some(StartTime::from_micros(100)),
+                    2 => Some(StartTime::from_micros(200)),
+                    3 => Some(StartTime::from_micros(50)),
+                    5 => Some(StartTime::from_micros(100)),
+                    _ => None,
+                }
+            }
+            fn table(&self) -> Table {
+                Table::new()
+            }
+        }
+        let parent = ProcessId::new(1, StartTime::from_micros(100));
+        // 2 started after 1; 3 is an orphan of an earlier holder of the pid; 4 has ended; 5 started on the same tick (allowed).
+        let kids: Vec<u32> = Reused
+            .children(parent)
+            .into_iter()
+            .map(|k| k.pid())
+            .collect();
+        assert_eq!(kids, vec![2, 5]);
+        // A parent whose pid names another process now (another start time) has no children of its own.
+        let handed_on = ProcessId::new(1, StartTime::from_micros(99));
+        assert!(Reused.children(handed_on).is_empty());
+        assert!(
+            Reused
+                .children(ProcessId::new(9, StartTime::from_micros(1)))
+                .is_empty()
+        );
+    }
+
+    /// The raw listing's Clippy ban (`crates/clippy.toml`, user decision 98, 2026-11-27) is what makes `children` the only way in: this
+    /// call is the ban's positive control. If the ban is removed or stops resolving the path, the `#[expect]` is unfulfilled and
+    /// Clippy (`-D warnings`) fails.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "positive control: the raw listing the ban must catch"
+    )]
+    fn raw_listing(source: &dyn ProcessSource, pid: u32) -> Vec<u32> {
+        source.listed_children(pid)
+    }
+
+    #[test]
+    fn a_raw_listing_is_what_the_clippy_ban_catches() {
+        assert!(raw_listing(&OsSource::default(), u32::MAX - 1).is_empty());
+    }
+
     #[test]
     fn the_os_source_lists_the_children_of_one_pid_without_a_table() {
         use crate::testchild::{Mode, child};
         let me = std::process::id();
         let c = crate::Supervised::spawn(child(Mode::Sleep)).unwrap();
         let pid = c.id().unwrap();
-        assert!(OsSource::default().children(me).contains(&pid));
+        // The listing is by identity (ADR 0033), as the tree walk takes it. A fresh source for each call: on Windows one scans once.
+        let identity = |pid: u32| {
+            let started = OsSource::default().started(pid).expect("a live process");
+            ProcessId::new(pid, started)
+        };
+        assert!(
+            OsSource::default()
+                .children(identity(me))
+                .iter()
+                .any(|k| k.pid() == pid)
+        );
         #[cfg(not(windows))]
-        assert!(OsSource::default().children(pid).is_empty());
+        assert!(OsSource::default().children(identity(pid)).is_empty());
         // On Windows a CREATE_NO_WINDOW child owns conhost.exe hosts and nothing else (CI run 6603; run 7448 saw two of
-        // them at once), so what is asserted is the kind of every child, not how many there are.
+        // them at once), so what is asserted is the kind of every child, not how many there are. `children` keeps only what
+        // started no earlier than the child: a process whose parent ended is listed under whatever holds that pid now, here
+        // the orphan of an earlier test child (run 9168).
         #[cfg(windows)]
-        {
-            let kids = OsSource::default().children(pid);
-            for kid in kids {
-                let id = Pid::from_u32(kid);
-                let mut sys = System::new().expect("a System");
-                sys.refresh_processes_specifics(
-                    ProcessesToUpdate::Some(&[id]),
-                    true,
-                    ProcessRefreshKind::nothing(),
-                );
-                let name = sys
-                    .process(id)
-                    .map(|p| p.name().to_string_lossy().to_lowercase());
-                assert_eq!(name.as_deref(), Some("conhost.exe"), "pid {kid}");
+        for kid in OsSource::default().children(identity(pid)) {
+            // conformance: pid-liveness — a child `children` just kept by identity; a host that ended since is skipped below
+            let id = Pid::from_u32(kid.pid());
+            let mut sys = System::new().expect("a System");
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::Some(&[id]),
+                true,
+                ProcessRefreshKind::nothing(),
+            );
+            // A host that ended since the listing is no wrong kind of child: only a process that is still there is judged.
+            if let Some(p) = sys.process(id) {
+                let name = p.name().to_string_lossy().to_lowercase();
+                assert_eq!(name, "conhost.exe", "pid {} of {pid}", kid.pid());
             }
         }
-        assert!(OsSource::default().children(u32::MAX - 1).is_empty());
+        // A pid that names no process has no children.
+        assert!(
+            OsSource::default()
+                .children(ProcessId::new(u32::MAX - 1, StartTime::from_micros(0)))
+                .is_empty()
+        );
         assert!(tree_memory(me) >= process_memory(pid).unwrap());
     }
 

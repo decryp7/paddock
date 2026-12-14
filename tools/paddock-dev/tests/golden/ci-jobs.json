@@ -2,8 +2,16 @@
  "plan": [
   "everything"
  ],
+ "dev-tool-prebuild": [
+  "paddock-dev"
+ ],
+ "paddock-dev": [
+  "paddock-dev"
+ ],
  "ui": [
-  "ui"
+  "ui",
+  "eslint",
+  "icons"
  ],
  "e2e": [
   "ui"
@@ -14,32 +22,8 @@
  "conformance": [
   "conformance"
  ],
- "c99": [
-  "c99"
- ],
- "ipc-endpoints": [
-  "conformance"
- ],
- "gitleaks": [
-  "conformance"
- ],
  "tools": [
   "tools"
- ],
- "tools-macos": [
-  "tools"
- ],
- "wiki": [
-  "tools"
- ],
- "heavy": [
-  "tools"
- ],
- "icons": [
-  "icons"
- ],
- "eslint-preset": [
-  "eslint"
  ],
  "crates": [
   "crates"
@@ -47,19 +31,18 @@
  "crate": [
   "crates"
  ],
- "commits": [
-  "tools"
- ],
- "audit": [
-  "paddock-dev"
- ],
- "train-gates": [
-  "tools"
+ "test-cache-shadow": [
+  "crates"
  ],
  "app": [
   "apps"
  ],
- "paddock-dev": [
-  "paddock-dev"
+ "gitleaks": [
+  "conformance"
+ ],
+ "quick": [
+  "conformance",
+  "c99",
+  "tools"
  ]
 }

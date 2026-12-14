@@ -12,6 +12,8 @@ mod logfs;
 pub mod mutex;
 mod registry;
 mod staging_fs;
+#[cfg(feature = "test-seams")]
+mod test_seams;
 mod wide;
 
 pub use mutex::{installer_probe, wait_for_installer};
@@ -72,6 +74,11 @@ impl Sink for Shared<'_> {
 
 /// Runs a command line; returns the process exit code.
 pub fn main(argv: &[String]) -> i32 {
+    #[cfg(feature = "test-seams")]
+    if let Err(e) = test_seams::apply() {
+        eprintln!("paddock-setup: {e}");
+        return Exit::Failed.code();
+    }
     let command = match args::parse(argv) {
         Ok(c) => c,
         Err(e) => {
@@ -91,7 +98,8 @@ fn finish(log: &mut FileSetupLog, exit: Exit) -> Exit {
 fn run(command: Command) -> Exit {
     match command {
         Command::SelfTest => {
-            for line in selftest::report(&BAKED, crate::STOP_ALL_PRESENT) {
+            for line in selftest::report(&BAKED, crate::STOP_ALL_PRESENT, crate::TEST_SEAMS_PRESENT)
+            {
                 say(&line);
             }
             Exit::Ok

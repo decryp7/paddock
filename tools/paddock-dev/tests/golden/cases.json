@@ -167,5 +167,25 @@
   "name": "gitea-ci-yml-header",
   "base": "step-05-action-named-only-in-a-comment",
   "head": "step-06-ci-header"
+ },
+ {
+  "name": "gitea-script-comment-only",
+  "base": "step-06-ci-header",
+  "head": "step-07-script-comment-only"
+ },
+ {
+  "name": "gitea-script-code-change",
+  "base": "step-07-script-comment-only",
+  "head": "step-08-script-code-change"
+ },
+ {
+  "name": "gitea-script-hash-in-string",
+  "base": "step-09-script-adds-string-and-heredoc",
+  "head": "step-10-script-hash-in-string"
+ },
+ {
+  "name": "gitea-script-hash-in-heredoc",
+  "base": "step-10-script-hash-in-string",
+  "head": "step-11-script-hash-in-heredoc"
  }
 ]

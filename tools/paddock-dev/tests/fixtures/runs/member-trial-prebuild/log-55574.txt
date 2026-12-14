@@ -1,0 +1,23 @@
+2026-11-29T08:17:26.9772862Z Job: crate
+2026-11-29T08:20:51.6721997Z [32;1m    Starting[0m [1m69[0m tests across [1m2[0m binaries ([1m123[0m binaries [33;1mskipped[0m)
+2026-11-29T08:20:51.7811486Z [32;1m     Summary[0m [   0.108s] [1m69[0m tests run: [1m69[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:21:05.5195152Z [32;1m    Starting[0m [1m147[0m tests across [1m4[0m binaries
+2026-11-29T08:21:13.7817673Z [32;1m     Summary[0m [   8.262s] [1m147[0m tests run: [1m147[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:21:16.5778592Z [32;1m    Starting[0m [1m199[0m tests across [1m7[0m binaries
+2026-11-29T08:21:18.0896496Z [32;1m     Summary[0m [   1.512s] [1m199[0m tests run: [1m199[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:21:20.1870221Z [32;1m    Starting[0m [1m119[0m tests across [1m2[0m binaries
+2026-11-29T08:21:22.0967302Z [32;1m     Summary[0m [   1.910s] [1m119[0m tests run: [1m119[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:21:28.3174019Z [32;1m    Starting[0m [1m124[0m tests across [1m2[0m binaries
+2026-11-29T08:21:28.6173035Z [32;1m     Summary[0m [   0.294s] [1m124[0m tests run: [1m124[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-11-29T08:21:29.4927055Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T08:21:29.5458597Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T08:21:29.5822714Z Success - Post ./.gitea/actions/host-tools
+2026-11-29T08:21:29.6215141Z Success - Post ./dev tool cache
+2026-11-29T08:21:29.6553090Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T08:21:29.6939080Z Success - Post ./.gitea/actions/build-folder
+2026-11-29T08:21:29.7324011Z Success - Post ./.gitea/actions/job-isolation
+2026-11-29T08:21:29.7742054Z Success - Post ./dev tool cache
+2026-11-29T08:21:29.8130521Z Success - Post ./.gitea/actions/build-jobs
+2026-11-29T08:21:30.2175734Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T08:21:30.6327685Z Cleaning up container for job crate (ubuntu-latest)
+2026-11-29T08:21:31.7386109Z Job succeeded

@@ -1,10 +1,12 @@
 //! The commands that change a worktree's ownership or existence: `add`, `claim`, `reassign`, `release` and `drop`
 //! (ADR 0083 §1). Each runs its read-check-write under the owner map's lock, so a refusal never leaves half a change.
 
-use super::git::{Git, GitError, Repo, WorkState, WorktreeInfo, is_under, key, worktrees};
+use super::git::{Repo, WorkState, WorktreeInfo, git_at, is_under, key, worktrees};
 use super::note::{Note, check_owner, format_utc, now_secs};
 use super::owners::{Claim, OwnerError, OwnerMap, OwnerStore, PENDING_TTL, same_path};
 use super::procs;
+use crate::git::{Git, GitError};
+use paddock_ci_config::settings::{PADDOCK_AGENT_ID, PADDOCK_AGENT_TYPE, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -28,7 +30,10 @@ pub struct Agent {
 impl Caller {
     /// From the arguments, else from `PADDOCK_AGENT_ID` and `PADDOCK_AGENT_TYPE` (read through `env`).
     pub fn resolve(id: Option<&str>, kind: Option<&str>, env: &dyn Fn(&str) -> Option<String>) -> Result<Caller, CliError> {
-        let id = id.map(str::to_string).or_else(|| env("PADDOCK_AGENT_ID")).filter(|s| !s.is_empty());
+        let id = id
+            .map(str::to_string)
+            .or_else(|| env(PADDOCK_AGENT_ID.name))
+            .filter(|s| !s.is_empty());
         let Some(id) = id else { return Ok(Caller::default()) };
         let ok = id.len() <= 128
             && id
@@ -38,7 +43,10 @@ impl Caller {
             return Err(CliError::usage(format!("The agent id `{id}` is not valid."))
                 .with_hint("Use the agent_id the hook reports: letters, digits and `._:@-`, at most 128 characters."));
         }
-        let kind = kind.map(str::to_string).or_else(|| env("PADDOCK_AGENT_TYPE")).unwrap_or_default();
+        let kind = kind
+            .map(str::to_string)
+            .or_else(|| env(PADDOCK_AGENT_TYPE.name))
+            .unwrap_or_default();
         let kind = kind
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
@@ -79,6 +87,8 @@ pub struct AddRequest<'a> {
     pub owner: &'a str,
     /// Folders for a sparse cone checkout.
     pub sparse: &'a [String],
+    /// The owner's session process, by identity, for the lock note ([`super::expiry`]); `None` names none.
+    pub session: Option<paddock_proc::ProcessId>,
 }
 
 /// What a requested branch name refers to: nothing yet, a local branch, or a branch only a remote has.
@@ -227,7 +237,7 @@ pub fn resolve_root(repo: &Repo, arg: Option<&Path>, env: &dyn Fn(&str) -> Optio
     {
         return Ok(v.trim().into());
     }
-    if let Some(v) = env("PADDOCK_WORKTREE_ROOT").filter(|v| !v.is_empty()) {
+    if let Some(v) = env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.is_empty()) {
         return Ok(v.into());
     }
     Err(CliError::usage("No worktree root is set, so there is no safe place to make the worktree.")
@@ -279,6 +289,12 @@ const _: () = assert!(PENDING_TTL > super::git::GIT_TIMEOUT_SECS * ADD_GIT_STEPS
 /// `git worktree add` of one path both succeeding in 5 of 30 runs). A reservation older than `PENDING_TTL` is a crashed
 /// `add`; the compile-time assert below keeps that longer than any live `add` can run.
 pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report, CliError> {
+    add_with(repo, caller, req, &crate::prerequisites::ready_note)
+}
+
+/// [`add`] with the step that makes the new worktree ready given (the tests hand a stand-in; the real one is
+/// [`crate::prerequisites::ready_note`]).
+pub fn add_with(repo: &Repo, caller: &Caller, req: &AddRequest<'_>, ready: &dyn Fn(&Path) -> String) -> Result<Report, CliError> {
     let (role, task) =
         check_owner(req.owner).map_err(|m| CliError::usage(m).with_hint("Write --owner implementer:RT-3 (role, a colon, task)."))?;
     check_name(req.name)?;
@@ -291,8 +307,8 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
     let git = repo.git();
     let base_sha = git
         .text(&["rev-parse", "--verify", "--quiet", &format!("{}^{{commit}}", req.base)])
-        .map_err(|_| {
-            CliError::usage(format!("The base `{}` is not a commit here.", req.base))
+        .map_err(|e| {
+            CliError::usage(e.explain(&format!("The base `{}` is not a commit here.", req.base)))
                 .with_hint("Fetch it (`git fetch origin`) or name another base.")
         })?
         .trim()
@@ -308,6 +324,7 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
         Attach::Local(sha) | Attach::Remote(_, sha) => sha.clone(),
     };
     let k = key(&req.root.join(req.name));
+    let overlap_text = overlap_warning(repo, req.branch, &base_sha, &k);
     let branch_name = req.branch.unwrap_or("detached");
     let note = Note {
         role,
@@ -316,13 +333,16 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
         base: base_sha.clone(),
         created: Some(now_secs()),
         by: caller.by(),
+        session: req.session,
     }
     .render();
     let store = OwnerStore::open(&repo.common_dir);
     // 1. Under the lock: check, then reserve.
     store
         .update_as("worktree add (reserve)", |map| -> Result<(), CliError> {
-            check_nesting(repo, &k, map)?;
+            // The owner-map and reservation refusals come first and read only the owner map: `git worktree list` (in the nesting
+            // check) can fail while another `add` is inside `git worktree add`, which makes `.git/worktrees/<name>` before it
+            // writes its `commondir` (CI run 9539, macOS: exit 1 where the loser must get 4).
             if let Some(e) = map.get(&k) {
                 return Err(
                     CliError::refused(format!("{k} is already in the owner map (agent {}).", e.agent_id))
@@ -333,6 +353,7 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
                 return Err(CliError::refused(format!("{k} is being made by another `worktree add` right now."))
                     .with_hint("Pick another name, or run it again once that command has finished."));
             }
+            check_nesting(repo, &k, map)?;
             if Path::new(&k).symlink_metadata().is_ok() {
                 return Err(
                     CliError::refused(format!("{k} already exists.")).with_hint("Pick a new name; never reuse another agent's folder.")
@@ -360,14 +381,15 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
         ))
         .with_hint(format!("Run `./dev worktree claim {k}` as the agent that works in it."))
     })?;
-    // A full worktree has no `conformance/node_modules`, and the conformance gate then says "check broken" (C111, the yaml package):
-    // install them here, bounded and logged; a failure is a warning with the next step, never a failed `add`.
-    let deps_note = if req.branch.is_some() {
-        conformance_deps_note(Path::new(&k), &npm_ci)
+    // A full worktree has no `node_modules`, no sccache wrapper and no libduckdb: make what docs/prerequisites.toml declares eager here
+    // (one register, one lock, one log line per prerequisite). A failure is a warning with the next step, never a failed `add`. A branch
+    // worktree and a full `--detach` copy get the same handling; only a `--sparse` review copy, which reads a few folders, is left.
+    let deps_note = if req.sparse.is_empty() {
+        ready(Path::new(&k))
     } else {
         String::new()
     };
-    let head = Git::at(Path::new(&k))
+    let head = git_at(Path::new(&k))
         .text(&["rev-parse", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or(base_sha);
@@ -385,79 +407,52 @@ pub fn add(repo: &Repo, caller: &Caller, req: &AddRequest<'_>) -> Result<Report,
     }
     Ok(Report::new(
         json!({"path": k, "branch": req.branch, "head": head, "owner": req.owner, "locked": true, "note": note,
-               "claimed_by": caller.agent.as_ref().map(|a| a.id.clone()), "attached": attach.describe(), "drift": drift.as_ref().map(Drift::json)}),
+               "claimed_by": caller.agent.as_ref().map(|a| a.id.clone()), "attached": attach.describe(), "drift": drift.as_ref().map(Drift::json),
+               "overlap": overlap_text.trim()}),
         format!(
             "Made {k} ({}{}), locked: {note}{record_note}{deps_note}",
             req.branch.map_or("detached".to_string(), |b| format!("branch {b}")),
             attach
                 .describe()
                 .map_or(String::new(), |d| format!(", attached to the existing {d}"))
-        ) + &drift.as_ref().map_or(String::new(), |d| format!("\n{}", d.text(req.base))),
+        ) + &drift.as_ref().map_or(String::new(), |d| format!("\n{}", d.text(req.base)))
+            + &overlap_text,
     ))
 }
 
-/// How long `npm ci -w conformance` may take. Measured 2026-11-13 in a fresh worktree: 0.4 s with a warm npm cache and 0.5 s with an
-/// empty one (2 packages, the registry reachable). The cap is 60 s: over a hundred times the measurement, so a slow registry still
-/// finishes, and a hung one is stopped and reported rather than waited for (ER-12: from a measurement, not a guess).
-const NPM_CI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// The arguments of the install: `conformance` is a member of the root npm workspace (it has no lockfile of its own), so the install
-/// is made from the root, for that member only.
-const NPM_CI_ARGS: [&str; 5] = ["ci", "--ignore-scripts", "--no-audit", "--no-fund", "-w=conformance"];
-
-/// The conformance gates need their own dependencies (the `yaml` package of C111); a fresh worktree has none. `Ok` is the log line, `Err`
-/// why it failed. The real runner is [`npm_ci`]; tests pass a fake.
-type DepsRunner<'a> = &'a dyn Fn(&Path) -> Result<String, String>;
-
-/// Installs `conformance/`'s dependencies in the new worktree `k` (from its root, where `package-lock.json` is) and returns the line
-/// for the report: what happened and how long it took, or a warning that names the exact command to run by hand. A tree without a
-/// root `package-lock.json` or a `conformance/` folder is left alone.
-fn conformance_deps_note(k: &Path, run: DepsRunner<'_>) -> String {
-    if !k.join("package-lock.json").is_file() || !k.join("conformance/package.json").is_file() {
-        return String::new();
-    }
-    let started = std::time::Instant::now();
-    match run(k) {
-        Ok(_) => format!(
-            "\nconformance dependencies installed (`npm ci --ignore-scripts -w conformance`, {:.1} s).",
-            started.elapsed().as_secs_f64()
+/// The overlap warning ([`super::overlap`]) for a worktree about to be made at `k`: other locked worktrees that change files the
+/// base carries or have this branch's topic. Never refuses; a worktree that cannot be read is said so (ER-33). Empty when nothing
+/// overlaps.
+fn overlap_warning(repo: &Repo, branch: Option<&str>, base_sha: &str, k: &str) -> String {
+    use super::overlap;
+    let run = |dir: &Path, args: &[&str]| git_at(dir).text(args).map_err(|e| e.to_string());
+    let list = match worktrees(repo) {
+        Ok(l) => l,
+        Err(e) => {
+            return format!(
+                "\n::warning::worktree add: the overlap check could not list the worktrees: {e}. Next step: run `./dev worktree list`."
+            );
+        }
+    };
+    let (others, unread) = overlap::gather(&run, &list, k);
+    // The new work's files: what its base carries that main lacks. A base git cannot compare is reported, not taken for empty.
+    let (files, base_note) = match overlap::base_files(&run, &repo.primary, base_sha) {
+        Ok(f) => (f, String::new()),
+        Err(e) => (
+            Default::default(),
+            format!(
+                "\n::warning::worktree add: the overlap check could not compare the base with {}: {e}. Only branch topics were compared.",
+                overlap::MAIN
+            ),
         ),
-        Err(e) => format!(
-            "\nWarning: the conformance dependencies were not installed ({e}, after {:.1} s). The conformance gate says \"check broken\" until they are. Next: cd {} && npm ci --ignore-scripts -w conformance",
-            started.elapsed().as_secs_f64(),
-            k.display()
-        ),
+    };
+    let mut text = overlap::render(&overlap::overlaps(branch, &files, &others)) + &base_note;
+    for u in unread {
+        text.push_str(&format!(
+            "\n::warning::worktree add: the overlap check could not read {u}. Next step: look at that worktree by hand."
+        ));
     }
-}
-
-/// The real runner: `npm ci --ignore-scripts -w conformance` in the worktree root, bounded by [`NPM_CI_TIMEOUT`], its environment listed.
-fn npm_ci(dir: &Path) -> Result<String, String> {
-    npm_ci_with("npm", dir)
-}
-
-/// [`npm_ci`] with the program named (a test passes a fake npm).
-fn npm_ci_with(program: &str, dir: &Path) -> Result<String, String> {
-    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-    let ran = crate::ci_tool::ToolCall::new(program)
-        .args(NPM_CI_ARGS)
-        .cwd(dir)
-        .pass(
-            crate::ci_tool::NETWORK_ENV
-                .iter()
-                .copied()
-                .chain(["npm_config_*", "NPM_CONFIG_*", "NODE_*"]),
-        )
-        .timeout(NPM_CI_TIMEOUT)
-        .run(&env, &mut std::io::sink())?;
-    if ran.success {
-        Ok(ran.how)
-    } else {
-        Err(format!(
-            "{}: {}",
-            ran.how,
-            crate::ci_tool::tail(&ran.stderr, 3).trim().replace('\n', " | ")
-        ))
-    }
+    text
 }
 
 /// Never inside, or around, the primary, another worktree, an owner-map path or a path another `add` has reserved. Run under
@@ -513,7 +508,7 @@ fn make_worktree(git: &Git, req: &AddRequest<'_>, attach: &Attach, k: &str, base
     if req.sparse.is_empty() {
         return Ok(());
     }
-    let at = Git::at(Path::new(k));
+    let at = git_at(Path::new(k));
     let mut s = vec!["sparse-checkout", "set", "--cone"];
     s.extend(req.sparse.iter().map(String::as_str));
     let steps = at.text(&s).and_then(|_| at.text(&["checkout", "--force", "HEAD"]));
@@ -732,63 +727,57 @@ pub fn drop_own(repo: &Repo, caller: &Caller, path: &Path) -> Result<Report, Cli
             Ok(k)
         })
         .map_err(owner_failure)??;
-    Ok(Report::new(json!({"path": k, "removed": true}), format!("Dropped {k}.")))
+    let (note, evicted) = evict_kept(repo, &k, false);
+    Ok(Report::new(
+        json!({"path": k, "removed": true, "evicted": evicted}),
+        format!("Dropped {k}.{note}"),
+    ))
+}
+
+/// The dev-targets folder: `PADDOCK_DEV_TARGETS`, else the parent of the worktree root (the one derivation, [`crate::places`]).
+pub(super) fn dev_targets(repo: &Repo, env: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, CliError> {
+    let root = resolve_root(repo, None, env).ok();
+    crate::places::dev_targets_of(env(crate::places::DEV_TARGETS_ENV).filter(|v| !v.trim().is_empty()), root)
+}
+
+/// The kept folders of the worktree `k` (its recorded build and scratch folders under the dev-targets folder,
+/// [`crate::kept_folders`]): removed, or with `plan` only counted. Returns the text for the report and the JSON of what was
+/// found. Never an error: the worktree is already gone, so a folder that stays is said, not failed (ER-27).
+pub(super) fn evict_kept(repo: &Repo, k: &str, plan: bool) -> (String, serde_json::Value) {
+    let targets = match dev_targets(repo, &|n| std::env::var(n).ok()) {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                format!("\nThe kept folders of {k} were not looked for: {} {}", e.message, e.hint),
+                json!({"looked": false, "removed": [], "kept": [], "bytes": 0}),
+            );
+        }
+    };
+    let ev = if plan {
+        crate::kept_folders::plan_for_worktree(&targets, Path::new(k))
+    } else {
+        crate::kept_folders::evict_for_worktree(&targets, Path::new(k))
+    };
+    let mut text = String::new();
+    let verb = if plan { "would remove" } else { "removed" };
+    for e in &ev.removed {
+        text.push_str(&format!("\n{verb} {} ({} MiB)", e.path.display(), e.bytes / (1 << 20)));
+    }
+    for (p, why) in &ev.kept {
+        text.push_str(&format!("\nkept {} ({why})", p.display()));
+    }
+    let data = json!({
+        "looked": true,
+        "dry_run": plan,
+        "removed": ev.removed.iter().map(|e| json!({"path": e.path.display().to_string(), "bytes": e.bytes})).collect::<Vec<_>>(),
+        "kept": ev.kept.iter().map(|(p, w)| json!({"path": p.display().to_string(), "reason": w})).collect::<Vec<_>>(),
+        "bytes": ev.bytes(),
+    });
+    (text, data)
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn a_new_worktree_gets_the_conformance_dependencies_and_a_failure_is_a_warning_with_the_command() {
-        let d = tempfile::tempdir().unwrap();
-        let k = d.path();
-        // No root package-lock.json (another repository, a sparse tree): nothing to say, nothing run. A conformance/ folder with a
-        // lockfile of its own is not what this repository has: the lock is the root's.
-        assert_eq!(super::conformance_deps_note(k, &|_| panic!("must not run")), "");
-        std::fs::create_dir_all(k.join("conformance")).unwrap();
-        std::fs::write(k.join("conformance/package.json"), "{}").unwrap();
-        assert_eq!(super::conformance_deps_note(k, &|_| panic!("must not run")), "", "no root lockfile");
-        std::fs::write(k.join("package-lock.json"), "{}").unwrap();
-        let ran = std::cell::RefCell::new(Vec::new());
-        let ok = super::conformance_deps_note(k, &|dir| {
-            ran.borrow_mut().push(dir.to_path_buf());
-            Ok("exit 0".into())
-        });
-        assert!(ok.contains("installed (`npm ci --ignore-scripts -w conformance`"), "{ok}");
-        assert_eq!(ran.borrow().as_slice(), [k.to_path_buf()], "run from the worktree root");
-        let bad = super::conformance_deps_note(k, &|_| Err("timed out after 60 s".into()));
-        assert!(bad.contains("Warning:") && bad.contains("timed out after 60 s"), "{bad}");
-        assert!(
-            bad.contains(&format!("Next: cd {} && npm ci --ignore-scripts -w conformance", k.display())),
-            "{bad}"
-        );
-    }
-
-    /// The real runner against a fake npm: the command line and the folder it runs in are the ones the message names.
-    #[cfg(unix)]
-    #[test]
-    fn the_runner_calls_npm_ci_for_the_conformance_member_from_the_root_and_reports_its_failure() {
-        let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("log");
-        let fake = paddock_testkit::StandIn::new(d.path(), "npm")
-            .answers(
-                paddock_testkit::Actions::new()
-                    .appends_with(&log.display().to_string(), "{cwd} {args}\n")
-                    .exits_with_env("FAKE_NPM_EXIT", 0),
-            )
-            .install()
-            .unwrap();
-        let fake = fake.program();
-        let root = d.path().join("wt");
-        std::fs::create_dir(&root).unwrap();
-        assert!(super::npm_ci_with(fake.to_str().unwrap(), &root).is_ok());
-        let line = std::fs::read_to_string(&log).unwrap();
-        let canon = paddock_env::winpath::real(&root).unwrap();
-        assert_eq!(
-            line.trim(),
-            format!("{} ci --ignore-scripts --no-audit --no-fund -w=conformance", canon.display())
-        );
-    }
-
     use super::*;
 
     #[test]
@@ -809,7 +798,7 @@ mod root_tests {
 
     fn repo_with(config: Option<&str>) -> (tempfile::TempDir, Repo) {
         let d = tempfile::tempdir().unwrap();
-        let git = Git::at(d.path());
+        let git = git_at(d.path());
         git.text(&["init", "-q"]).unwrap();
         if let Some(v) = config {
             git.text(&["config", "paddock.worktreeRoot", v]).unwrap();

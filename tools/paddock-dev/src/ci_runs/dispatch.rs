@@ -20,15 +20,21 @@
 //! until no OLDER run has an unfinished job (queued, waiting or running) on its single-machine class; an older run
 //! whose Mac and Windows jobs are done does not hold it, whatever Linux jobs it still runs. Older only: two runs of one train never wait for each other
 //! (the oldest goes first), so there is no deadlock. Any other dispatch waits here as before.
+//!
+//! **Trials yield to trains** (2026-11-27, the "trains first" rule): a dispatch that is not a train's (a trial, a member, a manual run)
+//! first waits while a `train/*` run of the same workflow is queued or running ([`TrainFirstProbe`]), bounded by `--max`, whatever
+//! runner classes the workflow uses: trial 9247 took all six Linux slots of d-gtr9 while train run 9248 queued. A train never waits
+//! for a trial.
 
 use super::client::{Client, RunInfo};
 use crate::health::{Health, Ready, wait_held};
-use crate::wait::{Clock, Http, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, fmt_duration, parse_duration, wait_for};
+use crate::http::Http;
+use crate::wait::{Clock, MAX_LIMIT, MIN_INTERVAL, Outcome, Poll, Probe, SystemClock, fmt_duration, parse_duration, wait_for};
+use paddock_ci_config::jobs::{MatrixValues, RunnerJob, runner_jobs, triggers};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::time::Duration;
-use yaml_rust2::{Yaml, YamlLoader};
 
 /// A runner class with a single machine behind it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,12 +54,38 @@ impl RunnerClass {
     }
 }
 
+/// The first runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393).
+/// A runner list that cannot be read, or a class no runner serves, is "not known": nothing stops (ER-33 reads it the other way for a pass).
+fn offline_class(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Option<(RunnerClass, String)> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let runners = Client::new(http, target.server, target.repo, target.token)
+        .runners()
+        .ok()
+        .flatten()?;
+    wanted.iter().find_map(|class| {
+        let key = match class {
+            RunnerClass::Macos => "macos",
+            RunnerClass::Windows => "windows",
+        };
+        let of: Vec<_> = runners
+            .iter()
+            .filter(|r| r.labels.iter().any(|l| l.to_ascii_lowercase().contains(key)))
+            .collect();
+        (!of.is_empty() && of.iter().all(|r| r.offline()))
+            .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
+    })
+}
+
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
 pub type ReadWorkflow<'a> = &'a dyn Fn(&str) -> Option<String>;
 
 /// The single-machine classes `workflow` can run on, including the workflows it calls. They come from each job's `runs-on`
-/// labels (a `${{ matrix.x }}` label stands for every value of the job's matrix) and never from other text of the file: a step
-/// that mentions macOS does not make a Linux job a Mac job. `Err` when the file cannot be read or parsed.
+/// labels as the ADR 0123 job model reads them (a `${{ matrix.x }}` label stands for every value of the job's matrix; a planned
+/// matrix, written by the planner or a caller at run time, stands for every runner the planner can emit, [`crate::plan_ci::OS_LEGS`]: fail closed) and
+/// never from other text of the file: a step that mentions macOS does not make a Linux job a Mac job. `Err` when the file cannot
+/// be read or the model cannot read it.
 pub fn classes_of(workflow: &str, read: ReadWorkflow<'_>) -> Result<BTreeSet<RunnerClass>, String> {
     let mut classes = BTreeSet::new();
     let mut seen = BTreeSet::new();
@@ -68,42 +100,28 @@ pub fn classes_of(workflow: &str, read: ReadWorkflow<'_>) -> Result<BTreeSet<Run
             }
             continue;
         };
-        let docs = match YamlLoader::load_from_str(&text) {
-            Ok(d) => d,
-            Err(e) if name == workflow => return Err(format!("workflow file {workflow} is not valid YAML: {e}")),
-            Err(_) => continue,
-        };
-        for doc in &docs {
-            let Some(jobs) = doc["jobs"].as_hash() else { continue };
-            for (_, job) in jobs {
-                if let Some(called) = job["uses"].as_str().and_then(called_workflow) {
-                    todo.push(called);
+        let jobs = runner_jobs(&text).map_err(|problems| {
+            let why: Vec<String> = problems.iter().map(|p| p.message.clone()).collect();
+            format!("workflow file {name} is not read by the CI job model: {}", why.join("; "))
+        })?;
+        for job in jobs {
+            if let Some(called) = job.uses.as_deref().and_then(called_workflow) {
+                todo.push(called);
+            }
+            for label in &job.runs_on {
+                if !label.contains("${{") {
+                    classify_all(std::slice::from_ref(label), &mut classes);
+                    continue;
                 }
-                let mut labels = Vec::new();
-                collect_strings(&job["runs-on"], &mut labels);
-                let mut from_matrix = Vec::new();
-                collect_strings(&job["strategy"]["matrix"], &mut from_matrix);
-                for label in labels {
-                    if label.contains("${{") {
-                        classify_all(&from_matrix, &mut classes);
-                    } else {
-                        classify_all(&[label], &mut classes);
-                    }
+                match &job.matrix {
+                    MatrixValues::None => {}
+                    MatrixValues::Literal(values) => classify_all(values, &mut classes),
+                    MatrixValues::Dynamic => classify_all(&crate::plan_ci::os_legs(), &mut classes),
                 }
             }
         }
     }
     Ok(classes)
-}
-
-/// Every string scalar under `y`, whatever the nesting.
-fn collect_strings(y: &Yaml, out: &mut Vec<String>) {
-    match y {
-        Yaml::String(s) => out.push(s.clone()),
-        Yaml::Array(a) => a.iter().for_each(|v| collect_strings(v, out)),
-        Yaml::Hash(h) => h.values().for_each(|v| collect_strings(v, out)),
-        _ => {}
-    }
 }
 
 fn classify_all(labels: &[String], classes: &mut BTreeSet<RunnerClass>) {
@@ -159,26 +177,61 @@ struct BusyProbe<'a, 'b> {
 /// How many pages of 50 runs are read at most for the unfinished ones (the newest first).
 const BUSY_PAGES: u32 = 4;
 
-impl BusyProbe<'_, '_> {
-    /// The unfinished runs, newest first: pages until a short page, a page whose newest run is older than a day (a run the
-    /// server never finished is not taken as busy for longer, as in schedule-skip), or [`BUSY_PAGES`].
-    fn unfinished(&mut self) -> Result<Vec<RunInfo>, String> {
-        let now_ms = super::time::now_secs() as f64 * 1000.0;
-        let mut out = Vec::new();
-        for page in 1..=BUSY_PAGES {
-            let p = self.client.runs_page(page)?;
-            let n = p.runs.len();
-            let old = p
-                .runs
-                .first()
-                .and_then(|r| super::time::ts(&r.created_at))
-                .is_some_and(|c| now_ms - c > super::schedule_skip::STALE_MS);
-            out.extend(p.runs.into_iter().filter(|r| !r.finished()));
-            if n < 50 || old {
-                break;
-            }
+/// The unfinished runs, newest first: pages until a short page, a page whose newest run is older than a day (a run the
+/// server never finished is not taken as busy for longer, as in schedule-skip), or [`BUSY_PAGES`].
+fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
+    let now_ms = super::time::now_secs() as f64 * 1000.0;
+    let mut out = Vec::new();
+    for page in 1..=BUSY_PAGES {
+        let p = client.runs_page(page)?;
+        let n = p.runs.len();
+        let old = p
+            .runs
+            .first()
+            .and_then(|r| super::time::ts(&r.created_at))
+            .is_some_and(|c| now_ms - c > super::schedule_skip::STALE_MS);
+        out.extend(p.runs.into_iter().filter(|r| !r.finished()));
+        if n < 50 || old {
+            break;
         }
-        Ok(out)
+    }
+    Ok(out)
+}
+
+/// Waits while a `train/*` run of the same workflow is queued or running: a trial, a member or a manual run yields to the train
+/// (2026-11-27, the "trains first" rule: trial 9247 held d-gtr9's six slots and two of the Windows runner's three while train run 9248
+/// queued, 117 s or more on its critical path). Only a non-train dispatch asks; a train never waits for a trial.
+struct TrainFirstProbe<'a, 'b> {
+    client: &'a mut Client<'b>,
+    workflow: String,
+}
+
+impl Probe for TrainFirstProbe<'_, '_> {
+    fn describe(&self) -> String {
+        format!("the train run of {} to finish", self.workflow)
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        let runs = unfinished_runs(self.client)?;
+        Ok(match runs.iter().find(|r| is_train(r.git_ref()) && r.workflow() == self.workflow) {
+            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+            Some(r) => Poll::Pending(format!(
+                "train run {} ({}, {}) on {} goes first",
+                r.id,
+                r.workflow(),
+                r.status,
+                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+            )),
+        })
+    }
+    fn next_step(&self) -> String {
+        "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
+    }
+}
+
+impl BusyProbe<'_, '_> {
+    /// The unfinished runs, newest first ([`unfinished_runs`]).
+    fn unfinished(&mut self) -> Result<Vec<RunInfo>, String> {
+        unfinished_runs(self.client)
     }
 
     /// Reads the branch head again (dispatch of a train branch only) and sets the train identity from it; unreadable: none
@@ -319,6 +372,10 @@ pub struct Request {
     /// At most this many train runs may wait for their runner at once (the Linux slots less one, [`train_waiters`]); 0 when
     /// unknown, and then a train dispatch waits here like any other.
     pub train_waiters: usize,
+    /// `Some(minutes)`: right before the POST (after any wait for a runner, which can last hours) the nightly's quiet window is asked
+    /// for a run that takes that long ([`crate::ci_runs::rule54::window::Quiet`]); inside it, or with it about to open, nothing
+    /// is sent. Only `ci rule54` sets it.
+    pub quiet: Option<crate::ci_runs::rule54::window::Quiet>,
 }
 
 /// Parses `--max` and `--input k=v`.
@@ -351,6 +408,7 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         max,
         interval,
         train_waiters: 0,
+        quiet: None,
     })
 }
 
@@ -366,6 +424,11 @@ pub enum Dispatched {
     StillBusy {
         /// The run that held it at the end.
         last: String,
+    },
+    /// A runner class the workflow needs has no runner online (user decision 393): nothing was dispatched and nothing waited for.
+    RunnerOffline {
+        /// The offline runners of that class, by name.
+        runners: String,
     },
     /// Gitea stayed down for `--max` ([`crate::health`]); nothing was dispatched.
     ServiceDown {
@@ -416,6 +479,21 @@ pub fn run(
             _ => {}
         }
     }
+    if let Some((class, runners)) = offline_class(http, target, &wanted) {
+        let _ = writeln!(
+            log,
+            "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
+            req.workflow,
+            class.name()
+        );
+        return Ok(Dispatched::RunnerOffline { runners });
+    }
+    if !is_train(&req.git_ref) {
+        match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
+            Ok(yielded) => waited = yielded,
+            Err(ended) => return Ok(ended),
+        }
+    }
     if wanted.is_empty() {
         let _ = writeln!(
             log,
@@ -427,7 +505,6 @@ pub fn run(
             // Staggered: each queued train run holds a Linux slot in its runner-wait job, so at most `train_waiters` wait at
             // once and a Linux slot stays free for the older runs' own Linux jobs.
             let mut client = Client::new(http, server, repo, token);
-            client.backoff_ms = 0;
             let mut probe = WaitersProbe {
                 client: &mut client,
                 read,
@@ -463,7 +540,6 @@ pub fn run(
         // from the branch on every look and again right before sending (unreadable: strict, it waits for every run).
         let train_branch = is_train(&req.git_ref).then(|| req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string());
         let mut client = Client::new(http, server, repo, token);
-        client.backoff_ms = 0;
         let mut probe = BusyProbe {
             client: &mut client,
             read,
@@ -515,6 +591,46 @@ pub fn run(
     send(http, target, req, waited, log)
 }
 
+/// Waits while a `train/*` run of `req.workflow` is queued or running ([`TrainFirstProbe`]). `Ok(Ok(waited))`: none is left, after
+/// `waited`; `Ok(Err(ended))`: the dispatch ends without sending (a train held it for `--max`, or Gitea was down), the `::error::`
+/// already logged; `Err`: the run list could not be read. `./dev ci dispatch --trial` asks this before it pushes the trial ref, so a
+/// trial that never gets its turn leaves nothing on origin; [`run`] asks again right before it sends (a train may have come since).
+pub fn yield_to_trains(
+    http: &mut dyn Http,
+    target: &Target<'_>,
+    req: &Request,
+    clock: &mut dyn Clock,
+    log: &mut dyn Write,
+    mut health: Option<&mut Health<'_>>,
+) -> Result<Result<Duration, Dispatched>, String> {
+    let before = clock.elapsed();
+    let mut client = Client::new(http, target.server, target.repo, target.token);
+    let mut probe = TrainFirstProbe {
+        client: &mut client,
+        workflow: req.workflow.clone(),
+    };
+    match wait_held(&mut probe, health.as_deref_mut(), clock, req.max, req.interval, log) {
+        // The wait's own time (the clock also counts a health hold before it); a class wait later reports the clock's total.
+        Outcome::Done { .. } => Ok(Ok(clock.elapsed() - before)),
+        Outcome::TimedOut { .. } if health.as_deref().is_some_and(|h| !h.down_now().is_empty()) => {
+            Ok(Err(service_down(&req.workflow, health.as_deref(), req.max, log)))
+        }
+        Outcome::TimedOut { last, max } => {
+            let _ = writeln!(
+                log,
+                "::error::dispatch: not dispatching {} on {}: {last} after {} (--max). Next: {}.",
+                req.workflow,
+                req.git_ref,
+                fmt_duration(max),
+                probe.next_step()
+            );
+            Ok(Err(Dispatched::StillBusy { last }))
+        }
+        Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
+        Outcome::Failed { detail, .. } => Err(detail),
+    }
+}
+
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
 fn service_down(workflow: &str, health: Option<&Health<'_>>, max: Duration, log: &mut dyn Write) -> Dispatched {
     let last = health.map(|h| h.down_now().join("; ")).unwrap_or_default();
@@ -536,6 +652,12 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
         req.workflow
     );
     let inputs: serde_json::Map<String, Value> = req.inputs.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    // The last look before the POST: the wait above may have ended hours after the dispatch began.
+    if let Some(q) = req.quiet
+        && let Some(why) = q.refusal()
+    {
+        return Err(format!("not dispatching {} on {}: {why}", req.workflow, req.git_ref));
+    }
     http.post_json(&url, target.token, &json!({"ref": req.git_ref, "inputs": inputs}))?;
     let _ = writeln!(
         log,
@@ -565,16 +687,13 @@ pub fn train_waiters(root: &std::path::Path) -> Result<usize, String> {
 
 /// The display name of a workflow's runner-wait job (the first job whose steps use [`RUNNER_WAIT_ACTION`]): its `name`, else its id.
 fn waiter_job_name(workflow: &str, read: ReadWorkflow<'_>) -> Option<String> {
-    let docs = YamlLoader::load_from_str(&read(workflow)?).ok()?;
-    docs.iter().find_map(|doc| {
-        doc["jobs"].as_hash()?.iter().find_map(|(id, job)| {
-            let waits = job["needs"].is_badvalue()
-                && job["steps"]
-                    .as_vec()
-                    .is_some_and(|steps| steps.iter().any(|s| s["uses"].as_str() == Some(RUNNER_WAIT_ACTION)));
-            waits.then(|| job["name"].as_str().or(id.as_str()).unwrap_or_default().to_string())
-        })
-    })
+    let jobs = runner_jobs(&read(workflow)?).ok()?;
+    jobs.into_iter().find(is_waiter).map(|j| j.name)
+}
+
+/// A first job (no `needs`) with a step that uses [`RUNNER_WAIT_ACTION`].
+fn is_waiter(job: &RunnerJob) -> bool {
+    job.needs.is_empty() && job.step_uses.iter().any(|u| u == RUNNER_WAIT_ACTION)
 }
 
 /// Waits while `cap` or more train runs (unfinished `workflow_dispatch` runs on `train/*` of a workflow that waits itself) are
@@ -656,18 +775,9 @@ pub fn is_train(git_ref: &str) -> bool {
 /// Whether `workflow` waits for its runner itself: a job with no `needs` (a first job) has a step that uses [`RUNNER_WAIT_ACTION`].
 /// Conformance (ci-actions.test.mjs) checks that every single-machine job of such a workflow needs that job.
 pub fn waits_itself(workflow: &str, read: ReadWorkflow<'_>) -> bool {
-    let Some(text) = read(workflow) else { return false };
-    let Ok(docs) = YamlLoader::load_from_str(&text) else { return false };
-    docs.iter().any(|doc| {
-        doc["jobs"].as_hash().is_some_and(|jobs| {
-            jobs.values().any(|job| {
-                job["needs"].is_badvalue()
-                    && job["steps"]
-                        .as_vec()
-                        .is_some_and(|steps| steps.iter().any(|s| s["uses"].as_str() == Some(RUNNER_WAIT_ACTION)))
-            })
-        })
-    })
+    read(workflow)
+        .and_then(|text| runner_jobs(&text).ok())
+        .is_some_and(|jobs| jobs.iter().any(is_waiter))
 }
 
 /// What `ci runner-wait` found.
@@ -687,13 +797,12 @@ pub enum RunnerWait {
     Unreadable(String),
 }
 
-/// How many times `ci runner-wait` reads its own run before it gives up and goes on (each read already retries in the client).
+/// How many times `ci runner-wait` reads its own run before it gives up and goes on (each read already retries in the shared HTTP layer).
 pub const OWN_RUN_READS: u32 = 5;
 
 /// `ci runner-wait`: the first job of a train run waits, on a Linux runner, until no older run has an unfinished job on one of
 /// its workflow's single-machine runner classes (at most `max`). `own` is this run's id; its workflow file is read from the run
-/// itself (`ci.yml@refs/heads/train/...`), retried [`OWN_RUN_READS`] times `interval` apart before it fails open. `backoff_ms`
-/// is the client's wait between its own retries (tests: 0).
+/// itself (`ci.yml@refs/heads/train/...`), retried [`OWN_RUN_READS`] times `interval` apart before it fails open.
 #[allow(clippy::too_many_arguments)]
 pub fn runner_wait(
     http: &mut dyn Http,
@@ -704,10 +813,8 @@ pub fn runner_wait(
     read: ReadWorkflow<'_>,
     clock: &mut dyn Clock,
     log: &mut dyn Write,
-    backoff_ms: u64,
 ) -> Result<RunnerWait, String> {
     let mut client = Client::new(http, target.server, target.repo, target.token);
-    client.backoff_ms = backoff_ms;
     let mut workflow = None;
     let mut own_train = None;
     let mut last = String::new();
@@ -785,6 +892,207 @@ pub fn runner_wait(
     })
 }
 
+/// The workflow input that carries a dispatch's own token (guard A6, ER-51): the workflow's `run-name` shows it as
+/// `<name> [dispatch <token>]`, so the dispatcher finds the one run it made by that exact token, never "the newest run".
+pub const DISPATCH_ID: &str = "dispatch_id";
+
+/// What a dispatch asks a workflow to run, carried in its token (after the last `.`) so a reader of the run list tells a full run from
+/// a failed-only round without reading logs (guard 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunKind {
+    /// No `base`, `since_run`, `os` or `app`: the whole plan of the ref (a train's landing run).
+    Full,
+    /// A failed-only round (`since_run=<run>`, ER-10).
+    Since(u64),
+    /// A member run (`base`): narrowed, never complete.
+    Member,
+    /// One part only (`os`, `app`, or a `since_run` that is not a run id).
+    Part,
+}
+
+impl RunKind {
+    /// The kind of a dispatch from its inputs.
+    pub fn of(inputs: &[(String, String)]) -> RunKind {
+        let get = |k: &str| {
+            inputs
+                .iter()
+                .find(|(key, v)| key == k && !v.trim().is_empty())
+                .map(|(_, v)| v.trim())
+        };
+        if let Some(s) = get("since_run") {
+            return s.parse().map_or(RunKind::Part, RunKind::Since);
+        }
+        if get("base").is_some() {
+            return RunKind::Member;
+        }
+        if get("os").is_some() || get("app").is_some() {
+            return RunKind::Part;
+        }
+        RunKind::Full
+    }
+
+    fn tag(&self) -> String {
+        match self {
+            RunKind::Full => "full".into(),
+            RunKind::Since(n) => format!("since-{n}"),
+            RunKind::Member => "member".into(),
+            RunKind::Part => "part".into(),
+        }
+    }
+
+    fn parse(s: &str) -> Option<RunKind> {
+        match s {
+            "full" => Some(RunKind::Full),
+            "member" => Some(RunKind::Member),
+            "part" => Some(RunKind::Part),
+            _ => s.strip_prefix("since-")?.parse().ok().map(RunKind::Since),
+        }
+    }
+}
+
+/// The dispatch token a run's title carries (`ci [dispatch 1a2b3c4d5e6f7a8b.full]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchTag {
+    /// The whole token, as sent in [`DISPATCH_ID`].
+    pub id: String,
+    /// The kind of run it asked for.
+    pub kind: RunKind,
+}
+
+impl DispatchTag {
+    /// The tag of a run title; `None` for a run that was not dispatched through `./dev ci dispatch` (a push, a schedule, a run from
+    /// before the `run-name` line, or a title that does not hold one well-formed tag).
+    pub fn of_title(title: &str) -> Option<DispatchTag> {
+        let start = title.find("[dispatch ")? + "[dispatch ".len();
+        let rest = &title[start..];
+        let id = &rest[..rest.find(']')?];
+        let (nonce, kind) = id.rsplit_once('.')?;
+        (nonce.len() >= 12 && nonce.chars().all(|c| c.is_ascii_hexdigit())).then_some(())?;
+        Some(DispatchTag {
+            id: id.to_string(),
+            kind: RunKind::parse(kind)?,
+        })
+    }
+}
+
+/// A new dispatch token for `kind`: 16 hex digits from the time, the process and a counter (unique per call), then the kind.
+pub fn new_dispatch_id(kind: &RunKind) -> String {
+    use sha2::{Digest, Sha256};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut h = Sha256::new();
+    h.update(format!(
+        "{nanos}:{}:{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let hex: String = h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{hex}.{}", kind.tag())
+}
+
+/// Whether `workflow` declares the [`DISPATCH_ID`] input of `workflow_dispatch` (only then is it sent: a server may refuse an
+/// input the workflow does not declare).
+pub fn declares_dispatch_id(workflow: &str, read: ReadWorkflow<'_>) -> bool {
+    read(workflow)
+        .and_then(|text| triggers(&text).ok())
+        .is_some_and(|t| t.takes_input(DISPATCH_ID))
+}
+
+/// The inputs with a new [`DISPATCH_ID`] added when the workflow declares it (a caller's own non-empty one is kept); the token, if any.
+pub fn with_dispatch_id(
+    workflow: &str,
+    read: ReadWorkflow<'_>,
+    mut inputs: Vec<(String, String)>,
+) -> (Vec<(String, String)>, Option<String>) {
+    if let Some(id) = inputs
+        .iter()
+        .find(|(k, v)| k == DISPATCH_ID && !v.is_empty())
+        .map(|(_, v)| v.clone())
+    {
+        return (inputs, Some(id));
+    }
+    if !declares_dispatch_id(workflow, read) {
+        return (inputs, None);
+    }
+    let id = new_dispatch_id(&RunKind::of(&inputs));
+    inputs.retain(|(k, _)| k != DISPATCH_ID);
+    inputs.push((DISPATCH_ID.into(), id.clone()));
+    (inputs, Some(id))
+}
+
+/// How long [`find_run`] looks for the run a dispatch made: the server lists a dispatched run within seconds.
+pub const FIND_MAX: Duration = Duration::from_secs(120);
+/// How often [`find_run`] looks.
+pub const FIND_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Looks for the run whose title carries exactly `id` among the newest dispatch runs of `workflow`.
+struct RunFinder<'a, 'b> {
+    client: &'a mut Client<'b>,
+    workflow: &'a str,
+    id: &'a str,
+    found: Option<u64>,
+}
+
+impl Probe for RunFinder<'_, '_> {
+    fn describe(&self) -> String {
+        format!("the run of {} with dispatch id {}", self.workflow, self.id)
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        let page = self.client.runs_page_where(1, "event=workflow_dispatch")?;
+        let ids: Vec<u64> = page
+            .runs
+            .iter()
+            .filter(|r| r.workflow() == self.workflow && DispatchTag::of_title(&r.title).is_some_and(|t| t.id == self.id))
+            .map(|r| r.id)
+            .collect();
+        Ok(match ids.as_slice() {
+            [] => Poll::Pending(format!("no run of {} shows dispatch id {} yet", self.workflow, self.id)),
+            [one] => {
+                self.found = Some(*one);
+                Poll::Done(format!("run {one}"))
+            }
+            many => Poll::Failed(format!("runs {many:?} all show dispatch id {}: the token is not unique", self.id)),
+        })
+    }
+    fn next_step(&self) -> String {
+        format!(
+            "find the run in Gitea's Actions list by its title `[dispatch {}]`; do not dispatch again (the dispatch was sent)",
+            self.id
+        )
+    }
+}
+
+/// The run a dispatch made, found by its exact token (guard A6): `Ok(Some(id))`, `Ok(None)` when no listed run showed it within
+/// `max` (the dispatch was sent; it is never sent again), `Err` when the list could not be read or two runs show the token.
+#[allow(clippy::too_many_arguments)]
+pub fn find_run(
+    http: &mut dyn Http,
+    target: &Target<'_>,
+    workflow: &str,
+    id: &str,
+    clock: &mut dyn Clock,
+    max: Duration,
+    interval: Duration,
+    log: &mut dyn Write,
+) -> Result<Option<u64>, String> {
+    let mut client = Client::new(http, target.server, target.repo, target.token);
+    let mut probe = RunFinder {
+        client: &mut client,
+        workflow,
+        id,
+        found: None,
+    };
+    match wait_for(&mut probe, clock, max, interval, log) {
+        Outcome::Done { .. } => Ok(probe.found),
+        Outcome::TimedOut { .. } => Ok(None),
+        Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
+        Outcome::Failed { detail, .. } => Err(detail),
+    }
+}
+
 /// The real clock, for the command.
 pub fn system_clock() -> SystemClock {
     SystemClock::new()
@@ -814,6 +1122,8 @@ mod tests {
         branch_seq: VecDeque<String>,
         /// `GET .../runs/<id>/jobs`: the job lists in order per run (the last one repeats).
         jobs: Vec<(u64, VecDeque<Value>)>,
+        /// `GET /api/v1/admin/actions/runners`: the runners the server lists; `None`: the server does not answer it (404).
+        runners: Option<Value>,
     }
 
     impl Script {
@@ -828,6 +1138,7 @@ mod tests {
                 branch_sha: String::new(),
                 branch_seq: VecDeque::new(),
                 jobs: Vec::new(),
+                runners: None,
             }
         }
     }
@@ -855,6 +1166,9 @@ mod tests {
                 return Ok(
                     json!({"id": id, "path": path, "status": "in_progress", "event": "workflow_dispatch", "head_sha": self.own_sha}),
                 );
+            }
+            if url.contains("/admin/actions/runners") {
+                return self.runners.clone().ok_or_else(|| "HTTP 404".to_string());
             }
             if url.contains("/branches/") {
                 if self.branch_seq.len() > 1 {
@@ -920,7 +1234,14 @@ mod tests {
                 "jobs:\n  a:\n    runs-on: ubuntu-latest\n  plan:\n    needs: [a]\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./.gitea/actions/runner-wait\n  t:\n    needs: [plan]\n    runs-on: macos-latest\n"
                     .into(),
             ),
+            "planned.yml" => Some(
+                "jobs:\n  t:\n    needs: [plan]\n    strategy:\n      matrix:\n        include: \"${{ fromJSON(needs.plan.outputs.crate_legs) }}\"\n    runs-on: \"${{ matrix.os }}\"\n"
+                    .into(),
+            ),
             "comment.yml" => Some("# runs-on: macos-latest\njobs:\n  t:\n    runs-on: ubuntu-latest\n".into()),
+            "tagged.yml" => Some(
+                "on:\n  workflow_dispatch:\n    inputs:\n      dispatch_id:\n        default: \"\"\njobs:\n  t:\n    runs-on: ubuntu-latest\n".into(),
+            ),
             "step-text.yml" => Some(
                 "jobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - if: runner.os != 'Windows'\n        run: echo macOS\n".into(),
             ),
@@ -936,6 +1257,7 @@ mod tests {
 
     fn go(http: &mut Script, wf: &str, max: &str) -> (Result<Dispatched, String>, String, Duration) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
             &Target {
@@ -960,6 +1282,7 @@ mod tests {
     ) -> (Result<Dispatched, String>, String, Duration) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let mut health = Health::new(crate::health::tests::both(), reach);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
             &Target {
@@ -1048,9 +1371,57 @@ mod tests {
         assert!(http.posts.is_empty());
     }
 
+    /// The runners the fake server lists: the Windows one with `windows_status`, a Mac and a Linux one online.
+    fn runners_listing(windows_status: &str) -> Value {
+        json!({"total_count": 3, "runners": [
+            {"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
+            {"id": 33, "name": "win-1", "status": windows_status, "labels": [{"name": "windows-latest"}]},
+            {"id": 34, "name": "mac-1", "status": "online", "labels": [{"name": "macos-latest"}]},
+        ]})
+    }
+
+    /// User decision 393: a workflow that needs a runner class whose runners are all offline says so up front, naming the runner, and
+    /// sends nothing, instead of waiting behind queued jobs.
+    #[test]
+    fn a_dispatch_for_a_runner_class_that_is_offline_names_the_runner_and_sends_nothing() {
+        let mut http = Script::new(vec![runs(&[])]);
+        http.runners = Some(runners_listing("offline"));
+        let (r, log, t) = go(&mut http, "matrix.yml", "10m");
+        assert_eq!(r.unwrap(), Dispatched::RunnerOffline { runners: "win-1".into() }, "{log}");
+        assert!(log.contains("runner offline: win-1") && log.contains("Windows"), "{log}");
+        assert!(!log.contains("secret-token"));
+        assert!(http.posts.is_empty() && t == Duration::ZERO, "nothing sent, nothing waited: {log}");
+        // A Mac workflow is unaffected by the Windows runner.
+        let mut mac = Script::new(vec![runs(&[]), runs(&[])]);
+        mac.runners = Some(runners_listing("offline"));
+        assert!(matches!(go(&mut mac, "mac.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+    }
+
+    /// Positive control (ER-33): an online runner, a runner list that cannot be read and a class with no runner at all never stop a
+    /// dispatch; only a runner the server lists as offline does.
+    #[test]
+    fn a_runner_that_is_online_or_unknown_never_stops_a_dispatch() {
+        let mut online = Script::new(vec![runs(&[]), runs(&[])]);
+        online.runners = Some(runners_listing("online"));
+        assert!(matches!(go(&mut online, "matrix.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+        let mut unreadable = Script::new(vec![runs(&[]), runs(&[])]);
+        assert!(matches!(
+            go(&mut unreadable, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
+        let mut no_windows = Script::new(vec![runs(&[]), runs(&[])]);
+        no_windows.runners =
+            Some(json!({"runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}));
+        assert!(matches!(
+            go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
+    }
+
     #[test]
     fn busy_then_free_dispatches_after_the_wait() {
         let mut http = Script::new(vec![
+            runs(&[]), // the look for a train run that goes first
             runs(&[(7960, "mac.yml", "in_progress")]),
             runs(&[(7960, "mac2.yml", "in_progress")]),
             runs(&[(7960, "mac.yml", "completed")]),
@@ -1078,6 +1449,7 @@ mod tests {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let mut req = parse_request(wf, git_ref, &[], "10m", Some("15s")).unwrap();
         req.train_waiters = train_waiters(&repo_root()).unwrap();
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
             &Target {
@@ -1092,6 +1464,36 @@ mod tests {
             None,
         );
         (r, String::from_utf8(log).unwrap())
+    }
+
+    /// Review P1 (user decision 305): the quiet window is asked right before the POST, after the wait for a runner. A run expected to take a
+    /// whole day always meets the window, so the refusal does not depend on the clock; one with no expected time (every other caller) sends.
+    #[test]
+    fn a_dispatch_that_asks_the_quiet_window_is_refused_right_before_its_post_and_posts_nothing() {
+        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "10m", Some("15s")).unwrap();
+        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
+            expected: 24 * 60,
+            now: || 21 * 60 + 8,
+        });
+        let mut http = Script::new(vec![runs(&[])]);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        let why = r.expect_err("refused before the POST");
+        assert!(why.contains("not dispatching waits.yml") && why.contains("quiet window"), "{why}");
+        assert!(http.posts.is_empty(), "nothing was posted: {:?}", http.posts);
+        // Positive control: without the request for it the same dispatch sends.
+        req.quiet = None;
+        let mut http = Script::new(vec![runs(&[])]);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
+        assert_eq!(http.posts.len(), 1);
     }
 
     #[test]
@@ -1169,6 +1571,7 @@ mod tests {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let req = parse_request("waits.yml", "train/t", &[], "1h", Some("15s")).unwrap();
         assert_eq!(req.train_waiters, 0);
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             &mut http,
             &Target {
@@ -1201,6 +1604,7 @@ mod tests {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
         let mut req = parse_request("waits.yml", "train/t", &[], "1m", Some("15s")).unwrap();
         req.train_waiters = 2;
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             &mut http,
             &Target {
@@ -1227,10 +1631,11 @@ mod tests {
             ("mac.yml", "train/2026-11-15-12"),
             ("waits-late.yml", "train/t"),
         ] {
-            let mut http = Script::new(vec![
-                runs(&[(8112, "mac.yml", "in_progress")]),
-                runs(&[(8112, "mac.yml", "completed")]),
-            ]);
+            let mut lists = vec![runs(&[(8112, "mac.yml", "in_progress")]), runs(&[(8112, "mac.yml", "completed")])];
+            if !is_train(git_ref) {
+                lists.insert(0, runs(&[])); // the look for a train run that goes first
+            }
+            let mut http = Script::new(lists);
             let (r, _log) = go_ref(&mut http, wf, git_ref);
             assert_eq!(
                 r.unwrap(),
@@ -1258,7 +1663,6 @@ mod tests {
             &files,
             &mut clock,
             &mut log,
-            0,
         );
         (r, String::from_utf8(log).unwrap(), clock.0)
     }
@@ -1502,6 +1906,7 @@ mod tests {
             head_branch: "train/t".into(),
             created_at: String::new(),
             run_attempt: 1,
+            title: String::new(),
         };
         assert_eq!(train_identity(&r), Some(("train/t".into(), "aaa".into())));
         r.head_branch = "train/other".into();
@@ -1576,8 +1981,8 @@ mod tests {
     #[test]
     fn the_own_run_is_read_again_after_an_error_and_only_a_lasting_error_fails_open() {
         let mut http = train_world(vec![jobs(&[("rust (macos)", "macos-latest", "completed")])]);
-        // The client retries each read 4 times itself; 5 failures outlast one read, so the second read comes 15 s later.
-        http.own_errors = 5;
+        // The client does not retry (the shared HTTP layer does); one failure fails one read, so the second read comes 15 s later.
+        http.own_errors = 1;
         let (r, log, t) = wait_here(&mut http, 8120, "1h");
         assert_eq!(
             r.unwrap(),
@@ -1682,13 +2087,88 @@ mod tests {
         assert!(!log.contains("secret-token"));
     }
 
+    fn train_run(id: u64, wf: &str, status: &str) -> Value {
+        json!({"total_count": 1, "workflow_runs": [{
+            "id": id, "path": format!("{wf}@refs/heads/train/2026-11-27-y"), "status": status, "event": "workflow_dispatch"
+        }]})
+    }
+
+    #[test]
+    fn a_trial_waits_while_a_train_run_of_its_workflow_is_queued() {
+        // Run 9247 (a trial) took d-gtr9's slots while train run 9248 queued: the trial yields, then dispatches.
+        let mut http = Script::new(vec![train_run(9248, "linux.yml", "queued"), runs(&[])]);
+        let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+        match r.unwrap() {
+            Dispatched::Yes { waited } => assert!(waited >= Duration::from_secs(15), "{waited:?}\n{log}"),
+            other => panic!("{other:?}\n{log}"),
+        }
+        assert!(log.contains("waiting for the train run of linux.yml to finish"), "{log}");
+        assert_eq!(http.posts.len(), 1);
+    }
+
+    #[test]
+    fn a_trial_that_never_gets_the_train_out_ends_with_an_error_naming_the_train_run() {
+        // Positive control: the train run stays, so the trial is not sent and the error names the run.
+        let mut http = Script::new(vec![train_run(9248, "linux.yml", "in_progress")]);
+        let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+        assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
+        assert!(
+            log.contains("::error::dispatch: not dispatching linux.yml") && log.contains("train run 9248"),
+            "{log}"
+        );
+        assert!(http.posts.is_empty(), "nothing is dispatched while the train runs");
+    }
+
+    #[test]
+    fn the_train_wait_alone_sends_nothing_so_a_trial_can_wait_before_it_pushes_its_ref() {
+        let req = parse_request("linux.yml", "trial/fix/x", &[], "1m", Some("15s")).unwrap();
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let ask = |http: &mut Script| {
+            let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
+            let r = yield_to_trains(http, &target, &req, &mut clock, &mut log, None);
+            (r, String::from_utf8(log).unwrap())
+        };
+        let mut held = Script::new(vec![train_run(9248, "linux.yml", "queued")]);
+        let (r, log) = ask(&mut held);
+        assert!(matches!(r, Ok(Err(Dispatched::StillBusy { .. }))), "{log}");
+        assert!(log.contains("train run 9248") && held.posts.is_empty(), "{log}");
+        // Positive control: with the train run gone it is free at once and still sends nothing.
+        let mut free = Script::new(vec![runs(&[])]);
+        let (r, _) = ask(&mut free);
+        assert!(matches!(r, Ok(Ok(d)) if d.is_zero()));
+        assert!(free.posts.is_empty());
+    }
+
+    #[test]
+    fn a_train_never_waits_for_a_trial_and_a_trial_ignores_other_workflows() {
+        // The train dispatches at once whatever non-train runs are going (positive control of the one-way rule) ...
+        let trial = json!({"total_count": 1, "workflow_runs": [{
+            "id": 9247, "path": "linux.yml@refs/heads/sync/m/abc", "status": "in_progress", "event": "workflow_dispatch"
+        }]});
+        let mut http = Script::new(vec![trial]);
+        let (r, log) = go_ref(&mut http, "linux.yml", "train/2026-11-27-z");
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(http.gets, 0, "a train asks nothing about trials: {log}");
+        // ... and a train run of ANOTHER workflow does not hold a trial.
+        let mut http = Script::new(vec![train_run(9249, "mac.yml", "queued")]);
+        let (r, log) = go_ref(&mut http, "linux.yml", "refs/heads/trial/fix/x");
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+    }
+
     #[test]
     fn another_runner_class_busy_dispatches_at_once() {
         let mut http = Script::new(vec![runs(&[(7967, "mac.yml", "in_progress"), (7968, "matrix.yml", "queued")])]);
         let (r, _log, t) = go(&mut http, "linux.yml", "1m");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO });
         assert_eq!(t, Duration::ZERO);
-        assert_eq!(http.gets, 0, "a Linux-only workflow needs no run list");
+        assert_eq!(
+            http.gets, 1,
+            "a Linux-only workflow needs no run list for a class, only the one look for a train run"
+        );
         assert_eq!(http.posts.len(), 1);
     }
 
@@ -1706,6 +2186,8 @@ mod tests {
         assert_eq!(c("matrix.yml"), BTreeSet::from([RunnerClass::Windows]));
         assert_eq!(c("caller.yml"), BTreeSet::from([RunnerClass::Macos]));
         assert!(c("comment.yml").is_empty());
+        // A planned matrix is written by the planner at run time: it counts as every runner the planner can emit (ADR 0123 row 54).
+        assert_eq!(c("planned.yml"), BTreeSet::from([RunnerClass::Macos, RunnerClass::Windows]));
         assert!(classes_of("missing.yml", &files).unwrap_err().contains("not in this checkout"));
     }
 
@@ -1723,6 +2205,22 @@ mod tests {
     }
 
     #[test]
+    fn every_workflow_of_the_repository_is_read_by_the_job_model() {
+        // ci.yml's planned `crate` and `paddock-dev` legs reach the Mac and Windows runners (run 9248: no class was found).
+        let read = |n: &str| std::fs::read_to_string(repo_root().join(".gitea/workflows").join(n)).ok();
+        assert_eq!(
+            classes_of("ci.yml", &read).unwrap(),
+            BTreeSet::from([RunnerClass::Macos, RunnerClass::Windows])
+        );
+        for e in std::fs::read_dir(repo_root().join(".gitea/workflows")).unwrap() {
+            let name = e.unwrap().file_name().to_string_lossy().to_string();
+            if name.ends_with(".yml") {
+                classes_of(&name, &read).unwrap_or_else(|e| panic!("{name}: {e}"));
+            }
+        }
+    }
+
+    #[test]
     fn a_bad_request_is_refused_with_the_fix() {
         assert!(
             parse_request("a.yml", "main", &["novalue".into()], "1m", None)
@@ -1731,5 +2229,123 @@ mod tests {
         );
         assert!(parse_request("a.yml", "main", &[], "0s", None).is_err());
         assert!(parse_request("../a.yml", "main", &[], "1m", None).is_err());
+    }
+
+    fn titled(list: &[(u64, &str, &str)]) -> Value {
+        json!({"total_count": list.len(), "workflow_runs": list.iter().map(|(id, wf, title)| json!({
+            "id": id, "path": format!("{wf}@refs/heads/train/t"), "status": "queued", "event": "workflow_dispatch",
+            "display_title": title
+        })).collect::<Vec<_>>()})
+    }
+
+    fn find(http: &mut Script, id: &str) -> (Result<Option<u64>, String>, Duration) {
+        let mut clock = FakeClock(Duration::ZERO);
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        let r = find_run(http, &target, "ci.yml", id, &mut clock, FIND_MAX, FIND_INTERVAL, &mut Vec::new());
+        (r, clock.0)
+    }
+
+    #[test]
+    fn a_dispatch_finds_its_own_run_by_its_token_never_the_newest_run() {
+        let mine = "0123456789abcdef.full";
+        let other = "fedcba9876543210.full";
+        // First look: only another dispatch's run (the newest). Second: ours appears, older than a newer stranger.
+        let mut http = Script::new(vec![
+            titled(&[(9001, "ci.yml", &format!("ci [dispatch {other}]"))]),
+            titled(&[
+                (9002, "ci.yml", "chore(train): merge x"),
+                (9001, "ci.yml", &format!("ci [dispatch {other}]")),
+                (9000, "ci.yml", &format!("ci [dispatch {mine}]")),
+            ]),
+        ]);
+        let (r, t) = find(&mut http, mine);
+        assert_eq!(r.unwrap(), Some(9000));
+        assert_eq!(t, FIND_INTERVAL, "found on the second look");
+        // Positive control: when no run shows the token the finder never takes the newest run; it ends at its limit with none.
+        let mut http = Script::new(vec![titled(&[(9002, "ci.yml", &format!("ci [dispatch {other}]"))])]);
+        let (r, t) = find(&mut http, mine);
+        assert_eq!(r.unwrap(), None);
+        assert!(t >= FIND_MAX);
+        // Another workflow's run with the token does not count, and two runs with it are an error, not a pick.
+        let mut http = Script::new(vec![titled(&[(9003, "debrief.yml", &format!("debrief [dispatch {mine}]"))])]);
+        assert_eq!(find(&mut http, mine).0.unwrap(), None);
+        let mut http = Script::new(vec![titled(&[
+            (9005, "ci.yml", &format!("ci [dispatch {mine}]")),
+            (9004, "ci.yml", &format!("ci [dispatch {mine}]")),
+        ])]);
+        assert!(find(&mut http, mine).0.unwrap_err().contains("not unique"));
+    }
+
+    #[test]
+    fn a_dispatch_token_carries_the_run_kind_and_reads_back_from_a_title() {
+        let kv = |i: &[(&str, &str)]| i.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<Vec<_>>();
+        assert_eq!(RunKind::of(&kv(&[("webkit", "true")])), RunKind::Full);
+        assert_eq!(RunKind::of(&kv(&[("base", ""), ("landing_base", "abc")])), RunKind::Full);
+        assert_eq!(RunKind::of(&kv(&[("since_run", "8868")])), RunKind::Since(8868));
+        assert_eq!(RunKind::of(&kv(&[("base", "abc")])), RunKind::Member);
+        assert_eq!(RunKind::of(&kv(&[("os", "linux")])), RunKind::Part);
+        for kind in [RunKind::Full, RunKind::Since(8868), RunKind::Member, RunKind::Part] {
+            let id = new_dispatch_id(&kind);
+            let tag = DispatchTag::of_title(&format!("ci [dispatch {id}]")).unwrap();
+            assert_eq!((tag.id.as_str(), &tag.kind), (id.as_str(), &kind));
+        }
+        assert_ne!(
+            new_dispatch_id(&RunKind::Full),
+            new_dispatch_id(&RunKind::Full),
+            "each dispatch has its own token"
+        );
+        // Positive controls: a commit subject, a cut tag or an unknown kind is no tag.
+        for title in [
+            "chore(train): merge feat/x",
+            "ci [dispatch 0123456789abcdef.full",
+            "ci [dispatch 0123.full]",
+            "ci [dispatch 0123456789abcdef.later]",
+            "ci [dispatch zz23456789abcdef.full]",
+        ] {
+            assert_eq!(DispatchTag::of_title(title), None, "{title}");
+        }
+    }
+
+    #[test]
+    fn the_token_is_sent_only_to_a_workflow_that_declares_it() {
+        let (inputs, id) = with_dispatch_id("tagged.yml", &files, vec![("since_run".into(), "8868".into())]);
+        let id = id.unwrap();
+        assert!(id.ends_with(".since-8868"), "{id}");
+        assert_eq!(inputs.last(), Some(&(DISPATCH_ID.to_string(), id)));
+        // Positive control: a workflow without the input gets nothing it would refuse.
+        let (inputs, id) = with_dispatch_id("linux.yml", &files, vec![]);
+        assert!(inputs.is_empty() && id.is_none());
+        // A caller's own token is kept.
+        let (_, id) = with_dispatch_id("tagged.yml", &files, vec![(DISPATCH_ID.into(), "0123456789abcdef.full".into())]);
+        assert_eq!(id.as_deref(), Some("0123456789abcdef.full"));
+    }
+
+    #[test]
+    fn every_workflow_dispatched_through_ci_dispatch_declares_the_token_and_shows_it_in_its_run_name() {
+        let read = |name: &str| std::fs::read_to_string(repo_root().join(".gitea/workflows").join(name)).ok();
+        for wf in [
+            "ci.yml",
+            "debrief.yml",
+            "dyno-release.yml",
+            "pitcrew-release.yml",
+            "pitwall-release.yml",
+            "spotter-release.yml",
+            "shell-demo-release.yml",
+            "workbench-demo-release.yml",
+        ] {
+            assert!(declares_dispatch_id(wf, &read), "{wf} declares no {DISPATCH_ID} input");
+            let doc = paddock_ci_config::yaml::parse(&read(wf).unwrap()).unwrap();
+            let run_name = doc.get_text("run-name").unwrap_or_default().to_string();
+            assert!(
+                run_name.contains("[dispatch {1}]") && run_name.contains("github.event.inputs.dispatch_id"),
+                "{wf}: run-name {run_name:?} does not show the token as `[dispatch <id>]`"
+            );
+        }
+        // Positive control: a workflow without it is seen.
+        assert!(!declares_dispatch_id("nightly.yml", &read));
     }
 }

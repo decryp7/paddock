@@ -1,39 +1,10 @@
 import { normalizeKey, parseKey, pressedKeys } from '@decryp7/paddock-ui/shell';
+import type { KeyPlatform } from '@decryp7/paddock-ui/shell/platform';
 
 /**
  * Key events against bindings (`Mod+Shift+P`, see `parseKey` in the shell core): matching, the hint text a menu shows,
  * `aria-keyshortcuts`, and reading a key press while the user records a binding. Pure; the platform is a parameter.
  */
-
-/** `mac`: `Mod` is Cmd; `other`: `Mod` is Ctrl (Windows, Linux). */
-export type KeyPlatform = 'mac' | 'other';
-
-/** The operating system of this browser, for key hints and menu wording: macOS and iOS, Windows, or any other. */
-export type MenuOs = 'mac' | 'windows' | 'other';
-
-/** The browser fields `currentOs` reads. */
-type Nav = { readonly platform?: string; readonly userAgent?: string } | undefined;
-/** The document field `currentOs` reads. */
-type Doc = { readonly documentElement?: { readonly dataset?: DOMStringMap } } | undefined;
-
-/**
- * The operating system of this window (the one place that reads the user agent): the shell's `data-platform` on `<html>` when it
- * is set (by Rust before the page boots, or by an app's browser mock for another OS), else the user agent.
- */
-export function currentOs(nav: Nav = globalThis.navigator, doc: Doc = globalThis.document): MenuOs {
-  const set = doc?.documentElement?.dataset?.['platform'];
-  if (set === 'macos') return 'mac';
-  if (set === 'windows') return 'windows';
-  if (set === 'linux') return 'other';
-  const p = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`;
-  if (/Mac|iPhone|iPad/.test(p)) return 'mac';
-  return /Win/i.test(p) ? 'windows' : 'other';
-}
-
-/** The key platform of this window (Cmd on macOS and iOS), from `currentOs`. */
-export function currentPlatform(nav: Nav = globalThis.navigator, doc: Doc = globalThis.document): KeyPlatform {
-  return currentOs(nav, doc) === 'mac' ? 'mac' : 'other';
-}
 
 /** The part of a keyboard event the helpers read. */
 export type KeyInput = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>;

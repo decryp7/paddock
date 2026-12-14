@@ -7,28 +7,7 @@
 //! where they stop being a status a caller could have set by hand.
 
 use super::exec::{Kind, Row, tool};
-use crate::generators::run::working_tree;
-use crate::plan_repo::git_text;
-use paddock_cli::outcome::{LiveRepo, Sha, TreeId};
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, UnixSeconds, Unmeasured, Verdict, measure};
-use std::path::Path;
-
-/// The repository as it is now, for `Evidence::adopt`.
-pub struct GitRepo<'a>(pub &'a Path);
-
-impl LiveRepo for GitRepo<'_> {
-    fn tree_of(&self, sha: &Sha) -> Option<TreeId> {
-        git_text(self.0, &["rev-parse", "--verify", "--quiet", &format!("{}^{{tree}}", sha.as_str())]).map(|t| TreeId::new(t.trim()))
-    }
-}
-
-/// What a run of the gates at `root` is about: the commit and its tree when `sha` names one, else the working tree.
-pub fn subject_of(root: &Path, sha: Option<&str>) -> Subject {
-    match sha.and_then(|s| GitRepo(root).tree_of(&Sha::new(s)).map(|t| (s, t))) {
-        Some((s, tree)) => Subject::Commit { sha: Sha::new(s), tree },
-        None => working_tree(root),
-    }
-}
 
 /// One row as an outcome for the shared [`Verdict`], with its next step in the text, and who excused it when a person's override did.
 fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<String>) {
@@ -41,6 +20,10 @@ fn row_outcome(id: &str, row: &Row, subject: &Subject) -> (Outcome, Option<Strin
             UnixSeconds::now(),
             || Ok(vec![Finding::failing(format!("{} Next step: {}", row.reason(), row.next))]),
         ),
+        Outcome::NotMeasured(_) if row.excused_by.as_deref() == Some(super::ADVISORY) => Outcome::NotMeasured(with_next(format!(
+            "{} (advisory at a push: it does not stop the push, decision 340)",
+            row.reason()
+        ))),
         Outcome::NotMeasured(_) if row.excused_by.is_some() => Outcome::NotMeasured(Reason::new(format!(
             "{} (excused by a person's --accept-not-measured, logged)",
             row.reason()
@@ -130,11 +113,19 @@ pub fn reservation_push() -> Outcome {
     ))
 }
 
+/// The outcome of a push that only deletes refs (git's local sha is all zeros): no commit is sent, so not applicable, never a pass.
+pub fn delete_only_push() -> Outcome {
+    Outcome::NotApplicable(Reason::new(
+        "the push only deletes refs, so no commit was sent and there was nothing to check",
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::exec::Done;
     use super::*;
     use paddock_cli::Exit;
+    use paddock_cli::outcome::{Sha, TreeId};
 
     fn subject() -> Subject {
         Subject::Commit {
@@ -161,7 +152,13 @@ mod tests {
 
     #[test]
     fn all_passed_is_a_pass_with_the_commit_and_tree() {
-        let (v, run) = fold(&rows(vec![("fmt", passed()), ("skip", Row::skipped("no"))]), &subject());
+        let (v, run) = fold(
+            &rows(vec![
+                ("fmt", passed()),
+                ("skip", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(v.exit(), Exit::Ok);
         let j = run.json();
         assert_eq!(j["status"], "clean");
@@ -203,7 +200,13 @@ mod tests {
     /// ADR 0089: a pass comes only from a gate that ran and passed; a run of only skipped rows reached nothing.
     #[test]
     fn all_skipped_is_not_applicable_never_a_pass() {
-        let (v, run) = fold(&rows(vec![("a", Row::skipped("no")), ("b", Row::skipped("no"))]), &subject());
+        let (v, run) = fold(
+            &rows(vec![
+                ("a", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+                ("b", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(run.json()["status"], "not-applicable");
         assert_eq!(v.exit(), Exit::Ok);
         assert!(!leaves_record(&run));
@@ -221,14 +224,26 @@ mod tests {
         assert_eq!(run.json()["status"], "not-measured");
         assert_eq!(v.exit(), Exit::Ok);
         assert!(!leaves_record(&run));
-        let (_, run) = fold(&rows(vec![("a", excused("no vm")), ("b", Row::skipped("no"))]), &subject());
+        let (_, run) = fold(
+            &rows(vec![
+                ("a", excused("no vm")),
+                ("b", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert_eq!(run.json()["status"], "not-measured");
         assert!(!leaves_record(&run));
     }
 
     #[test]
     fn a_pass_leaves_a_record() {
-        let (_, run) = fold(&rows(vec![("fmt", passed()), ("skip", Row::skipped("no"))]), &subject());
+        let (_, run) = fold(
+            &rows(vec![
+                ("fmt", passed()),
+                ("skip", Row::skipped(crate::pre_push::skip::SkipReason::DocsOnly)),
+            ]),
+            &subject(),
+        );
         assert!(leaves_record(&run));
     }
 

@@ -71,9 +71,13 @@ export function prePushCommands(text) {
   return block ? commands(block[1].replace(/^ {2}commands:\n/m, '')) : [];
 }
 
-test('the pre-push hook is the one command `./dev check --pre-push --refs-from-stdin --remote {1}` (git passes the remote name)', () => {
-  const found = prePushCommands(readFileSync(join(PADDOCK, 'lefthook.yml'), 'utf8'));
-  assert.deepEqual(found.map((c) => c.run), ['./dev check --pre-push --refs-from-stdin --remote {1}']);
+// User, 2026-11-29: lefthook skips a pre-push hook whose own file list is empty, so the hook is git's own, tools/githooks/pre-push
+// (installed by `./dev hooks install`); lefthook.yml must not name pre-push (the Rust test hook::install::lefthook_yml_no_longer_owns_pre_push
+// reads the same through a YAML parser), and the tracked hook runs the one command.
+test('the pre-push hook is git\'s own tracked script running the one command `./dev check --pre-push --refs-from-stdin --remote "$1"`', () => {
+  assert.deepEqual(prePushCommands(readFileSync(join(PADDOCK, 'lefthook.yml'), 'utf8')), []);
+  const hook = readFileSync(join(PADDOCK, 'tools/githooks/pre-push'), 'utf8');
+  assert.ok(hook.includes('exec ./dev check --pre-push --refs-from-stdin --remote "$1"'), hook);
 });
 
 test('the pre-push reader sees a second command', () => {

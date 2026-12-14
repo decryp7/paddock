@@ -1,0 +1,96 @@
+{
+ "total_count": 4,
+ "jobs": [
+  {
+   "id": 1,
+   "name": "plan",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Run plan",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/1",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 2,
+   "name": "bundle (macos-latest)",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Build the bundle",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/2",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 20,
+   "name": "gates",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 0,
+   "runner_name": "",
+   "steps": [],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/2",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  },
+  {
+   "id": 21,
+   "name": "app pitcrew (ubuntu-latest)",
+   "labels": [
+    "ubuntu-latest"
+   ],
+   "run_attempt": 1,
+   "status": "completed",
+   "conclusion": "success",
+   "runner_id": 1,
+   "runner_name": "runner-1",
+   "steps": [
+    {
+     "name": "Build the bundle",
+     "number": 0,
+     "status": "completed",
+     "conclusion": "success",
+     "started_at": "2026-12-01T10:00:00Z",
+     "completed_at": "2026-12-01T10:00:30Z"
+    }
+   ],
+   "html_url": "https://gitea.invalid/example/paddock/actions/runs/0/jobs/2",
+   "started_at": "2026-12-01T10:00:00Z",
+   "completed_at": "2026-12-01T10:01:00Z"
+  }
+ ]
+}

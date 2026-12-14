@@ -14,14 +14,14 @@ inputs:
     description: "Install the Linux libraries Tauri needs (webkit2gtk, gtk, rsvg, appindicator); ignored on other systems."
     default: "false"
   sccache-backend:
-    description: "local (default: sccache's disk cache, the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local), redis (the endpoint is required) or s3 (the local disk first, the shared RustFS store behind it; the local disk alone when S3 cannot be used). The default is the dispatch input `sccache_backend` of ci.yml (one run), else the Gitea variable PADDOCK_CI_SCCACHE_BACKEND, local when both are unset (docs/research/2026-11-19-sccache.md section 8)."
-    default: ${{ github.event.inputs.sccache_backend || vars.PADDOCK_CI_SCCACHE_BACKEND || 'local' }}
+    description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
+    default: ${{ github.event.inputs.sccache_backend || 's3' }}
   sccache-redis-endpoint:
-    description: "Shared sccache backend, e.g. redis://172.16.1.188:6379 (no path: sccache ignores it). Used on every OS; empty means sccache's local disk."
-    default: ${{ vars.SCCACHE_REDIS_ENDPOINT }}
+    description: "Shared sccache backend, e.g. redis://host:6379 (no path: sccache ignores it). Used on every OS; empty means sccache's local disk. A caller that chooses Redis passes it from the workflow (the repository variable SCCACHE_REDIS_ENDPOINT): a composite action cannot read `vars`."
+    default: ""
   sccache-redis-db:
-    description: "Redis database number for sccache. The shared server gives sccache database 5 (docs/dev-setup.md); never another number."
-    default: ${{ vars.SCCACHE_REDIS_DB }}
+    description: "Redis database number for sccache. The shared server gives sccache database 5 (docs/dev-setup.md); never another number. Empty means 5. Passed by the caller, like the endpoint."
+    default: ""
   sccache-s3-access-key-id:
     description: "The RustFS key's id: pass the repository secret PADDOCK_SCCACHE_S3_ACCESS_KEY_ID. Used only with sccache-backend s3, and only by the one step that runs ./dev ci setup-rust (conformance C141 checks every use passes it)."
     default: ""
@@ -29,11 +29,11 @@ inputs:
     description: "The RustFS key's secret: pass the repository secret PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY. Never reaches $GITHUB_ENV or a later step."
     default: ""
   sccache-s3-endpoint:
-    description: "The S3 store's URL, http://host:port."
-    default: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+    description: "The S3 store's URL, http://host:port: pass the repository variable PADDOCK_SCCACHE_S3_ENDPOINT. A composite action cannot read `vars` (gitea runner 6.1 refuses the file, run 9416; gitea runner 6.1 refuses it, run 9420), so each setup-rust use that passes the key passes this too (C141 checks it)."
+    default: ""
   sccache-s3-bucket:
-    description: "The S3 bucket."
-    default: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+    description: "The S3 bucket: pass the repository variable PADDOCK_SCCACHE_S3_BUCKET, like the endpoint (C141)."
+    default: ""
 runs:
   using: composite
   steps:
@@ -51,7 +51,7 @@ runs:
         # One source for the version: the root rust-toolchain.toml (rule 55). A job that names a toolchain (the fuzz jobs' nightly) keeps it.
         if [ -z "$TOOLCHAIN" ]; then
           pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
-          if [ -f "$pin" ]; then TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin" | head -1); fi
+          if [ -f "$pin" ]; then TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"); TOOLCHAIN=${TOOLCHAIN%%$'\n'*}; fi
           TOOLCHAIN=${TOOLCHAIN:-stable}
           echo "Rust toolchain $TOOLCHAIN (from rust-toolchain.toml)"
         fi
@@ -69,12 +69,13 @@ runs:
         # installs the pinned one below.
         if [ -f "${PADDOCK_CI_RELEASE_FILE:-/etc/paddock-ci-release}" ] && [ -z "$TARGETS" ]; then
           for name in "$TOOLCHAIN" stable; do
-            if [ "$name" != stable ] && ! rustup toolchain list 2>/dev/null | grep -q "^${name}-"; then continue; fi
+            toolchains=$(rustup toolchain list 2>/dev/null || true)
+            if [ "$name" != stable ] && ! grep -q "^${name}-" <<<"$toolchains"; then continue; fi
             have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}')
             if [ "$TOOLCHAIN" = stable ] || [ "$have" = "$TOOLCHAIN" ]; then
               installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true)
               missing=0
-              for c in $COMPONENTS; do printf '%s\n' "$installed" | grep -q "^$c-" || missing=1; done
+              for c in $COMPONENTS; do grep -q "^$c-" <<<"$installed" || missing=1; done
               if [ "$missing" = 0 ]; then
                 settle "$name"
                 echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
@@ -94,60 +95,20 @@ runs:
         settle "$TOOLCHAIN"
         rustc --version
         cargo --version
+    # ./dev's own binary through the Actions cache (the dev-tool-cache action, ADR 0111 and 0115). It comes before the first ./dev call of
+    # this action, the one below: a ./dev call before the restore builds the tool from source and leaves nothing to save (run 8576: 42 of 44
+    # jobs rebuilt it). Needs the toolchain, so after it.
+    - name: ./dev tool cache
+      uses: ./.gitea/actions/dev-tool-cache
     # Every Rust job gets its runner's share of the host's cores, also when no build-jobs step ran before this one. It comes after
     # the toolchain: `./dev ci build-jobs` needs rustc (the shell script on the release path does not).
     - name: Build jobs for this runner
       shell: bash
       run: |
         if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
-    # ./dev's own binary through the Actions cache (the runners' RustFS S3), Linux only (ADR 0111): keyed by the launcher's input hash,
-    # the OS, the architecture and a cache-version salt (no restore-keys); a restored binary is verified for its hash and rebuilt when it
-    # is not; only a build that passed that check is saved; the job summary says hit or miss and whether the save is there. The logic is
-    # conformance/ci/dev-tool-cache.sh (tested by conformance/test/dev-tool-cache.test.mjs); Mac and Windows hosts keep their own slot's folder.
-    - name: Key of the tool
-      id: key
-      if: runner.os == 'Linux'
-      shell: bash
-      run: bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" key
-    - name: Restore the tool
-      id: restore
-      if: runner.os == 'Linux' && steps.key.outputs.usable == 'true'
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: ${{ steps.key.outputs.path }}
-        key: ${{ steps.key.outputs.key }}
-    - name: Verify the tool, build it on a miss
-      id: verify
-      if: runner.os == 'Linux' && steps.key.outputs.usable == 'true'
-      shell: bash
-      run: bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" verify "${{ steps.restore.outputs.cache-hit }}"
-    - name: Save the verified tool
-      id: save
-      if: runner.os == 'Linux' && steps.key.outputs.usable == 'true' && steps.verify.outputs.save == 'true'
-      continue-on-error: true
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: ${{ steps.key.outputs.path }}
-        key: ${{ steps.key.outputs.key }}
-    - name: Confirm the save
-      id: confirm
-      if: runner.os == 'Linux' && steps.key.outputs.usable == 'true' && steps.verify.outputs.save == 'true'
-      continue-on-error: true
-      # A failed save is only a warning in the save step; looking the key up again is the proof it is there.
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: ${{ steps.key.outputs.path }}
-        key: ${{ steps.key.outputs.key }}
-        lookup-only: true
-    - name: Cache summary
-      if: always() && runner.os == 'Linux' && steps.key.outputs.usable == 'true'
-      shell: bash
-      env:
-        KEY: ${{ steps.key.outputs.key }}
-      run: bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" summary "${{ steps.verify.outputs.state || 'not run' }}" "${{ steps.verify.outputs.save }}" "${{ steps.confirm.outputs.cache-hit }}"
-    # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs). The two steps above stay
+    # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs). The steps above stay
     # here: ./dev needs rustc to hash and build itself, and the job's later ./dev calls must see the same compiler.
-    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release or rule 54
+    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release
     # dispatch, a tag) keeps the shell steps below unchanged; tests/it/setup_rust.rs proves both give the same result.
     - name: Implementation
       id: kit
@@ -156,6 +117,9 @@ runs:
         # The rule lives once, in conformance/ci/kit.sh (it prints its reason on standard error).
         kit="$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" which)"
         echo "kit=$kit" >> "$GITHUB_OUTPUT"
+        # The compile cache's S3 guard asks the release condition itself, never PADDOCK_DEV_DOWNLOAD (the step below sets that one for a job
+        # with no read token as well): true on a release or tag run (conformance/ci/kit.sh release_reason).
+        echo "release=$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
         echo "setup-rust: compile cache through the $kit implementation"
     # ./dev builds itself from source when no pinned copy exists (cargo, build scripts): that runs here, in a step that holds no S3 key.
     # The step below then only runs the built tool, which hands the key to the sccache server and to nothing else.
@@ -172,6 +136,7 @@ runs:
       shell: bash
       env:
         BACKEND: ${{ inputs.sccache-backend }}
+        PADDOCK_CI_RELEASE: ${{ steps.kit.outputs.release }}
         PADDOCK_SCCACHE_REDIS_ENDPOINT: ${{ inputs.sccache-redis-endpoint }}
         REDIS_DB: ${{ inputs.sccache-redis-db }}
         TAURI_LINUX_DEPS: ${{ inputs.tauri-linux-deps }}
@@ -194,14 +159,14 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        VERSION=0.19.0
+        VERSION=0.20.1
         # The pinned release on every OS (one version, one cache format). A runner that already has exactly it keeps it.
         if command -v sccache >/dev/null 2>&1 && [ "$(sccache --version | awk '{print $2}')" = "$VERSION" ]; then exit 0; fi
         case "$RUNNER_OS-$(uname -m)" in
-          Linux-x86_64)            T=x86_64-unknown-linux-musl;  EXT=tar.gz; SUM=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;;
-          Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-musl; EXT=tar.gz; SUM=3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d ;;
-          macOS-arm64)             T=aarch64-apple-darwin;       EXT=tar.gz; SUM=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af ;;
-          Windows-x86_64)          T=x86_64-pc-windows-msvc;     EXT=zip;    SUM=28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1 ;;
+          Linux-x86_64)            T=x86_64-unknown-linux-musl;  EXT=tar.gz; SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9 ;;
+          Linux-aarch64|Linux-arm64) T=aarch64-unknown-linux-musl; EXT=tar.gz; SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230 ;;
+          macOS-arm64)             T=aarch64-apple-darwin;       EXT=tar.gz; SUM=d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec ;;
+          Windows-x86_64)          T=x86_64-pc-windows-msvc;     EXT=zip;    SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa ;;
           *) echo "::warning::no pinned sccache release for $RUNNER_OS $(uname -m); building without the shared compile cache."; exit 0 ;;
         esac
         DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
@@ -238,14 +203,14 @@ runs:
       run: |
         set -euo pipefail
         # The Install step added the pinned copy to PATH for later steps only; this step finds it by its folder.
-        PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.19.0"
+        PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
         if [ -d "$PINNED" ]; then PATH="$PINNED:$PATH"; fi
         if ! command -v sccache >/dev/null 2>&1; then
           echo "::warning::sccache is not available on this runner; building without the compile cache."
           exit 0
         fi
         if [ "$BACKEND" = s3 ]; then
-          echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
+          echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
           BACKEND=local
         fi
         case "$BACKEND" in auto|redis|local) ;; *) echo "::error::sccache-backend must be auto, redis, local or s3 (got '$BACKEND')"; exit 1 ;; esac
@@ -322,14 +287,57 @@ runs:
           SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE")
           echo "sccache: local disk $DIR"
         fi
+        # Base directories (the Rust twin: local_sccache::basedir_vars). The checkout and the build folder are per slot or per job, so a
+        # workspace crate's key changed with every slot flip; sccache 0.20 strips the longest matching base from every path in a Rust key
+        # (';' between them on Windows, ':' elsewhere) and keeps the manifest paths verbatim for the crates that bake them in.
+        BASES=""; SEP=":"; if [ "$RUNNER_OS" = Windows ]; then SEP=";"; fi
+        for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"; do
+          [ -n "$P" ] || continue
+          if [ "$RUNNER_OS" = Windows ]; then P="$(cygpath -m "$P")"; case "$P" in [A-Za-z]:/*) ;; *) continue ;; esac; else case "$P" in /*) ;; *) continue ;; esac; fi
+          case "$P" in */) [ "${#P}" -gt 1 ] && P="${P%/}" ;; esac
+          case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue ;; esac
+          BASES="${BASES:+$BASES$SEP}$P"
+        done
+        if [ -n "$BASES" ]; then
+          export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+          SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
+          echo "sccache: base directories $BASES"
+        fi
+        # The client's start wait (the Rust twin: ci_setup_rust::SERVER_STARTUP_TIMEOUT_MS, whose comment has the measured cause: the server's
+        # storage check behind the S3 guard's 10 s stall, run 9274). Only the config file can set it; the environment outranks the rest.
+        CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+        if printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null; then
+          if [ "$RUNNER_OS" = Windows ] && command -v cygpath >/dev/null 2>&1; then CONF="$(cygpath -w "$CONF")"; fi
+          export SCCACHE_CONF="$CONF"
+          SETTINGS+=("SCCACHE_CONF=$CONF")
+        else
+          echo "::warning::sccache: cannot write its config $CONF; the client keeps its 10 s start wait."
+        fi
         sccache --version
         # A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
         sccache --stop-server >/dev/null 2>&1 || true
-        # The cache must slow a build down, never fail it: when the server cannot start or answer (a broken or full backend),
-        # RUSTC_WRAPPER stays unset and the job builds without sccache.
-        if ! sccache --start-server || ! sccache --show-stats >/dev/null 2>&1; then
+        # The cache must slow a build down, never fail it. Two tries: a slow storage check at the start is not a reason to build
+        # uncached. When the server still cannot start or answer, RUSTC_WRAPPER and the port stay unset (plainly uncached) and the
+        # state says why, so sccache-stats reports "not measured" instead of asking some other server.
+        CAUSE=start-failed-twice
+        UP=""
+        for attempt in 1 2; do
+          if [ "$attempt" = 2 ]; then
+            echo "sccache: the server did not start; stopping it and starting it once more."
+            sccache --stop-server >/dev/null 2>&1 || true
+          fi
+          if sccache --start-server; then
+            if sccache --show-stats >/dev/null 2>&1; then UP=1; break; fi
+            CAUSE=no-answer-after-start
+          else
+            CAUSE=start-failed-twice
+          fi
+        done
+        if [ -z "$UP" ]; then
           sccache --stop-server >/dev/null 2>&1 || true
-          echo "::warning::the sccache server did not start; the build runs without the compile cache."
+          echo "::warning::the sccache server did not start ($CAUSE); the build runs without the compile cache."
+          echo "- sccache: OFF ($CAUSE); this job built without the compile cache" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          echo "PADDOCK_SCCACHE_STATE=off:$CAUSE" >> "$GITHUB_ENV"
           exit 0
         fi
         # sccache itself is the wrapper, never a script around it: Windows starts a .cmd through cmd.exe, whose 8191-character
@@ -340,6 +348,8 @@ runs:
           echo "RUSTC_WRAPPER=sccache"
           # Cached builds are not incremental.
           echo "CARGO_INCREMENTAL=0"
+          # sccache hashes every CARGO_* variable into its key: the same two as local_sccache::CI_KEY_ENV (the Rust implementation).
+          echo "CARGO_TERM_COLOR=always"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
           echo "SCCACHE_SERVER_PORT=$PORT"
           # Windows: cargo's legacy build-dir layout. Cargo 1.100 passes one -L per indirect dependency and falls back to an @argfile

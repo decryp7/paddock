@@ -25,9 +25,17 @@
 //! base, so a test never reaches the network; the pinned checksum still decides).
 
 use crate::ci_isolation::{self, Ctx, Sinks, home};
-use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, error_line, tail};
+use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::server_env;
+use crate::log_text::error_line;
 use clap::Args;
+use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
+use paddock_ci_config::settings::{
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_JOBS_PER_HOST, PADDOCK_CI_SCCACHE_GB,
+    PADDOCK_CI_SLOT, PADDOCK_CI_SLOTS, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
+    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_WORKSPACE,
+};
+use paddock_env::Vars;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -36,7 +44,7 @@ use std::time::{Duration, Instant};
 
 /// The pinned sccache release, the same on every OS (one version, one cache format). The CI image pins the same
 /// (`ci-image/Dockerfile`, checked by scripts/ci-image.test.mjs).
-pub const SCCACHE_VERSION: &str = "0.19.0";
+pub const SCCACHE_VERSION: &str = "0.20.1";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
 /// The compile-cache budget of a Linux host in GB, divided between its lanes like the other classes' (`PADDOCK_CI_SCCACHE_GB`
 /// overrides it): 6 lanes get 10 GB each, the share Mac and Windows slots have. Before ADR 0111 the whole `/sccache` mount was
@@ -80,6 +88,24 @@ fn newest_folder_mtime(dir: &Path, depth: u32, budget: &mut u32) -> std::time::S
     newest
 }
 
+/// How long the sccache client waits for a server to start, in milliseconds (`server_startup_timeout_ms` of the config file named by
+/// `SCCACHE_CONF`; sccache has no environment variable for it, its default is 10 s). Cause, measured: at its start the server runs a
+/// storage check (a GET and a PUT of `.sccache_check`, sccache 0.20.1 src/server.rs `start_server`, src/cache/storage.rs `check`),
+/// and a hung S3 store is cut by the stall guard only after its own 10 s (`paddock_net::stall_guard::Limits`), so the client gave up
+/// at the same moment and the tolerant l0 policy never ran: in run 9274 (RustFS hung, 14:41 to 14:44Z) four starts took exactly
+/// 10.0 s and those jobs built uncached. 30 s covers the check's GET and PUT each cut by the guard (ER-12: a limit raised with its
+/// measured cause beside it). Twin: the shell step of `.gitea/actions/setup-rust/action.yml`; a test keeps both above the guard.
+pub const SERVER_STARTUP_TIMEOUT_MS: u64 = 30_000;
+
+/// The text of the job's sccache config file: only the client's start wait; every other setting stays in the environment, which
+/// outranks the file.
+pub fn server_conf_text() -> String {
+    format!("server_startup_timeout_ms = {SERVER_STARTUP_TIMEOUT_MS}\n")
+}
+
+/// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
+pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
+
 /// The server port in a Linux container (one job per host there); a host job takes its slot's from ports.txt.
 const CONTAINER_PORT: &str = "4227";
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
@@ -98,9 +124,10 @@ const TAURI_LINUX_PACKAGES: [&str; 6] = [
 /// `dev ci setup-rust`.
 #[derive(Args, Debug)]
 pub struct SetupRustArgs {
-    /// local (sccache's disk cache), auto (Redis when PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local), redis, or s3 (the local
-    /// disk first and the shared S3 store behind it, falling back to the local disk alone when S3 cannot be used).
-    #[arg(long, default_value = "local")]
+    /// s3 (the default: the local disk first and the shared S3 store behind it, falling back to the local disk alone, with a notice
+    /// naming the cause, when S3 cannot be used or the run is a release or tag run), local (sccache's disk cache), auto (Redis when
+    /// PADDOCK_SCCACHE_REDIS_ENDPOINT is set, else local) or redis.
+    #[arg(long, default_value = "s3")]
     pub sccache_backend: String,
     /// The Redis database number for sccache (empty: 5, the shared server's database for sccache).
     #[arg(long, default_value = "")]
@@ -128,22 +155,22 @@ pub fn pin_for(os: &str, arch: &str) -> Option<Pin> {
         ("Linux", "x86_64") => pin(
             "x86_64-unknown-linux-musl",
             "tar.gz",
-            "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd",
+            "c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9",
         ),
         ("Linux", "aarch64" | "arm64") => pin(
             "aarch64-unknown-linux-musl",
             "tar.gz",
-            "3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d",
+            "505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230",
         ),
         ("macOS", "arm64" | "aarch64") => pin(
             "aarch64-apple-darwin",
             "tar.gz",
-            "a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af",
+            "d2658c9a24bab25a24fdc1917cb5b614b7c20a4ce8f363e5303d37b7e699d5ec",
         ),
         ("Windows", "x86_64") => pin(
             "x86_64-pc-windows-msvc",
             "zip",
-            "28be8c61f6b2c89b9eb2869f6af7f78e6f992e78a8abae0ce855fcc129cbeac1",
+            "ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa",
         ),
         _ => None,
     }
@@ -162,53 +189,18 @@ pub enum Backend {
     /// sccache's disk cache.
     Local,
     /// The job's local disk cache first, the shared S3 store behind it ([`s3_server_settings`]); resolved when the step runs, and
-    /// the local disk alone when S3 cannot be used ([`S3Ci::from_env`]).
+    /// the local disk alone when S3 cannot be used ([`S3Ci::from_vars`]).
     S3,
 }
 
-/// The shared S3 store as the second cache level of a CI job (user decision 2026-11-19, docs/research/2026-11-19-sccache.md WP-8).
-///
-/// Designed against the Redis failure of 2026-10-25 (commit 1383e9898: the shared Dragonfly filled up, the Mac job's server failed
-/// to start and every rustc call failed): the job's own disk stays level 0 and decides alone whether a compile is stored
-/// (`SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY=l0`: an S3 write or startup check that fails is logged, never fatal, and does not latch
-/// the server read-only; sccache v0.19.0 docs/MultiLevel.md); S3 is used only when this step was given its runner class's key
-/// (`PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY`, Gitea repository secrets passed through the
-/// setup-rust inputs to this step's environment only and never to `$GITHUB_ENV`; user decision 2026-11-19, least privilege) and its endpoint answers a TCP connect
-/// by its health check ([`S3_HEALTH_PATH`]); the store's size is the store's job (the bucket quota and a lifecycle expiry rule set by the user on
-/// RustFS, since sccache never evicts from S3).
-#[derive(Clone, PartialEq, Eq)]
-pub struct S3Ci {
-    /// `PADDOCK_SCCACHE_S3_BUCKET`.
-    pub bucket: String,
-    /// The `host:port` of `PADDOCK_SCCACHE_S3_ENDPOINT`.
-    pub endpoint: String,
-    /// The endpoint is `https://`.
-    pub ssl: bool,
-    /// One key prefix per runner class: `paddock-ci/<RUNNER_OS>-<arch>`, so one OS's objects can be dropped or expired alone.
-    pub prefix: String,
-    /// The access key id and secret, for the sccache server's start only.
-    pub key: (String, String),
-}
-
-impl std::fmt::Debug for S3Ci {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3Ci")
-            .field("bucket", &self.bucket)
-            .field("endpoint", &self.endpoint)
-            .field("prefix", &self.prefix)
-            .field("key", &"<hidden>")
-            .finish()
+/// This host's `RUNNER_OS` spelling (`macOS`, `Linux`, `Windows`), for the prefix of a local server.
+pub(crate) fn host_runner_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
     }
-}
-
-/// Why a job does not use S3, and how loudly: a job whose workflow passes no key is not wired yet (a notice); a key that is
-/// passed but wrong, or a store that does not answer, is a warning.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct S3Off {
-    /// `::warning::` rather than `::notice::`.
-    pub warn: bool,
-    /// One sentence, never with a key in it.
-    pub why: String,
 }
 
 /// The suffix of the S3 level's local disk: a SIBLING of the job's plain sccache folder (`<folder>-s3`), never a folder inside it
@@ -223,7 +215,7 @@ pub fn lane_s3_dir(mount: &str, lane: &str) -> String {
 }
 
 /// The S3 tier beside any job-private sccache folder.
-fn s3_tier_of(plain: &str) -> String {
+pub(crate) fn s3_tier_of(plain: &str) -> String {
     format!("{plain}{S3_TIER_SUFFIX}")
 }
 
@@ -246,96 +238,75 @@ pub const S3_HEALTH_CONNECT: u64 = 3;
 /// curl `--max-time`, in seconds: the whole check.
 pub const S3_HEALTH_MAX: u64 = 5;
 
-impl S3Ci {
-    /// The S3 level from the step's environment, or why it cannot be used. The key is `PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and
-    /// `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` (repository secrets, one key for every runner class, its policy scoped to
-    /// `<bucket>/paddock-ci/*`); their values never appear in an error. The endpoint is a URL, `http://host:port` or
-    /// `https://host:port` (a bare `host:port` is read as http).
-    pub fn from_env(get: &dyn Fn(&str) -> Option<String>, os: &str, arch: &str) -> Result<S3Ci, S3Off> {
-        let warn = |why: String| S3Off { warn: true, why };
-        let value = |k: &str| get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-        // A release or tag build never reads the shared store: one key serves every branch, so a branch could write the entries a
-        // release build then trusts (review of 534918839, P2: cache poisoning). Release workflows hold no key either (C141's
-        // NO_SECRET list); this is the second wall, for a key that reaches such a job by another way.
-        if value("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) || value("PADDOCK_DEV_DOWNLOAD").as_deref() == Some("0") {
-            return Err(S3Off {
-                warn: false,
-                why: "a release or tag build never reads the shared S3 cache (any branch could have written to it)".into(),
-            });
-        }
-        let (id, secret) = match (
-            value("PADDOCK_SCCACHE_S3_ACCESS_KEY_ID"),
-            value("PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY"),
-        ) {
-            (Some(i), Some(s)) => (i, s),
-            (None, None) => {
-                return Err(S3Off {
-                    warn: false,
-                    why: "this workflow passes no S3 key to setup-rust (`sccache-s3-access-key-id`, `sccache-s3-secret-access-key`)".into(),
-                });
-            }
-            (None, Some(_)) => return Err(warn("the secret PADDOCK_SCCACHE_S3_ACCESS_KEY_ID is empty or not passed".into())),
-            (Some(_), None) => {
-                return Err(warn(
-                    "the secret PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY is empty or not passed".into(),
-                ));
-            }
-        };
-        let need = |k: &str| value(k).ok_or_else(|| warn(format!("the variable {k} is not set")));
-        let bucket = need("PADDOCK_SCCACHE_S3_BUCKET")?;
-        let endpoint = need("PADDOCK_SCCACHE_S3_ENDPOINT")?;
-        let (ssl, host_port) = if let Some(rest) = endpoint.strip_prefix("https://") {
-            (true, rest)
-        } else {
-            (false, endpoint.strip_prefix("http://").unwrap_or(&endpoint))
-        };
-        let host_port = host_port.trim_end_matches('/').to_string();
-        if host_port.contains('@') {
-            // `user:password@host` would put a credential into a variable that is logged and into the health check's URL.
-            return Err(warn(
-                "PADDOCK_SCCACHE_S3_ENDPOINT holds `@`; it is http://host:port with no user or password (the key is the two secrets)"
-                    .into(),
-            ));
-        }
-        if host_port.contains("://") || host_port.contains('/') || !host_port.contains(':') {
-            return Err(warn(format!(
-                "PADDOCK_SCCACHE_S3_ENDPOINT is `{endpoint}`; it is http://host:port (or https://), with no path"
-            )));
-        }
-        Ok(S3Ci {
-            bucket,
-            endpoint: host_port,
-            ssl,
-            prefix: format!("paddock-ci/{os}-{arch}"),
-            key: (id, secret),
-        })
+/// The one health check of the S3 store, CI's step and the developer's `./dev sccache env` alike (ER-22): curl with a connect limit of
+/// [`S3_HEALTH_CONNECT`] seconds (the DNS lookup included) and a total limit of [`S3_HEALTH_MAX`], proxies off, a non-2xx answer a failure.
+pub fn s3_health_call(url: &str) -> ToolCall {
+    ToolCall::new("curl")
+        .args(["-fsS", "--noproxy", "*", "--connect-timeout"])
+        .args([
+            S3_HEALTH_CONNECT.to_string(),
+            "--max-time".to_string(),
+            S3_HEALTH_MAX.to_string(),
+            url.to_string(),
+        ])
+        .timeout(Duration::from_secs(S3_HEALTH_MAX + 5))
+}
+
+/// What [`s3_health_call`] says: `Ok` for a 2xx answer, else one sentence with the cause (never a key).
+pub fn s3_health_verdict(url: &str, ran: Result<crate::ci_tool::Ran, String>) -> Result<(), String> {
+    match ran {
+        Ok(r) if r.success => Ok(()),
+        Ok(r) => Err(format!(
+            "the S3 health check {url} failed ({}): {}",
+            r.how,
+            r.stderr.trim().lines().last().unwrap_or("no message")
+        )),
+        Err(e) => Err(format!("the S3 health check could not run curl: {e}")),
     }
 }
 
-impl S3Ci {
-    /// The URL of the health check.
-    pub fn health_url(&self) -> String {
-        format!("{}://{}{S3_HEALTH_PATH}", if self.ssl { "https" } else { "http" }, self.endpoint)
+/// The size of the object the startup write probe puts: sccache's own startup check puts 13 bytes, which a store over its quota still takes
+/// (runs 9381 and 9388), so a refusal of real writes showed only as "writes 0" at the end of the job.
+pub const S3_WRITE_PROBE_BYTES: usize = 256 * 1024;
+
+/// The curl config (read from curl's standard input, never an argument: it holds the key) of the startup write probe: a signed PUT of
+/// `body` to `object_url`, or a DELETE of it when `body` is `None`. The answer's body, then its status on a last line.
+pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&Path>) -> String {
+    use crate::curl_config::line;
+    let mut c = line("url", object_url);
+    c.push_str("aws-sigv4 = \"aws:amz:auto:s3\"\n");
+    c.push_str(&line("user", &format!("{}:{}", key.0, key.1)));
+    c.push_str("silent\nshow-error\nconnect-timeout = 3\nmax-time = 20\nwrite-out = \"\\n%{http_code}\"\n");
+    match body {
+        Some(f) => c.push_str(&line("upload-file", &f.display().to_string())),
+        None => c.push_str("request = \"DELETE\"\n"),
     }
+    c
+}
+
+/// What the probe's PUT answered: `Ok` for a 2xx, else one sentence with the store's own reason (its S3 `Code` and `Message`, never the key).
+pub fn s3_write_probe_verdict(curl_stdout: &str) -> Result<(), String> {
+    let (body, status) = curl_stdout.trim_end().rsplit_once('\n').unwrap_or(("", curl_stdout.trim()));
+    match status.trim().parse::<u16>() {
+        Ok(200..=299) => Ok(()),
+        Ok(code) => Err(format!(
+            "the store answered {code} to a write of {} KiB{}",
+            S3_WRITE_PROBE_BYTES / 1024,
+            crate::local_sccache::s3_error(body)
+        )),
+        Err(_) => Err("the store gave no status to a write probe".to_string()),
+    }
+}
+
+/// The store's health URL for `host:port` and the scheme.
+pub fn s3_health_url(ssl: bool, endpoint: &str) -> String {
+    format!("{}://{endpoint}{S3_HEALTH_PATH}", if ssl { "https" } else { "http" })
 }
 
 /// The settings the sccache SERVER starts with (never a build's environment): the multi-level chain `disk,s3` behind the local disk
 /// (`dir`, `size`) and the S3 store. Only the start call gets these; `$GITHUB_ENV` gets [`s3_build_settings`].
 pub fn s3_server_settings(s3: &S3Ci, dir: &str, size: &str) -> Vec<(String, String)> {
-    [
-        ("SCCACHE_DIR", dir),
-        ("SCCACHE_CACHE_SIZE", size),
-        ("SCCACHE_MULTILEVEL_CHAIN", "disk,s3"),
-        ("SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY", "l0"),
-        ("SCCACHE_BUCKET", &s3.bucket),
-        ("SCCACHE_ENDPOINT", &s3.endpoint),
-        ("SCCACHE_REGION", "auto"),
-        ("SCCACHE_S3_USE_SSL", if s3.ssl { "true" } else { "false" }),
-        ("SCCACHE_S3_KEY_PREFIX", &s3.prefix),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
+    paddock_ci_config::settings::sccache::multilevel_settings(dir, size, &s3.bucket, &s3.endpoint, s3.ssl, &s3.prefix)
 }
 
 /// The settings every later step of the job gets in `$GITHUB_ENV` when the S3 level is on: the local disk only, the two that keep
@@ -348,7 +319,7 @@ pub fn s3_build_settings(dir: &str, size: &str, error_log: &str) -> Vec<(String,
         ("SCCACHE_CACHE_SIZE".to_string(), size.to_string()),
         ("SCCACHE_ERROR_LOG".to_string(), error_log.to_string()),
     ];
-    v.extend(crate::local_sccache::survival_vars(true));
+    v.extend(paddock_ci_config::settings::sccache::survival_vars(true));
     v
 }
 
@@ -407,10 +378,16 @@ pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOU
 pub fn env_lines(port: &str, settings: &[(String, String)], windows: bool) -> Vec<String> {
     let mut lines = vec![
         "RUSTC_WRAPPER=sccache".to_string(),
-        "CARGO_INCREMENTAL=0".to_string(),
         "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
         format!("SCCACHE_SERVER_PORT={port}"),
     ];
+    // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
+    lines.splice(
+        1..1,
+        paddock_ci_config::settings::sccache::CI_KEY_ENV
+            .iter()
+            .map(|(k, v)| format!("{k}={v}")),
+    );
     if windows {
         lines.push(LEGACY_BUILD_DIR_LAYOUT.to_string());
     }
@@ -432,6 +409,15 @@ pub fn endpoint_password(endpoint: &str) -> Option<String> {
     let (userinfo, _) = rest.rsplit_once('@')?;
     let password = userinfo.split_once(':').map_or(userinfo, |(_, p)| p);
     (!password.is_empty()).then(|| password.to_string())
+}
+
+/// The step's environment as [`Vars`], so the settings read it like any other.
+struct CtxVars<'a>(&'a Ctx);
+
+impl Vars for CtxVars<'_> {
+    fn get(&self, key: &str) -> Option<std::ffi::OsString> {
+        self.0.get(key).map(std::ffi::OsString::from)
+    }
 }
 
 /// The step's environment and streams.
@@ -619,7 +605,7 @@ impl Step<'_> {
     fn fetch_and_place(&mut self, pin: Pin, dl: &Path, dest: &Path, bin: &Path) -> Result<bool, i32> {
         let name = format!("sccache-v{SCCACHE_VERSION}-{}", pin.target);
         let archive = dl.join(format!("{name}.{}", pin.ext));
-        let base = self.get("PADDOCK_SCCACHE_RELEASES").unwrap_or(RELEASES).to_string();
+        let base = self.get(PADDOCK_SCCACHE_RELEASES.name).unwrap_or(RELEASES).to_string();
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{}", pin.ext);
         let curl = ToolCall::new("curl")
             .args(["-fsSL", "--retry", "3", "-o"])
@@ -691,8 +677,8 @@ impl Step<'_> {
                         "-Command",
                         "Expand-Archive -Path $env:PADDOCK_ARCHIVE -DestinationPath $env:PADDOCK_ARCHIVE_TO",
                     ])
-                    .env("PADDOCK_ARCHIVE", home::native(&a))
-                    .env("PADDOCK_ARCHIVE_TO", home::native(&d))
+                    .env(PADDOCK_ARCHIVE.name, home::native(&a))
+                    .env(PADDOCK_ARCHIVE_TO.name, home::native(&d))
             }
         } else {
             ToolCall::new("tar").args(["-xzf", a.as_str(), "-C", d.as_str()])
@@ -725,7 +711,7 @@ impl Step<'_> {
             self.say("::warning::sccache is not available on this runner; building without the compile cache.");
             return Ok(());
         };
-        let endpoint = self.get("PADDOCK_SCCACHE_REDIS_ENDPOINT").unwrap_or("").to_string();
+        let endpoint = self.get(PADDOCK_SCCACHE_REDIS_ENDPOINT.name).unwrap_or("").to_string();
         // The runner masks it in every later line of the job too (the variable reaches $GITHUB_ENV).
         if let Some(pw) = endpoint_password(&endpoint)
             && self.get("GITHUB_ACTIONS") == Some("true")
@@ -775,8 +761,7 @@ impl Step<'_> {
                         "check the disk of the runner.",
                     )));
                 }
-                let get = |k: &str| self.get(k).map(str::to_string);
-                let level = S3Ci::from_env(&get, self.os(), std::env::consts::ARCH)
+                let level = S3Ci::from_vars(&CtxVars(&self.ctx), self.os(), std::env::consts::ARCH)
                     .and_then(|s3| self.health(&s3).map(|()| s3))
                     .and_then(|s3| self.start_guard(&s3).map(|g| (s3, g)));
                 match level {
@@ -789,16 +774,16 @@ impl Step<'_> {
                         };
                         guard_port = Some(guard.port);
                         let guard_env = [
-                            ("PADDOCK_S3_GUARD_PORT".to_string(), guard.port.to_string()),
-                            ("PADDOCK_S3_GUARD_LOG".to_string(), guard.log),
+                            (PADDOCK_S3_GUARD_PORT.name.to_string(), guard.port.to_string()),
+                            (PADDOCK_S3_GUARD_LOG.name.to_string(), guard.log),
                         ];
                         // Gitea masks secrets it passes itself; masking them again here also covers a value reaching the step another way.
                         if self.get("GITHUB_ACTIONS") == Some("true") {
-                            self.say(format!("::add-mask::{}", s3.key.0));
-                            self.say(format!("::add-mask::{}", s3.key.1));
+                            self.say(format!("::add-mask::{}", s3.key.0.expose()));
+                            self.say(format!("::add-mask::{}", s3.key.1.expose()));
                         }
-                        s3_keys.push(("AWS_ACCESS_KEY_ID".into(), s3.key.0.clone()));
-                        s3_keys.push(("AWS_SECRET_ACCESS_KEY".into(), s3.key.1.clone()));
+                        s3_keys.push(("AWS_ACCESS_KEY_ID".into(), s3.key.0.expose().to_string()));
+                        s3_keys.push(("AWS_SECRET_ACCESS_KEY".into(), s3.key.1.expose().to_string()));
                         self.say(format!(
                             "sccache: local disk {dir}, then S3 bucket {} at {} (through the timeout guard on {}) under {} (credentials configured)",
                             s3.bucket, real.endpoint, s3.endpoint, s3.prefix
@@ -823,6 +808,39 @@ impl Step<'_> {
                 }
             }
         }
+        // The checkout and the build folder are per slot or per job (a random work folder in a container), so a workspace crate's key
+        // changed with every slot flip and the hit rate was 0%: sccache 0.20 strips these bases from every path in a Rust key
+        // (`SCCACHE_BASEDIRS`), and keeps the manifest paths verbatim for the crates that bake them in (local_sccache::basedir_vars).
+        // The server reads them at its start and each compile reads the verbatim list, so they go to both.
+        let roots: Vec<String> = [PADDOCK_WORKSPACE.name, "GITHUB_WORKSPACE", PADDOCK_BUILD_FOLDER.name]
+            .iter()
+            .filter_map(|k| self.path_var(k))
+            .collect();
+        let basedirs = paddock_ci_config::settings::sccache::basedir_vars(&roots, self.ctx.windows);
+        if let Some((k, v)) = basedirs.first() {
+            self.say(format!(
+                "sccache: base directories {v} ({k}; the same source at another slot or work folder hits the same entry)"
+            ));
+        }
+        settings.extend(basedirs.iter().cloned());
+        if let Some(full) = server_settings.as_mut() {
+            full.extend(basedirs);
+        }
+        // The client's start wait (SERVER_STARTUP_TIMEOUT_MS): the server's own start and every later client of the job read it.
+        let conf = self.temp_base().join("paddock-sccache.toml");
+        match std::fs::write(&conf, server_conf_text()) {
+            Ok(()) => {
+                let kv = ("SCCACHE_CONF".to_string(), conf.display().to_string());
+                settings.push(kv.clone());
+                if let Some(full) = server_settings.as_mut() {
+                    full.push(kv);
+                }
+            }
+            Err(e) => self.say(format!(
+                "::warning::sccache: cannot write its config {} ({e}); the client keeps its 10 s start wait.",
+                conf.display()
+            )),
+        }
         let secret = endpoint
             .rsplit_once('@')
             .map(|(userinfo, _)| userinfo.to_string())
@@ -846,27 +864,45 @@ impl Step<'_> {
         }
         // A server left on this port by an earlier job would keep that job's backend: start it fresh with this job's settings.
         let _ = self.run(&call("--stop-server"));
-        // The server outlives this step and would hold a pipe open, so its starter writes to a file.
-        let log = self
-            .temp_base()
-            .join(format!("paddock-sccache-start-{}-{}.log", std::process::id(), nanos()));
-        let started = self.run(&call("--start-server").output(Output::File(log.clone())));
-        let _ = std::fs::remove_file(&log);
-        let answers = matches!(&started, Ok(r) if r.success) && matches!(self.run(&call("--show-stats")), Ok(r) if r.success);
-        if !answers {
-            // The cache must slow a build down, never fail it: RUSTC_WRAPPER stays unset and the job builds without sccache.
+        // Two tries: a slow storage check at the start (run 9274) is not a reason to build uncached. The server outlives this step and
+        // would hold a pipe open, so its starter writes to a file.
+        let mut cause = "start-failed-twice";
+        let mut answers = false;
+        for attempt in 0..2 {
+            if attempt == 1 {
+                self.say("sccache: the server did not start; stopping it and starting it once more.");
+                let _ = self.run(&call("--stop-server"));
+            }
+            let log = self
+                .temp_base()
+                .join(format!("paddock-sccache-start-{}-{}.log", std::process::id(), nanos()));
+            let started = self.run(&call("--start-server").output(Output::File(log.clone())));
+            let _ = std::fs::remove_file(&log);
+            let up = matches!(&started, Ok(r) if r.success);
+            answers = up && matches!(self.run(&call("--show-stats")), Ok(r) if r.success);
+            if answers {
+                break;
+            }
+            cause = if up { "no-answer-after-start" } else { "start-failed-twice" };
             if let Ok(r) = &started
                 && !r.success
             {
                 let t = tail(&r.stderr, TAIL_LINES);
                 self.say(t);
             }
+        }
+        if !answers {
+            // The cache must slow a build down, never fail it: RUSTC_WRAPPER and the port stay unset (plainly uncached, never half
+            // wired) and the state says why, so the stats step reports "not measured" instead of asking some other server.
             let _ = self.run(&call("--stop-server"));
             if let Some(port) = guard_port {
                 crate::ci_s3_guard::stop(port);
             }
-            self.say("::warning::the sccache server did not start; the build runs without the compile cache.");
-            return Ok(());
+            self.say(format!(
+                "::warning::the sccache server did not start ({cause}); the build runs without the compile cache."
+            ));
+            self.summary_line(&format!("- sccache: OFF ({cause}); this job built without the compile cache"));
+            return self.append("GITHUB_ENV", &[format!("{STATE_VAR}=off:{cause}")]);
         }
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
@@ -877,30 +913,50 @@ impl Step<'_> {
     /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
     /// A store that accepts a connection and then hangs (or answers an error) is not used: this job runs on its local disk alone.
     fn health(&mut self, s3: &S3Ci) -> Result<(), S3Off> {
-        let call = ToolCall::new("curl")
-            .args(["-fsS", "--noproxy", "*", "--connect-timeout"])
-            .args([
-                S3_HEALTH_CONNECT.to_string(),
-                "--max-time".to_string(),
-                S3_HEALTH_MAX.to_string(),
-                s3.health_url(),
-            ])
-            .timeout(Duration::from_secs(S3_HEALTH_MAX + 5));
-        match self.run(&call) {
-            Ok(r) if r.success => Ok(()),
-            Ok(r) => Err(S3Off {
-                warn: true,
-                why: format!(
-                    "the S3 health check {} failed ({}): {}",
-                    s3.health_url(),
-                    r.how,
-                    r.stderr.trim().lines().last().unwrap_or("no message")
-                ),
-            }),
-            Err(e) => Err(S3Off {
-                warn: true,
-                why: format!("the S3 health check could not run curl: {e}"),
-            }),
+        let url = s3_health_url(s3.ssl, &s3.endpoint);
+        let ran = self.run(&s3_health_call(&url));
+        s3_health_verdict(&url, ran).map_err(|why| S3Off { warn: true, why })?;
+        self.write_probe(s3);
+        Ok(())
+    }
+
+    /// A signed PUT of [`S3_WRITE_PROBE_BYTES`] under the job's prefix, then its DELETE: sccache's own startup check puts 13 bytes, which a
+    /// store over its quota still accepts, so this is where a refusal of real writes shows at the start (ER-27). A refusal is a warning,
+    /// never a stop: reads still help, and `sccache-stats` says the same at the end. The key goes to curl's standard input only.
+    fn write_probe(&mut self, s3: &S3Ci) {
+        use paddock_proc::{Limits, run_bounded_with_input};
+        let scheme = if s3.ssl { "https" } else { "http" };
+        let url = format!(
+            "{scheme}://{}/{}/{}/.paddock-write-probe-{}",
+            s3.endpoint,
+            s3.bucket,
+            s3.prefix,
+            std::process::id()
+        );
+        let body = self.temp_base().join(format!("s3-write-probe-{}", std::process::id()));
+        if std::fs::write(&body, vec![0u8; S3_WRITE_PROBE_BYTES]).is_err() {
+            return;
+        }
+        let key = (s3.key.0.expose(), s3.key.1.expose());
+        let curl = |config: String| {
+            let mut cmd = paddock_proc::command("curl");
+            cmd.args(["-q", "-K", "-"]);
+            run_bounded_with_input(cmd, config.into_bytes(), Limits::new(Duration::from_secs(30)))
+        };
+        let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
+            Ok(out) => s3_write_probe_verdict(&out.stdout_text()),
+            Err(e) => Err(format!("the write probe could not run curl: {e}")),
+        };
+        let _ = std::fs::remove_file(&body);
+        match verdict {
+            Ok(()) => {
+                let _ = curl(s3_write_probe_config(&url, key, None));
+                self.say(format!("sccache: S3 write probe ok ({} KiB put and removed)", S3_WRITE_PROBE_BYTES / 1024));
+            }
+            Err(why) => self.say(format!(
+                "::warning::sccache: S3 writes refused: {why}; this job reads from S3 but its writes will fail. Free space or raise the quota on the bucket {}.",
+                s3.bucket
+            )),
         }
     }
 
@@ -952,7 +1008,7 @@ impl Step<'_> {
     /// job (with a notice), never in a folder another job can see.
     fn local_cache(&mut self) -> Result<(String, String, String), i32> {
         let (dir, size, tier) = if self.os() == "Linux" {
-            let mount = self.path_var("PADDOCK_SCCACHE_MOUNT").unwrap_or_else(|| "/sccache".to_string());
+            let mount = self.path_var(PADDOCK_SCCACHE_MOUNT.name).unwrap_or_else(|| "/sccache".to_string());
             let own = |s: &mut Self, why: &str| {
                 let temp = s.path_var("RUNNER_TEMP").unwrap_or_else(|| "/tmp".to_string());
                 s.say(format!("::notice::{why}; the compile cache lives and dies with the job."));
@@ -962,10 +1018,10 @@ impl Step<'_> {
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
                 let slots = self.lane_count();
-                match self.lane(&mount, slots) {
-                    Ok(lane) => (
+                match slots.and_then(|slots| self.lane(&mount, slots).map(|lane| (lane, slots))) {
+                    Ok((lane, slots)) => (
                         lane_sccache_dir(&mount, &lane),
-                        slot_cache_size_or(self.get("PADDOCK_CI_SCCACHE_GB"), slots, LINUX_SCCACHE_GB),
+                        slot_cache_size_or(self.get(PADDOCK_CI_SCCACHE_GB.name), slots, LINUX_SCCACHE_GB),
                         lane_s3_dir(&mount, &lane),
                     ),
                     Err(why) => {
@@ -981,7 +1037,7 @@ impl Step<'_> {
             let dir = self.isolation(&["path", "sccache"])?;
             let slots = self.isolation(&["slots"])?;
             let slots: u64 = slots.parse().unwrap_or(1);
-            let size = slot_cache_size(self.get("PADDOCK_CI_SCCACHE_GB"), slots);
+            let size = slot_cache_size(self.get(PADDOCK_CI_SCCACHE_GB.name), slots);
             let dir = paddock_env::winpath::from_git_bash(&dir, home::os_of(self.ctx.windows));
             let tier = s3_tier_of(&dir);
             (dir, size, tier)
@@ -1042,25 +1098,25 @@ impl Step<'_> {
         }
     }
 
-    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the class's layout (6 on d-gtr9).
-    fn lane_count(&self) -> u64 {
+    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the Linux class of docs/ci-fleet.toml
+    /// (6 on d-gtr9); `Err` when that file cannot be read (the caller takes a job-private folder: ER-33).
+    fn lane_count(&self) -> Result<u64, String> {
         let n = |k: &str| {
             self.get(k)
                 .filter(|v| crate::ci_build_jobs::is_count(v))
                 .and_then(|v| v.parse::<u64>().ok())
         };
-        n("PADDOCK_CI_SLOTS").or_else(|| n("PADDOCK_CI_JOBS_PER_HOST")).unwrap_or_else(|| {
-            crate::ci_build_jobs::class_default("Linux", crate::ci_build_jobs::Setting::Share)
-                .parse()
-                .unwrap_or(1)
-        })
+        match n(PADDOCK_CI_SLOTS.name).or_else(|| n(PADDOCK_CI_JOBS_PER_HOST.name)) {
+            Some(slots) => Ok(slots),
+            None => Ok(crate::ci_fleet::Fleet::load_here()?.layout("Linux").jobs_per_host as u64),
+        }
     }
 
     /// The job's lane on a Linux host: the slot an earlier step took (`PADDOCK_CI_SLOT`), else one taken now from the mount's
     /// `lanes/` folder with the same slot holder the host runners use (`dev ci slot`), and recorded in `$GITHUB_ENV` so every later
     /// step of the job keeps it. The holder lives until the job's folder (`RUNNER_TEMP`) is gone.
     fn lane(&mut self, mount: &str, slots: u64) -> Result<String, String> {
-        if let Some(s) = self.get("PADDOCK_CI_SLOT").filter(|s| home::valid_slot(s)) {
+        if let Some(s) = self.get(PADDOCK_CI_SLOT.name).filter(|s| home::valid_slot(s)) {
             return Ok(s.to_string());
         }
         let owner = self.path_var("RUNNER_TEMP").ok_or("RUNNER_TEMP is not set")?;
@@ -1126,7 +1182,7 @@ pub fn run(args: &SetupRustArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
     let tables = ci_isolation::find_tables(None, &env, &cwd);
     let exe = crate::tool_cache::self_exe().unwrap_or_default();
     let mut ctx = Ctx::new(env, tables, exe);
-    ctx.windows |= ctx.get("PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
+    ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(ctx, args, out, err)
 }
 
@@ -1255,9 +1311,30 @@ mod tests {
         assert!(choose_backend("", "", "").is_err(), "an empty input is refused, as in the shell");
     }
 
-    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let m: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        move |k: &str| m.get(k).cloned()
+    fn vars(pairs: &[(&str, &str)]) -> paddock_env::MapVars {
+        pairs.iter().fold(paddock_env::MapVars::new(), |m, (k, v)| m.with(k, *v))
+    }
+
+    #[test]
+    fn the_write_probe_names_the_stores_reason_and_never_the_key() {
+        let quota = "<?xml version=\"1.0\"?><Error><Code>InvalidRequest</Code><Message>Bucket quota exceeded. Current usage 5, limit 5</Message></Error>\n400";
+        let why = s3_write_probe_verdict(quota).unwrap_err();
+        assert!(
+            why.contains("answered 400") && why.contains("256 KiB") && why.contains("Bucket quota exceeded. Current usage 5, limit 5"),
+            "{why}"
+        );
+        assert_eq!(s3_write_probe_verdict("\n200"), Ok(()));
+        assert!(s3_write_probe_verdict("").unwrap_err().contains("no status"));
+        let put = s3_write_probe_config("http://192.0.2.10:15000/b/p/o", ("kid", "ksecret"), Some(Path::new("probe-body")));
+        assert!(
+            put.contains("upload-file = \"probe-body\"") && put.contains("user = \"kid:ksecret\"") && !put.contains("DELETE"),
+            "{put}"
+        );
+        assert!(s3_write_probe_config("http://h/b/o", ("k", "s"), None).contains("request = \"DELETE\""));
+    }
+
+    fn s3_health_url_of(s3: &S3Ci) -> String {
+        s3_health_url(s3.ssl, &s3.endpoint)
     }
 
     const S3_VARS: [(&str, &str); 4] = [
@@ -1267,12 +1344,25 @@ mod tests {
         ("PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY", "test-secret"),
     ];
 
+    /// User decision 2026-11-21: s3 is the default of the command and of the action (no Gitea variable switches it).
+    #[test]
+    fn the_command_defaults_to_the_s3_backend() {
+        #[derive(clap::Parser)]
+        struct Cli {
+            #[command(flatten)]
+            args: SetupRustArgs,
+        }
+        use clap::Parser;
+        assert_eq!(Cli::parse_from(["x"]).args.sccache_backend, "s3");
+        assert_eq!(Cli::parse_from(["x", "--sccache-backend", "local"]).args.sccache_backend, "local");
+    }
+
     #[test]
     fn s3_is_its_own_backend_and_has_one_key_prefix_per_runner_class() {
         assert_eq!(choose_backend("s3", "", ""), Ok(Backend::S3));
-        let s3 = S3Ci::from_env(&vars(&S3_VARS), "Windows", "x86_64").unwrap();
+        let s3 = S3Ci::from_vars(&vars(&S3_VARS), "Windows", "x86_64").unwrap();
         assert_eq!(s3.prefix, "paddock-ci/Windows-x86_64");
-        let linux = S3Ci::from_env(&vars(&S3_VARS), "Linux", "aarch64").unwrap();
+        let linux = S3Ci::from_vars(&vars(&S3_VARS), "Linux", "aarch64").unwrap();
         assert_ne!(s3.prefix, linux.prefix);
         assert_eq!((s3.endpoint.as_str(), s3.ssl), ("192.0.2.10:15000", false));
     }
@@ -1282,7 +1372,7 @@ mod tests {
         let with = |e: &'static str| {
             let mut v = S3_VARS.to_vec();
             v[1] = ("PADDOCK_SCCACHE_S3_ENDPOINT", e);
-            S3Ci::from_env(&vars(&v), "Linux", "x86_64")
+            S3Ci::from_vars(&vars(&v), "Linux", "x86_64")
         };
         let tls = with("https://s3.example.test:443/").unwrap();
         assert_eq!((tls.endpoint.as_str(), tls.ssl), ("s3.example.test:443", true));
@@ -1298,7 +1388,7 @@ mod tests {
         let without =
             |ks: &[&str]| -> Vec<(&'static str, &'static str)> { S3_VARS.iter().copied().filter(|(n, _)| !ks.contains(n)).collect() };
         // No key passed at all: a workflow not wired yet, a notice only.
-        let off = S3Ci::from_env(
+        let off = S3Ci::from_vars(
             &vars(&without(&[
                 "PADDOCK_SCCACHE_S3_ACCESS_KEY_ID",
                 "PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY",
@@ -1314,19 +1404,19 @@ mod tests {
             "PADDOCK_SCCACHE_S3_BUCKET",
             "PADDOCK_SCCACHE_S3_ENDPOINT",
         ] {
-            let off = S3Ci::from_env(&vars(&without(&[missing])), "macOS", "aarch64").unwrap_err();
+            let off = S3Ci::from_vars(&vars(&without(&[missing])), "macOS", "aarch64").unwrap_err();
             assert!(off.warn && off.why.contains(missing), "{off:?}");
             assert!(!off.why.contains("test-secret") && !off.why.contains("test-key-id"), "{off:?}");
         }
-        let s3 = S3Ci::from_env(&vars(&S3_VARS), "macOS", "aarch64").unwrap();
-        assert_eq!(s3.key, ("test-key-id".to_string(), "test-secret".to_string()));
+        let s3 = S3Ci::from_vars(&vars(&S3_VARS), "macOS", "aarch64").unwrap();
+        assert_eq!((s3.key.0.expose(), s3.key.1.expose()), ("test-key-id", "test-secret"));
         let shown = format!("{s3:?}");
         assert!(!shown.contains("test-secret") && !shown.contains("test-key-id"), "{shown}");
     }
 
     #[test]
     fn the_server_gets_the_chain_and_the_job_only_the_disk() {
-        let s3 = S3Ci::from_env(&vars(&S3_VARS), "Linux", "x86_64").unwrap();
+        let s3 = S3Ci::from_vars(&vars(&S3_VARS), "Linux", "x86_64").unwrap();
         let server = s3_server_settings(&s3, "/sccache", "20G");
         let get = |s: &[(String, String)], k: &str| s.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         assert_eq!(
@@ -1370,24 +1460,41 @@ mod tests {
         let with = |extra: &[(&'static str, &'static str)]| {
             let mut v = S3_VARS.to_vec();
             v.extend_from_slice(extra);
-            S3Ci::from_env(&vars(&v), "macOS", "aarch64")
+            S3Ci::from_vars(&vars(&v), "macOS", "aarch64")
         };
         assert!(with(&[]).is_ok(), "the control: the same inputs on a branch run are accepted");
-        for extra in [("GITHUB_REF", "refs/tags/dyno-v1.2.0"), ("PADDOCK_DEV_DOWNLOAD", "0")] {
+        // The log names the real trigger (ER-27).
+        for (extra, named) in [
+            (("GITHUB_REF", "refs/tags/dyno-v1.2.0"), "GITHUB_REF is refs/tags/dyno-v1.2.0"),
+            (("PADDOCK_TAG_REHEARSAL", "1"), "PADDOCK_TAG_REHEARSAL=1"),
+            (("PADDOCK_CI_RELEASE", "true"), "PADDOCK_CI_RELEASE=true"),
+        ] {
             let off = with(&[extra]).unwrap_err();
-            assert!(!off.warn && off.why.contains("release or tag"), "{extra:?}: {off:?}");
+            assert!(
+                !off.warn && off.why.contains("release or tag") && off.why.contains(named),
+                "{extra:?}: {off:?}"
+            );
         }
+        // PADDOCK_DEV_DOWNLOAD=0 is not a release signal: setup-rust sets it for any job without a read token (ER-33: one flag, one meaning).
+        assert!(
+            with(&[("PADDOCK_DEV_DOWNLOAD", "0")]).is_ok(),
+            "a job with no read token still uses the store"
+        );
+        assert!(
+            with(&[("PADDOCK_CI_RELEASE", "false")]).is_ok(),
+            "the release flag false is a branch run"
+        );
         assert!(with(&[("GITHUB_REF", "refs/heads/main")]).is_ok(), "main is not a tag");
     }
 
     #[test]
     fn the_health_check_is_an_http_get_of_the_stores_own_endpoint() {
-        let s3 = S3Ci::from_env(&vars(&S3_VARS), "Linux", "x86_64").unwrap();
-        assert_eq!(s3.health_url(), "http://192.0.2.10:15000/minio/health/live");
+        let s3 = S3Ci::from_vars(&vars(&S3_VARS), "Linux", "x86_64").unwrap();
+        assert_eq!(s3_health_url(s3.ssl, &s3.endpoint), "http://192.0.2.10:15000/minio/health/live");
         let mut v = S3_VARS.to_vec();
         v[1] = ("PADDOCK_SCCACHE_S3_ENDPOINT", "https://s3.example.test:443");
         assert_eq!(
-            S3Ci::from_env(&vars(&v), "Linux", "x86_64").unwrap().health_url(),
+            s3_health_url_of(&S3Ci::from_vars(&vars(&v), "Linux", "x86_64").unwrap()),
             "https://s3.example.test:443/minio/health/live"
         );
     }
@@ -1396,7 +1503,7 @@ mod tests {
     fn an_endpoint_with_a_user_or_password_is_refused() {
         let mut v = S3_VARS.to_vec();
         v[1] = ("PADDOCK_SCCACHE_S3_ENDPOINT", "http://user:pw@192.0.2.10:15000");
-        let off = S3Ci::from_env(&vars(&v), "Linux", "x86_64").unwrap_err();
+        let off = S3Ci::from_vars(&vars(&v), "Linux", "x86_64").unwrap_err();
         assert!(off.warn && off.why.contains('@') && !off.why.contains("pw"), "{off:?}");
     }
 
@@ -1407,6 +1514,23 @@ mod tests {
         assert_eq!(slot_cache_size(Some("x1"), 4), "10G", "not a number: the default 40");
         assert_eq!(slot_cache_size(Some(""), 4), "10G");
         assert_eq!(slot_cache_size(Some("3"), 4), "2G");
+    }
+
+    #[test]
+    fn the_clients_start_wait_is_above_the_s3_guards_stall_so_the_servers_storage_check_can_finish() {
+        // The server's start runs a storage check (a GET and a PUT of `.sccache_check`); a store that hangs is cut by the guard only
+        // after its stall. The client's 10 s default gave up at the same moment (run 9274), so the tolerant l0 policy never ran.
+        let stall = paddock_net::stall_guard::Limits::default().stall;
+        assert!(
+            Duration::from_millis(SERVER_STARTUP_TIMEOUT_MS) > stall,
+            "{SERVER_STARTUP_TIMEOUT_MS} ms must exceed the guard's {stall:?}"
+        );
+        assert_eq!(server_conf_text(), "server_startup_timeout_ms = 30000\n");
+        let parsed: toml::Table = server_conf_text().parse().expect("sccache reads its config file as TOML");
+        assert_eq!(
+            parsed["server_startup_timeout_ms"].as_integer(),
+            Some(SERVER_STARTUP_TIMEOUT_MS as i64)
+        );
     }
 
     #[test]
@@ -1421,6 +1545,7 @@ mod tests {
             [
                 "RUSTC_WRAPPER=sccache",
                 "CARGO_INCREMENTAL=0",
+                "CARGO_TERM_COLOR=always",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR=1",
                 "SCCACHE_SERVER_PORT=4228",
                 "SCCACHE_DIR=/d",
@@ -1473,7 +1598,7 @@ mod tests {
             let name = format!("sccache-v{SCCACHE_VERSION}-test-target");
             let stage = root.join("stage").join(&name);
             std::fs::create_dir_all(&stage).unwrap();
-            std::fs::write(stage.join(exe), "sccache 0.19.0 stand-in bytes\n").unwrap();
+            std::fs::write(stage.join(exe), "sccache 0.20.1 stand-in bytes\n").unwrap();
             let rel = root.join("rel").join(format!("v{SCCACHE_VERSION}"));
             std::fs::create_dir_all(&rel).unwrap();
             let archive = rel.join(format!("{name}.tar.gz"));
@@ -1512,7 +1637,7 @@ mod tests {
             let bin = dest.join(exe);
             assert_eq!(step.download(pin, &dest, &bin), Ok(true), "{os}: {}", String::from_utf8_lossy(&out));
             assert_eq!(std::fs::metadata(&bin).unwrap().permissions().mode() & 0o777, 0o755, "{os}");
-            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.19.0 stand-in bytes\n");
+            assert_eq!(std::fs::read_to_string(&bin).unwrap(), "sccache 0.20.1 stand-in bytes\n");
             let left: Vec<_> = std::fs::read_dir(&dest).unwrap().map(|e| e.unwrap().file_name()).collect();
             assert_eq!(left.len(), 1, "{os}: no part file is left: {left:?}");
             assert_eq!(std::fs::read_dir(&temp).unwrap().count(), 0, "{os}: the download folder is removed");

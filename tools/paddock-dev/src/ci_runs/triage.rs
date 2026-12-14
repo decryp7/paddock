@@ -1,29 +1,36 @@
 // ci-runs-reader: ci triage: names the failed tests of one run and compares with main's last run
 //! `ci triage <run>`: for each test that failed in a CI run, is the failure NEW, ALREADY FAILING ON MAIN, or FLAKY?
 //!
-//! It reads, and never writes: the failed jobs of the run and their logs (through [`logfind`], the reader `ci flakes` uses, which
+//! It reads, and never writes: the failed jobs of the run and their logs (through [`logfind`], the reader the flake history uses, which
 //! sits on the nextest, Playwright and vitest readers of `plan --since-run`), the last finished run of the same workflow on
-//! `refs/heads/main` (or the run named with `--against`), and the flake history of `ci flakes`. It never quarantines a test and
+//! `refs/heads/main` (or the run named with `--against`), and the flake history ([`flakes`]). It never quarantines a test and
 //! never turns a red run green (ER-12): it only says what the evidence is.
 //!
 //! The order of the answer for one failed test:
 //!
-//! 1. **FLAKY (n of m runs)**: `ci flakes` lists it as flaky or as failed-then-passed in the window. If it also failed on the baseline
-//!    run the row says so.
+//! 1. **FLAKY (n of m runs)**: it passed on its retry in this run and the flake history lists it as flaky or as failed-then-passed in
+//!    the window; **FLAKY (passed on its retry in this run)** when the history does not list it (shared jobs have none). If it also
+//!    failed on the baseline run the row says so.
 //! 2. **ALREADY FAILING ON MAIN**: the job of the same name failed in the baseline run and its log names this test (or, for a job
 //!    that failed outside any test runner, the job failed there too).
 //! 3. **NEW**: the job of the same name passed in the baseline run, or failed there without this test.
 //! 4. **UNKNOWN**: nothing proves either way (no baseline run, the job did not run or its log cannot be read, a log the reader
 //!    cannot account for). Never "new" and never "old" (ER-33).
 //!
-//! `ci flakes` reads one app at a time, so the history covers the app of the run's workflow and of its `app <name>` jobs. Failures
+//! A job the last main run did not run (skipped, as a nightly whose gate found main unchanged skips every job, cancelled before
+//! it ran, or absent) is compared with the newest older main run of the workflow that ran it; when none did, the answer is
+//! UNKNOWN with that reason, never NEW (run 9021 against nightly 8284). A run named with `--against` is never replaced.
+//!
+//! The flake history reads one app at a time, so the history covers the app of the run's workflow and of its `app <name>` jobs. Failures
 //! of shared jobs (`crate`, `paddock-dev`) have no flake history; the report says so.
 //!
 //! The classification ([`status_of`]) is pure; [`collect`] reads the server.
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
+use super::infra::{self, Fault};
 use super::logfind;
+use crate::job_outcome::JobOutcome;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +82,8 @@ pub struct Baseline {
     pub main: bool,
     /// Its jobs by display name, those the triaged run failed in.
     pub jobs: BTreeMap<String, JobState>,
+    /// The jobs this run did not run that were compared with an older main run instead: the job, why, and that run's id and commit.
+    pub older: Older,
 }
 
 /// The answer for one failed test.
@@ -84,7 +93,7 @@ pub enum Status {
     New,
     /// It failed on the baseline run too.
     OnBaseline,
-    /// `ci flakes` lists it: `count` of `runs` runs in the window.
+    /// The flake history lists it: `count` of `runs` runs in the window.
     Flaky {
         /// Runs it was listed in.
         count: usize,
@@ -93,16 +102,24 @@ pub enum Status {
         /// Whether it also failed on the baseline run.
         also_on_baseline: bool,
     },
-    /// It failed on every attempt in this run. The flake history, when `ci flakes` lists the test, is shown beside it and never
+    /// It passed on its retry in this run and the flake history does not list it (a shared job has none): the run's own outcome.
+    FlakyThisRun {
+        /// Whether it also failed on the baseline run.
+        also_on_baseline: bool,
+    },
+    /// It failed on every attempt in this run. The flake history, when the flake history lists the test, is shown beside it and never
     /// turns the failure into FLAKY: only a pass on a retry in this run does.
     Failed {
-        /// `ci flakes` history: runs it was listed in and runs examined.
+        /// Flake history: runs it was listed in and runs examined.
         history: Option<(usize, usize)>,
         /// Whether it also failed on the baseline run.
         also_on_baseline: bool,
     },
     /// Nothing proves new or old, with the reason.
     Unknown(String),
+    /// The job failed because of the infrastructure, not the code ([`super::infra::classify`]: an upload timeout or the runner's
+    /// teardown stall, user decision 289): rerun its failed jobs once. Its tests are not judged.
+    Infra(Fault),
 }
 
 /// Flake evidence by test name: runs listed, runs examined.
@@ -149,6 +166,12 @@ pub fn status_of(job: &str, test: &Test, baseline: Option<&Baseline>, flaky: &Fl
             }
         };
     }
+    // The run's own outcome: a pass on the retry is FLAKY even where no flake history exists (shared jobs, run 9001).
+    if passed_on_retry && name.is_some() {
+        return Status::FlakyThisRun {
+            also_on_baseline: matches!(on_baseline, Ok(true)),
+        };
+    }
     match on_baseline {
         Ok(true) => Status::OnBaseline,
         Ok(false) => Status::New,
@@ -178,6 +201,8 @@ pub struct Report {
     pub head: String,
     /// The comparison run, when one was found.
     pub baseline: Option<(u64, String, bool)>,
+    /// Jobs the comparison run did not run, compared with an older main run: job, why, that run's id and commit.
+    pub older: Older,
     /// Failed jobs that never ran a step (cancelled while queued) or call a reusable workflow: nothing to read.
     pub skipped_jobs: usize,
     /// One row per failed test (or per failed job with no named test).
@@ -202,6 +227,10 @@ impl Status {
                     if *also_on_baseline { ", also failed on the baseline" } else { "" }
                 )
             }
+            Status::FlakyThisRun { also_on_baseline } => format!(
+                "FLAKY (passed on its retry in this run; no flake history){}",
+                if *also_on_baseline { ", also failed on the baseline" } else { "" }
+            ),
             Status::Failed { history, also_on_baseline } => {
                 let hist = history.map_or(String::new(), |(c, r)| format!(" (flaky history: {c} of {r} runs)"));
                 format!(
@@ -210,6 +239,7 @@ impl Status {
                 )
             }
             Status::Unknown(_) => "UNKNOWN".into(),
+            Status::Infra(_) => "INFRA".into(),
         }
     }
 
@@ -217,9 +247,10 @@ impl Status {
         match self {
             Status::New => "new",
             Status::OnBaseline => "already-failing",
-            Status::Flaky { .. } => "flaky",
+            Status::Flaky { .. } | Status::FlakyThisRun { .. } => "flaky",
             Status::Failed { .. } => "failed",
             Status::Unknown(_) => "unknown",
+            Status::Infra(_) => "infra",
         }
     }
 }
@@ -247,7 +278,7 @@ impl Report {
     pub fn text(&self) -> String {
         let (main, brun) = self.baseline.as_ref().map_or((false, None), |b| (b.2, Some(b.0)));
         let mut out = format!(
-            "run {} {} at {}: {} failing test(s) or job(s): {} new, {} already failing, {} flaky, {} failed every attempt, {} unknown\n",
+            "run {} {} at {}: {} failing test(s) or job(s): {} new, {} already failing, {} flaky, {} failed every attempt, {} unknown, {} infra\n",
             self.run,
             self.path,
             self.head.chars().take(9).collect::<String>(),
@@ -256,12 +287,19 @@ impl Report {
             self.count("already-failing"),
             self.count("flaky"),
             self.count("failed"),
-            self.count("unknown")
+            self.count("unknown"),
+            self.count("infra")
         );
         match &self.baseline {
             Some((id, head, true)) => out.push_str(&format!("compared with the last main run {id} ({})\n", &head[..head.len().min(9)])),
             Some((id, head, false)) => out.push_str(&format!("compared with run {id} ({})\n", &head[..head.len().min(9)])),
             None => out.push_str("no run to compare with was found\n"),
+        }
+        for (job, (why, id, head)) in &self.older {
+            out.push_str(&format!(
+                "job \"{job}\": {why}; compared with run {id} ({})\n",
+                &head[..head.len().min(9)]
+            ));
         }
         let words: Vec<String> = self.rows.iter().map(|r| r.status.word(main, brun)).collect();
         let w = words.iter().map(String::len).max().unwrap_or(6).max(6);
@@ -288,6 +326,19 @@ impl Report {
         for w in why {
             out.push_str(&format!("unknown: {w}\n"));
         }
+        // One line per distinct fault, worded by the one place that knows what is rerun (`Fault::next_step`).
+        let infra: BTreeSet<String> = self
+            .rows
+            .iter()
+            .filter_map(|r| match &r.status {
+                Status::Infra(f) => f.next_step(),
+                _ => None,
+            })
+            .collect();
+        for line in infra {
+            out.push_str(&line);
+            out.push('\n');
+        }
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
         }
@@ -307,12 +358,14 @@ impl Report {
             "path": self.path,
             "head": self.head,
             "baseline": self.baseline.as_ref().map(|(id, head, main)| json!({"run": id, "head": head, "main": main})),
+            "older_baselines": self.older.iter().map(|(job, (why, id, head))| json!({"job": job, "why": why, "run": id, "head": head})).collect::<Vec<_>>(),
             "counts": {
                 "new": self.count("new"),
                 "already_failing": self.count("already-failing"),
                 "flaky": self.count("flaky"),
                 "failed": self.count("failed"),
                 "unknown": self.count("unknown"),
+                "infra": self.count("infra"),
             },
             "complete": self.complete(),
             "skipped_jobs": self.skipped_jobs,
@@ -323,15 +376,20 @@ impl Report {
                     "test": match &r.test { Test::Named(n) => json!(n), _ => Value::Null },
                     "whole_job": r.test == Test::WholeJob,
                     "status": r.status.kind(),
+                    "baseline_run": self.older.get(&r.job).map(|o| o.1).or(self.baseline.as_ref().map(|b| b.0)),
                 });
                 if let Status::Flaky { count, runs, also_on_baseline } = &r.status {
                     v["flaky"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline});
+                }
+                if let Status::FlakyThisRun { also_on_baseline } = &r.status {
+                    v["flaky"] = json!({"this_run": true, "also_on_baseline": also_on_baseline});
                 }
                 if let Status::Failed { history: Some((count, runs)), also_on_baseline } = &r.status {
                     v["flaky_history"] = json!({"count": count, "runs": runs, "also_on_baseline": also_on_baseline});
                 }
                 match (&r.status, &r.test) {
                     (Status::Unknown(w), _) | (_, Test::Unread(w)) => v["why"] = json!(w),
+                    (Status::Infra(f), _) => v["why"] = json!(f.to_string()),
                     _ => {}
                 }
                 v
@@ -370,70 +428,172 @@ fn retried_ok(f: &logfind::Findings) -> BTreeSet<String> {
 
 /// A failed job's tests: the names, `WholeJob` when the log has none, or why it cannot be said.
 fn read_job(client: &mut Client, job: &TimedJob) -> Result<BTreeSet<String>, String> {
-    read_job_ends(client, job).map(|(names, _)| names)
+    // A baseline job's fault is not used: a fresh classifier asks the runners only for the rare job cut short with no record.
+    read_job_ends(client, &mut infra::Classifier::default(), job).map(|(names, _, _)| names)
 }
 
-/// A failed job's tests and, of them, those that passed on a retry in this run (the runner marked them flaky).
-fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+/// A failed job's tests, of them those that passed on a retry in this run (the runner marked them flaky), and whether the job failed
+/// because of the infrastructure ([`infra::Classifier`] over the same log).
+fn read_job_ends(
+    client: &mut Client,
+    classifier: &mut infra::Classifier,
+    job: &TimedJob,
+) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
+            let fault = classifier.classify(client, job, Some(&t));
             let f = logfind::read(&t);
             match f.broken {
+                Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
                 Some(why) => Err(format!("job \"{}\": {why}", job.name)),
-                None => Ok((names_of(&f), retried_ok(&f))),
+                None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
-        Ok(_) => Err(format!("job \"{}\": the server has no log for it", job.name)),
+        // No log at all: the job's own records may still say it never ran (user decision 388, run 10144), which is infra.
+        Ok(None) => match classifier.classify(client, job, None) {
+            Fault::Real => Err(format!("job \"{}\": the server has no log for it", job.name)),
+            fault => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+        },
+        Ok(Some(_)) => Err(format!("job \"{}\": the server has no log for it", job.name)),
         Err(e) => Err(format!("job \"{}\": its log could not be read ({e})", job.name)),
     }
 }
 
-/// The last finished run of `workflow` on main, other than `not`.
-fn last_main_run(client: &mut Client, workflow: &str, not: u64) -> Result<Option<RunInfo>, String> {
-    for page in 1..=BASELINE_PAGES {
-        let runs = client.runs_page(page)?.runs;
-        if runs.is_empty() {
-            break;
-        }
-        if let Some(r) = runs.into_iter().find(|r| {
-            r.id != not
-                && r.workflow() == workflow
-                && r.git_ref() == "refs/heads/main"
-                && matches!(r.conclusion.as_str(), "success" | "failure")
-        }) {
-            return Ok(Some(r));
-        }
-    }
-    Ok(None)
+/// The finished runs of a workflow on main other than the triaged one, newest first, read a page of the run list at a time as they
+/// are needed (at most [`BASELINE_PAGES`] pages).
+struct MainRuns<'a> {
+    workflow: &'a str,
+    not: u64,
+    pages: u32,
+    exhausted: bool,
+    runs: Vec<RunInfo>,
 }
 
+impl<'a> MainRuns<'a> {
+    fn new(workflow: &'a str, not: u64) -> Self {
+        MainRuns {
+            workflow,
+            not,
+            pages: 0,
+            exhausted: false,
+            runs: Vec::new(),
+        }
+    }
+
+    /// The `i`th newest such run, if the pages read hold one.
+    fn get(&mut self, client: &mut Client, i: usize) -> Result<Option<RunInfo>, String> {
+        while self.runs.len() <= i && !self.exhausted {
+            if self.pages >= BASELINE_PAGES {
+                self.exhausted = true;
+                break;
+            }
+            self.pages += 1;
+            let runs = client.runs_page(self.pages)?.runs;
+            if runs.is_empty() {
+                self.exhausted = true;
+            }
+            self.runs.extend(runs.into_iter().filter(|r| {
+                r.id != self.not
+                    && r.workflow() == self.workflow
+                    && r.git_ref() == "refs/heads/main"
+                    && matches!(r.conclusion.as_str(), "success" | "failure")
+            }));
+        }
+        Ok(self.runs.get(i).cloned())
+    }
+}
+
+/// Jobs compared with an older main run: job, why the first run has no result, that run's id and commit.
+pub type Older = BTreeMap<String, (String, u64, String)>;
+
+/// What a run did with one job: a result to compare with, or why it has none because it did not run the job.
+enum InRun {
+    Result(JobState),
+    NotRun(String),
+}
+
+fn job_in(client: &mut Client, run: &RunInfo, jobs: &[TimedJob], name: &str, log: &mut dyn FnMut(&str)) -> InRun {
+    let Some(j) = jobs.iter().find(|j| j.name == name) else {
+        return InRun::NotRun(format!("run {} has no job of that name", run.id));
+    };
+    match &j.outcome {
+        JobOutcome::Skipped => return InRun::NotRun(format!("run {} skipped it", run.id)),
+        JobOutcome::Passed => return InRun::Result(JobState::Passed),
+        JobOutcome::Failed | JobOutcome::Cancelled | JobOutcome::Unfinished | JobOutcome::Unknown(_) => {}
+    }
+    if j.is_caller() {
+        InRun::Result(JobState::NoResult(format!(
+            "run {}: \"{name}\" only calls a reusable workflow",
+            run.id
+        )))
+    } else if j.never_ran() || j.outcome == JobOutcome::Cancelled {
+        InRun::NotRun(format!("run {} ended it {} before it ran", run.id, j.outcome))
+    } else {
+        log(&format!("baseline run {} job {}: reading the log", run.id, j.id));
+        InRun::Result(JobState::Failed(read_job(client, j)))
+    }
+}
+
+/// The baseline's state of each failed job. A job `run` did not run is looked up in the older main runs of `older` (none when
+/// the run was named with `--against`): the newest one that ran it answers, and `older` records which one.
 fn baseline_jobs(
     client: &mut Client,
     run: &RunInfo,
+    mut older: Option<&mut MainRuns<'_>>,
     failed: &BTreeSet<String>,
     log: &mut dyn FnMut(&str),
-) -> Result<BTreeMap<String, JobState>, String> {
+) -> Result<(BTreeMap<String, JobState>, Older), String> {
     let jobs = client
         .timed_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
+    let mut listed: BTreeMap<u64, Vec<TimedJob>> = BTreeMap::new();
     let mut out = BTreeMap::new();
+    let mut from_older = BTreeMap::new();
     for name in failed {
-        let job = jobs.iter().find(|j| &j.name == name);
-        let state = match job {
-            None => JobState::NoResult(format!("run {} has no job named \"{name}\"", run.id)),
-            Some(j) if !j.failed() => JobState::Passed,
-            Some(j) if j.is_caller() => JobState::NoResult(format!("run {}: \"{name}\" only calls a reusable workflow", run.id)),
-            Some(j) if j.never_ran() || j.conclusion == "cancelled" => {
-                JobState::NoResult(format!("run {}: job \"{name}\" ended {} without running", run.id, j.conclusion))
+        let why = match job_in(client, run, &jobs, name, log) {
+            InRun::Result(state) => {
+                out.insert(name.clone(), state);
+                continue;
             }
-            Some(j) => {
-                log(&format!("baseline run {} job {}: reading the log", run.id, j.id));
-                JobState::Failed(read_job(client, j))
-            }
+            InRun::NotRun(why) => why,
         };
-        out.insert(name.clone(), state);
+        let Some(runs) = older.as_deref_mut() else {
+            out.insert(
+                name.clone(),
+                JobState::NoResult(format!(
+                    "job \"{name}\": {why}; --against names that run, so no other run is compared"
+                )),
+            );
+            continue;
+        };
+        let mut state = None;
+        // Index 0 is `run` itself, the newest main run.
+        let mut i = 1;
+        while let Some(r) = runs.get(client, i)? {
+            i += 1;
+            if let std::collections::btree_map::Entry::Vacant(e) = listed.entry(r.id) {
+                log(&format!("job \"{name}\": {why}; reading the jobs of main run {}", r.id));
+                let Some(js) = client.timed_jobs(r.id)? else { continue };
+                e.insert(js);
+            }
+            if let InRun::Result(s) = job_in(client, &r, &listed[&r.id], name, log) {
+                from_older.insert(name.clone(), (why.clone(), r.id, r.head_sha.clone()));
+                state = Some(s);
+                break;
+            }
+        }
+        out.insert(
+            name.clone(),
+            state.unwrap_or_else(|| {
+                JobState::NoResult(format!(
+                    "job \"{name}\": {why}; no older finished run of {} on main in the newest {} runs ran it",
+                    runs.workflow,
+                    BASELINE_PAGES * 50
+                ))
+            }),
+        );
     }
-    Ok(out)
+    Ok((out, from_older))
 }
 
 /// The workflow's own app (`debrief.yml`, `dyno-release.yml`), none for the shared workflows.
@@ -444,7 +604,12 @@ fn own_app(workflow: &str) -> Option<String> {
 
 /// Apps whose flake history covers this run: the one named, else the workflow's own and every `app <name>` job; and the failed
 /// jobs of shared code that no history covers.
-fn history_apps(req: &Request, workflow: &str, failed_jobs: &[String]) -> (Vec<String>, Vec<String>) {
+fn history_apps(
+    req: &Request,
+    workflow: &str,
+    failed_jobs: &[String],
+    expected: &crate::run_scope::ExpectedMap,
+) -> (Vec<String>, Vec<String>) {
     if let Some(a) = &req.app {
         return (vec![a.clone()], Vec::new());
     }
@@ -452,22 +617,21 @@ fn history_apps(req: &Request, workflow: &str, failed_jobs: &[String]) -> (Vec<S
     let mut apps: BTreeSet<String> = own.iter().cloned().collect();
     let mut shared = BTreeSet::new();
     for j in failed_jobs {
-        match j.strip_prefix("app ") {
-            Some(rest) => {
-                if let Some(a) = rest.split(|c: char| c.is_whitespace() || c == '(').next().filter(|a| !a.is_empty()) {
-                    apps.insert(a.to_string());
-                }
+        // An app's job is the one the run's scope line gives an `app` leg; any other, or one the line does not hold, is shared.
+        match crate::run_scope::lookup_entry(expected, j).and_then(|e| e.leg.get("app")) {
+            Some(a) if !a.is_empty() => {
+                apps.insert(a.clone());
             }
-            None if own.is_none() => {
+            _ if own.is_none() => {
                 shared.insert(j.clone());
             }
-            None => {}
+            _ => {}
         }
     }
     (apps.into_iter().collect(), shared.into_iter().collect())
 }
 
-/// The flake evidence of a `ci flakes` report: the tests listed as flaky or as failed-then-passed (a test that only failed is not
+/// The flake evidence of a flake-history report: the tests listed as flaky or as failed-then-passed (a test that only failed is not
 /// flaky).
 pub fn flaky_from(r: &flakes::Report) -> Flaky {
     r.rows
@@ -478,7 +642,7 @@ pub fn flaky_from(r: &flakes::Report) -> Flaky {
 }
 
 /// A failed job read from its log: the job, its failing tests (or why the log could not be read) and those of them a retry passed.
-type FailedJob<'a> = (&'a TimedJob, Result<BTreeSet<String>, String>, BTreeSet<String>);
+type FailedJob<'a> = (&'a TimedJob, Result<BTreeSet<String>, String>, BTreeSet<String>, Fault);
 
 /// Triages a run: reads the run, its failed jobs, the baseline and the history.
 pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) -> Result<Report, String> {
@@ -495,22 +659,39 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         .timed_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut skipped_jobs = 0;
+    let mut classifier = infra::Classifier::default();
     let mut failed: Vec<FailedJob<'_>> = Vec::new();
-    for j in jobs.iter().filter(|j| j.failed()) {
-        if j.is_caller() || j.never_ran() {
+    // The jobs to triage: failures, cancels, jobs that never finished or ended in an unknown word. A pass and a skip have
+    // nothing to triage.
+    let to_triage = |o: &JobOutcome| match o {
+        JobOutcome::Failed | JobOutcome::Cancelled | JobOutcome::Unfinished | JobOutcome::Unknown(_) => true,
+        JobOutcome::Passed | JobOutcome::Skipped => false,
+    };
+    for j in jobs.iter().filter(|j| to_triage(&j.outcome)) {
+        if j.is_caller() {
             skipped_jobs += 1;
             continue;
         }
+        if j.never_ran() {
+            // A job marked failed that never ran is Gitea's state disagreeing with the log when it has none (user decision 388, run
+            // 10144): one INFRA row. Any other job that never ran has nothing to triage.
+            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &mut classifier, j)) {
+                Some(Ok((n, r, f))) if f.is_infra() => failed.push((j, Ok(n), r, f)),
+                _ => skipped_jobs += 1,
+            }
+            continue;
+        }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
-        let (names, retried) = match read_job_ends(client, j) {
-            Ok((n, r)) => (Ok(n), r),
-            Err(why) => (Err(why), BTreeSet::new()),
+        let (names, retried, fault) = match read_job_ends(client, &mut classifier, j) {
+            Ok((n, r, f)) => (Ok(n), r, f),
+            Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
-        failed.push((j, names, retried));
+        failed.push((j, names, retried, fault));
     }
-    let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _)| j.name.clone()).collect();
+    let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
     let mut gaps = Vec::new();
     // The baseline.
+    let mut main_runs = MainRuns::new(run.workflow(), run.id);
     let base_run = match req.against {
         Some(id) => Some(
             client
@@ -521,7 +702,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                 })
                 .ok_or_else(|| format!("--against {id}: no such run"))?,
         ),
-        None => last_main_run(client, run.workflow(), run.id)?.map(|r| (r, true)),
+        None => main_runs.get(client, 0)?.map(|r| (r, true)),
     };
     let baseline = match base_run {
         None => {
@@ -533,22 +714,25 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             None
         }
         Some((b, main)) => {
-            let jobs = baseline_jobs(client, &b, &failed_names, log)?;
+            let older = req.against.is_none().then_some(&mut main_runs);
+            let (jobs, older) = baseline_jobs(client, &b, older, &failed_names, log)?;
             Some(Baseline {
                 run: b.id,
                 head: b.head_sha.clone(),
                 main,
                 jobs,
+                older,
             })
         }
     };
     // The history.
     let mut flaky: Flaky = BTreeMap::new();
     if req.history {
-        let names: Vec<String> = failed.iter().map(|(j, _, _)| j.name.clone()).collect();
-        let (apps, shared) = history_apps(req, run.workflow(), &names);
+        let names: Vec<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
+        let expected = super::verdict::run_expected(client, &jobs);
+        let (apps, shared) = history_apps(req, run.workflow(), &names, &expected);
         if apps.is_empty() {
-            gaps.push("flake history: none (ci flakes reads one app at a time, and this run's failures belong to no app); pass --app to choose one".into());
+            gaps.push("flake history: none (the flake history reads one app at a time, and this run's failures belong to no app); pass --app to choose one".into());
         } else if !shared.is_empty() {
             gaps.push(format!(
                 "flake history covers {}; shared jobs ({}) have none, so their NEW is not checked against it",
@@ -579,7 +763,16 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
     }
     let mut rows = Vec::new();
-    for (j, tests, retried) in &failed {
+    for (j, tests, retried, fault) in &failed {
+        // An infra fault is one row for the job: its tests are not judged, the job is rerun.
+        if fault.is_infra() {
+            rows.push(Row {
+                job: j.name.clone(),
+                test: Test::WholeJob,
+                status: Status::Infra(fault.clone()),
+            });
+            continue;
+        }
         let tests: Vec<Test> = match tests {
             Err(why) => vec![Test::Unread(why.clone())],
             Ok(names) if names.is_empty() => vec![Test::WholeJob],
@@ -599,6 +792,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         run: run.id,
         path: run.path.clone(),
         head: run.head_sha.clone(),
+        older: baseline.as_ref().map(|b| b.older.clone()).unwrap_or_default(),
         baseline: baseline.map(|b| (b.run, b.head, b.main)),
         skipped_jobs,
         rows,
@@ -629,9 +823,11 @@ mod tests {
     }
 
     fn triage(run: u64, against: Option<u64>) -> Report {
-        let mut f = fake();
+        triage_with(fake(), run, against)
+    }
+
+    fn triage_with(mut f: Fake, run: u64, against: Option<u64>) -> Report {
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
-        c.backoff_ms = 0;
         let req = Request {
             run,
             against,
@@ -657,6 +853,7 @@ mod tests {
             head: "abc".into(),
             main: true,
             jobs: jobs.iter().map(|(n, s)| (n.to_string(), s.clone())).collect(),
+            older: BTreeMap::new(),
         }
     }
 
@@ -746,6 +943,22 @@ mod tests {
     }
 
     #[test]
+    fn a_test_that_passed_on_its_retry_in_this_run_is_flaky_without_a_flake_history() {
+        // Run 9001's crates job: a shared crate has no flake history, and its FLAKY test (FLKY-FL 2/2) was reported NEW.
+        let log = include_str!("../../tests/ci-runs/nextest-run9001-crates-coverage-flaky-only.log");
+        let f = logfind::read(log);
+        let name = "paddock-ipc::it endings::ipc_host_ends_every_connection_right_or_is_in_the_ratchet".to_string();
+        assert_eq!(retried_ok(&f), BTreeSet::from([name.clone()]));
+        let b = base(&[("j", JobState::Passed)]);
+        let s = status_of("j", &named(&name), Some(&b), &Flaky::new(), true);
+        assert_eq!(s, Status::FlakyThisRun { also_on_baseline: false });
+        assert_eq!(s.kind(), "flaky");
+        assert_eq!(s.word(true, None), "FLAKY (passed on its retry in this run; no flake history)");
+        // Positive control: the same test without the passing retry is NEW.
+        assert_eq!(status_of("j", &named(&name), Some(&b), &Flaky::new(), false), Status::New);
+    }
+
+    #[test]
     fn a_test_that_failed_on_every_attempt_and_has_no_history_is_not_flaky() {
         let b = base(&[("j", JobState::Passed)]);
         assert_eq!(status_of("j", &named("t"), Some(&b), &Flaky::new(), false), Status::New);
@@ -823,6 +1036,7 @@ mod tests {
             non_test_failures: 0,
             never_ran: 0,
             cancelled_not_read: 0,
+            plan_only: 0,
             config_source: String::new(),
             not_measured: Vec::new(),
             gaps: Vec::new(),
@@ -844,17 +1058,25 @@ mod tests {
             now_secs: 0,
         };
         let jobs = vec![LINUX.to_string(), "app dyno (ubuntu-latest, e2e-1)".to_string()];
+        let expected = crate::run_scope::ExpectedMap::from([(
+            "app dyno (ubuntu-latest, e2e-1)".to_string(),
+            crate::run_scope::Expected {
+                job: "app".into(),
+                leg: BTreeMap::from([("app".to_string(), "dyno".to_string())]),
+                ..Default::default()
+            },
+        )]);
         assert_eq!(
-            history_apps(&req(None), "debrief.yml", &jobs),
+            history_apps(&req(None), "debrief.yml", &jobs, &expected),
             (vec!["debrief".to_string(), "dyno".to_string()], vec![])
         );
-        assert_eq!(history_apps(&req(None), "dyno-release.yml", &[]).0, ["dyno"]);
+        assert_eq!(history_apps(&req(None), "dyno-release.yml", &[], &expected).0, ["dyno"]);
         assert_eq!(
-            history_apps(&req(None), "ci.yml", &jobs),
+            history_apps(&req(None), "ci.yml", &jobs, &expected),
             (vec!["dyno".to_string()], vec![LINUX.to_string()])
         );
         assert_eq!(
-            history_apps(&req(Some("pitwall")), "ci.yml", &jobs),
+            history_apps(&req(Some("pitwall")), "ci.yml", &jobs, &expected),
             (vec!["pitwall".to_string()], vec![])
         );
     }
@@ -887,7 +1109,6 @@ mod tests {
         runs.insert(0, branch);
         f.set_runs(runs);
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
-        c.backoff_ms = 0;
         let req = Request {
             run: 7963,
             against: None,
@@ -1000,7 +1221,6 @@ mod tests {
         let mut f = fake();
         f.fail(36182, "curl exited with 22: 500");
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
-        c.backoff_ms = 0;
         let req = Request {
             run: 7963,
             against: Some(7941),
@@ -1039,7 +1259,6 @@ mod tests {
     fn the_history_is_read_and_a_clean_window_leaves_the_answer_complete() {
         let mut f = fake();
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
-        c.backoff_ms = 0;
         let r = collect(&mut c, &history_request(), &mut |_| {}).unwrap();
         assert!(r.gaps.is_empty(), "{:?}", r.gaps);
         assert_eq!(r.rows.len(), 3);
@@ -1052,11 +1271,156 @@ mod tests {
         // The log of a failed job of run 7941, which is in the window: the history cannot account for it.
         f.fail(35684, "curl exited with 22: 500");
         let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
-        c.backoff_ms = 0;
         let r = collect(&mut c, &history_request(), &mut |_| {}).unwrap();
         assert!(r.gaps.iter().any(|g| g.contains("flake history of debrief")), "{:?}", r.gaps);
         assert!(!r.complete());
         assert_eq!(r.rows.len(), 3);
+    }
+
+    /// User decision 289: run 9837's `ui` job (every step passed, its log ends at the container clean-up, closed as failed) is an
+    /// infra fault, never NEW, and the report says to rerun it. Recorded with `./dev ci record-fixture 9795 9837 --name teardown-stall`.
+    #[test]
+    fn a_teardown_stall_is_one_infra_row_never_new_and_says_to_rerun() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/teardown-stall"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 9837, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::TEARDOWN_STALL_WHAT)),
+            "{:?}",
+            r.rows
+        );
+        assert!(r.rows[0].job.starts_with("ui ("), "{:?}", r.rows);
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(text.contains("rerun the run's failed jobs once"), "{text}");
+        assert_eq!(r.json()["counts"]["infra"], 1);
+    }
+
+    /// User decision 388: run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, no step that ran) is one INFRA row, never NEW, and the
+    /// report says to rerun that job alone. Recorded with `./dev ci record-fixture 10144 --name gitea-state-no-log`.
+    #[test]
+    fn a_gitea_state_mismatch_is_one_infra_row_never_new_and_says_to_rerun_that_job_alone() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/gitea-state-no-log"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 10144, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::STATE_MISMATCH_WHAT)),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: Gitea state disagrees with the log; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
+    }
+
+    /// User decision 393 (one mechanism with 388): run 10237's `app spotter (windows-latest)` lost its runner (no end line, no result
+    /// record, the runners API lists it offline). Triage reports it as one INFRA row, never NEW, like every other reader, and says to
+    /// rerun that job alone.
+    #[test]
+    fn a_job_that_lost_its_runner_is_one_infra_row_never_new() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+        let r = triage_with(Fake::from_dir(&dir, "example/paddock"), 10237, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::RunnerLost("runner-3".into())),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: runner runner-3 lost; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
+    }
+
+    // Nightly 9021 against main (recorded: runs 9021, 8658, 8331, 8284 and 8226 of nightly.yml). The last finished main nightly,
+    // 8284, skipped every job (its gate found main unchanged), and 8658 and 8331 were cancelled; 8226 ran the jobs.
+
+    const DIALOG: &str = "dialog commands (declared but never sent)";
+
+    fn skipped() -> Fake {
+        Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/ci-triage-skipped"),
+            "example/paddock",
+        )
+    }
+
+    #[test]
+    fn a_job_the_last_main_run_skipped_is_compared_with_the_newest_main_run_that_ran_it() {
+        // `ci triage 9021` called the dialog-commands failure NEW because 8284 skipped the job; nightly 8226 had the same failure.
+        let r = triage_with(skipped(), 9021, None);
+        assert_eq!(r.baseline.as_ref().map(|b| (b.0, b.2)), Some((8284, true)));
+        let d = r
+            .rows
+            .iter()
+            .find(|x| x.job == DIALOG)
+            .unwrap_or_else(|| panic!("no {DIALOG} row: {:?}", r.rows));
+        assert_eq!((&d.test, &d.status), (&Test::WholeJob, &Status::OnBaseline), "{:?}", r.rows);
+        let text = r.text();
+        assert!(
+            text.contains(&format!("job \"{DIALOG}\": run 8284 skipped it; compared with run 8226")),
+            "{text}"
+        );
+        let json = r.json();
+        let row = json["rows"].as_array().unwrap().iter().find(|x| x["job"] == DIALOG).unwrap();
+        assert_eq!(row["baseline_run"], 8226);
+        // No row is NEW against a run that did not run its job.
+        for x in &r.rows {
+            if x.status == Status::New {
+                assert!(
+                    json["rows"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|y| y["job"] == x.job.as_str() && y["baseline_run"] == 8226),
+                    "{x:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_no_main_run_ran_is_unknown_with_the_reason_never_new() {
+        let mut f = skipped();
+        let runs = f.take_runs().into_iter().filter(|r| r["id"] != 8226).collect();
+        f.set_runs(runs);
+        let r = triage_with(f, 9021, None);
+        let d = r.rows.iter().find(|x| x.job == DIALOG).unwrap();
+        let Status::Unknown(why) = &d.status else {
+            panic!("{:?}", d.status)
+        };
+        assert!(
+            why.contains("run 8284 skipped it") && why.contains("no older finished run of nightly.yml on main"),
+            "{why}"
+        );
+        assert!(r.rows.iter().all(|x| x.status != Status::New), "{:?}", r.rows);
+        assert_eq!(r.exit(), paddock_cli::Exit::Findings);
+    }
+
+    #[test]
+    fn a_named_comparison_run_that_skipped_the_job_is_unknown_and_is_not_replaced() {
+        let r = triage_with(skipped(), 9021, Some(8284));
+        let d = r.rows.iter().find(|x| x.job == DIALOG).unwrap();
+        let Status::Unknown(why) = &d.status else {
+            panic!("{:?}", d.status)
+        };
+        assert!(why.contains("run 8284 skipped it") && why.contains("--against"), "{why}");
+        assert!(r.rows.iter().all(|x| x.status != Status::New), "{:?}", r.rows);
     }
 
     #[test]

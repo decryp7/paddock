@@ -1,0 +1,143 @@
+# The Windows tests of paddock-setup (crates/paddock-setup/tests/vm/windows.rs, user decision 301, 2026-12-07): the only tests of the elevated
+# updater's refusals (a hard link, a symlink, a junction, a wrong key, a wrong product, a downgrade, hostile folders). They were written for a
+# Windows VM that was removed on 2026-11-24 and ran nowhere since. They make folders under %ProgramFiles% and values under HKLM, so they
+# need an administrator, and the Windows runner (a service outside any login session, ER-60) is a filtered administrator at Medium integrity (run 9884).
+# User decisions 312 and 313: the tests move off Program Files and HKLM in stages (docs/plans/setup-vm-tests-unelevated.md); stage 1 runs the five that need none.
+# `./dev ci setup-windows-tests` (tools/paddock-dev/src/ci_setup_windows_tests.rs) never runs on anything but a Gitea Actions job (ER-14) and prints which elevated
+# properties are not measured (ER-33).
+#
+#   nightly.yml        every night, as a job of the nightly (it is part of the green night)
+#   dyno-release.yml,  a release tag of a per-machine app (the apps that stage paddock-setup.exe): the tag's installers wait for it
+#   pitwall-release.yml
+#   manual             Actions > setup-windows-tests > Run workflow (a branch's trial: ./dev ci dispatch setup-windows-tests.yml --ref <branch>)
+#
+# Confined (ER-51): the tests name everything `PaddockSetupTest...` and remove it; the script sweeps the same names before the run and in a
+# step with `if: always()` after it (a failed or cancelled test step too). Nothing else on the runner is touched.
+name: setup-windows-tests
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+  workflow_call:
+    secrets:
+      BUILD_INPUTS_TOKEN:
+        required: false
+      # The compile cache's key (the nightly passes it; a release workflow holds no such secret, so a tag run compiles on the local disk).
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
+        required: false
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  # The fallback switch of conformance/ci/kit.sh, as in ci.yml: the shared actions call kit.sh.
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  setup-windows-tests:
+    name: paddock-setup Windows tests (confined)
+    runs-on: windows-latest
+    # ER-12: a hang detector, not a speed limit. Three builds of paddock-setup, the fake installer and the tests that start programs.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      # The tag rule for ./dev (job-isolation runs it): a tag run never downloads a stored tool binary.
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      - uses: ./.gitea/actions/build-jobs
+
+      # A slot of the host (job isolation; after Git bash on Windows): setup-rust's sccache folder and port are this job's.
+      - uses: ./.gitea/actions/job-isolation
+
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      # Whether this machine may run them (a Gitea Actions job, an administrator), the sweep of what an earlier run left, the three builds of
+      # paddock-setup.exe, the fake installer and its signatures (a throw-away key). Exit 6 is `not measured`: the job fails, never passes.
+      - name: Prepare (check the machine, build and sign the inputs)
+        run: ./dev ci setup-windows-tests prepare
+
+      # All 26 tests of tests/vm, one at a time (they start programs). They need no administrator: the program is built with the test seams (S1 a private registry root, S2 a test user
+      # playing Administrators; docs/plans/setup-vm-tests-unelevated.md) and each test proves the seam on its first use. A test that cannot look records it in the file below
+      # (G4, G5 and G8 by design; G5 is "stop-all (any session): not measured without SeDebugPrivilege": the whole of stop-all); the next step reads it, so a not-measured test is never a silent pass. G1 to G9 are not proved and `prepare` says so.
+      - name: Run the ignored tests of tests/vm
+        working-directory: crates
+        env:
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
+        run: cargo nextest run --profile ci -p paddock-setup --features test-seams --test vm --run-ignored only --test-threads 1 --no-fail-fast --no-tests=fail
+
+      # What was not measured: `not measured: <n> tests (<names>)` as a warning (rule 111, 113); a test that is not one of the three by design, or a file nobody can read, fails the job.
+      - name: Say what was not measured
+        if: always()
+        env:
+          PADDOCK_NOT_MEASURED_FILE: ${{ runner.temp }}/setup-windows-tests-not-measured.txt
+        run: ./dev ci setup-windows-tests report
+
+      # The compiled positive control of the release gate: the program under test is the seam build, and conformance/release/check-per-machine-installer.mjs must refuse its `self-test`.
+      - uses: ./.gitea/actions/setup-node
+        with:
+          app-dir: .
+      - name: The release gate refuses the seam build
+        run: |
+          node --input-type=module -e "
+            import { checkSelfTest } from './conformance/release/check-per-machine-installer.mjs';
+            import { execFileSync } from 'node:child_process';
+            const out = execFileSync(process.env.PADDOCK_SETUP_EXE, ['self-test'], { encoding: 'utf8' });
+            const found = checkSelfTest({ stdout: out, status: 0, identifier: 'net.decryptology.paddock-setup-test', name: 'the seam build' });
+            if (!found.some((m) => m.includes('seams=absent'))) { console.error('::error::the release gate accepted a program with the test seams: ' + JSON.stringify(found)); process.exit(1); }
+            console.log('the release gate refuses the seam build (' + found.length + ' finding)');
+          "
+
+      # Last, whatever happened above (a failed or cancelled step too): the folders, values and programs the tests make.
+      - name: Clean up what the tests make
+        if: always()
+        run: ./dev ci setup-windows-tests clean
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      # The slot goes back last.
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release

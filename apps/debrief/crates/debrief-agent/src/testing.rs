@@ -104,15 +104,6 @@ impl crate::action::ActionExecutor for FakeExecutor {
     }
 }
 
-/// Every process is alive (started at time 1).
-pub struct AliveProbe;
-
-impl crate::lock::ProcessProbe for AliveProbe {
-    fn start_time(&self, _pid: u32) -> Option<u64> {
-        Some(1)
-    }
-}
-
 /// A fixed amount of free space (`None` = unknown).
 pub struct FixedDisk(pub Option<u64>);
 

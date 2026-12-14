@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
 # The Tauri adapter (`paddock_storage::tauri`): managed state, the scan, clear, cancel, last-usage and reveal commands, the jobs, and
 # the `paddock://storage` outcome event. The core never depends on Tauri.
@@ -26,6 +29,8 @@ tauri = { workspace = true, optional = true }
 paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 [dev-dependencies]
+paddock-jobs = { workspace = true, features = ["test-support"] }
+paddock-commands = { workspace = true, features = ["test-support"] }
 paddock-testkit = { workspace = true }
 tempfile = "3"
 tauri = { workspace = true, features = ["test"] }

@@ -30,11 +30,11 @@ fn finished(fx: &Fixture, name: &str, merged: bool) -> std::path::PathBuf {
 }
 
 /// A process whose current folder is `dir`, ended when dropped.
-struct Inside(Child);
+pub(super) struct Inside(Child);
 impl Inside {
     // Starts the tool under test, git or a helper by program name (a throw-away fixture), never a process by pid (C53).
     #[allow(clippy::disallowed_methods)]
-    fn at(dir: &Path) -> Inside {
+    pub(super) fn at(dir: &Path) -> Inside {
         Inside(
             Command::new("sleep")
                 .arg("120")
@@ -121,7 +121,7 @@ fn list_shows_a_detached_review_copy_and_a_missing_folder() {
 }
 
 #[test]
-fn list_flags_a_lock_older_than_seven_days_without_removing_it() {
+fn list_flags_a_lock_older_than_seven_days_and_clean_keeps_it_while_its_work_is_unpushed() {
     let fx = Fixture::new();
     let path = fx.path("old");
     let note = "owner=implementer:old; branch=old; base=abc; created=2026-01-01T00:00:00Z; by=coordinator";
@@ -133,8 +133,11 @@ fn list_flags_a_lock_older_than_seven_days_without_removing_it() {
     let o = row(&list, &path);
     assert_eq!(o["stale_lock"], true);
     assert!(o["lock_age_secs"].as_u64().unwrap() > 7 * 24 * 3600);
+    // User decision 380: an old lock with no named owner is released once its work is pushed (tests/it/worktree/expiry.rs); with a
+    // commit no remote has it is listed and kept.
+    fx.commit_in(&path, "mine.txt");
     assert_eq!(fx.dev(&["worktree", "clean"]).code, 0);
-    assert!(path.exists(), "an old lock is reported, never removed");
+    assert!(path.exists(), "an old lock over unpushed work is reported, never removed");
 }
 
 #[test]

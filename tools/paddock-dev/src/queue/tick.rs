@@ -22,6 +22,7 @@
 
 use super::blame;
 use super::ports::{Blame, Built, Ci, Failure, Ledger, Marker, RunState, Sent, TRAIN_BRANCH, Train, TrainMember, label};
+use crate::ci_runs::green::FixItem;
 use crate::ci_runs::verdict::Verdict;
 use crate::pr::gitea::Pull;
 
@@ -53,7 +54,7 @@ pub enum Tick {
         /// Dropped on the way, with the reason.
         dropped: Vec<(u64, String)>,
     },
-    /// A run was dispatched on the train head.
+    /// A run was dispatched on the train head, and the queue holds it.
     Dispatched {
         /// The head.
         head: String,
@@ -61,6 +62,8 @@ pub enum Tick {
         workflow: String,
         /// The inputs.
         inputs: Vec<(String, String)>,
+        /// The run it started (recorded on the train's pull requests, [`run_record`]).
+        run: u64,
     },
     /// A run is going.
     Waiting(u64),
@@ -110,8 +113,13 @@ impl Tick {
                     )
                 }
             ),
-            Tick::Dispatched { head, workflow, inputs } => format!(
-                "queue: dispatched {workflow} on {} ({})",
+            Tick::Dispatched {
+                head,
+                workflow,
+                inputs,
+                run,
+            } => format!(
+                "queue: dispatched {workflow} on {} as run {run} ({})",
                 short(head),
                 if inputs.is_empty() {
                     "full run".to_string()
@@ -297,7 +305,8 @@ fn resume(p: &mut Ports, env: &Env, in_train: &[&Pull]) -> Result<Tick, String> 
         // Pushed to main, then the tick ended before the labels: finish the landing, when the head is the train the queue built
         // (a forged marker on an old commit must not label pull requests landed).
         if p.train.verify_train(None, h, &members(in_train), m)?.is_none() {
-            return finish_landing(p, h, in_train);
+            // The fix items of the runs it rested on were written to the pull requests before the push (record_fix_items).
+            return finish_landing(p, h, in_train, &FixRecord::new());
         }
     }
     let valid = match (&head, &marker) {
@@ -425,31 +434,186 @@ pub fn inputs_for(workflow: &str, full: bool, since: Option<u64>, main: &str) ->
     v
 }
 
-fn dispatch(p: &mut Ports, env: &Env, head: &str, workflow: &str, inputs: Vec<(String, String)>) -> Result<Tick, String> {
+/// The first words of the record the queue writes on each pull request of the train when it starts a run: the run's handle (ER-51).
+/// The next tick follows the run the newest record names, read by its id, never a run found by searching the runs of the head.
+const RECORD: &str = "queue: dispatched ";
+const LOST: &str = "; its run was not found.";
+
+/// The record of a run the queue started for `workflow` on `head` (`None`: sent, but its run was not found). The first line is the
+/// record; [`parse_record`] is its one reader.
+pub(super) fn run_record(workflow: &str, head: &str, run: Option<u64>) -> String {
+    match run {
+        Some(id) => format!("{RECORD}{workflow} on {head} as run {id}."),
+        None => format!("{RECORD}{workflow} on {head}{LOST}"),
+    }
+}
+
+/// The workflow, head and run of a record ([`run_record`]), from a comment's first line; `None` for any other comment.
+pub(super) fn parse_record(text: &str) -> Option<(String, String, Option<u64>)> {
+    let rest = text.lines().next()?.strip_prefix(RECORD)?;
+    let (workflow, rest) = rest.split_once(" on ")?;
+    if let Some(head) = rest.strip_suffix(LOST) {
+        return Some((workflow.to_string(), head.to_string(), None));
+    }
+    let (head, id) = rest.split_once(" as run ")?;
+    let id = id.strip_suffix('.')?.parse().ok()?;
+    (!head.contains(' ')).then(|| (workflow.to_string(), head.to_string(), Some(id)))
+}
+
+/// The runs the queue recorded for `workflow` on `head`, newest first, from the comments of the train's pull requests (each holds the
+/// same records); a `None` is a dispatch whose run was not found.
+fn held_runs(p: &mut Ports, in_train: &[&Pull], workflow: &str, head: &str) -> Result<Vec<Option<u64>>, String> {
+    let mut out: Vec<Option<u64>> = Vec::new();
+    for pr in in_train {
+        for c in p.ledger.comments(pr.number)? {
+            if let Some((w, h, run)) = parse_record(&c)
+                && w == workflow
+                && h == head
+                && !out.contains(&run)
+            {
+                out.push(run);
+            }
+        }
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// Writes a record to every pull request of the train.
+fn record(p: &mut Ports, in_train: &[&Pull], text: &str) -> Result<(), String> {
+    for pr in in_train {
+        p.ledger.comment(pr.number, text)?;
+    }
+    Ok(())
+}
+
+fn dispatch(
+    p: &mut Ports,
+    env: &Env,
+    in_train: &[&Pull],
+    head: &str,
+    workflow: &str,
+    inputs: Vec<(String, String)>,
+) -> Result<Tick, String> {
     if let Some(t) = window_guard(env) {
         return Ok(t);
     }
     match p.ci.dispatch(workflow, &inputs)? {
-        Sent::Yes => Ok(Tick::Dispatched {
-            head: head.to_string(),
-            workflow: workflow.to_string(),
-            inputs,
-        }),
+        Sent::Yes { run } => {
+            if let Err(e) = record(p, in_train, &run_record(workflow, head, Some(run))) {
+                return Ok(Tick::Stuck {
+                    why: format!(
+                        "run {run} of {workflow} on {} was started but could not be recorded ({e}). Next step: comment `{}` on the train's pull requests, so the queue follows it instead of starting another",
+                        short(head),
+                        run_record(workflow, head, Some(run))
+                    ),
+                    measured: false,
+                });
+            }
+            Ok(Tick::Dispatched {
+                head: head.to_string(),
+                workflow: workflow.to_string(),
+                inputs,
+                run,
+            })
+        }
         Sent::Busy(who) => Ok(Tick::RunnerBusy(who)),
+        Sent::Refused { why, measured } => Ok(Tick::Stuck {
+            why: format!("the dispatch of {workflow} on {} was refused: {why}", short(head)),
+            measured,
+        }),
+        Sent::Lost(why) => {
+            record(p, in_train, &format!("{}\n{why}", run_record(workflow, head, None)))?;
+            Ok(Tick::Stuck {
+                why: lost_why(workflow, head),
+                measured: false,
+            })
+        }
     }
 }
 
+fn lost_why(workflow: &str, head: &str) -> String {
+    format!(
+        "a dispatch of {workflow} on {} was sent but its run was not found; the queue never sends it again nor guesses the run (ER-51). Next step: find the run by `[dispatch` in its title in Gitea's Actions list and comment `{}` with its id on the train's pull requests",
+        short(head),
+        run_record(workflow, head, Some(0)).replace(" 0.", " <id>.")
+    )
+}
+
+/// The FLAKY tests of the runs a landing rests on (ADR 0117 WP-4, ER-12): workflow, run, and the fix items of each run that is green
+/// with fix items. They are written to the pull requests before the fast-forward, and listed again in the landing comment.
+pub(super) type FixRecord = Vec<(String, u64, Vec<FixItem>)>;
+
+fn fix_lines(fix: &FixRecord) -> String {
+    fix.iter()
+        .flat_map(|(wf, run, items)| crate::ci_runs::fix_items::lines(wf, *run, items))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The comment written to every pull request of a train that lands on runs that are green with fix items.
+pub(super) fn fix_comment(fix: &FixRecord) -> String {
+    format!(
+        "queue: landing on runs that are green with fix items. Their FLAKY tests (failed, then passed on the one retry), in crates and apps the change did not reach, are fix items for the next train (ER-12):\n{}",
+        fix_lines(fix)
+    )
+}
+
+/// Writes the fix items to every pull request of the train. A failed write stops the landing: nothing lands on a green with fix
+/// items that was not recorded.
+fn record_fix_items(p: &mut Ports, in_train: &[&Pull], fix: &FixRecord) -> Result<(), String> {
+    if fix.is_empty() {
+        return Ok(());
+    }
+    let text = fix_comment(fix);
+    for pr in in_train {
+        // A tick that is retried after this wrote it (and before the landing) writes nothing twice.
+        let existing = p.ledger.comments(pr.number)?;
+        if crate::ci_runs::fix_items::already_commented(&existing, &text) {
+            continue;
+        }
+        p.ledger.comment(pr.number, &text).map_err(|e| {
+            format!(
+                "the fix items could not be recorded on pull request {} ({e}); nothing lands on an unrecorded green with fix items",
+                pr.number
+            )
+        })?;
+    }
+    Ok(())
+}
+
 fn judge(p: &mut Ports, env: &Env, in_train: &[&Pull], head: &str, marker: &Marker, main: &str) -> Result<Tick, String> {
+    let mut fix: FixRecord = Vec::new();
     for wf in p.train.reached_workflows(main, head)? {
-        let runs = p.ci.runs(&wf, head)?;
+        let held = held_runs(p, in_train, &wf, head)?;
         let since = marker.since_workflow.as_deref().filter(|w| *w == wf).and(marker.since_run);
-        let Some(newest) = runs.first() else {
-            return dispatch(p, env, head, &wf, inputs_for(&wf, false, since, main));
+        let Some(&newest_id) = held.first() else {
+            return dispatch(p, env, in_train, head, &wf, inputs_for(&wf, false, since, main));
         };
+        let Some(newest_id) = newest_id else {
+            return Ok(Tick::Stuck {
+                why: lost_why(&wf, head),
+                measured: false,
+            });
+        };
+        let newest = match p.ci.run(&wf, head, newest_id) {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(Tick::Stuck {
+                    why: format!(
+                        "the run the queue holds for {wf} on {} cannot be followed: {e}. Next step: check the queue's records on the train's pull requests",
+                        short(head)
+                    ),
+                    measured: false,
+                });
+            }
+        };
+        let runs = &held;
         match &newest.state {
             RunState::Running => return Ok(Tick::Waiting(newest.id)),
             RunState::Success => match p.ci.verdict(&wf, head) {
                 Verdict::Green { .. } => {}
+                Verdict::GreenWithFixItems { run, items } => fix.push((wf.clone(), run, items)),
                 Verdict::NotMeasured(why) => {
                     return Ok(Tick::Stuck {
                         why: format!(
@@ -470,11 +634,19 @@ fn judge(p: &mut Ports, env: &Env, in_train: &[&Pull], head: &str, marker: &Mark
                             measured: true,
                         });
                     }
-                    return dispatch(p, env, head, &wf, inputs_for(&wf, true, None, main));
+                    return dispatch(p, env, in_train, head, &wf, inputs_for(&wf, true, None, main));
                 }
             },
             RunState::Failed(how) => {
                 let (id, how) = (newest.id, how.clone());
+                // The one definition of green (ADR 0117 WP-4): a failed run whose only failures are FLAKY tests of untouched targets
+                // is green with fix items, as ER-12 lets it land; the reader says so, not a second reading of the failures here.
+                if how != "cancelled"
+                    && let Verdict::GreenWithFixItems { run, items } = p.ci.verdict(&wf, head)
+                {
+                    fix.push((wf.clone(), run, items));
+                    continue;
+                }
                 return failed_run(p, in_train, head, marker, main, &wf, id, &how);
             }
         }
@@ -488,8 +660,9 @@ fn judge(p: &mut Ports, env: &Env, in_train: &[&Pull], head: &str, marker: &Mark
     if let Some(h) = fresh.iter().find(|x| has(x, label::HOLD)) {
         return Ok(Tick::Held(h.number));
     }
+    record_fix_items(p, in_train, &fix)?;
     p.train.land(head)?;
-    finish_landing(p, head, in_train)
+    finish_landing(p, head, in_train, &fix)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -623,7 +796,7 @@ fn names(f: &[&Failure]) -> String {
 
 /// Labels what landed. A pull request whose head moved after the run (its fresh head is not in the landed commit) is not marked
 /// landed: its new commits did not land, so it goes back to review.
-fn finish_landing(p: &mut Ports, head: &str, in_train: &[&Pull]) -> Result<Tick, String> {
+fn finish_landing(p: &mut Ports, head: &str, in_train: &[&Pull], fix: &FixRecord) -> Result<Tick, String> {
     let fresh = p.ledger.open_pulls()?;
     let mut prs = Vec::new();
     for pr in in_train {
@@ -635,7 +808,15 @@ fn finish_landing(p: &mut Ports, head: &str, in_train: &[&Pull]) -> Result<Tick,
             p.ledger.relabel(pr.number, &["+state/landed"])?;
             p.ledger.comment(
                 pr.number,
-                &format!("queue: landed on main as {} (fast-forward of the tested train).", short(head)),
+                &if fix.is_empty() {
+                    format!("queue: landed on main as {} (fast-forward of the tested train).", short(head))
+                } else {
+                    format!(
+                        "queue: landed on main as {} (fast-forward of the tested train), on runs that are green with fix items:\n{}\nRecord them in docs/lessons.md: ./dev ci fix-items --workflow ci.yml --sha {head}",
+                        short(head),
+                        fix_lines(fix)
+                    )
+                },
             )?;
             prs.push(pr.number);
         } else {

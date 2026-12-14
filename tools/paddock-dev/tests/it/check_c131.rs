@@ -1,7 +1,7 @@
 //! C131 (a golden file holds no value of the machine that captured it): the Rust host against the answers the JavaScript check gave (recorded in `tests/fixtures/check/recorded`; the JS module is retired, pair P3), on a fixture tree and on this
 //! working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{LIVE_STALL, repo_root};
+use super::check::{LIVE_STALL, js_findings, live_base, repo_root};
 use paddock_dev::check::tree::Tree;
 use paddock_dev::check::{RunOptions, registry, run_checks, run_checks_in};
 use serde_json::{Value, json};
@@ -54,7 +54,7 @@ fn options(root: &Path, app: &str) -> RunOptions {
 }
 
 fn shared_part(v: &Value) -> Value {
-    json!({"app": v["app"], "checks": v["checks"], "findings": v["findings"], "waived": v["waived"], "errors": v["errors"], "warnings": v["warnings"]})
+    json!({"app": v["app"], "checks": v["checks"], "findings": js_findings(&v["findings"]), "waived": v["waived"], "errors": v["errors"], "warnings": v["warnings"]})
 }
 
 fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
@@ -76,7 +76,7 @@ fn both(case: &str, root: &Path) -> (Value, Value) {
 }
 
 #[test]
-fn c131_flags_the_planted_uid_and_the_other_machine_values_as_warnings() {
+fn c131_flags_the_planted_uid_and_the_other_machine_values_as_errors() {
     let tree = fixture_tree();
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     let got: Vec<(&str, usize)> = r.findings.iter().map(|f| (f.file.as_str(), f.line)).collect();
@@ -113,14 +113,14 @@ fn c131_flags_the_planted_uid_and_the_other_machine_values_as_warnings() {
             && has("x/tests/golden/h.txt", 1, "id `uid=1`")
             && has("x/tests/golden/h.txt", 3, "home `/home/b`")
     );
-    // Exactly these 16, whoever runs it: the check reads no fact of the machine, so a Mac and the CI image as root agree
-    // (`./dev golden confirm check_c131` runs this on both).
+    // Exactly these 16, whoever runs it: the check reads no fact of the machine, so a Mac and the CI image as root agree.
     assert!(
         has("x/tests/golden/i.txt", 1, "id") && has("x/tests/golden/i.txt", 2, "id") && has("x/tests/golden/i.txt", 3, "id"),
         "{got:?}"
     );
     assert_eq!(got.len(), 16, "{got:?}");
-    assert_eq!(r.errors(), 0, "report-only until its first green run (ER-41)");
+    assert_eq!(r.errors(), 15, "blocking since ci.yml 8869 (ER-41): every site is an error");
+    assert_eq!(r.warnings(), 1, "the stale allow entry stays a warning");
 }
 
 /// The positive control (ER-33): the host ran the check over its own planted tree and it saw the planted uid.
@@ -176,7 +176,11 @@ fn live_c131_tree_run_is_sound() {
         let root = root.clone();
         move |progress| {
             let tree = Tree::open(&root).with_progress(move || progress.tick());
-            run_checks_in(&tree, &options(&root, "paddock"), &registry()).unwrap()
+            let opts = RunOptions {
+                base_ref: Some(live_base(&root)),
+                ..options(&root, "paddock")
+            };
+            run_checks_in(&tree, &opts, &registry()).unwrap()
         }
     });
     crate::recorded::assert_live_tree_sound("c131", &r.json());

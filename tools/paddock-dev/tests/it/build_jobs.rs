@@ -1,7 +1,7 @@
 //! `dev ci build-jobs` against `conformance/ci/build-jobs.sh`, the script it replaces (docs/plans/ci-in-rust.md, WP-1): both run
 //! on the same inputs, as the runner runs the script (`bash -e -o pipefail`), and must agree on everything that reaches the
-//! job: the exit code, what is appended to `$GITHUB_ENV`, standard output and standard error. Two spellings differ on purpose and
-//! are normalised before the comparison: the one `::notice::` that names the file to fix, and a failure's `Next step:` that the
+//! job: the exit code, what is appended to `$GITHUB_ENV`, standard output and standard error. One spelling differs on purpose and
+//! is normalised before the comparison: a failure's `Next step:` that the
 //! Rust command adds to the shell's cause (ER-27). Cases: every runner class, the runner's own variables, a split job, memory as
 //! the ceiling, wrong values, leading zeros, no core count, no GITHUB_ENV, and the probes (their order, and that no token of the
 //! job reaches them). Unix only: the Windows runner runs the real thing on every run.
@@ -112,15 +112,9 @@ impl Scratch {
     }
 }
 
-/// The shell's output as the Rust command spells it: the notice that names the file to fix, and a failure's next step.
+/// The shell's output as the Rust command spells it: a failure's next step.
 fn normalised(sh: &Result, rs: &Result) -> (Result, Result) {
-    let fix = |t: &str| {
-        t.replace(
-            "or fix build-jobs.sh if it differs",
-            "or fix the class table in ci_build_jobs.rs if it differs",
-        )
-    };
-    let sh_out = fix(&sh.stdout);
+    let sh_out = sh.stdout.clone();
     // Every `::error::` of the shell is one line; the Rust line starts with it and goes on with ` Next step: ...`.
     let rs_out = rs
         .stdout
@@ -133,11 +127,19 @@ fn normalised(sh: &Result, rs: &Result) -> (Result, Result) {
         .join("\n");
     let sh_out = sh_out.trim_end_matches('\n').to_string();
     let rs_out = rs_out.trim_end_matches('\n').to_string();
+    // The shell reader says where it read the layout from and how long it took (`fleet layout of class ... read from <file> in N s (not
+    // through ./dev ...)`): a line about the route, with a time in it. The Rust command reads the file in process and has no such route to
+    // name, so it is left out of the comparison of what the job gets; `the_shell_route_says_where_it_read_the_layout` holds it.
     let copy = |r: &Result, stdout: String| Result {
         code: r.code,
         env_file: r.env_file.clone(),
         stdout,
-        stderr: r.stderr.clone(),
+        stderr: r
+            .stderr
+            .lines()
+            .filter(|l| !l.contains("(not through ./dev"))
+            .map(|l| format!("{l}\n"))
+            .collect(),
     };
     (copy(sh, sh_out), copy(rs, rs_out))
 }
@@ -182,10 +184,17 @@ fn every_runner_class_gets_the_shells_share() {
 #[test]
 fn the_class_values_are_the_documented_ones() {
     let s = Scratch::new();
+    // macOS: (14 cores - 2 kept) / 4 jobs per host (ADR 0120 D8: one runner of capacity 4).
     let mac = same(&s, None, &host("macOS", "14", "65536"), true);
-    assert_eq!(mac.env_file, "CARGO_BUILD_JOBS=4\nNEXTEST_TEST_THREADS=8\n");
+    assert_eq!(
+        mac.env_file,
+        "CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n"
+    );
     let win = same(&s, None, &host("Windows", "16", "32768"), true);
-    assert_eq!(win.env_file, "CARGO_BUILD_JOBS=5\nNEXTEST_TEST_THREADS=5\n");
+    assert_eq!(
+        win.env_file,
+        "CARGO_BUILD_JOBS=5\nNEXTEST_TEST_THREADS=5\nPADDOCK_E2E_WORKERS=5\nVITEST_MAX_WORKERS=5\n"
+    );
     assert!(
         win.stdout
             .contains("::notice::build-jobs assumes the Windows runner's capacity is 3"),
@@ -194,13 +203,22 @@ fn the_class_values_are_the_documented_ones() {
     );
     // d-gtr9 since 2026-11-20: 30 CPUs, 64 GiB, capacity 6 (docs/benchmarks.md, "CI job cost, step by step").
     let linux = same(&s, None, &host("Linux", "30", "65536"), true);
-    assert_eq!(linux.env_file, "CARGO_BUILD_JOBS=5\nNEXTEST_TEST_THREADS=5\n");
+    assert_eq!(
+        linux.env_file,
+        "CARGO_BUILD_JOBS=5\nNEXTEST_TEST_THREADS=5\nPADDOCK_E2E_WORKERS=5\nVITEST_MAX_WORKERS=5\n"
+    );
     assert!(!linux.stdout.contains("::warning::"), "{}", linux.stdout);
     let split = same(&s, Some("2"), &host("Linux", "30", "65536"), true);
-    assert_eq!(split.env_file, "CARGO_BUILD_JOBS=2\nNEXTEST_TEST_THREADS=2\n");
+    assert_eq!(
+        split.env_file,
+        "CARGO_BUILD_JOBS=2\nNEXTEST_TEST_THREADS=2\nPADDOCK_E2E_WORKERS=2\nVITEST_MAX_WORKERS=2\n"
+    );
     // Another core count is named, never taken silently (and the share still follows the real cores).
     let other = same(&s, None, &host("Linux", "16", "131072"), true);
-    assert_eq!(other.env_file, "CARGO_BUILD_JOBS=2\nNEXTEST_TEST_THREADS=2\n");
+    assert_eq!(
+        other.env_file,
+        "CARGO_BUILD_JOBS=2\nNEXTEST_TEST_THREADS=2\nPADDOCK_E2E_WORKERS=2\nVITEST_MAX_WORKERS=2\n"
+    );
     assert!(
         other
             .stdout
@@ -218,6 +236,10 @@ fn the_runners_own_variables_win_over_the_class() {
         vec![("PADDOCK_CI_BUILD_JOBS", "1")],
         vec![("PADDOCK_CI_BUILD_JOBS", "6"), ("PADDOCK_CI_TEST_THREADS", "12")],
         vec![("PADDOCK_CI_TEST_THREADS", "3")],
+        vec![("PADDOCK_CI_TEST_WORKERS", "2")],
+        // Over the host's cores: both hosts print the same warning.
+        vec![("PADDOCK_CI_TEST_WORKERS", "9")],
+        vec![("PADDOCK_CI_BUILD_JOBS", "6"), ("PADDOCK_CI_TEST_WORKERS", "3")],
         vec![("PADDOCK_CI_JOBS_PER_HOST", "2"), ("PADDOCK_CI_RESERVED_CORES", "1")],
         vec![("PADDOCK_CI_JOBS_PER_HOST", "4"), ("PADDOCK_CI_RESERVED_RAM_MB", "0")],
         vec![("PADDOCK_CI_JOBS_PER_HOST", "2"), ("PADDOCK_CI_RUSTC_MB", "8192")],
@@ -257,6 +279,8 @@ fn wrong_values_fail_with_the_shells_cause_and_a_next_step() {
         ("PADDOCK_CI_BUILD_JOBS", "08"),
         ("PADDOCK_CI_BUILD_JOBS", "x"),
         ("PADDOCK_CI_TEST_THREADS", "010"),
+        ("PADDOCK_CI_TEST_WORKERS", "0"),
+        ("PADDOCK_CI_TEST_WORKERS", "010"),
         ("PADDOCK_CI_JOBS_PER_HOST", "0"),
         ("PADDOCK_CI_JOBS_PER_HOST", "two"),
         ("PADDOCK_CI_RESERVED_CORES", "01"),
@@ -303,7 +327,7 @@ fn without_a_github_env_the_assignments_are_printed() {
     let s = Scratch::new();
     let r = same(&s, None, &host("macOS", "14", "65536"), false);
     assert_eq!(r.env_file, "");
-    assert!(r.stdout.starts_with("CARGO_BUILD_JOBS=4\nNEXTEST_TEST_THREADS=8"), "{}", r.stdout);
+    assert!(r.stdout.starts_with("CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3"), "{}", r.stdout);
 }
 
 /// The probes are programs: `nproc` first, then `sysctl -n hw.ncpu`, then `NUMBER_OF_PROCESSORS`, then `getconf`; the RAM from
@@ -384,5 +408,51 @@ fn on_a_windows_host_github_env_is_read_as_a_drive_path() {
         stdout.lines().filter(|l| l.starts_with("::error::")).count(),
         1,
         "one error line: {stdout}"
+    );
+}
+
+#[test]
+fn the_shell_route_says_where_it_read_the_layout() {
+    // ER-27: the step that no longer starts ./dev names the file it read and how long that took (the line the parity comparison leaves out).
+    let s = Scratch::new();
+    let r = s.shell(None, &host("Linux", "30", "65536"), true);
+    assert!(
+        r.stderr.lines().any(|l| l.contains("fleet layout of class")
+            && l.contains("read from")
+            && l.contains("docs/ci-fleet.toml")
+            && l.contains("(not through ./dev")),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn a_script_that_cannot_read_the_layout_holds_none_and_leaves_cargo_its_default() {
+    // ER-33: a layout file that is not there is "not held", never a guessed class: the same warning as the Rust command's unreadable
+    // file, the variable unset, exit 0. The script is run from a scratch tree that has no docs/ci-fleet.toml.
+    let s = Scratch::new();
+    let ci = s.path("tree/conformance/ci");
+    std::fs::create_dir_all(&ci).unwrap();
+    std::fs::copy(repo().join("conformance/ci/build-jobs.sh"), ci.join("build-jobs.sh")).unwrap();
+    s.reset();
+    #[allow(clippy::disallowed_methods)]
+    let out = {
+        let mut cmd = TestCommand::new("bash");
+        cmd.args(["-e", "-o", "pipefail"]).arg(ci.join("build-jobs.sh"));
+        cmd.envs(s.base_env(&host("Linux", "30", "65536"), true)).output().unwrap()
+    };
+    let r = s.collect(out);
+    assert_eq!((r.code, r.env_file.as_str()), (0, ""), "{r:?}");
+    assert!(
+        r.stdout.starts_with("::warning::build-jobs: the fleet layout is not held")
+            && r.stdout.contains("Next step: fix docs/ci-fleet.toml"),
+        "{}",
+        r.stdout
+    );
+    // Positive control: from the repository, the same inputs set the variable.
+    assert!(
+        s.shell(None, &host("Linux", "30", "65536"), true)
+            .env_file
+            .starts_with("CARGO_BUILD_JOBS=5\n")
     );
 }

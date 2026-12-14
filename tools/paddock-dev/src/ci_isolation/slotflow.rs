@@ -6,6 +6,10 @@ use super::folders::{due, max_slots as folders_max_slots};
 use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
+use paddock_ci_config::settings::{
+    PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV, PADDOCK_DF,
+    PADDOCK_HEAVY_BIN, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES, PADDOCK_THROTTLE_BIN,
+};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime};
@@ -34,7 +38,7 @@ pub enum Capture {
 
 /// Runs paddock-dev (`PADDOCK_DEV`, else this binary) without the job's compiler wrappers; its standard error is the job's.
 pub fn dev_tool(ctx: &Ctx, args: &[&str], capture: Capture, extra_env: &[(&str, &str)]) -> R<Called> {
-    let program: PathBuf = ctx.get("PADDOCK_DEV").map_or_else(|| ctx.exe.clone(), PathBuf::from);
+    let program: PathBuf = ctx.get(PADDOCK_DEV.name).map_or_else(|| ctx.exe.clone(), PathBuf::from);
     let mut cmd = paddock_proc::command(&program);
     // Inherits this step's handles (std's Windows default); harmless: `ci slot acquire` keeps every handle from its holder (paddock_proc::spawn_detached_clearing_handles).
     cmd.args(args).stdin(Stdio::null()).stderr(Stdio::inherit());
@@ -62,7 +66,7 @@ pub fn dev_tool(ctx: &Ctx, args: &[&str], capture: Capture, extra_env: &[(&str, 
 /// The tool the job started with, for the later steps and the release: `PADDOCK_DEV --print-binary` when `PADDOCK_DEV` is set (the
 /// `./dev` wrapper answers it), else this binary itself.
 fn pin_tool(ctx: &Ctx) -> Option<String> {
-    if ctx.get("PADDOCK_DEV").is_some() {
+    if ctx.get(PADDOCK_DEV.name).is_some() {
         let c = dev_tool(ctx, &["--print-binary"], Capture::Read, &[]).ok()?;
         return (c.code == 0 && !c.stdout.is_empty()).then_some(c.stdout);
     }
@@ -73,10 +77,10 @@ fn pin_tool(ctx: &Ctx) -> Option<String> {
 /// else Windows asks `GetDiskFreeSpaceExW` and the others run `df -Pk`. `Err` says why it could not be measured.
 pub fn free_gb(ctx: &Ctx, folder: &str) -> Result<u64, String> {
     #[cfg(windows)]
-    if ctx.get("PADDOCK_DF").is_none() {
+    if ctx.get(PADDOCK_DF.name).is_none() {
         return windows_free_gb(folder);
     }
-    let df = ctx.get("PADDOCK_DF").unwrap_or("df");
+    let df = ctx.get(PADDOCK_DF.name).unwrap_or("df");
     let out = paddock_proc::command(df)
         .arg("-Pk")
         .arg(folder)
@@ -164,7 +168,7 @@ pub fn status(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 /// Removes what `due` lists for the idle slot (`PADDOCK_CI_IDLE_SLOT`). Only under `dev ci slot idle-run`, which holds the slot's lock
 /// throughout: no job can take the slot while its folders go.
 pub fn sweep_slot(ctx: &Ctx, mode: Option<&str>, io: &mut Sinks<'_>) -> R<()> {
-    let s = ctx.get("PADDOCK_CI_IDLE_SLOT").unwrap_or("");
+    let s = ctx.get(PADDOCK_CI_IDLE_SLOT.name).unwrap_or("");
     if !valid_slot(s) {
         return Err(Stop::die(
             "sweep-slot runs only under `dev ci slot idle-run` (which holds the slot's lock)",
@@ -204,7 +208,7 @@ fn idle_sweep(ctx: &Ctx, home: &str, n: u32, all: bool) -> R<bool> {
     if all {
         args.push("all");
     }
-    let called = dev_tool(ctx, &args, Capture::Discard, &[("PADDOCK_CI_TABLES", &tables)])?;
+    let called = dev_tool(ctx, &args, Capture::Discard, &[(PADDOCK_CI_TABLES.name, &tables)])?;
     Ok(called.code == 0)
 }
 
@@ -251,32 +255,36 @@ fn env_lines(file: &str, lines: &[String]) -> R<()> {
     Ok(())
 }
 
-/// The `heavy` that announces this job to the agents' queue (ADR 0102): `PADDOCK_HEAVY_BIN`, else the one cached for this tree
-/// (`~/.paddock-dev/bin/heavy-<hash>`, built by any agent's pre-push). It never builds one: that would slow every job's first step.
-fn heavy_bin(ctx: &Ctx) -> Option<PathBuf> {
-    if let Some(b) = ctx.get("PADDOCK_HEAVY_BIN").filter(|b| !b.is_empty()) {
+/// The `throttle` that announces this job to the agents' queue (ADR 0102): `PADDOCK_THROTTLE_BIN`, else the one cached for this tree
+/// (`~/.paddock-dev/bin/throttle-<hash>`, built by any agent's pre-push). It never builds one: that would slow every job's first step.
+fn throttle_bin(ctx: &Ctx) -> Option<PathBuf> {
+    if let Some(b) = ctx
+        .get(PADDOCK_THROTTLE_BIN.name)
+        .or_else(|| ctx.get(PADDOCK_HEAVY_BIN.name))
+        .filter(|b| !b.is_empty())
+    {
         return Some(PathBuf::from(b));
     }
     let root = ctx
         .get("GITHUB_WORKSPACE")
         .map(PathBuf::from)
         .or_else(|| std::env::current_dir().ok())?;
-    crate::pre_push::heavy_tool::ensure(&root, &ctx.env_snapshot(), Duration::ZERO).ok()
+    crate::heavy_tool::ensure(&root, &ctx.env_snapshot(), Duration::ZERO).ok()
 }
 
-/// Announces (or withdraws) this job on the agents' heavy queue: `heavy mark ci-<slot> --pid <the slot's holder>`. While the holder
+/// Announces (or withdraws) this job on the agents' heavy queue: `throttle mark ci-<slot> --pid <the slot's holder>`. While the holder
 /// lives, agents' normal heavy steps wait for it (they are never killed; ADR 0102); the marker goes with the holder, with `release`,
-/// and after `HEAVY_CI_MAX` (the bound of a hung or crashed job). Best effort: a missing or failing `heavy` is said, and the job goes on.
-fn heavy_mark(ctx: &Ctx, io: &mut Sinks<'_>, home: &str, slot: &str, remove: bool) {
+/// and after `THROTTLE_CI_MAX` (the bound of a hung or crashed job). Best effort: a missing or failing `throttle` is said, and the job goes on.
+fn throttle_mark(ctx: &Ctx, io: &mut Sinks<'_>, home: &str, slot: &str, remove: bool) {
     let Some(pid) = owner_field(home, slot, "pid").filter(|p| p.parse::<u32>().is_ok()) else {
         io.say(format!(
             "::warning::job-isolation: {slot} has no holder pid, so agents' heavy steps are not told to yield to this job"
         ));
         return;
     };
-    let Some(bin) = heavy_bin(ctx) else {
+    let Some(bin) = throttle_bin(ctx) else {
         if !remove {
-            io.say("::warning::job-isolation: no `heavy` for this tree is built yet (any agent's `./dev check --pre-push` builds it, or set PADDOCK_HEAVY_BIN), so agents' heavy steps do not yield to this job (ADR 0102)");
+            io.say("::warning::job-isolation: no `throttle` for this tree is built yet (any agent's `./dev check --pre-push` builds it, or set PADDOCK_THROTTLE_BIN), so agents' heavy steps do not yield to this job (ADR 0102)");
         }
         return;
     };
@@ -291,13 +299,25 @@ fn heavy_mark(ctx: &Ctx, io: &mut Sinks<'_>, home: &str, slot: &str, remove: boo
             io.say(format!("job-isolation: {} {name} (holder pid {pid}) on the agents' heavy queue", if remove { "withdrew" } else { "announced" }));
         }
         Ok(o) => io.say(format!(
-            "::warning::job-isolation: `heavy {}` failed ({}): {}. Agents' heavy steps may not yield to this job; next step: run it by hand",
+            "::warning::job-isolation: `throttle {}` failed ({}): {}. Agents' heavy steps may not yield to this job; next step: run it by hand",
             args.join(" "),
             o.status,
             String::from_utf8_lossy(&o.stderr).trim()
         )),
         Err(e) => io.say(format!("::warning::job-isolation: {} could not be started: {e}", bin.display())),
     }
+}
+
+/// The kind of job for slot affinity: workflow, job and OS (`<workflow>/<job>/<OS>`; the app leg is the job, one job per leg). `None`
+/// when the runner names no workflow or job (the first free slot, as before). The shell kit builds the same key (job-isolation.sh).
+fn affinity_key(ctx: &Ctx) -> Option<String> {
+    let part = |k: &str| ctx.get(k).map(str::trim).filter(|v| !v.is_empty());
+    Some(format!(
+        "{}/{}/{}",
+        part("GITHUB_WORKFLOW")?,
+        part("GITHUB_JOB")?,
+        part("RUNNER_OS").unwrap_or("")
+    ))
 }
 
 /// `acquire`: the job's slot (first step of a host job); appends `PADDOCK_CI_SLOT`, `PADDOCK_CI_SLOT_TOKEN`, `PADDOCK_JOB_TEMP`, `TMPDIR`
@@ -313,40 +333,43 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
     }
     let max = max_slots(ctx)?;
-    if let Some(held) = ctx.get("PADDOCK_CI_SLOT").filter(|s| valid_slot(s)) {
+    if let Some(held) = ctx.get(PADDOCK_CI_SLOT.name).filter(|s| valid_slot(s)) {
         io.say(format!("job-isolation: this job already holds {held}"));
         return Ok(());
     }
     let home = ci_home(ctx)?;
     let kept = ctx.kept()?;
     let wait: u32 = ctx
-        .digits("PADDOCK_SLOT_WAIT_TRIES")
+        .digits(PADDOCK_SLOT_WAIT_TRIES.name)
         .and_then(|v| u32::try_from(v).ok())
         .unwrap_or(20);
     let pause = ctx
-        .get("PADDOCK_SLOT_WAIT_SECONDS")
+        .get(PADDOCK_SLOT_WAIT_SECONDS.name)
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(6.0);
     let mut tries = 0;
+    let max_text = max.to_string();
+    let (temp_native, home_native) = (native(&temp), native(&home));
+    // Slot affinity: the kind of job gets the slot it held last, where its kept folders and compile cache are warm.
+    let key = affinity_key(ctx);
+    let mut slot_args = vec![
+        "ci",
+        "slot",
+        "acquire",
+        "--max",
+        &max_text,
+        "--owner",
+        &temp_native,
+        "--root",
+        &home_native,
+    ];
+    if let Some(key) = &key {
+        slot_args.extend(["--key", key]);
+    }
     // A full house is refused (exit 4). It is real (more runners than PADDOCK_CI_SLOTS) or brief (a sweep holds an idle slot's lock
     // while it deletes that slot's folders): wait a little, then fail and name the holders.
     let (code, said) = loop {
-        let called = dev_tool(
-            ctx,
-            &[
-                "ci",
-                "slot",
-                "acquire",
-                "--max",
-                &max.to_string(),
-                "--owner",
-                &native(&temp),
-                "--root",
-                &native(&home),
-            ],
-            Capture::Read,
-            &[],
-        )?;
+        let called = dev_tool(ctx, &slot_args, Capture::Read, &[])?;
         if called.code != 4 || tries >= wait {
             break (called.code, called.stdout);
         }
@@ -373,7 +396,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     // The env lines a slot gives the job's later steps, then the job's temp and socket folders (job-tmpdir, one implementation).
     env_lines(&out, &[format!("PADDOCK_CI_SLOT={slot}"), format!("PADDOCK_CI_SLOT_TOKEN={token}")])?;
-    heavy_mark(ctx, io, &home, &slot, false);
+    throttle_mark(ctx, io, &home, &slot, false);
     if let Err(e) = tmpdir::sweep(ctx, io) {
         if !e.text.is_empty() {
             io.say(&e.text);
@@ -391,7 +414,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         "job-isolation: slot {slot} (kept folders end in -{slot}); temp folders in {temp}"
     ));
     sweep(ctx, &kept, &home, false, None, io)?;
-    let floor: u64 = ctx.digits("PADDOCK_CI_MIN_FREE_GB").unwrap_or(30);
+    let floor: u64 = ctx.digits(PADDOCK_CI_MIN_FREE_GB.name).unwrap_or(30);
     let not_measured = |io: &mut Sinks<'_>, why: &str| {
         io.say(format!(
             "::warning::job-isolation: free disk on {home} not measured ({why}); the floor was not checked"
@@ -449,8 +472,8 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 /// The environment of `ctx` with the job's slot and token added (what the later steps see).
 fn ctx_env_with(ctx: &Ctx, slot: &str, token: &str) -> std::collections::HashMap<String, String> {
     let mut env = ctx.env_snapshot();
-    env.insert("PADDOCK_CI_SLOT".into(), slot.into());
-    env.insert("PADDOCK_CI_SLOT_TOKEN".into(), token.into());
+    env.insert(PADDOCK_CI_SLOT.name.into(), slot.into());
+    env.insert(PADDOCK_CI_SLOT_TOKEN.name.into(), token.into());
     env
 }
 
@@ -519,8 +542,8 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         }
         io.say("::warning::job-isolation: the job's socket folder could not be removed");
     }
-    let s = ctx.get("PADDOCK_CI_SLOT").unwrap_or("").to_string();
-    let token = ctx.get("PADDOCK_CI_SLOT_TOKEN").unwrap_or("").to_string();
+    let s = ctx.get(PADDOCK_CI_SLOT.name).unwrap_or("").to_string();
+    let token = ctx.get(PADDOCK_CI_SLOT_TOKEN.name).unwrap_or("").to_string();
     if !valid_slot(&s) {
         io.say("job-isolation: this job holds no slot");
         return Ok(());
@@ -540,7 +563,7 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         }
         Ok(true) => {}
     }
-    heavy_mark(ctx, io, &home, &s, true);
+    throttle_mark(ctx, io, &home, &s, true);
     // Only this job's own holder: release honours only its token.
     let released = dev_tool(
         ctx,
@@ -574,8 +597,19 @@ pub fn release(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{free_gb, parse_df};
+    use super::{affinity_key, free_gb, parse_df};
     use crate::ci_isolation::testkit::{ctx, go};
+
+    #[test]
+    fn the_affinity_key_is_workflow_job_and_os_and_absent_without_a_workflow_or_job() {
+        let key = |vars: &[(&str, &str)]| affinity_key(&ctx(vars));
+        assert_eq!(
+            key(&[("GITHUB_WORKFLOW", "CI"), ("GITHUB_JOB", "crate"), ("RUNNER_OS", "macOS")]).as_deref(),
+            Some("CI/crate/macOS")
+        );
+        assert_eq!(key(&[("GITHUB_JOB", "crate")]), None, "no workflow name");
+        assert_eq!(key(&[("GITHUB_WORKFLOW", "CI"), ("GITHUB_JOB", " ")]), None, "a blank job name");
+    }
 
     #[test]
     fn slots_prints_the_default_and_the_configured_maximum() {

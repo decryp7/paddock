@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { parseArgs } from '../src/cli.mjs';
 import { crateBinaries, crateSources, graphFindings, MACOS_TARGETS, probeWorkspace, readGraph, series, sourceScan } from '../src/util/keychain-graph.mjs';
 import { runChecks } from '../src/runner.mjs';
-import { findingsOf, makeApp } from './helpers.mjs';
+import { findingsOf, makeApp, STAND_IN } from './helpers.mjs';
 
 // A probe result: `crates` is { name: { deps: [names], features: 'a,b', version } }; the first is the workspace member. The
 // tree is the text of `cargo tree --prefix depth --format "{p}|{f}"` (a repeated package is printed once with "(*)").
@@ -296,10 +296,10 @@ test('C99 --scope reads the UI the app ships (ui/projects/<app>, paddock-ui) but
   const all = await findingsOf('C99', waived, { options: { graph: 'off' } });
   assert.equal(all.filter((f) => f.check === 'W003').length, 2, 'unscoped: both are reported');
   // The skip is for C99 waivers only: another check's unused waiver is still reported under a scope.
-  const other = makeApp({ ...files, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C57"\npath = "apps/other/x"\nreason = "r"\nexpires = "2099-01-01"\n' });
+  const other = makeApp({ ...files, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "apps/other/x"\nreason = "r"\nexpires = "2099-01-01"\n' });
   t.after(() => rmSync(other, { recursive: true, force: true }));
-  const o = await runChecks({ root: other, app: 'demo', only: ['C57'], options: { scope: 'apps/mine' } });
-  assert.equal(o.findings.filter((f) => f.check === 'W003').length, 1, 'C57 waiver still reported');
+  const o = await runChecks({ root: other, app: 'demo', only: ['C998'], options: { scope: 'apps/mine' }, registry: [STAND_IN] });
+  assert.equal(o.findings.filter((f) => f.check === 'W003').length, 1, 'the other check\'s waiver is still reported');
 });
 
 test('C99 fails closed: with no security-framework in any probed graph the control never ran, and that is a broken check no waiver covers', async (t) => {
@@ -388,4 +388,29 @@ test('C99 dependency scan finds SecKeychainSetUserInteractionAllowed in the real
   assert.ok(scan.read > 0 && scan.findings.some((f) => /security-framework@.*SecKeychainSetUserInteractionAllowed/.test(f.what)), 'the scan sees the real call');
   assert.ok(!sourceScan(g).findings.some((f) => /security-framework/.test(f.what)), 'with the binding allowed it is not reported');
   assert.deepEqual(graphFindings(g), [], 'and Pitwall has no unreviewed parent');
+});
+
+// A dead network must fail in minutes, not hold the job for the 15 minutes of one spawn limit (CI run 9395). The probe gives
+// cargo its own network limits and fetches both Apple targets in one call (ER-12, ER-27, ER-33).
+test('C99 probe: one cargo fetch for all targets with cargo network limits, and a dead network is a named not-measured', () => {
+  const calls = [];
+  const spawn = (cmd, args, opts) => (calls.push({ cmd, args, opts }), { status: 0, stdout: '{}', stderr: '' });
+  probeWorkspace('/x', { spawn, env: { PATH: '/bin' } });
+  const fetches = calls.filter((c) => c.args[0] === 'fetch');
+  assert.equal(fetches.length, 1, 'one fetch call, not one per target');
+  assert.deepEqual(fetches[0].args.filter((a, i, all) => all[i - 1] === '--target'), MACOS_TARGETS);
+  assert.equal(fetches[0].opts.env.CARGO_NET_RETRY, '1');
+  assert.equal(fetches[0].opts.env.CARGO_HTTP_TIMEOUT, '20');
+  assert.ok(fetches[0].opts.timeout <= 120_000, 'the fetch limit is a hang detector of about two minutes');
+  // A value the caller already set wins (ER-47: the child inherits, and only fills what is missing).
+  calls.length = 0;
+  probeWorkspace('/x', { spawn, env: { CARGO_NET_RETRY: '5' } });
+  assert.equal(calls.find((c) => c.args[0] === 'fetch').opts.env.CARGO_NET_RETRY, '5');
+  // Both ways a dead network shows: the spawn limit ends cargo, or cargo gives up after its retries.
+  for (const r of [{ status: null, error: Object.assign(new Error('spawnSync cargo ETIMEDOUT'), { code: 'ETIMEDOUT' }) }, { status: 101, stderr: 'warning: spurious network error (1 try remaining): transfer too slow\nerror: failed to get `serde`' }]) {
+    const p = probeWorkspace('/x', { spawn: () => r, env: {} });
+    assert.match(p.broken, /^cargo fetch: network timeout talking to the registry \(crates\.io, dev\.decryptology\.net\); retry the job/);
+  }
+  // Any other failure keeps its own cause.
+  assert.match(probeWorkspace('/x', { spawn: () => ({ status: 101, stderr: 'error: the lock file needs to be updated' }), env: {} }).broken, /needs to be updated/);
 });

@@ -16,14 +16,19 @@ mod cargo;
 mod error;
 mod graph;
 mod history;
+pub mod imports;
 mod lock;
+pub mod model;
 mod npm;
 mod paths;
 mod source;
 
 #[cfg(feature = "cargo-metadata")]
 pub use cargo::CargoCli;
-pub use cargo::{CargoMetadata, cargo_graph, parse_metadata};
+pub use cargo::{
+    CargoMetadata, CargoTarget, RecordedMetadata, Recording, cargo_graph, parse_metadata,
+    parse_targets, parse_test_reads,
+};
 pub use error::GraphError;
 pub use graph::{Graph, Node};
 pub use history::{Commit, History, parse_log};

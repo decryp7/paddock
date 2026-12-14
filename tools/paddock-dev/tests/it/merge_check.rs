@@ -11,18 +11,31 @@ use std::path::{Path, PathBuf};
 
 struct Repo {
     dir: tempfile::TempDir,
+    /// Folders this repository owns besides its own (a bare `origin`): removed with it.
+    owned: std::cell::RefCell<Vec<tempfile::TempDir>>,
 }
 
 impl Repo {
     fn new() -> Repo {
         let dir = tempfile::tempdir().unwrap();
-        let r = Repo { dir };
+        let r = Repo {
+            dir,
+            owned: Default::default(),
+        };
         r.git(&["init", "-q", "-b", "main"]);
         r
     }
 
     fn path(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// A path for a file this repository owns outside its work tree: its own temp folder, removed with the repository (ER-51).
+    fn owned_file(&self, name: &str) -> PathBuf {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(name);
+        self.owned.borrow_mut().push(dir);
+        file
     }
 
     // Starts git and the tool under test, never a process by pid.
@@ -1379,6 +1392,7 @@ mod member_gate {
                 .repo
                 .dev_cmd()
                 .env("PADDOCK_MERGE_CHECK_GATES", self.gates.path().join("gates"))
+                .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
                 .env("GATES_LOG", self.log())
                 .env("GATES_EXIT", gates_exit)
                 .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
@@ -1412,6 +1426,19 @@ mod member_gate {
         Train { repo, gates }
     }
 
+    /// Whether the gate child was started as `check --pre-push --member-gate ... --base <base> ...` (and, when given, on the checkout whose
+    /// HEAD is `head`). Reads the logged line as words, so a flag added to the command does not break the tests that name only these.
+    fn gate_ran(log: &str, base: &str, head: Option<&str>) -> bool {
+        log.lines().any(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let at = |flag: &str| w.iter().position(|x| *x == flag);
+            w.contains(&"--pre-push")
+                && w.contains(&"--member-gate")
+                && at("--base").and_then(|i| w.get(i + 1)) == Some(&base)
+                && head.is_none_or(|h| w.contains(&format!("HEAD={h}").as_str()))
+        })
+    }
+
     #[test]
     fn a_member_that_passes_the_gates_on_the_combined_tree_is_reported_passed() {
         let t = train(false);
@@ -1426,8 +1453,7 @@ mod member_gate {
     }
 
     /// Row 7 of the ADR 0089 amendment, through the real binary: a stand-in gate that exits 0 and prints no outcome, or an outcome
-    /// whose evidence is for another commit, is not a pass; enforced it would be exit 6. (Report-only here, so the exit is 0 and
-    /// the step says NOT MEASURED, never "passed".)
+    /// whose evidence is for another commit, is not a pass: exit 6 (the gate blocks since 2026-11-24) and NOT MEASURED, never "passed".
     #[test]
     fn a_gate_that_exits_0_without_an_outcome_for_this_merge_is_not_a_pass() {
         let t = train(false);
@@ -1435,21 +1461,24 @@ mod member_gate {
         for body in ["fine", r#"{"outcome":{"status":"clean"}}"#, stale] {
             StandIn::new(t.gates.path(), "gates").stdout(body).install().unwrap();
             let (code, out) = t.run(&["--gates", "--json", "HEAD"], "0");
-            assert_eq!(code, 0, "report-only keeps the exit: {out}");
+            assert_eq!(code, 6, "not measured is never a pass: {out}");
             assert!(out.contains("NOT MEASURED") || out.contains("not measured"), "{body}: {out}");
             assert!(!out.contains("member gate: passed"), "{body}: {out}");
         }
     }
 
     #[test]
-    fn two_members_that_only_fail_together_are_named_at_the_merge_that_joins_them_and_stay_report_only() {
+    fn two_members_that_only_fail_together_are_named_at_the_merge_that_joins_them_and_the_gate_refuses() {
         let t = train(true);
         let (code, out) = t.run(&["--gates", "HEAD"], "5");
-        // Report-only until the first green run (ER-41, ADR 0098 D3 (a)): the rows and the warning are printed, the exit is not.
-        assert_eq!(code, 0, "{out}");
+        // Enforced since 2026-11-24 (ADR 0098's status): the rows and the error are printed and the exit is the findings exit.
+        assert_eq!(code, 5, "{out}");
         assert!(out.contains("clippy FAILED: a.txt and b.txt together"), "{out}");
-        assert!(out.contains("::warning::member gate FAILED"), "{out}");
-        assert!(out.contains("REPORT-ONLY"), "{out}");
+        assert!(out.contains("::error::member gate FAILED"), "{out}");
+        assert!(
+            !out.lines().any(|l| l.contains("member gate FAILED") && l.contains("REPORT-ONLY")),
+            "{out}"
+        );
         assert!(out.contains("take the member out") && out.contains("send it back"), "{out}");
         assert!(
             out.contains("`check --pre-push --member-gate --base") && !out.contains("`check --pre-push --base"),
@@ -1464,9 +1493,23 @@ mod member_gate {
         let head = t.repo.git(&["rev-parse", "HEAD"]);
         t.run(&["--gates", "HEAD"], "5");
         let log = fs::read_to_string(t.log()).unwrap();
+        assert!(gate_ran(&log, &first_parent, Some(&head)), "{log}");
+    }
+
+    /// `--gates-base <ref>` measures the gate from that ref, not from the merge's first parent: the whole train's rows, so a push of the
+    /// same tree finds a pass for each (user, 2026-11-26). The default is unchanged (the test above); this is the positive control that
+    /// the flag changes what the gate is asked.
+    #[test]
+    fn gates_base_measures_the_gate_from_the_named_ref() {
+        let t = train(true);
+        let first_parent = t.repo.git(&["rev-parse", "HEAD^1"]);
+        let base = t.repo.git(&["rev-parse", "HEAD~2"]);
+        t.run(&["--gates", "--gates-base", &base, "HEAD"], "5");
+        let log = fs::read_to_string(t.log()).unwrap();
+        assert!(gate_ran(&log, &base, None), "{log}");
         assert!(
-            log.contains(&format!("check --pre-push --member-gate --base {first_parent} --root")) && log.contains(&format!("HEAD={head}")),
-            "{log}"
+            !log.contains(&format!("--base {first_parent} --root")),
+            "the first parent is not the base now: {log}"
         );
     }
 
@@ -1485,7 +1528,7 @@ mod member_gate {
         t.repo.git(&["checkout", "-q", "a"]);
         let merge = t.repo.git(&["rev-parse", "main"]);
         let (code, out) = t.run(&["--gates", &merge], "5");
-        assert_eq!(code, 0, "report-only: {out}");
+        assert_eq!(code, 6, "not measured: {out}");
         assert!(
             out.contains("member gate NOT MEASURED") && out.contains("not the merge result"),
             "{out}"
@@ -1497,7 +1540,7 @@ mod member_gate {
     fn a_gate_that_could_not_look_is_never_reported_as_a_pass() {
         let t = train(true);
         let (code, out) = t.run(&["--gates", "HEAD"], "6");
-        assert_eq!(code, 0, "{out}");
+        assert_eq!(code, 6, "{out}");
         assert!(out.contains("member gate NOT MEASURED"), "{out}");
         assert!(!out.contains("member gate: passed"), "{out}");
     }
@@ -1506,10 +1549,10 @@ mod member_gate {
     fn json_carries_the_gate_result_under_its_own_key() {
         let t = train(true);
         let (code, out) = t.run(&["--gates", "HEAD", "--json"], "5");
-        assert_eq!(code, 0, "{out}");
+        assert_eq!(code, 5, "{out}");
         let v: serde_json::Value = serde_json::from_str(out.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
         assert_eq!(v["gates"]["outcome"], "failed", "{out}");
-        assert_eq!(v["gates"]["enforced"], false, "{out}");
+        assert_eq!(v["gates"]["enforced"], true, "{out}");
     }
 
     #[test]
@@ -1840,11 +1883,20 @@ fn reland_repo(reland: impl Fn(&Repo, &str)) -> (Repo, String) {
     (r, s)
 }
 
+/// The scratch files a test writes beside its repository are its own: never a name in the temp parent every test shares.
+#[test]
+fn scratch_files_are_in_a_folder_the_repository_owns() {
+    let (a, b) = (Repo::new(), Repo::new());
+    let (fa, fb) = (a.owned_file("msg-final.txt"), b.owned_file("msg-final.txt"));
+    assert_ne!(fa, fb);
+    assert_ne!(fa.parent(), a.path().parent());
+    let dir = fa.parent().unwrap().to_path_buf();
+    drop(a);
+    assert!(!dir.exists(), "removed with its repository");
+}
+
 fn write_reverted(r: &Repo) -> (i32, String, String) {
-    let file = r
-        .path()
-        .join("..")
-        .join(format!("msg-{}.txt", r.path().file_name().unwrap().to_string_lossy()));
+    let file = r.owned_file("msg.txt");
     let (code, text) = r.check(&["--branch", "member", "--target", "main", "--write-reverted", file.to_str().unwrap()]);
     let written = fs::read_to_string(&file).unwrap_or_default();
     let _ = fs::remove_file(&file);
@@ -1873,7 +1925,7 @@ fn a_reland_that_undoes_a_train_revert_gets_its_reverted_lines_and_the_rerun_pas
     );
     assert!(text.contains("1 of 1 finding(s) are the re-land's own"), "{text}");
     // The merge made with that message passes the check.
-    let msg = r.path().join("..").join("msg-final.txt");
+    let msg = r.owned_file("msg-final.txt");
     fs::write(&msg, &written).unwrap();
     r.git(&["merge", "-q", "--no-ff", "-F", msg.to_str().unwrap(), "member"]);
     let (code, text) = r.check(&["HEAD"]);
@@ -1933,6 +1985,7 @@ fn a_reland_that_names_a_commit_that_is_not_a_revert_ties_nothing() {
 fn sync_member(r: &Repo, train: &str, extra: &[&str]) -> (i32, String) {
     let out = r
         .cmd(crate::dev_bin::PATH)
+        .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
         .args(["merge", "sync-member", "--root"])
         .arg(r.path())
         .args(extra)
@@ -1942,6 +1995,14 @@ fn sync_member(r: &Repo, train: &str, extra: &[&str]) -> (i32, String) {
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     (out.status.code().unwrap(), text)
 }
+
+/// The static rows of a sync tip need a repository with checks; the read-only tests of the revert listing opt out of them.
+const NO_STATIC: [&str; 4] = [
+    "--no-static",
+    "fixture: only the revert listing is under test",
+    "--no-trial",
+    "fixture: only the revert listing is under test",
+];
 
 /// The train (`main`) merged `feat/x` and reverted the merge; main then moved on. HEAD ends on `feat/x` (the reverted branch itself).
 /// Returns the repository and the revert commit.
@@ -2082,7 +2143,7 @@ fn sync_member_lists_other_branches_reverts_in_the_order_the_train_made_them() {
     assert!(at("c") < at("a") && at("a") < at("d") && at("d") < at("b"), "{text}");
 }
 
-// ---- a member should contain the train's base (stale_base, report-only) ----
+// ---- a member should contain the train's base (stale_base, blocking) ----
 
 /// A train cut from main (m1) that merged `feat/a`; main then moved to m2. `merged_m2`: the train has merged main up to m2.
 /// Branches `old` (built on m1) and `new` (built on m2) each add one file. HEAD is on the train; `origin/main` is main's tip.
@@ -2119,27 +2180,58 @@ fn check_member(r: &Repo, member: &str) -> (i32, String) {
 }
 
 #[test]
-fn a_member_built_before_the_commit_of_main_the_train_has_merged_gets_a_warning_and_the_exit_is_unchanged() {
+fn a_member_built_before_the_commit_of_main_the_train_has_merged_is_refused_with_one_error_line() {
     let (r, m2) = train_on_main(true);
     let (code, text) = check_member(&r, "old");
-    assert_eq!(code, 0, "report-only: {text}");
+    assert_ne!(code, 0, "the old base blocks: {text}");
     assert!(
-        text.contains("::warning::merge check: old is built on an old base: it does not contain ")
+        text.contains("::error::merge check: old is built on an old base: it does not contain ")
             && text.contains(&m2[..9])
             && text.contains("the newest commit of main that train has merged")
-            && text.contains("Next step: run `./dev merge sync-member train`")
-            && text.contains("report-only"),
+            && text.contains("Next step: merge origin/main into old and re-run its gate")
+            && text.contains("--old-base-anyway")
+            && !text.contains("report-only"),
         "{text}"
     );
-    // The member built on that commit gets none; the other member merged ahead of it (feat/a) is not required.
+    // The member built on that commit passes; the other member merged ahead of it (feat/a) is not required.
     let (code, text) = check_member(&r, "new");
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains("old base"), "{text}");
 }
 
 #[test]
-fn the_same_member_gets_no_warning_while_the_train_has_not_merged_the_newer_commit_of_main() {
-    // The positive control of the warning: identical history without the train's merge of m2.
+fn old_base_anyway_lets_the_old_member_through_and_prints_its_reason() {
+    let (r, m2) = train_on_main(true);
+    let (code, text) = r.check(&[
+        "--branch",
+        "old",
+        "--target",
+        "train",
+        "--no-generators",
+        "--old-base-anyway",
+        "hotfix, unrelated to main's m2",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("::warning::merge check: old is built on an old base")
+            && text.contains(&m2[..9])
+            && text.contains("--old-base-anyway: hotfix, unrelated to main's m2")
+            && !text.contains("::error::"),
+        "{text}"
+    );
+}
+
+#[test]
+fn old_base_anyway_without_a_reason_is_a_usage_error_and_does_not_pass_the_member() {
+    let (r, _) = train_on_main(true);
+    let (code, text) = r.check(&["--branch", "old", "--target", "train", "--no-generators", "--old-base-anyway", " "]);
+    assert_ne!(code, 0, "{text}");
+    assert!(text.contains("--old-base-anyway needs a reason"), "{text}");
+}
+
+#[test]
+fn the_same_member_passes_while_the_train_has_not_merged_the_newer_commit_of_main() {
+    // The positive control of the block (deleting the check makes the refusal test fail; this one shows the check can say no): identical history without the train's merge of m2.
     let (r, _) = train_on_main(false);
     let (code, text) = check_member(&r, "old");
     assert_eq!(code, 0, "{text}");
@@ -2182,7 +2274,7 @@ fn tr2(r: &Repo, member: &str) -> (i32, String) {
 fn on_a_stacked_train_a_member_should_contain_the_previous_trains_commit_the_train_has_merged() {
     let (r, p1) = stacked_train(|h| format!("chore(train): merge train/prev ({h}) into train 2"));
     let (code, text) = tr2(&r, "before_p1");
-    assert_eq!(code, 0, "{text}");
+    assert_ne!(code, 0, "{text}");
     assert!(
         text.contains(&p1[..9]) && text.contains("the newest commit of train/prev that tr2 has merged"),
         "{text}"
@@ -2200,7 +2292,7 @@ fn on_a_stacked_train_a_member_should_contain_the_previous_trains_commit_the_tra
 fn remerge_subject_is_read(subject: fn(&str) -> String) {
     let (r, p1) = stacked_train(subject);
     let (code, text) = tr2(&r, "before_p1");
-    assert_eq!(code, 0, "{text}");
+    assert_ne!(code, 0, "{text}");
     assert!(text.contains(&p1[..9]) && text.contains("old base"), "{text}");
 }
 
@@ -2254,7 +2346,7 @@ fn a_re_merge_that_landed_on_main_is_not_this_trains_base_and_main_ahead_of_orig
     r.git(&["checkout", "-q", "tr3"]);
     r.git(&["merge", "-q", "--no-ff", "-m", "chore(train): merge main into train", "main"]);
     let (code, text) = r.check(&["--branch", "stale", "--target", "tr3", "--no-generators"]);
-    assert_eq!(code, 0, "{text}");
+    assert_ne!(code, 0, "{text}");
     assert!(
         text.contains("the newest commit of main that tr3 has merged") && text.contains(&m2[..9]) && !text.contains("train/old that"),
         "the base is main's m2, not the re-merge that landed on main: {text}"
@@ -2307,10 +2399,7 @@ fn a_train_and_main_with_no_common_commit_are_not_judged_and_not_an_abort() {
 // ---- the chain: sync-member, the merge, then --write-reverted ----
 
 fn written_lines(r: &Repo, args: &[&str]) -> (i32, String, String) {
-    let file = r
-        .path()
-        .join("..")
-        .join(format!("w-{}.txt", r.path().file_name().unwrap().to_string_lossy()));
+    let file = r.owned_file("w.txt");
     let mut all = args.to_vec();
     let f = file.to_str().unwrap().to_string();
     all.extend(["--write-reverted", &f]);
@@ -2360,7 +2449,7 @@ fn the_chain_sync_member_then_the_merge_then_write_reverted_answers_the_train_si
     let (code, text, written) = written_lines(&r, &["--branch", "feat/shots", "--target", "main", "--no-generators"]);
     assert_eq!(code, 5, "{text}");
     assert!(written.contains("Reverted: shot.txt: "), "{written}\n{text}");
-    let msg = r.path().join("..").join("chain-final.txt");
+    let msg = r.owned_file("chain-final.txt");
     fs::write(&msg, &written).unwrap();
     r.git(&["merge", "-q", "--no-ff", "-F", msg.to_str().unwrap(), "feat/shots"]);
     let (code, text) = r.check(&["HEAD", "--no-generators"]);
@@ -2493,7 +2582,7 @@ fn sync_member_run_after_the_merge_reads_the_members_pre_merge_tip_and_leaves_ou
     r.write("x2.txt", "x2\n"); // a commit of the member's own after the train merged it, so the train's merge is a real merge
     r.commit("feat: x2");
     r.git(&["merge", "-q", "--no-edit", "main"]);
-    let (code, text) = sync_member(&r, "main", &[]);
+    let (code, text) = sync_member(&r, "main", &NO_STATIC);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains(&format!("git revert {s}"))
@@ -2503,7 +2592,7 @@ fn sync_member_run_after_the_merge_reads_the_members_pre_merge_tip_and_leaves_ou
     );
     // Run what it printed: nothing is left, and it says that one was already re-applied.
     r.git(&["revert", "--no-edit", &s]);
-    let (code, text) = sync_member(&r, "main", &[]);
+    let (code, text) = sync_member(&r, "main", &NO_STATIC);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.contains("0 revert(s) of this member's own merges") && text.contains("1 already re-applied") && !text.contains("git revert "),
@@ -2542,7 +2631,7 @@ fn the_commit_form_with_a_local_main_ahead_of_origin_does_not_take_the_re_merge_
     r.commit("feat: a on the train");
     r.git(&["merge", "-q", "--no-ff", "-m", "Merge stale into train", "stale"]);
     let (code, text) = r.check(&["HEAD", "--no-generators"]);
-    assert_eq!(code, 0, "{text}");
+    assert_ne!(code, 0, "the member lacks m1, so the old base blocks: {text}");
     assert!(
         text.contains("the newest commit of main that") && text.contains(&m1[..9]) && !text.contains("train/old"),
         "the base is origin/main's m1, not the re-merge on the local main: {text}"
@@ -2666,4 +2755,1344 @@ fn a_member_that_changes_the_lockfile_makes_its_generator_due() {
     let (code, text) = check_with_generators(&r);
     assert_eq!(code, 0, "{text}");
     assert!(text.contains("gen check: 1 of 2 due: lock-gen"), "{text}");
+}
+
+// `merge sync-member` runs the fast static rows on the sync tip (the train merged into HEAD). A stand-in for `dev check --pre-push`
+// plays them: it logs its argv, prints the rows the test gives it and exits with GATES_EXIT.
+#[cfg(unix)]
+mod sync_static {
+    use super::*;
+
+    fn fake_rows(dir: &Path, rows: &str) {
+        let log = Actions::new().appends_with("{env:GATES_LOG}", "{args}\n");
+        StandIn::new(dir, "rows")
+            .answers(
+                log.stdout(&format!(r#"{{"ok":true,"gates":{rows}}}"#))
+                    .exits_with_env("GATES_EXIT", 0),
+            )
+            .install()
+            .unwrap();
+    }
+
+    const GREEN: &str = r#"[{"id":"fmt crates","verdict":"passed"},{"id":"conformance","verdict":"passed"},{"id":"gates-register","verdict":"passed"},{"id":"clippy crates","verdict":"passed"},{"id":"clippy-windows crates","verdict":"passed"},{"id":"goldens","verdict":"skipped"},{"id":"overlap-tests","verdict":"skipped"}]"#;
+
+    /// The member has merged the train: HEAD is the sync tip.
+    fn merged() -> Repo {
+        let (r, _) = reverted_own_branch();
+        r.write("x2.txt", "x2\n");
+        r.commit("feat: x2");
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        r
+    }
+
+    fn run(r: &Repo, rows: &str, exit: &str, extra: &[&str]) -> (i32, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        fake_rows(dir.path(), rows);
+        let log = dir.path().join("log");
+        let out = r
+            .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("rows"))
+            .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
+            .env("GATES_LOG", &log)
+            .env("GATES_EXIT", exit)
+            .args([
+                "merge",
+                "sync-member",
+                "--no-trial",
+                "fixture: the static rows are under test",
+                "--root",
+            ])
+            .arg(r.path())
+            .args(extra)
+            .arg("main")
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap(), text, fs::read_to_string(&log).unwrap_or_default())
+    }
+
+    #[test]
+    fn after_the_merge_it_runs_the_asked_rows_against_the_train_and_prints_each() {
+        let r = merged();
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        for row in [
+            "fmt crates",
+            "conformance",
+            "gates-register",
+            "clippy crates",
+            "clippy-windows crates",
+        ] {
+            assert!(text.contains(row), "{row}: {text}");
+        }
+        assert!(text.contains("static rows: passed"), "{text}");
+        let main = r.git(&["rev-parse", "main"]);
+        assert!(
+            log.contains("--priority train --only fmt,conformance,gates-register,clippy,clippy-windows,goldens,overlap-tests")
+                && log.contains(&format!("--base {main}")),
+            "{log}"
+        );
+        // The overlap's main side is measured from the member's fork point: the merge base of its pre-merge tip and the train.
+        let fork = r.git(&["merge-base", "HEAD^1", "main"]);
+        assert!(log.contains(&format!("--overlap-since {fork}")), "{fork}: {log}");
+    }
+
+    /// A register with one eager prerequisite whose setup leaves nothing (`./dev --version`), so what is observed is that sync-member made
+    /// the tree ready before its rows and never ran them on a tree that is not (ADR NEW-worktree-ready, WP-2).
+    const DEMO_REGISTER: &str = "version = 1\n[[prerequisite]]\nid = \"demo\"\nwhat = \"d\"\nscope = \"worktree\"\nwhen = \"eager\"\ncost = \"fast\"\nprovides = [\"made.txt\"]\ncheck = \"files\"\nsetup = \"./dev --version\"\nlock = \"none\"\nowner = \"test\"\n";
+
+    #[test]
+    fn the_tree_is_made_ready_before_the_rows_and_a_tree_that_is_not_ready_runs_none() {
+        let r = merged();
+        r.write("docs/prerequisites.toml", DEMO_REGISTER);
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains("ready: demo FAILED") && text.contains("static rows not run"),
+            "{text}"
+        );
+        assert!(log.is_empty(), "the rows never ran on a tree that is not ready: {log}");
+        // Positive control (ER-33): with what the prerequisite provides in place the same run is current and the rows run.
+        r.write("made.txt", "x\n");
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("ready: demo current") && text.contains("static rows: passed"),
+            "{text}"
+        );
+        assert!(log.contains("--only"), "the rows ran after it: {log}");
+    }
+
+    #[test]
+    fn no_register_means_no_readiness_step_and_no_static_skips_it() {
+        let r = merged();
+        let (code, text, _) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("ready:"), "{text}");
+        r.write("docs/prerequisites.toml", DEMO_REGISTER);
+        let (code, text, log) = run(&r, "[]", "0", &["--no-static", "fixture: the readiness step is under test"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            !text.contains("ready:") && log.is_empty(),
+            "--no-static runs neither the step nor the rows: {text}"
+        );
+    }
+
+    #[test]
+    fn a_failing_row_ends_non_zero_with_one_error_and_the_next_step() {
+        let r = merged();
+        let rows = r#"[{"id":"conformance","verdict":"failed"},{"id":"gates-register","verdict":"passed"}]"#;
+        let (code, text, _) = run(&r, rows, "5", &[]);
+        assert_eq!(code, 5, "{text}");
+        assert_eq!(text.matches("::error::").count(), 1, "{text}");
+        assert!(
+            text.contains("conformance") && text.contains("fix on the member, then re-sync"),
+            "{text}"
+        );
+    }
+
+    /// Positive control (ER-33): a stand-in that prints no rows (the signal hidden) is not a pass.
+    #[test]
+    fn rows_that_were_not_printed_are_not_a_pass() {
+        let r = merged();
+        let (code, text, _) = run(&r, "[]", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("NOT MEASURED") && !text.contains("static rows: passed"), "{text}");
+    }
+
+    #[test]
+    fn no_static_skips_the_rows_and_logs_the_reason() {
+        let r = merged();
+        let (code, text, log) = run(&r, "[]", "5", &["--no-static", "docs-only sync"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("static rows NOT run (--no-static: docs-only sync)"), "{text}");
+        assert_eq!(log, "", "the rows were not started");
+        let (code, text, _) = run(&r, GREEN, "0", &["--no-static", " "]);
+        assert_eq!(code, 2, "{text}");
+        assert!(text.contains("--no-static needs a reason"), "{text}");
+    }
+
+    #[test]
+    fn before_the_merge_there_is_no_sync_tip_and_the_rows_are_not_started() {
+        let (r, _) = reverted_own_branch();
+        let (code, text, log) = run(&r, GREEN, "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("static rows not run") && log.is_empty(), "{text}");
+    }
+}
+
+// After the static rows pass, `merge sync-member` dispatches the member's own CI trial (`ci dispatch ci.yml --trial ...`), and a later
+// `merge check --gates` reads it. Stand-ins play the static rows, the dispatch and the trial reader (`ci trial-verdict`).
+#[cfg(unix)]
+mod member_trial {
+    use super::*;
+
+    const GREEN: &str = r#"[{"id":"conformance","verdict":"passed"},{"id":"gates-register","verdict":"passed"},{"id":"goldens","verdict":"skipped"},{"id":"overlap-tests","verdict":"skipped"}]"#;
+    const RED: &str = r#"[{"id":"conformance","verdict":"failed"},{"id":"gates-register","verdict":"passed"}]"#;
+
+    /// The member (feat/x) has merged the train (main) and has a bare `origin`.
+    fn pushed() -> Repo {
+        let (r, _) = reverted_own_branch();
+        r.write("x2.txt", "x2\n");
+        r.commit("feat: x2");
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        // Its own temp folder (ER-51): a name shared through the temp parent let a stale or concurrent origin reject the push.
+        let owned = tempfile::tempdir().unwrap();
+        let bare = owned.path().join("origin.git");
+        r.owned.borrow_mut().push(owned);
+        r.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        r.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        r.git(&["push", "-q", "origin", "feat/x"]);
+        r
+    }
+
+    /// A leftover origin at the name the old fixture shared (temp parent, process id) must not reach a new test's origin.
+    #[test]
+    fn a_leftover_origin_at_the_old_shared_name_does_not_reject_the_push() {
+        let probe = Repo::new();
+        // A sibling of the repository folder: the old fixture's name in the shared temp parent.
+        let stale = probe.path().with_file_name(format!("origin-{}.git", std::process::id()));
+        let _ = std::fs::remove_dir_all(&stale);
+        probe.git(&["init", "-q", "--bare", stale.to_str().unwrap()]);
+        probe.write("s.txt", "s\n");
+        probe.commit("feat: stale");
+        probe.git(&["push", "-q", stale.to_str().unwrap(), "main:refs/heads/feat/x"]);
+        let r = pushed();
+        let origin = r.git(&["remote", "get-url", "origin"]);
+        let _ = std::fs::remove_dir_all(&stale);
+        assert_eq!(
+            r.git(&["--git-dir", &origin, "rev-parse", "refs/heads/feat/x"]),
+            r.git(&["rev-parse", "HEAD"])
+        );
+    }
+
+    fn stand_ins(dir: &Path, rows: &str) {
+        let log = Actions::new().appends_with("{env:GATES_LOG}", "{args}\n");
+        StandIn::new(dir, "rows")
+            .answers(log.clone().stdout(&format!(r#"{{"ok":true,"gates":{rows}}}"#)))
+            .install()
+            .unwrap();
+        // The dispatch stand-in also logs the trial folder it was handed: `ci dispatch --trial` reads it from its environment.
+        let dispatch_log = Actions::new().appends_with("{env:GATES_LOG}", "{args} trial_dir={env:PADDOCK_TRIAL_DIR}\n");
+        StandIn::new(dir, "dispatch")
+            .answers(dispatch_log.stdout_with("{env:DISPATCH_OUT}").exits_with_env("DISPATCH_EXIT", 0))
+            .install()
+            .unwrap();
+    }
+
+    fn sync(r: &Repo, rows: &str, dispatch_out: &str, dispatch_exit: &str, extra: &[&str]) -> (i32, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        sync_in(
+            r,
+            &dir,
+            &[("PADDOCK_TRIAL_DIR", dir.path().join("trial"))],
+            rows,
+            dispatch_out,
+            dispatch_exit,
+            extra,
+        )
+    }
+
+    /// `sync` in a given stand-in folder (its log accumulates) and with or without `PADDOCK_TRIAL_DIR`.
+    fn sync_in(
+        r: &Repo,
+        dir: &tempfile::TempDir,
+        envs: &[(&str, PathBuf)],
+        rows: &str,
+        dispatch_out: &str,
+        dispatch_exit: &str,
+        extra: &[&str],
+    ) -> (i32, String, String) {
+        stand_ins(dir.path(), rows);
+        let log = dir.path().join("log");
+        let mut cmd = r.dev_cmd();
+        // The rule 54 stand-in defaults to "reaches no release app"; a test's own `envs` may name another.
+        cmd.env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable");
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd
+            .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("rows"))
+            .env("PADDOCK_SYNC_TRIAL_DISPATCH", dir.path().join("dispatch"))
+            .env("GATES_LOG", &log)
+            .env("DISPATCH_OUT", dispatch_out)
+            .env("DISPATCH_EXIT", dispatch_exit)
+            .args(["merge", "sync-member", "--root"])
+            .arg(r.path())
+            .args(extra)
+            .arg("main")
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap(), text, fs::read_to_string(&log).unwrap_or_default())
+    }
+
+    #[test]
+    fn once_the_static_rows_pass_the_members_own_trial_is_dispatched_and_the_run_id_printed() {
+        let r = pushed();
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("CI trial dispatched: run 4242"), "{text}");
+        assert!(
+            log.contains(&format!(
+                "ci dispatch ci.yml --trial sync/feat/x/{} --onto main --max 30m",
+                short_head(&r)
+            )),
+            "{log}"
+        );
+    }
+
+    /// User decision 306: a member that reaches release apps through a shared crate or an inactive app's inputs gets ONE trial, made with
+    /// those apps switched on (`ci dispatch ci.yml --trial ... --activate <apps>`); one that reaches none gets the plain trial.
+    #[test]
+    fn a_member_that_reaches_release_apps_is_dispatched_its_one_trial_with_them_switched_on() {
+        let r = pushed();
+        let dir = tempfile::tempdir().unwrap();
+        let envs = [
+            ("PADDOCK_TRIAL_DIR", dir.path().join("trial")),
+            ("PADDOCK_MERGE_CHECK_RULE54", PathBuf::from("missing:pitcrew,pitwall")),
+        ];
+        let (code, text, log) = sync_in(&r, &dir, &envs, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            log.lines()
+                .any(|l| l.contains("ci dispatch ci.yml --trial") && l.contains("--activate pitcrew,pitwall")),
+            "{log}"
+        );
+        assert_eq!(
+            log.matches("ci dispatch ci.yml --trial").count(),
+            1,
+            "one trial, not one per app: {log}"
+        );
+        assert!(text.contains("the trial runs with pitcrew, pitwall switched on"), "{text}");
+        // Positive control: a member that reaches none is dispatched without `--activate`.
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains("ci dispatch ci.yml --trial") && !log.contains("--activate"), "{log}");
+    }
+
+    /// The first nine characters of HEAD: the ref's name (`sync/<member>/<short sha>`).
+    fn short_head(r: &Repo) -> String {
+        r.git(&["rev-parse", "HEAD"])[..9].to_string()
+    }
+
+    /// `ci dispatch --trial` needs `PADDOCK_TRIAL_DIR`: the dispatch child is handed the folder this command was given, and a command that
+    /// has none says so before it pushes anything.
+    #[test]
+    fn the_dispatch_gets_the_trial_dir_and_a_missing_one_is_refused_before_the_push() {
+        let r = pushed();
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains("trial_dir=") && !log.contains("trial_dir=\n"), "{log}");
+        assert!(log.lines().any(|l| l.contains("--trial") && l.ends_with("/trial")), "{log}");
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text, log) = sync_in(&r, &dir, &[], GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("cannot be resolved") && !log.contains("ci dispatch"), "{text}\n{log}");
+        let origin = r.git(&["remote", "get-url", "origin"]);
+        let refs = r.git(&["--git-dir", &origin, "for-each-ref", "refs/heads/sync/"]);
+        assert!(refs.lines().count() == 1, "only the first sync pushed a ref: {refs}");
+    }
+
+    /// With no `PADDOCK_TRIAL_DIR`, the one resolver's default is handed to the dispatch child: `<dev-targets>/trials`.
+    #[test]
+    fn without_the_variable_the_trial_dir_defaults_below_the_dev_targets_folder() {
+        let r = pushed();
+        let dir = tempfile::tempdir().unwrap();
+        let dt = dir.path().join("dt");
+        let (code, text, log) = sync_in(&r, &dir, &[("PADDOCK_DEV_TARGETS", dt.clone())], GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains(&format!("trial_dir={}", dt.join("trials").display())), "{log}");
+    }
+
+    /// An old flat `sync/<member>` on origin cannot sit beside `sync/<member>/<sha>`: one error names it and `ci trial-prune`, and
+    /// nothing is pushed or dispatched.
+    #[test]
+    fn an_old_flat_sync_ref_is_named_with_the_next_step_and_nothing_is_pushed() {
+        let r = pushed();
+        for old in ["sync/feat/x", "trial/sync/feat/x"] {
+            let bare = r.git(&["remote", "get-url", "origin"]);
+            r.git(&["push", "-q", "origin", &format!("HEAD:refs/heads/{old}")]);
+            let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+            assert_eq!(code, 6, "{old}: {text}");
+            assert_eq!(text.matches("::error::").count(), 1, "{text}");
+            assert!(
+                text.contains(&format!("old flat ref {old}")) && text.contains("ci trial-prune") && !log.contains("ci dispatch"),
+                "{text}\n{log}"
+            );
+            assert!(
+                r.git(&["--git-dir", &bare, "for-each-ref", "refs/heads/sync/feat/x/"]).is_empty(),
+                "nothing was pushed beside the old ref"
+            );
+            r.git(&["push", "-q", "origin", "--delete", old]);
+        }
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "with the old refs gone the sync goes through: {text}");
+    }
+
+    /// A flat `sync/<member>` in this clone (a local branch, or the remote-tracking copy of one on origin) clashes with the nested
+    /// ref too: one error names it and the exact delete, and nothing is pushed or dispatched.
+    #[test]
+    fn a_flat_sync_ref_in_this_clone_is_named_with_the_exact_delete_and_nothing_is_pushed() {
+        let r = pushed();
+        let origin = r.git(&["remote", "get-url", "origin"]);
+        for (old, delete) in [
+            ("refs/heads/sync/feat/x", "git branch -D sync/feat/x"),
+            ("refs/remotes/origin/sync/feat/x", "git branch -d -r origin/sync/feat/x"),
+        ] {
+            r.git(&["update-ref", old, "HEAD"]);
+            let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+            assert_eq!(code, 6, "{old}: {text}");
+            assert_eq!(text.matches("::error::").count(), 1, "{text}");
+            assert!(
+                text.contains("flat ref") && text.contains(delete) && !log.contains("ci dispatch"),
+                "{old}: {text}\n{log}"
+            );
+            assert!(
+                r.git(&["--git-dir", &origin, "for-each-ref", "refs/heads/sync/"]).is_empty(),
+                "nothing was pushed"
+            );
+            r.git(&["update-ref", "-d", old]);
+        }
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "with the flat refs gone the sync goes through: {text}");
+    }
+
+    /// Decision 357: a leftover flat `sync/<member>` checked out in another worktree (an earlier train's sync worktree) cannot go with
+    /// `git branch -D` (git refuses a branch a worktree has checked out): the error names the worktree drop instead.
+    #[test]
+    fn a_flat_sync_branch_left_in_another_worktree_is_named_with_the_worktree_drop() {
+        let r = pushed();
+        let owned = tempfile::tempdir().unwrap();
+        let old = owned.path().join("old-sync");
+        r.git(&["worktree", "add", "-q", "-b", "sync/feat/x", old.to_str().unwrap(), "HEAD"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("flat ref sync/feat/x") && text.contains("./dev worktree drop") && text.contains("old-sync"),
+            "{text}"
+        );
+        assert!(!text.contains("git branch -D sync/feat/x"), "git refuses that delete: {text}");
+        assert!(!log.contains("ci dispatch"), "{log}");
+        // Control: the same branch outside a worktree is named with the plain delete.
+        r.git(&["worktree", "remove", old.to_str().unwrap()]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("git branch -D sync/feat/x"), "{text}");
+    }
+
+    /// Decision 357: the leftover is named even when no trial is pushed (`--no-trial`, the usual sync), before the integrator's own
+    /// `sync/<member>/<sha>` branch or a fetch of the nested ref trips over it with git's "cannot lock ref".
+    #[test]
+    fn a_leftover_flat_sync_branch_is_named_even_when_the_trial_is_skipped() {
+        let r = pushed();
+        r.git(&["update-ref", "refs/heads/sync/feat/x", "HEAD"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "a warning, not a refusal: nothing this run does clashes: {text}");
+        assert!(
+            text.contains("::warning::") && text.contains("sync/feat/x") && text.contains("git branch -D sync/feat/x"),
+            "{text}"
+        );
+        // Control (ER-33): without the leftover there is no warning about it.
+        r.git(&["update-ref", "-d", "refs/heads/sync/feat/x"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "fixture: batched"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(!text.contains("flat ref"), "{text}");
+    }
+
+    /// The integrator's own checked-out `sync/<member>` is the working branch, not a leftover: it does not block.
+    #[test]
+    fn the_flat_branch_the_integrator_is_on_does_not_block_the_sync() {
+        let r = pushed();
+        r.git(&["checkout", "-q", "-b", "sync/feat/x"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+    }
+
+    /// `--member` takes a branch or `sync/<member>/<sha>`, never a flat `sync/<member>`.
+    #[test]
+    fn a_flat_sync_ref_given_as_the_member_is_refused() {
+        let r = pushed();
+        let (code, text) = sync_member(&r, "main", &["--member", "sync/feat/x"]);
+        assert_ne!(code, 0, "{text}");
+        assert!(
+            text.contains("sync/feat/x is a flat sync ref; give the member branch or sync/<member>/<sha>"),
+            "{text}"
+        );
+    }
+
+    /// Re-landing a member whose merge the train reverted: the member's own reverted merge is its own (the subject carries a
+    /// parenthesis and the member works on `sync/<member>`), and the revert the sync tip re-applies is handed to the trial.
+    #[test]
+    fn a_member_whose_own_merge_was_reverted_is_recognised_and_its_reapply_goes_to_the_trial() {
+        let r = Repo::new();
+        r.write("base.txt", "base\n");
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/x"]);
+        r.write("x.txt", "x\n");
+        r.commit("feat: x");
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge feat/x (abc1234, synced as sync/feat/x) into train/t",
+            "feat/x",
+        ]);
+        let m = r.git(&["rev-parse", "HEAD"]);
+        let revert = revert_merge(&r, &m);
+        r.write("other.txt", "other\n");
+        r.commit("feat: other");
+        r.git(&["checkout", "-q", "-b", "sync/feat/x", "feat/x"]);
+        r.write("x2.txt", "x2\n");
+        r.commit("feat: x2");
+        let bare = r.owned_file("origin.git");
+        r.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        r.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        // Before the merge: the revert is listed as the member's own, none as another branch's.
+        let dir = tempfile::tempdir().unwrap();
+        let (code, text, _) = sync_in(
+            &r,
+            &dir,
+            &[("PADDOCK_TRIAL_DIR", dir.path().join("trial"))],
+            GREEN,
+            "run 1",
+            "0",
+            &[],
+        );
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("1 revert(s) of this member's own merges") && text.contains("0 of other branches"),
+            "{text}"
+        );
+        // After the merge and the `git revert` of the revert: re-applied, and the trial is told.
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        r.git(&["revert", "--no-edit", &revert]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("0 of other branches") && text.contains("1 already re-applied"),
+            "{text}"
+        );
+        assert!(log.contains(&format!("--reland {revert}")), "{log}");
+        assert!(
+            log.contains(&format!("--trial sync/feat/x/{} ", short_head(&r))),
+            "the ref is named by the member, not by the sync branch: {log}"
+        );
+        // The same with the revert named by hand; a name that is no commit is refused.
+        let (code, text, log) = sync(&r, GREEN, "run 4243", "0", &["--reland", &revert]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(
+            log.matches(&format!("--reland {revert}")).count(),
+            1,
+            "named twice, handed once: {log}"
+        );
+        let (code, text, _) = sync(&r, GREEN, "run 4244", "0", &["--reland", "not-a-commit"]);
+        assert_eq!(code, 2, "{text}");
+    }
+
+    /// `sync-member` and `merge member` read the member's own relands through one reader. A member rewritten from the base (so it
+    /// holds none of the reverted merge's commits) that reverts the train's revert is a reland for both.
+    #[test]
+    fn a_rewritten_member_that_reverts_the_trains_revert_is_a_reland_for_sync_member_too() {
+        let r = Repo::new();
+        r.write("base.txt", "base\n");
+        let base = r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/x"]);
+        r.write("x.txt", "x\n");
+        r.commit("feat: x");
+        r.git(&["checkout", "-q", "main"]);
+        r.git(&[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge feat/x into train/t\n\nPaddock-Member: feat/x\n",
+            "feat/x",
+        ]);
+        let m = r.git(&["rev-parse", "HEAD"]);
+        let revert = revert_merge(&r, &m);
+        r.write("other.txt", "other\n");
+        r.commit("feat: other");
+        r.git(&["checkout", "-q", "-b", "sync/feat/x", &base]);
+        r.write("x_new.txt", "x\n");
+        r.commit("feat: x again, rewritten");
+        let bare = r.owned_file("origin.git");
+        r.git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        r.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        r.git(&["revert", "--no-edit", &revert]);
+        let (code, text, log) = sync(&r, GREEN, "run 4250", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains(&format!("--reland {revert}")), "{log}\n{text}");
+    }
+
+    /// A re-sync is a new commit and pushes a second, new ref: a plain push, no force and no lease, and the first ref is untouched.
+    #[test]
+    fn a_re_sync_pushes_a_second_new_ref_with_no_force() {
+        let r = pushed();
+        let first = r.git(&["rev-parse", "HEAD"]);
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        r.write("x3.txt", "x3\n");
+        r.commit("feat: x3");
+        let second = r.git(&["rev-parse", "HEAD"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4243", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains(&format!("--trial sync/feat/x/{} ", &second[..9])), "{log}");
+        let origin = r.git(&["remote", "get-url", "origin"]);
+        let on = |sha: &str| r.git(&["--git-dir", &origin, "rev-parse", &format!("refs/heads/sync/feat/x/{}", &sha[..9])]);
+        assert_eq!((on(&first), on(&second)), (first.clone(), second.clone()));
+        // The same commit again is the same ref: nothing to replace, so nothing to force.
+        let (code, text, _) = sync(&r, GREEN, "run 4244", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+    }
+
+    /// An https origin needs the caller's token: without GITEA_TOKEN the push is not attempted and the message names it.
+    #[test]
+    fn an_https_origin_without_a_token_is_not_pushed_and_names_the_token() {
+        let r = pushed();
+        r.git(&["remote", "set-url", "origin", "https://127.0.0.1:9/decryp7/paddock.git"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("GITEA_TOKEN is not set") && !log.contains("ci dispatch"),
+            "{text}\n{log}"
+        );
+    }
+
+    #[test]
+    fn a_failing_static_row_dispatches_no_trial() {
+        let r = pushed();
+        let (code, text, log) = sync(&r, RED, "run 4242", "0", &[]);
+        assert_eq!(code, 5, "{text}");
+        assert!(!log.contains("ci dispatch") && !text.contains("trial dispatched"), "{text}\n{log}");
+    }
+
+    #[test]
+    fn the_sync_tip_is_pushed_as_a_new_ref_before_the_dispatch_and_a_failed_push_dispatches_nothing() {
+        let r = pushed();
+        let (code, _, _) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 0);
+        let name = format!("refs/heads/sync/feat/x/{}", short_head(&r));
+        let on_origin = r.git(&["ls-remote", "origin", &name]);
+        assert!(on_origin.starts_with(&r.git(&["rev-parse", "HEAD"])), "{on_origin}");
+        // The name holds another commit (a short-sha clash): the plain push is refused, nothing is overwritten and nothing is dispatched.
+        let bare = r.git(&["remote", "get-url", "origin"]);
+        let moved = r.git(&["commit-tree", "HEAD^{tree}", "-m", "another commit under the same name"]);
+        r.git(&["push", "-q", "origin", &format!("{moved}:refs/heads/elsewhere")]);
+        r.git(&["--git-dir", &bare, "update-ref", &name, &moved]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("could not be pushed") && !log.contains("ci dispatch"),
+            "{text}\n{log}"
+        );
+        assert!(
+            r.git(&["--git-dir", &bare, "rev-parse", &name]) == moved,
+            "the moved ref was overwritten"
+        );
+        r.git(&["remote", "set-url", "origin", "/nonexistent/origin.git"]);
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(
+            text.contains("could not be pushed") && !log.contains("ci dispatch"),
+            "{text}\n{log}"
+        );
+    }
+
+    /// Positive control (ER-33): a dispatch that exits 0 without a run line, and one that fails, are not a started trial.
+    #[test]
+    fn a_dispatch_that_gave_no_run_or_failed_is_not_a_started_trial() {
+        let r = pushed();
+        for (out, exit) in [("guards ok", "0"), ("::error::the runner is busy", "5")] {
+            let (code, text, _) = sync(&r, GREEN, out, exit, &[]);
+            assert_eq!(code, 6, "{text}");
+            assert!(text.contains("NOT DISPATCHED") && !text.contains("trial dispatched"), "{text}");
+        }
+    }
+
+    #[test]
+    fn no_trial_skips_the_dispatch_and_logs_the_reason() {
+        let r = pushed();
+        let (code, text, log) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", "docs-only member"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("no CI trial dispatched (--no-trial: docs-only member)") && !log.contains("ci dispatch"),
+            "{text}\n{log}"
+        );
+        let (code, text, _) = sync(&r, GREEN, "run 4242", "0", &["--no-trial", " "]);
+        assert_eq!(code, 2, "{text}");
+    }
+
+    // ---- `merge check --gates` reads the trial ----
+
+    /// A train with member `a` merged under git's own subject, so the member's branch name is known; the gates stand-in passes.
+    fn merged_member() -> (Repo, tempfile::TempDir) {
+        merged_member_as(|_| "Merge branch 'feat/a'".to_string(), None)
+    }
+
+    /// [`merged_member`] with the merge's subject made from the member head's first nine characters, and the member's tip optionally a
+    /// merge commit with the given subject (the sync merge: `Merge <train> into sync/<member>`).
+    fn merged_member_as(subject: impl Fn(&str) -> String, tip_subject: Option<&str>) -> (Repo, tempfile::TempDir) {
+        let repo = Repo::new();
+        repo.write("base.txt", "base\n");
+        repo.commit("base");
+        repo.git(&["checkout", "-q", "-b", "feat/a", "main"]);
+        repo.write("a.txt", "a\n");
+        repo.commit("feat: a");
+        if let Some(tip) = tip_subject {
+            // The train moves on, and the member merges it (the sync merge).
+            repo.git(&["checkout", "-q", "main"]);
+            repo.write("train.txt", "train\n");
+            repo.commit("train: moves on");
+            repo.git(&["checkout", "-q", "feat/a"]);
+            repo.git(&["merge", "-q", "--no-ff", "-m", tip, "main"]);
+        }
+        let head = repo.git(&["rev-parse", "feat/a"]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "--no-ff", "-m", &subject(&head[..9]), "feat/a"]);
+        let dir = tempfile::tempdir().unwrap();
+        let ev = r#"{{"check":"pre-push","subject":{{"kind":"commit","sha":"{run:git|rev-parse|HEAD}","tree":"{run:git|rev-parse|HEAD:}"}},"tool":"fake","at":1}}"#;
+        StandIn::new(dir.path(), "gates")
+            .answers(Actions::new().stdout_with(&format!(r#"{{{{"outcome":{{{{"status":"clean","evidence":{ev}}}}}}}}}"#)))
+            .install()
+            .unwrap();
+        StandIn::new(dir.path(), "trial")
+            .answers(
+                Actions::new()
+                    .appends_with("{env:GATES_LOG}", "{args}\n")
+                    .stdout_with(r#"{{"ok":true,"state":"{env:TRIAL_STATE}","run":77}}"#)
+                    .exits_with_env("TRIAL_EXIT", 0),
+            )
+            .install()
+            .unwrap();
+        (repo, dir)
+    }
+
+    fn check(r: &Repo, dir: &tempfile::TempDir, state: &str, exit: &str, extra: &[&str]) -> (i32, String, String) {
+        check_rule54(r, dir, state, exit, extra, "not-applicable")
+    }
+
+    /// [`check`] with the rule 54 stand-in set (`PADDOCK_MERGE_CHECK_RULE54`: not-applicable, green, missing:<apps>, red:<apps>).
+    fn check_rule54(r: &Repo, dir: &tempfile::TempDir, state: &str, exit: &str, extra: &[&str], rule54: &str) -> (i32, String, String) {
+        let log = dir.path().join("log");
+        let out = r
+            .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("gates"))
+            .env("PADDOCK_MERGE_CHECK_RULE54", rule54)
+            .env("PADDOCK_MERGE_CHECK_TRIAL", dir.path().join("trial"))
+            .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
+            .env("GATES_LOG", &log)
+            .env("TRIAL_STATE", state)
+            .env("TRIAL_EXIT", exit)
+            .args(["merge", "check", "--gates", "--root"])
+            .arg(r.path())
+            .args(extra)
+            .arg("HEAD")
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap(), text, fs::read_to_string(&log).unwrap_or_default())
+    }
+
+    #[test]
+    fn a_member_that_reaches_a_release_app_without_a_trial_with_it_on_is_refused_with_the_command() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], "missing:pitcrew,pitwall");
+        assert_eq!(code, 5, "{text}");
+        assert!(text.contains("./dev merge sync-member <train>"), "{text}");
+        assert!(text.contains("pitcrew, pitwall") && text.contains("decision 306"), "{text}");
+        assert!(
+            !text.contains("ci rule54 --member"),
+            "a member no longer runs the train's installer run: {text}"
+        );
+        // The stand-in is a test's: the run says so (decision 305).
+        assert!(text.contains("::warning::") && text.contains("test stand-in"), "{text}");
+    }
+
+    #[test]
+    fn a_member_with_a_green_trial_with_the_apps_on_or_none_to_run_passes() {
+        let (r, dir) = merged_member();
+        for stand_in in ["green", "not-applicable"] {
+            let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], stand_in);
+            assert_eq!(code, 0, "{stand_in}: {text}");
+        }
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &[], "red:pitcrew");
+        assert_eq!(code, 5, "a red record refuses: {text}");
+    }
+
+    #[test]
+    fn no_rule_54_skips_the_trial_check_and_logs_the_reason_and_needs_one() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &["--no-rule54", "docs-only member"], "missing:pitcrew");
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("--no-rule54: docs-only member"), "{text}");
+        let (code, text, _) = check_rule54(&r, &dir, "green", "0", &["--no-rule54", " "], "missing:pitcrew");
+        assert_eq!(code, 2, "{text}");
+    }
+
+    #[test]
+    fn a_green_trial_passes_and_the_reader_is_asked_about_the_members_branch_and_head() {
+        let (r, dir) = merged_member();
+        let (code, text, log) = check(&r, &dir, "green", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        let head = r.git(&["rev-parse", "feat/a"]);
+        let synced = format!("sync/feat/a/{}", &head[..9]);
+        assert!(text.contains(&format!("run 77 of {synced} is green")), "{text}");
+        assert!(
+            log.contains(&format!("ci trial-verdict --branch {synced} --member-sha")) && log.contains(&head),
+            "{log}"
+        );
+    }
+
+    /// The reader finds the member's trial without the merge message naming a branch: from `synced as <ref>` in the subject, from the
+    /// member's own subject (`Merge <train> into sync/<member>`), and from a sync ref of origin that points at the member's head.
+    #[test]
+    fn the_member_is_found_from_the_sync_ref_the_subject_the_parent_or_a_ref_not_only_the_message() {
+        let case = |subject: &dyn Fn(&str) -> String, tip: Option<&str>, with_ref: bool, want_branch: &str| {
+            let (r, dir) = merged_member_as(|s| subject(s), tip);
+            let head = r.git(&["rev-parse", "feat/a"]);
+            if with_ref {
+                r.git(&["update-ref", &format!("refs/remotes/origin/sync/feat/a/{}", &head[..9]), &head]);
+            }
+            let (code, text, log) = check(&r, &dir, "green", "0", &[]);
+            assert_eq!(code, 0, "{text}");
+            assert!(!text.contains("names no member branch"), "{text}");
+            let want = format!("--branch {}/{} ", want_branch, &head[..9]);
+            assert!(log.contains(&want), "{want}: {log}\n{text}");
+        };
+        // The integrator's own subject: the parenthesis carries the commit and the sync ref.
+        case(
+            &|s| format!("Merge feat/a ({s}, synced as sync/feat/a/{s}) into train/t"),
+            None,
+            false,
+            "sync/feat/a",
+        );
+        // A message that names nothing, a member tip that is the sync merge.
+        case(
+            &|_| "chore: take the member".to_string(),
+            Some("Merge train/t (abc1234) into sync/feat/a"),
+            false,
+            "sync/feat/a",
+        );
+        // A message that names nothing, a sync ref of origin at the member's head.
+        case(&|_| "chore: take the member".to_string(), None, true, "sync/feat/a");
+    }
+
+    /// Positive control (ER-33): with no source that names the member the reader is not asked, and it says so (never a pass).
+    #[test]
+    fn a_member_no_source_names_is_not_read_and_says_so() {
+        let (r, dir) = merged_member_as(|_| "chore: take the member".to_string(), None);
+        let (code, text, log) = check(&r, &dir, "green", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains("member trial not read") && log.is_empty(), "{text}\n{log}");
+    }
+
+    /// A member merged as its own sync ref already carries the trial's name: it is not prefixed twice.
+    #[test]
+    fn a_member_merged_as_its_sync_ref_is_read_under_that_name() {
+        let (r, dir) = merged_member();
+        let head = r.git(&["rev-parse", "feat/a"]);
+        let synced = format!("sync/feat/a/{}", &head[..9]);
+        r.git(&["branch", &synced, "feat/a"]);
+        r.git(&["reset", "-q", "--hard", "main~1"]);
+        r.git(&["merge", "-q", "--no-ff", "-m", &format!("Merge branch '{synced}'"), &synced]);
+        let (code, text, log) = check(&r, &dir, "green", "0", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(log.contains(&format!("--branch {synced} ")) && !log.contains("sync/sync"), "{log}");
+    }
+
+    #[test]
+    fn a_red_trial_blocks_the_member_with_one_error() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check(&r, &dir, "red", "5", &[]);
+        assert_eq!(code, 5, "{text}");
+        assert_eq!(
+            text.matches("is red. Next step: fix on the member, then re-sync").count(),
+            1,
+            "{text}"
+        );
+    }
+
+    /// Positive control (ER-33): a running trial prints "still running" and is not a pass.
+    #[test]
+    fn a_running_trial_is_still_running_and_not_a_pass() {
+        let (r, dir) = merged_member();
+        let (code, text, _) = check(&r, &dir, "running", "6", &[]);
+        assert_eq!(code, 6, "{text}");
+        assert!(text.contains("still running") && text.contains("NOT a pass"), "{text}");
+    }
+
+    #[test]
+    fn no_trial_skips_the_read_and_logs_the_reason() {
+        let (r, dir) = merged_member();
+        let (code, text, log) = check(&r, &dir, "red", "5", &["--no-trial", "flaky job, rerun by hand"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("--no-trial: flaky job, rerun by hand") && log.is_empty(),
+            "{text}\n{log}"
+        );
+        let (code, text, _) = check(&r, &dir, "green", "0", &["--no-trial", " "]);
+        assert_eq!(code, 2, "{text}");
+    }
+}
+
+/// A fast generator marked by the docs and a heavy one marked by the lockfile; the heavy one's check always fails, so a run of it
+/// shows (a STALE finding) and a skipped one shows (exit 0): the stand-in for a build that costs minutes (ER-33: the control sees it).
+const FAST_AND_HEAVY: &str = r#"version = 1
+
+[[generator]]
+id = "docs-gen"
+what = "the docs"
+check = ["true"]
+regenerate = "none: invented"
+paths = ["docs/**"]
+outputs = []
+cost = "fast"
+
+[[generator]]
+id = "heavy-gen"
+what = "a workspace build"
+check = ["false"]
+regenerate = "none: invented"
+paths = ["crates/Cargo.lock"]
+outputs = []
+cost = "heavy"
+"#;
+
+/// A member that changes `member_file`, merged into a train that moved on; the registry is [`FAST_AND_HEAVY`].
+fn member_changing(member_file: &str) -> Repo {
+    let r = Repo::new();
+    r.write("docs/generators.toml", FAST_AND_HEAVY);
+    r.write("crates/Cargo.lock", "1\n");
+    r.write("docs/a.md", "a\n");
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "member"]);
+    r.write(member_file, "member\n");
+    r.commit("chore: member");
+    r.git(&["checkout", "-q", "main"]);
+    r.write("other.txt", "b\n");
+    r.commit("chore: the train moved on");
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge member", "member"]);
+    r
+}
+
+fn check_with_extra(r: &Repo, extra: &[&str]) -> (i32, String) {
+    let builds = tempfile::tempdir().unwrap();
+    let out = r
+        .dev_cmd()
+        .args(["merge", "check", "--root"])
+        .arg(r.path())
+        .arg("HEAD")
+        .args(extra)
+        .env("PADDOCK_DEV_TARGET_DIR", builds.path())
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.code().unwrap_or(-1), text)
+}
+
+#[test]
+fn a_merge_that_changes_only_a_heavy_generators_input_starts_no_generator_and_names_it_deferred() {
+    let r = member_changing("crates/Cargo.lock");
+    let (code, text) = check_with_extra(&r, &[]);
+    assert_eq!(code, 0, "the heavy check (which always fails) must not have run: {text}");
+    assert!(
+        text.contains("deferred") && text.contains("heavy-gen") && text.contains("gen check --base origin/main"),
+        "a skipped check says so and names the one that runs it, never silence (ER-33): {text}"
+    );
+    assert!(!text.contains("gen heavy-gen: running"), "{text}");
+}
+
+#[test]
+fn the_flag_runs_the_heavy_generators_a_merge_made_due() {
+    // The positive control: the same merge, with the heavy step asked for, starts the heavy check.
+    let r = member_changing("crates/Cargo.lock");
+    let (code, text) = check_with_extra(&r, &["--heavy-generators"]);
+    // In this bare repository the heavy slot cannot be made (NOT MEASURED, exit 6); either way the check was started and is not a pass.
+    assert!(matches!(code, 5 | 6), "the heavy check must have been started: {code} {text}");
+    assert!(text.contains("gen heavy-gen") && !text.contains("deferred"), "{text}");
+}
+
+#[test]
+fn a_fast_generator_still_runs_in_every_merge_check() {
+    let r = member_changing("docs/adr.md");
+    let (code, text) = check_with_extra(&r, &[]);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains("gen check: 1 of 2 due: docs-gen"), "{text}");
+    assert!(
+        text.contains("gen docs-gen: running") || text.contains("gen docs-gen: current"),
+        "{text}"
+    );
+    assert!(!text.contains("deferred"), "nothing heavy was due: {text}");
+}
+
+/// `./dev merge member` (user decision 100, 2026-11-27): the train merge is made by the tool, with a fixed subject and trailers, and
+/// every reader reads the trailers first and the subject only as the fallback for a merge made by hand. Unix only: the join rows answer
+/// through a `StandIn` (decision 333), and the command is OS-independent git work (ER-52: such tests run on Linux).
+#[cfg(unix)]
+mod merge_member {
+    use super::*;
+
+    /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
+    /// conformance passed: these tests are about the merge, not about conformance.
+    fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        // Every member is pushed: the member's commit is origin's head (decision 364). The fixture's branches stand for pushed ones.
+        for b in r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines() {
+            r.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &format!("refs/heads/{b}")]);
+        }
+        let rows = tempfile::tempdir().unwrap();
+        StandIn::new(rows.path(), "rows")
+            .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
+            .install()
+            .unwrap();
+        let out = r
+            .dev_cmd()
+            .env("PADDOCK_MERGE_CHECK_GATES", rows.path().join("rows"))
+            .args(["merge", "member", "--root"])
+            .arg(r.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap(), text)
+    }
+
+    /// git's own parse of the trailers of `rev`.
+    fn trailers(r: &Repo, rev: &str) -> String {
+        r.git(&["show", "-s", "--format=%(trailers:only,unfold)", rev])
+    }
+
+    /// `main` is the train; `feat/x` is a member that adds `x.txt`.
+    fn train_and_member() -> Repo {
+        let r = Repo::new();
+        r.write("base.txt", "base\n");
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/x"]);
+        r.write("x.txt", "x\n");
+        r.commit("feat: x");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("train.txt", "train\n");
+        r.commit("train: moves on");
+        r
+    }
+
+    #[test]
+    fn a_member_is_merged_with_a_fixed_subject_and_the_trailers_and_the_check_passes() {
+        let r = train_and_member();
+        let sha = r.git(&["rev-parse", "feat/x"]);
+        let (code, text) = member(&r, &["feat/x"]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(r.git(&["show", "-s", "--format=%s", "HEAD"]), "Merge feat/x into main");
+        let t = trailers(&r, "HEAD");
+        assert!(
+            t.contains("Paddock-Member: feat/x") && t.contains(&format!("Paddock-Sync-Sha: {sha}")),
+            "{t}"
+        );
+        assert!(!t.contains("Paddock-Sync-Ref"), "a branch is no sync ref: {t}");
+        assert_eq!(
+            r.git(&["rev-list", "--parents", "-n", "1", "HEAD"]).split_whitespace().count(),
+            3,
+            "a real merge"
+        );
+        assert!(text.contains("merge check"), "the check ran on the new commit: {text}");
+    }
+
+    #[test]
+    fn a_sync_ref_is_merged_under_its_member_and_names_itself() {
+        let r = train_and_member();
+        let sha = r.git(&["rev-parse", "feat/x"]);
+        let synced = format!("sync/feat/x/{}", &sha[..9]);
+        r.git(&["branch", &synced, "feat/x"]);
+        let (code, text) = member(&r, &[&synced]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(r.git(&["show", "-s", "--format=%s", "HEAD"]), "Merge feat/x into main");
+        let t = trailers(&r, "HEAD");
+        assert!(
+            t.contains("Paddock-Member: feat/x")
+                && t.contains(&format!("Paddock-Sync-Ref: {synced}"))
+                && t.contains(&format!("Paddock-Sync-Sha: {sha}")),
+            "{t}"
+        );
+    }
+
+    /// The control: it is the trailer that names the member, so a subject that names nothing still finds it.
+    #[test]
+    fn sync_member_reads_the_member_from_the_trailer_not_the_subject() {
+        let make = |trailer: &str| {
+            let r = Repo::new();
+            r.write("base.txt", "base\n");
+            r.commit("base");
+            r.git(&["checkout", "-q", "-b", "feat/x"]);
+            r.write("x.txt", "x\n");
+            r.commit("feat: x");
+            r.git(&["checkout", "-q", "main"]);
+            r.git(&[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("chore: take the member{trailer}"),
+                "feat/x",
+            ]);
+            let m = r.git(&["rev-parse", "HEAD"]);
+            revert_merge(&r, &m);
+            r.write("other.txt", "other\n");
+            r.commit("feat: other");
+            r.git(&["checkout", "-q", "feat/x"]);
+            r
+        };
+        let (code, text) = sync_member(&make("\n\nPaddock-Member: feat/x\n"), "main", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("1 revert(s) of this member's own merges") && text.contains("0 of other branches"),
+            "{text}"
+        );
+        let (code, text) = sync_member(&make(""), "main", &[]);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("0 revert(s) of this member's own merges"),
+            "control: no trailer, no own merge: {text}"
+        );
+    }
+
+    /// The trial reader: the trailer names the member and its sync ref where the subject names neither.
+    #[cfg(unix)]
+    #[test]
+    fn the_trial_reader_reads_the_member_and_sync_ref_from_the_trailers() {
+        let make = |trailers: &dyn Fn(&str) -> String| {
+            let repo = Repo::new();
+            repo.write("base.txt", "base\n");
+            repo.commit("base");
+            repo.git(&["checkout", "-q", "-b", "feat/a", "main"]);
+            repo.write("a.txt", "a\n");
+            let head = repo.commit("feat: a");
+            repo.git(&["checkout", "-q", "main"]);
+            repo.git(&[
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                &format!("chore: take the member{}", trailers(&head)),
+                "feat/a",
+            ]);
+            let dir = tempfile::tempdir().unwrap();
+            let ev = r#"{{"check":"pre-push","subject":{{"kind":"commit","sha":"{run:git|rev-parse|HEAD}","tree":"{run:git|rev-parse|HEAD:}"}},"tool":"fake","at":1}}"#;
+            StandIn::new(dir.path(), "gates")
+                .answers(Actions::new().stdout_with(&format!(r#"{{{{"outcome":{{{{"status":"clean","evidence":{ev}}}}}}}}}"#)))
+                .install()
+                .unwrap();
+            StandIn::new(dir.path(), "trial")
+                .answers(
+                    Actions::new()
+                        .appends_with("{env:GATES_LOG}", "{args}\n")
+                        .stdout_with(r#"{{"ok":true,"state":"green","run":77}}"#),
+                )
+                .install()
+                .unwrap();
+            let log = dir.path().join("log");
+            let out = repo
+                .dev_cmd()
+                .env("PADDOCK_MERGE_CHECK_GATES", dir.path().join("gates"))
+                .env("PADDOCK_MERGE_CHECK_RULE54", "not-applicable")
+                .env("PADDOCK_MERGE_CHECK_TRIAL", dir.path().join("trial"))
+                .env("PADDOCK_MERGE_CHECK_CARGO", "/nonexistent/cargo")
+                .env("GATES_LOG", &log)
+                .args(["merge", "check", "--gates", "--root"])
+                .arg(repo.path())
+                .arg("HEAD")
+                .output()
+                .unwrap();
+            let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            (head, text, fs::read_to_string(&log).unwrap_or_default())
+        };
+        // Paddock-Member alone: the ref is built from the member's head.
+        let (head, text, log) = make(&|_| "\n\nPaddock-Member: feat/a\n".to_string());
+        assert!(!text.contains("names its sync ref"), "{text}");
+        assert!(log.contains(&format!("--branch sync/feat/a/{} ", &head[..9])), "{log}\n{text}");
+        // Paddock-Sync-Ref: used as it is.
+        let (head, text, log) = make(&|h| {
+            format!(
+                "\n\nPaddock-Member: feat/a\nPaddock-Sync-Ref: sync/feat/a/{}\nPaddock-Sync-Sha: {h}\n",
+                &h[..9]
+            )
+        });
+        assert!(log.contains(&format!("--branch sync/feat/a/{} ", &head[..9])), "{log}\n{text}");
+        // The control: no trailer and a subject that names nothing is NOT read, and says so.
+        let (_, text, log) = make(&|_| String::new());
+        assert!(text.contains("names its sync ref") && log.is_empty(), "{text}\n{log}");
+    }
+
+    /// A conflict stops the command with the merge in progress, the message prepared, and the next step printed; nothing is resolved.
+    #[test]
+    fn a_conflict_leaves_the_merge_in_progress_with_the_message_prepared() {
+        let r = Repo::new();
+        r.write("f.txt", "base\n");
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/x"]);
+        r.write("f.txt", "member\n");
+        r.commit("feat: x");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("f.txt", "train\n");
+        let before = r.commit("train: f");
+        let (code, text) = member(&r, &["feat/x"]);
+        assert_ne!(code, 0, "{text}");
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), before, "no commit was made");
+        let merge_head = r.git(&["rev-parse", "--git-path", "MERGE_HEAD"]);
+        assert!(r.path().join(&merge_head).exists(), "the merge is in progress: {text}");
+        let msg = fs::read_to_string(r.path().join(r.git(&["rev-parse", "--git-path", "MERGE_MSG"]))).unwrap();
+        assert!(
+            msg.starts_with("Merge feat/x into main") && msg.contains("Paddock-Member: feat/x"),
+            "{msg}"
+        );
+        assert!(
+            text.contains("::error::") && text.contains("git commit") && text.contains("merge check"),
+            "{text}"
+        );
+        assert!(
+            fs::read_to_string(r.path().join("f.txt")).unwrap().contains("<<<<<<<"),
+            "left for a person"
+        );
+    }
+
+    /// `--reland <revert>`: the revert is named in a trailer and its files get the `Reverted:` lines the merge check wants.
+    #[test]
+    fn a_reland_is_named_in_a_trailer_with_its_reverted_lines() {
+        let r = Repo::new();
+        r.write("base.txt", "base\n");
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/r"]);
+        r.write("r.txt", "r\n");
+        r.commit("feat: r");
+        r.git(&["checkout", "-q", "main"]);
+        r.write("old.txt", "old\n");
+        let old = r.commit("feat: old");
+        r.git(&["revert", "--no-edit", &old]);
+        let revert = r.git(&["rev-parse", "HEAD"]);
+        let (code, text) = member(&r, &["feat/r", "--reland", &revert]);
+        assert_eq!(code, 0, "{text}");
+        let t = trailers(&r, "HEAD");
+        assert!(
+            t.contains(&format!("Paddock-Reland: {revert}")) && t.contains("Reverted: old.txt: "),
+            "{t}"
+        );
+        assert!(t.contains("Paddock-Member: feat/r"), "one trailer block: {t}");
+        let (code, text) = member(&r, &["feat/r", "--reland", "not-a-commit"]);
+        assert_eq!(code, 2, "{text}");
+    }
+
+    /// The train made a tool merge of `feat/r` and reverted it; the member then merged the train and reverted the revert
+    /// (`reapply`), or did not (the control). Returns the repo with `main` checked out and the train's revert.
+    fn reverted_own_merge(reapply: bool) -> (Repo, String) {
+        let r = Repo::new();
+        r.write("base.txt", "base\n");
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "feat/r"]);
+        r.write("r.txt", "r\n");
+        r.commit("feat: r");
+        r.git(&["checkout", "-q", "main"]);
+        let (code, text) = member(&r, &["feat/r"]);
+        assert_eq!(code, 0, "{text}");
+        let m = r.git(&["rev-parse", "HEAD"]);
+        r.git(&["revert", "-m", "1", "--no-edit", &m]);
+        let revert = r.git(&["rev-parse", "HEAD"]);
+        r.write("train.txt", "train\n");
+        r.commit("train: moves on");
+        r.git(&["checkout", "-q", "feat/r"]);
+        r.git(&["merge", "-q", "--no-edit", "main"]);
+        if reapply {
+            r.git(&["revert", "--no-edit", &revert]);
+        } else {
+            r.write("r2.txt", "r2\n");
+            r.commit("feat: more r");
+        }
+        r.git(&["checkout", "-q", "main"]);
+        (r, revert)
+    }
+
+    /// The member's own earlier merge was reverted on the train and the member re-adds that content: no `--reland` needed.
+    #[test]
+    fn a_reland_of_the_members_own_reverted_merge_is_found_without_the_flag() {
+        let (r, revert) = reverted_own_merge(true);
+        let (code, text) = member(&r, &["feat/r"]);
+        assert_eq!(code, 0, "{text}");
+        let t = trailers(&r, "HEAD");
+        assert!(t.contains(&format!("Paddock-Reland: {revert}")), "{t}\n{text}");
+        assert_eq!(t.matches("Paddock-Reland").count(), 1, "named once: {t}");
+        // The override still works and does not name it twice.
+        let (r, revert) = reverted_own_merge(true);
+        let (code, text) = member(&r, &["feat/r", "--reland", &revert]);
+        assert_eq!(code, 0, "{text}");
+        assert_eq!(trailers(&r, "HEAD").matches("Paddock-Reland").count(), 1);
+    }
+
+    /// Control: a member that holds the reverted work but does not re-add it is not a reland.
+    #[test]
+    fn a_member_that_does_not_re_add_the_reverted_work_names_no_reland() {
+        let (r, _) = reverted_own_merge(false);
+        let (_, text) = member(&r, &["feat/r"]);
+        let t = trailers(&r, "HEAD");
+        assert!(!t.contains("Paddock-Reland"), "{t}\n{text}");
+    }
+
+    /// The class (train ak): a flat `sync/<member>` branch given to `merge member` wrote `Paddock-Member: sync/<member>`. It is
+    /// refused before anything is merged, local or remote-prefixed, and so is a sync ref whose last part is not a sha.
+    #[test]
+    fn a_flat_sync_ref_is_refused_and_nothing_is_merged() {
+        let r = train_and_member();
+        let head = r.git(&["rev-parse", "HEAD"]);
+        r.git(&["branch", "sync/feat/x", "feat/x"]);
+        for arg in [
+            "sync/feat/x",
+            "origin/sync/feat/x",
+            "sync/feat/x/notasha",
+            "sync/feat/x/abc123",
+            "sync/feat/x/0123456789abcdef0123456789abcdef012345678",
+        ] {
+            let (code, text) = member(&r, &[arg]);
+            assert_ne!(code, 0, "{arg}: {text}");
+            assert!(
+                text.contains(&format!("{arg} is a flat sync ref; give the member branch or sync/<member>/<sha>")),
+                "{arg}: {text}"
+            );
+            assert_eq!(r.git(&["rev-parse", "HEAD"]), head, "{arg}: nothing merged");
+        }
+    }
+
+    /// The positive control: a `sync/<member>/<sha>` of 7 and of 40 hex digits is merged under its member with the right trailers.
+    #[test]
+    fn a_sync_ref_of_seven_or_forty_hex_digits_merges_with_the_right_trailers() {
+        for len in [7, 40] {
+            let r = train_and_member();
+            let sha = r.git(&["rev-parse", "feat/x"]);
+            let synced = format!("sync/feat/x/{}", &sha[..len]);
+            r.git(&["branch", &synced, "feat/x"]);
+            let (code, text) = member(&r, &[&synced]);
+            assert_eq!(code, 0, "{len}: {text}");
+            assert_eq!(r.git(&["show", "-s", "--format=%s", "HEAD"]), "Merge feat/x into main");
+            let t = trailers(&r, "HEAD");
+            assert!(
+                t.contains("Paddock-Member: feat/x")
+                    && t.contains(&format!("Paddock-Sync-Ref: {synced}"))
+                    && t.contains(&format!("Paddock-Sync-Sha: {sha}")),
+                "{len}: {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dirty_tree_or_an_unknown_member_is_refused_before_anything_is_merged() {
+        let r = train_and_member();
+        let head = r.git(&["rev-parse", "HEAD"]);
+        let (code, text) = member(&r, &["feat/none"]);
+        assert_ne!(code, 0, "{text}");
+        assert!(text.contains("::error::") && text.contains("feat/none"), "{text}");
+        r.write("base.txt", "dirty\n");
+        let (code, text) = member(&r, &["feat/x"]);
+        assert_ne!(code, 0, "{text}");
+        assert!(text.contains("::error::") && text.contains("uncommitted"), "{text}");
+        assert_eq!(r.git(&["rev-parse", "HEAD"]), head);
+    }
 }

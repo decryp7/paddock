@@ -4,6 +4,308 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C175 blocks (decision 373)
+- C175 (a `PADDOCK_` variable is named by its declaration in paddock-ci-config, never by a string literal in tools/paddock-dev) is a gate. The 187 literal names were migrated to `declared::PADDOCK_*.name` in five branches; `set_in_child` names a declared variable for a child process; `input_hash` takes the embedded hash from a file `build.rs` writes to OUT_DIR (`option_env!` takes only a literal). First green run: ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12).
+
+### C188 blocks (rule 109)
+- C188 (a test that prints `NOT MEASURED` goes through `paddock_testkit::not_measured`) is a gate. Its one finding, the Debrief store-worker helper (`built_store_worker`), now records through `paddock_testkit::not_measured::record`. First green run: ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12).
+
+### CI: Dyno's screenshots check is red when its harness broke (user decision 288, 2026-12-06; rule 113)
+- New `./dev ci playwright-exit --code <n> --report <json> --finding-project <p> --name <step>` reads Playwright's JSON report: a failed test of `screenshots-check` is a warning and exit 0; a failed regeneration, a global error, a missing report or an unexplained exit code is exit 7; no check test run is exit 6. dyno-screenshots.yml drops its job-level `continue-on-error`.
+
+### CI: C100 reads the exit-translation tools from `.gitea/exit-tools.toml` (user decision 352, ER-21; rule 113)
+- `cmd || code=$?` followed by `./dev ci <tool> --code "$code"` is a gate when the tool is declared in `.gitea/exit-tools.toml` (read with the toml parser, `gates::shell::ExitTools`); an undeclared tool in the same shape, or no register, still reads as report-only ("cannot fail the job"). A test holds the register to the real command line (`the_exit_tools_register_names_real_commands`) and a real-tree test reads Debrief's "Memory budget" step as gated.
+
+### C187 blocks (rule 105)
+- C187 (a delete beside a bare-pid judgement, a lock file made by `create_new(true)`) is a gate: the four Debrief findings are fixed, its first green run is ci.yml trial run 9973, and its `[[report_only]]` entry is gone.
+
+### paddock-setup test seam S2: a test user plays Administrators; the 26 Windows tests run unelevated (user decision 313, 2026-12-07)
+- With the `test-seams` feature (off in every shipped build) and `PADDOCK_SETUP_TEST_ACCOUNT=1`, the invoking user plays Administrators: protected objects are made for that user, the owner and ACE
+  SIDs read back show it as Administrators, and the protection rule reads through `SeamedTrust`, which anchors trust at the seeded Program Files. The rule itself is unchanged; shipped output is
+  byte-identical (`principals::Mapping::Shipped`, tested against the literal strings). The 32-bit registry view of a mapped HKLM is empty under S1. All 26 tests of `tests/vm/windows.rs` now run on the
+  unelevated Windows runner (run 9899), each proving the seam on first use. G1 to G9 are not proved (docs/plans/setup-vm-tests-unelevated.md): the job prints which are not measured and a step
+  after the tests reports the tests that recorded `not measured` (G4, G5, G8) as a warning; G5 is named "stop-all (any session): not measured without SeDebugPrivilege" (the whole of stop-all is unmeasured, not only the cross-session part); any other not-measured record fails the job.
+
+### paddock-setup test seam S1: the machine registry root (user decision 313, 2026-12-07)
+- New cargo feature `test-seams` of paddock-setup, off in every shipped build. With it and `PADDOCK_SETUP_TEST_HKLM` (a key below `HKCU\Software\PaddockSetupTest\`),
+  the program maps its own `HKEY_LOCAL_MACHINE` to that key (`RegOverridePredefKey`, this process only, no privilege), so the Windows tests can seed "Program Files" and the
+  Run values without an administrator. `self-test` prints `seams=present|absent`; the release gate requires `seams=absent` (and refuses a program that says nothing).
+  The Windows test `check_dir_refuses_a_nested_folder_and_a_junction_in_program_files` now runs unelevated through it.
+
+### paddock-setup's Windows tests run on the Windows runner (user decisions 301 and 308, 2026-12-07)
+- The 26 tests of `crates/paddock-setup/tests/vm/windows.rs`, the only tests of the elevated updater's refusals (hard link, junction, wrong key,
+  wrong product, downgrade, hostile folders), had run nowhere since the local VM harness was removed (6c03e7eb5, 2026-11-24). `setup-windows-tests.yml`
+  runs them on the Windows runner, unelevated, with the test seams S1 and S2 (G1 to G9 not measured; docs/plans/setup-vm-tests-unelevated.md), in the nightly and on a Dyno or Pitwall release tag (the tag's release waits for them).
+  `./dev ci setup-windows-tests` checks the machine (a Gitea Actions job; otherwise `not measured`, exit 6, never a pass; no administrator is asked for), builds
+  the three test programs and the fake installer, signs the update with a throw-away key (the `sign_update` example of paddock-setup: Ed25519 from `ring`, a dev-dependency already locked through rustls, and a written-out BLAKE2b, tested against `verify_file`; no new crate) and removes everything the tests made (`PaddockSetupTest...`
+  folders, Run values, the Uninstall key, programs inside those folders) before the run and in an `if: always()` step after it.
+- One test is deleted: `stop_all_without_the_stopper_says_so_and_fails_cleanly` needed a build without `paddock_proc::installed`, which the tree always has,
+  so no build of it can exist; the `cfg(not(has_proc_installed))` branch is dead code (a follow-up removes it). `self_test_names_the_baked_values` now expects `stop_all=present`.
+- `./dev gates check`: a module file of a test folder (`tests/vm/windows.rs`) is selected by `--test vm`, the target Cargo makes of its folder. The register entry for the file is removed.
+
+### CI: a test cache that cannot be held is a typed "not held" outcome, not `continue-on-error` (user decision 287, 2026-12-06; ER-33)
+- The five test-cache steps of ci.yml drop `continue-on-error`. `./dev ci test-cache selfcheck`, `plan` and `record` end exit 0 with one `::warning::test-cache not held (<phase>): <cause>` line and `held=false` in `$GITHUB_OUTPUT` when they cannot do their work (the store does not answer, its self-check fails, the plan or a record cannot be read or written); the tests ran, so it never blocks. A step `Test cache not held (...)` runs on it, and the verdict reader lists each such job as a `::notice::` without changing the grade. **Changed for a developer's shell too:** these three actions now exit 0 with the warning where they exited 1, 5 or 6.
+
+### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule 113)
+- New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
+
+### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule 113)
+- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+
+### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
+- New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.
+
+### Rule 54 for a member plans only the member's own change (user decision 296, 2026-12-07)
+- The member check planned `origin/main..<own tip>`, so a member built on a train (or that merged one) inherited every train member's reach: a tools-only member
+  on train bb was refused as reaching every app. It now plans from the most advanced merge base of its own tip with `origin/main` and the train it joins
+  (`member::plan_base`), so commits the train already holds do not count. A shared-crate change of the member's own is still required, and the rule for merges of
+  main is unchanged.
+
+### Rule 54 for a member branch (user decision 281, 2026-12-06)
+- `./dev ci rule54 --member <branch>` (an alias of `--train`: any pushed branch) names its throwaway `throwaway/rule54-member-<branch>-<short sha>` and keys
+  its record by the branch's head sha. `./dev merge check --gates` and `./dev merge sync-member` refuse a member whose plan (`dev plan origin/main <own tip>`:
+  the `crates` flag and the `apps` it names, never a crate-name list) reaches an app with a release workflow through a shared crate, or an inactive app, unless
+  a green or accepted rule 54 record exists for its head; a head whose only differences are merges of main (or of the train it joins) counts, the rule the
+  trials use. The refusal prints the exact command; `--no-rule54 "<reason>"` skips it and logs the reason, like `--no-trial`. The train's own rule 54 is unchanged.
+  Cause: the paddock-proc start-time fix broke the release gate of an inactive app (Pitwall run 9765, Pitcrew run 9811) that its trial never ran, and was pulled from
+  trains az and ba.
+
+### `./dev ci rule54`: rule 54 in one command (user decision 271, 2026-12-05)
+- `./dev ci rule54 --train <ref> [--apps a,b | --all] [--no-gates] [--max <dur>] [--dry-run] [--json]` replaces the hand steps of rule 54
+  (a throwaway branch of the train tip with every app active, `<app>-release.yml` dispatched with gates on and the bundle built, Pitcrew
+  last, the runs waited on and read). The apps come from the planner (`./dev plan origin/main <train tip>`) unless `--apps` names them;
+  the throwaway `throwaway/rule54-<train>-<short sha>` is made and pushed in the tool's own clone (hooks off, as a trial ref is) with the
+  reached apps active and `by = "user"` untouched; each release workflow is dispatched through the shared held dispatch (runner-busy
+  guard, dispatch token, run id held), one at a time, in the order of `docs/ci-rule54.toml` (`last`); a run whose failed jobs all show the
+  artifact upload timing out (CreateArtifact, an upload step) is rerun once with `rerun-failed-jobs`, never more.
+- One line per app: `green`, `red: <job>: <first error>`, `accepted: <reason>` (a red listed in `docs/ci-rule54.toml` with its user decision
+  and review date; starts with decision 226, Pitcrew's Windows act-gate), `not measured: <why>` or `skipped:` (no `<app>-release.yml`).
+  A green run with no passed bundle job is not green. Exit 5 on a red, 6 on a not-measured. The throwaway ref is listed, never deleted.
+- The release workflow of an app is read from its contract: `workflow` in `apps/<app>/paddock.ci.json` (Debrief: `debrief.yml`, dispatched with
+  `bundles=true`) else `<app>-release.yml`; the inputs it takes (`gates`, `bundles`) come from the job model. A red is accepted only by test: the
+  register entry (decision 226) names the binary (`endings`) and test prefix (`the_act_gate_sees_`), and the job must have exactly that one failing test.
+- No dispatch starts from 04:30 to 06:30 local (`QUIET_WINDOW`). The result is recorded per train tip in the state folder; `./dev ci landing-held`
+  refuses while rule 54 is red and holds (exit 6) while it is missing, unfinished or not covering a reached app, for a train that reaches an app with a release workflow.
+- A tool, not a check: no report-only phase. The register's growth is read by hand in review until a check reads it (ER-46).
+
+### `paddock-env`: `file_time::set_modified`, a folder's or file's modification time on every OS (ER-21, ER-22)
+- New `paddock_env::file_time::set_modified(path, time) -> io::Result<()>`. On Windows a plain `File::open` cannot open a folder
+  (`CreateFileW` needs `FILE_FLAG_BACKUP_SEMANTICS`) nor set a time (`FILE_WRITE_ATTRIBUTES`), so it opens for attribute writes with that
+  flag; elsewhere it is a plain open. The error is returned for the caller to report. `paddock_testkit::file_time::set_folder_time`
+  delegates to it, and `paddock-dev`'s tool cache, dev-tool store and CI job isolation, Debrief's `app_dirs::set_folder_mtime`, Dyno's
+  helper-sweep test and Pitcrew's cache test use it. Before it, the tool cache's and the store's "used now" marks were silently lost on
+  Windows (the error was discarded). The report-only audit `folder_time_lint` now reads `tools/`, `crates/` and `apps/`, production and
+  test code, and follows a handle kept in a variable.
+
+### CHANGELOG.md merges with a strict append driver (user decision 258, 2026-12-04)
+- `/CHANGELOG.md merge=append`: `./dev merge append-driver %O %A %B %P` runs `git merge-file` and resolves only a conflict hunk whose base side
+  is empty (both sides only added lines, kept ours then theirs, with a blank line before an entry heading). The same entry edited, a changed
+  heading or a delete beside an append stays a conflict. The per-file rules are one table (`append_driver::RULES`); `./dev hooks install` sets
+  `merge.append.driver` next to `merge.lessons.driver` and the trial's `merge-tree` names it too. `docs/lessons.md` and `docs/benchmarks.md`
+  keep the union driver.
+
+### throttle: a ticket, marker or drain marker names its writer by OS start (rule 53, rule 105 (3); ER-21, ER-51)
+- A queue ticket, a high marker and a drain marker store the writer's OS start time (microseconds, from the process table) in line 2
+  (was a formatted UTC text); `mark` stores the start of the pid it announces. `paddock_throttle::procs::is_gone(procs, pid, recorded)`
+  replaces `pid_alive(procs, pid, record_epoch)`: a record is removed when its pid is gone or the pid now has another OS start
+  (`paddock_proc::StartTime::is_near`), never by comparing a start with the record's wall-clock epoch. A clock step used to remove a
+  live waiter's priority, queue place or drain; a pid handed on to another process still loses its record. A live pid whose start is
+  unreadable, and a record with no start or in the older text form, keep while the pid lives. `evidence` takes the recorded start;
+  `START_SLACK_SECS` is gone; `record::RecordedStart` is new.
+
+### CI: `service-smoke.yml` and the Tart VM harness deleted (user decision 207, 2026-12-02)
+- The disabled workflow and the scripts only it ran are gone: `tools/macos-vm-smoke.sh`, `scripts/demo/check-agent-version.sh`, `scripts/shell-demo/` (the service and desktop smokes and the
+  Linux arm64 build) and their tests; their entries leave `conformance/c186-allow.json`, `tooling-files.json` and `baselines/C115.json`.
+
+### `paddock-jobs`: `SingleFlight`, the single-flight guard of a background loop (user decision 240, 2026-12-03; Dyno ADR 0034, decision 3)
+- New `paddock_jobs::SingleFlight<P, S>` and `Answer`: one lock holds the start of a loop, a request that meets a running loop (kept, newest
+  payload `P` wins) and the decision to end or to run once more, so a request cannot arrive between the loop's last look and its end.
+  `ask` starts or remembers; `ask_with(request, rule)` takes a pure rule over the state `S` and `running` (a rule that refuses comes before the
+  one that remembers, in one hold: ADR NEW-guard-order); `end` / `end_with` decide the end; `abandon` frees the guard when the loop's thread did
+  not start. Tests: every order of requests and pass boundaries, with the two-step end as a positive control.
+
+### `@decryp7/paddock-ui/shell/platform`: "is this a Mac" in a light entry; Debrief, the e2e and the demo use one definition (ER-21, ER-22)
+- New secondary entry `@decryp7/paddock-ui/shell/platform`: `currentOs`, `currentPlatform`, `MenuOs`, `KeyPlatform`, moved from `shell/menu/src/keys.ts`
+  with their specs; pure, imports nothing (no Angular, no messages). `shell/menu` re-exports all four, so no import breaks;
+  `ui/scripts/light-entries.test.mjs` keeps the new entry import-free. Debrief's `isMac()` and workbench-demo's `onMac()` import it, so Debrief's bundle
+  and its i18n catalogue (`i18n-debrief`) carry no menu or startup message for the question.
+- `@decryp7/paddock-e2e`: `pageIsMac(page)`; `ShellPage.isMac()` and Debrief's windowing spec use it. ESLint `paddock/no-navigator-platform` (report-only,
+  ER-41) refuses a direct `navigator.platform` read outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts` (docs/lessons.md 2026-11-30).
+
+### throttle: train priority by name (user decision 91, 2026-11-26)
+- `./dev check --pre-push` and `./dev gen check` take `--priority train` (`tools/paddock-dev/src/priority.rs`): the heavy steps run as
+  `throttle run --high`, so they take the next free slot before every normal waiter. `./dev merge check --gates` passes it to its member
+  gate and generator steps; the train flow prints it for `--member-gate` and `--set slow`. A normal waiter now says
+  `waiting behind train work: <name> (pid <pid>)`. AGENTS.md: agents no longer pause on load, the queue orders the work.
+
+### `paddock-ci-config`: the CI job model (ADR 0123, WP-1)
+- New shared crate `crates/paddock-ci-config` (pure core, `publish = false`): `jobs::model` builds ci.yml's jobs, matrices, `needs` and
+  the projects each job runs for from the workflow text; `jobs::render` evaluates a job's `name:` for one leg. `gates/yaml.rs`,
+  `gates/expr.rs` and `plan_ci::PROJECT_OUTPUTS` moved into it, so `paddock-dev` has one CI parser (`gates::yaml` and `gates::expr`
+  re-export it). `[ci.jobs]` in `docs/repo-graph.toml` declares what no `if:` shows; a test keeps the model's projects equal to
+  `plan_gitea::CI_JOBS` for every job.
+- The OS leg set of the `crate` and `paddock-dev` jobs is written once (`plan_ci::OS_LEGS`): ci.yml's `PLAN_OS_LEGS` and its two
+  fallback lines are gone, and a rerun that does not rerun those jobs writes their whole legs itself.
+
+### C173: no new non-Rust tooling file (ADR 0022 section 3.7 a and b)
+- `./dev check run --only C173` reads git's tracked list and fails (blocking) on a `.sh`, `.ps1`, `.py`, `.mjs`, `.js`, `.cjs` or `.ts`
+  file in `scripts/`, `tools/`, `conformance/`, `.gitea/`, `ci-image/` or `apps/<app>/scripts/` that `conformance/tooling-files.json`
+  does not name. The list holds 4 permanent entries (the bootstrap and the helpers that run before `./dev` exists) and the baseline of
+  2026-11-26 (443 files), which may only shrink: the shared allow-list reader compares it with the merge base (ER-46). Fixture and
+  golden folders and Playwright and Vitest suite files are not tooling. 11 such files had landed since 2026-11-12 because the check the
+  ADR promised was never built. The growth guard is a warning until the list is on main, then `growth_blocks` flips to true.
+
+### No VM or container on the Mac (user, 2026-11-26)
+- `./dev check --pre-push` and the member gate start no container: `clippy-linux`, `tests-linux`, `--warm-linux` and the guardian container run
+  are gone; their coverage is CI's Linux jobs. `./dev golden confirm` is removed, and `paddock_testkit::golden::rewritten_notice` now takes
+  the path alone and points at CI's Linux job (`confirm_command` and `test_name_of` are removed). Conformance C172 (report-only) flags a
+  container or VM tool in local gate code.
+- Dyno's benchmark-unit tests (release step 2c) run in the `linux-units` job of `dyno-release.yml` through the new `./dev ci dyno-linux-units`
+  (no systemd user manager is exit 6, not measured; report-only until its first green run on the runner). `apps/dyno/scripts/linux-units-check.sh`
+  (OrbStack) is deleted with its C172 waivers and its C173 entry, and so are `ci-image/garage-arm64.Dockerfile` and `garage-release.txt`.
+
+### sccache 0.20.1, with base directories
+- Every sccache pin moves from 0.19.0 to 0.20.1 (setup-rust and its shell twin, the CI image, `./dev sccache env`) with the release's
+  own checksums. Setup-rust and the local server now set `SCCACHE_BASEDIRS` (the checkout, the build folder; in CI each job's own
+  slot or work folder) and `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH`, so a workspace crate hits the
+  same cache entry from another slot, work folder or worktree. Cargo's legacy build-dir layout on Windows stays.
+
+### `./dev ci triage`: a job the comparison run did not run is never NEW
+- When the last main run skipped a failed job (a nightly whose gate found main unchanged skips every job), had no job of that name, or
+  ended it cancelled before it ran, triage compares that job with the newest older main run of the workflow that ran it and says which
+  (`job "...": run 8284 skipped it; compared with run 8226`, `older_baselines` and a per-row `baseline_run` in `--json`). When no run in
+  the newest 500 ran it, the row is UNKNOWN with that reason. A run named with `--against` is never replaced: a job it skipped is
+  UNKNOWN. Before, a skipped job counted as passed and every failure in it was NEW (`ci triage 9021` against nightly 8284).
+
+### Plugins: progress outside 0 to 1 does not decode (nightly fuzz run 9021)
+- `paddock-plugin-api`: `HostCall::Report.progress`, `Host::report`, `ToolCtx::report` and `FakeHost::reports` take the new
+  `protocol::Progress`, which holds only a finite fraction from 0 to 1 (`Progress::new` returns `ProgressError` otherwise). A plugin's
+  NaN, infinite or out-of-range progress is refused at decode (`invalid`) instead of decoding and being clamped by the host;
+  `paddock-plugin-host`'s `TaskObserver::report` and `RunningTask::progress` carry `Progress` too. Breaking for plugins: build the value
+  with `Progress::new(fraction)`.
+
+### Tests: doctests are off (user, 2026-11-24)
+- Every library target has `[lib] doctest = false` and every runnable doc example is now a ```` ```text ```` block; no `cargo test --doc`
+  runs in the push or member gate (a `doctests` row says so, a skip, never a pass), in ci.yml's crate job, the app-gates action,
+  debrief.yml, publish.yml or the demo release workflows. They stay off after v1 too: re-enable them for a crate only when it is
+  published for others, or when its docs become a real user guide (crates/README.md, "Doctests"). `doctests_off` (member audit) and
+  `contracts::doc_examples` (conformance tests) keep it so.
+
+### CI: the push and member gates check the foundation plus the active apps (user decision 2026-11-24)
+- `./dev check --pre-push` and the member gate read `docs/ci-active-apps.toml` through `active_apps`: an inactive app's own build checks
+  (fmt, Clippy, the Windows and Linux lints, Pitwall's scripts and deny) are shown as `inactive (docs/ci-active-apps.toml)`, counted apart,
+  never as passed; the foundation's rows and the generators (lockfiles, Dyno's wire fixtures) always run. `--all-apps` runs every app's rows.
+
+### CI: the active apps; train and branch CI run the foundation only (user decision 2026-11-24: "Focus on foundation first then slowly turn the products on one by one")
+- `docs/ci-active-apps.toml` (`active`, read only through `tools/paddock-dev/src/active_apps.rs`) names the apps train and branch CI plan
+  beside the foundation; it starts empty (`next`: Dyno, Pitwall, Debrief, Pitcrew). `./dev plan --ci` dispatches no job of an inactive app,
+  names them (`::notice::inactive: ...`, the job summary, `"inactive"` in the `plan scope:` line, which leaves them out of `ran` and
+  `need`), and plans an app made active since the run's base in full. The nightly ignores the set. `--app` answers `false` and
+  `inactive=true` for an inactive app (debrief.yml, the release workflows, whose verdict then says so as a notice).
+- A tag of an app needs a green run that planned it: `./dev ci verdict --tag --app <app>` (tag.yml passes the app) refuses a run whose
+  scope lists the app as inactive. `active_apps::classify_nightly` sorts a red nightly into train-stopping failures (foundation, active
+  apps) and inactive apps' fix items, for the green-main guard. docs/ci-schedules.md, "Active apps", has the how-to.
+
+### CI: OS-scoped tests, `hostTests`, conformance C155 (report-only), and `tools-macos` is gone (user decision 2026-11-22: D1 full, D2 "a test runs on an OS only if its code behaves differently there", D3, D4)
+- `hostTests` in a CI contract (`crates/paddock.ci.json`, `apps/<app>/paddock.ci.json`, the new `tools/paddock-dev/paddock.ci.json`) names the
+  packages (or, for paddock-dev, the test-name prefixes) that the Windows and macOS legs build and test; `skip` keeps pure modules of a
+  host package on Linux, `only.<os>` adds per runner. Linux runs everything, in every kind of run. `./dev plan --ci` reads it through
+  `host_tests.rs` and writes `host_packages` and `host_filter` on each app leg, `test_packages` and `test_filter` on the `crate_legs` and
+  `paddock_dev_legs` (the filter also holds a member run's package filter), and `host_packages_macos` and `host_filter_macos` for
+  debrief.yml's macOS tests; ci.yml, the `app-gates` action and debrief.yml run `-p <packages>` and `-E <filterset>` from them. The
+  nightly (`os_full: true`), a tag run, a release workflow's gates and an app's own gates (`PLAN_APP`) run every package on every OS
+  (`plan_ci::full_os`, the ADR 0080 amendment, docs/adr/amendments/0080-os-scoped-placement-2026-11-22.md on docs/adr-audit-2026-11-22, landing in a docs train). ADR 0113's scope is unchanged: a host leg is the same job, only a member run's
+  package filter makes a run partial (`run_scope` test).
+- C155 (Rust, `tools/paddock-dev/src/check/c155.rs`, report-only, ER-41) reads the sources: OS code (an OS `cfg`, an OS-API crate, a
+  portable-layer entry point in production code) in a package or module that `hostTests` does not list; a skipped module with OS code; a
+  stale entry; and, for paddock-dev, the import edges (`ci_setup_rust` imports `local_sccache`, `ci_run` imports `pre_push::exec`, so
+  they keep their host tests). Positive controls: the check's own control, and `tests/it/os_scoped.rs`, which unlists `paddock-proc`,
+  `local_sccache` and `pre_push::exec` in the real contracts and sees each go red. It also flags Windows code in a package or module that
+  only macOS tests (`[os-code-windows]`), grouped `use std::process::{..}`, the `windows`, `nix`, `rustix` and `winreg` crates,
+  multi-line `cfg`, and `src/<mod>/tests.rs`. Hit count on the real tree: 0 findings in the 7 declared workspaces (the test asserts more than 1,500 source files were read). Getting there needed 2 non-member entries dropped (`tray-icon`, `quack-harness`), Debrief's `xtask` added, and nine paddock-dev modules with Windows code (`audit`, `generators`, `merge_check`, `health`, `locks`, `queue::tests` and others) listed for Windows too, so paddock-dev keeps about 1,264 of 2,319 tests on Windows (54%) and about 1,927 on macOS (83%), counted on this Mac.
+- A tag needs a full every-OS run: a scoped run declares `os_full: false` in its `plan scope:` line (ci.yml, and debrief.yml through
+  `./dev ci scope --os-scoped`), and `./dev ci verdict --tag` (which `conformance/ci/request-tag.mjs` now passes) refuses it, on the
+  scope basis and the old `complete=` basis alike; a landing may still rest on a scoped run. A member run builds only the host packages
+  it reaches (`test_packages`, with `test_skip` when it reaches none), an empty host filter now fails (`--no-tests=fail`), a malformed
+  `hostTests` is an error in the gates model, and `hostTests` refuses `packages` mixed with test-name prefixes.
+- `tools-macos` ("VM tooling tests", macOS) is deleted with the tests of the retired VM tooling (`scripts/vm-lock.test.mjs`,
+  `vm-win.test.mjs`, `member-gate.test.mjs`, `vm-test-support.mjs` and its test); the scripts themselves stay until their own clean-up.
+
+### CI: OS placement derived from the code, `hostTests` cut to exceptions, `select_os` (ADR 0117 WP-6)
+- The repository graph has an OS extractor (`crates/paddock-repo-graph/src/model/os.rs`, behind the `Extractor` registry; the host's
+  lexer comes through the `RustLex` port) that emits `os` edges from the node that holds an OS signal to a mark node (`os:cfg`,
+  `os:api`, `os:layer`, `os:build-script`, `os:env-consts`, `os:node-platform`, `os:dependency`, and `os:windows` beside the kind when
+  the site names Windows). The signals are C155's detectors (an OS `cfg`, an OS-API crate, a portable-layer entry point in production
+  code) and the wider ones of ADR 0117 §7: `CARGO_CFG_TARGET_OS` in `build.rs`, `cfg!()`, `std::env::consts::OS`, `process.platform`
+  and `os.platform()` in TypeScript and `.mjs`, and `sysinfo`, `notify`, `tauri` and the OS-API crates as dependencies (also a
+  `[target.'cfg(..)']` table). Granularity is the package, and the module for paddock-dev, where a production `use crate::m` from a marked
+  module gives `m` the mark (host code calls it). `select_os(model, node, ignoring)` answers Linux always, and Windows and macOS when
+  a mark reaches the node. Positive control per signal (the file with the signal gives the edge, the same file without it gives none), for
+  comments and strings, test code, non-member crates, the module import edge and the signal an `ignoring` leaves out.
+- `hostTests` in each `paddock.ci.json` holds only exceptions, each with a reason of at least 8 characters: `add` (free), `skip` and
+  `only` (take an OS away: the unsafe direction). `host_tests::read` meets the derived placement (`os_placement::derive`, held in
+  `RepoGraph::host` by `read_graph`) and the exceptions; `lastPackages` stay off the host legs. Old shape (`packages`, `modules`) is
+  refused with a message. Derived against the hand lists and the cost: docs/benchmarks.md, "OS placement derived from the code". A
+  one-line `"hostTests": {}` scopes an app by derivation alone.
+- C155 (report-only, ER-41) is the consistency check between the derived placement and the exceptions: `[stale-entry]`,
+  `[redundant-exception]` (an `add` the code already derives, a `skip` of unmarked code), `[skipped-os-code]`, `[os-code-windows]`,
+  `[bad-contract]`, and `[os-removal]`: every `skip` and `only` entry that the contract at the merge base lacks is one unwaivable
+  finding that needs the user's approval (ER-46; `baseline::growth`, the comparison C53 and the allow lists use). That is how removing an
+  OS is enforced: not by a list that someone edits, but by a check that sees the entry is new. Controls: its own, `tests/it/os_scoped.rs`
+  (the real tree has no finding; a skip over a module with OS code, a stale and a redundant entry and a new `only` in a throwaway git
+  history each go red) and the recorded cases in `tests/fixtures/check/units/c155.json`.
+
+### Conformance C154 (report-only), `until` in `@decryp7/paddock-ui/testing`, and workers in the ER-48 budget (ER-21 class: fixed-time waits and leaked fake clocks, user decision 2026-11-22)
+- `until(condition, { what, settle?, maxRounds? })` in `@decryp7/paddock-ui/testing`: waits on a condition (returns or stops throwing), runs
+  one settle round between reads (default one event-loop turn), counts rounds instead of milliseconds, and fails naming `what` with the last
+  error as the cause. It replaces `flush(CONSTANT + n)`. The apps' own `settleUntil` and Spotter's spec-local `until` are left as they are
+  (Spotter's lives on `fix/main-8555-flakes`, not on this base; moving it onto the shared one is a one-line change after that lands). The
+  Pitcrew `config-panel` spec uses it.
+- C154 (Rust, `tools/paddock-dev/src/check/c154.rs`, report-only, ER-41) over `*.spec.ts` and `*.e2e.ts`: `fake-timers` (a file that calls
+  `vi.useFakeTimers` and has no `afterEach`, `afterAll` or `onTestFinished` that restores the real clock, and no test-setup that does), `fixed-wait`
+  (`flush(CONSTANT + n)`) and `lazy-wait` (`vi.waitFor` or `expect.poll` that only imports; a sync `advanceTimersByTime` followed by a DOM
+  assertion). `waitForTimeout` and `setTimeout`-promise sleeps stay C71's. Each rule has a positive control; no baseline file (ER-46).
+  First count at 67ac6d6ec (host run over the 1359 spec files): 38 findings, 35 fake-timers (Debrief 21, Dyno 4, Pitcrew 2, Pitwall 4,
+  Spotter 4) and 3 fixed-wait (Pitcrew `config-panel.spec.ts` twice, Spotter `pattern-helper.spec.ts`), 0 lazy-wait. Every site is fixed in this
+  change (an `afterEach` that restores the real clock; the Pitcrew waits use `until` on the store's `previewing`) except Spotter's
+  `pattern-helper.spec.ts`, which `fix/main-8555-flakes` rewrites; after the fixes the tree reads 1 finding (that file). `ui/projects/paddock-ui`
+  is exempt because its setup calls `installTestKit`, which restores the clock after every test. The check stays report-only (ER-41); no baseline.
+- `./dev ci build-jobs` (and its shell twin) also writes `PADDOCK_E2E_WORKERS` and `VITEST_MAX_WORKERS`, the job's core share (runner
+  override `PADDOCK_CI_TEST_WORKERS`), and warns naming both numbers when the runner's number times its jobs per host exceeds the cores.
+  `e2eWorkers` of `@decryp7/paddock-e2e` takes the smaller of the variable and a config's own count (paddockConfig and Debrief's config);
+  Vitest reads `VITEST_MAX_WORKERS` itself. Before, Vitest ran cores - 1 workers in every job (6 x 29 on d-gtr9's 30 cores).
+
+### `paddock-dev`: the shared-crate dependency guard, `./dev locks guard` (report-only, user decision 2026-11-23)
+- New `./dev locks guard [--write]`, an extension of `locks check`'s plan: it reports (a) a workspace hack that is not what
+  `cargo hakari generate` writes, (b) a change in the features Cargo resolves for a watched crate (the list and the pins are data in
+  `docs/shared-crate-features.toml`, starting with `serde_json`; `--write` regenerates them) and (c) a `Cargo.lock` that
+  `cargo metadata --locked` would change. Twice a dependency added to `crates/paddock-repo-graph` (`toml`, then `oxc` and `syn`) did all
+  three, and only a later CI run saw it. It is the push gate's `locks-guard` row (planned when a manifest, a lockfile, `hakari.toml` or
+  the pins file changed) and a step of CI's `crates` job and train gates. Report-only (warnings, exit 0) until its first green CI run
+  is recorded at `locks_guard::MODE` (ER-41). Its positive control is a fixture repository whose forcing dependency turns it red
+  (`tests/it/locks_guard.rs`, ER-33).
+
+### `paddock-dev`, CI: sccache on RustFS is the default everywhere it is allowed, and the dev-tool cache key reads the real wrapper output (user decision 2026-11-21)
+- `setup-rust`'s `sccache-backend` and `./dev ci setup-rust --sccache-backend` default to `s3` (the local disk first, RustFS behind it);
+  the Gitea variable that switched it is gone, ci.yml's `sccache_backend` dispatch input stays as a one-run override. No secret, an
+  endpoint that is down or a failed health check gives the local disk with a notice or warning naming the cause; a release, rule 54 or
+  tag run stays on the plain local disk.
+- `./dev sccache env` and the tools that start builds default to `PADDOCK_SCCACHE_BACKEND=auto`: the local disk first and RustFS behind it
+  when `~/.config/paddock/sccache-s3.env` is there and the store answers (docs/dev-setup.md, "Local sccache"); `local` and `s3` are as before. The keys reach
+  the server's environment only.
+- Review fixes: a plain-disk server started while RustFS was down is replaced once the store is back; a two-level server is ours only with
+  this disk folder, bucket and prefix; the S3 guard tests the release condition itself (`kit.sh release-path`, named in the log), not
+  `PADDOCK_DEV_DOWNLOAD`; CI and the Mac share one bounded health check; the key file outranks a stray `AWS_*`; the doubled disk use is documented.
+- `conformance/ci/dev-tool-cache.sh` read lines 2 and 3 of `./dev --wrapper-hash` (it prints the hash and the state on lines 1 and 2), so
+  every Linux job missed the cache silently and built `./dev` (run 8509). It reads the right lines, and a missing or misshapen hash fails the step.
+
+### Conformance C145 checks the lessons file's format, and `docs/lessons.md` has a merge driver (2026-11-21)
+- New report-only conformance check C145 (Rust host): `docs/lessons.md` has a blank line before every `## ` heading, one title, no
+  repeated heading and one final newline. The file's 35 headings that had lost their blank line to a union merge have it again.
+- `docs/lessons.md` merges with the `lessons` driver, `./dev merge lessons-driver %O %A %B`: git's union merge, then the blank line it
+  drops before a `## ` heading put back (it dropped it four times, 9ec43be3c, b9bf5fc4b, 75ce0d2c8, 5c241d93f). `./dev hooks install`
+  sets `merge.lessons.driver` in the clone; a clone without it gets a plain conflict, never a silent drop.
+
 ### `paddock-dev`, `heavy`, `paddock-env`: a health gate for Gitea, and no tool prompts (user decision 2026-11-20)
 - `./dev ci dispatch`, `./dev wait --ci-run` and the queue and member-gate dispatch look at Gitea (`GET /api/v1/version`) and hold while it
   is down: any answer below 500 is up (a 401 or 403 included), a refused connection, a timeout or a 5xx is down. They hold on Gitea

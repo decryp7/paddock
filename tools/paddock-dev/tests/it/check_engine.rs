@@ -23,6 +23,11 @@ struct Ran {
 }
 
 fn run_host(args: &[&str], scratch: &Path) -> Ran {
+    run_host_with_base(args, scratch, None)
+}
+
+/// [`run_host`] with `PADDOCK_BASE_REF` set to `base` (a commit id: a test over the live tree asks no network, ER-14).
+fn run_host_with_base(args: &[&str], scratch: &Path, base: Option<&str>) -> Ran {
     let (out, summary) = (scratch.join("out.json"), scratch.join("summary.md"));
     let mut c = crate::dev_bin::command();
     c.arg("conformance");
@@ -34,6 +39,9 @@ fn run_host(args: &[&str], scratch: &Path) -> Ran {
         .current_dir(repo())
         .env_remove("PADDOCK_BASE_REF")
         .env_remove("GITHUB_STEP_SUMMARY");
+    if let Some(base) = base {
+        c.env("PADDOCK_BASE_REF", base);
+    }
     let o = c.output().expect("the host must run: the oracle cannot be skipped");
     let read = |p: &Path| std::fs::read_to_string(p).ok();
     let ran = Ran {
@@ -88,7 +96,7 @@ fn same(case: &str, args: &[&str]) -> Ran {
     rust
 }
 
-const PORTED: &str = "C39,C53,C119,C120";
+const PORTED: &str = "C39,C53,C120";
 
 fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
@@ -101,13 +109,14 @@ fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 #[test]
-fn this_working_tree_gives_a_sound_report() {
+fn tree_this_working_tree_gives_a_sound_report() {
     let root = repo();
     // The tree changes under the tests: only what holds whatever it holds is asserted (`recorded::assert_live_tree_sound`); the report
     // files and exit code are compared with the JS host's on fixture trees above.
     let scratch = tempfile::tempdir().unwrap();
     let args = ["--app", "paddock", "--root", root.to_str().unwrap(), "--only", PORTED];
-    let r = run_host(&args, scratch.path());
+    let live = super::check::live_base(&root);
+    let r = run_host_with_base(&args, scratch.path(), Some(&live));
     // The CLI's report has the JS host's shape (no run records): soundness is asked of the same checks run in process.
     let opts = RunOptions {
         root: root.clone(),
@@ -116,13 +125,13 @@ fn this_working_tree_gives_a_sound_report() {
         only: Some(PORTED.split(',').map(String::from).collect()),
         files: None,
         today: check::today_utc(),
-        base_ref: None,
+        base_ref: Some(live),
         ci: Some(false),
     };
     crate::recorded::assert_live_tree_sound("engine", &run_checks(&opts, &check::registry()).unwrap().json());
-    assert!(r.stdout.contains("paddock: 4 checks"), "{}", r.stdout);
+    assert!(r.stdout.contains("paddock: 3 checks"), "{}", r.stdout);
     let out: Value = serde_json::from_str(r.out.as_deref().unwrap()).unwrap();
-    assert_eq!(out["checks"], json!(["C39", "C53", "C119", "C120"]));
+    assert_eq!(out["checks"], json!(["C39", "C53", "C120"]));
     assert!(
         out["waived"].as_array().unwrap().iter().any(|w| w["waiver"]["expires"] == "inline"),
         "the inline waivers of the tree are listed under waived"
@@ -134,17 +143,20 @@ fn json_mode_strict_and_the_exit_statuses_agree() {
     let root = repo();
     let root = root.to_str().unwrap();
     let scratch = tempfile::tempdir().unwrap();
-    let json_run = run_host(
-        &["--app", "paddock", "--root", root, "--only", "C119,C120", "--json"],
-        scratch.path(),
-    );
+    let json_run = run_host(&["--app", "paddock", "--root", root, "--only", "C120", "--json"], scratch.path());
     assert!(json_run.stdout.trim_start().starts_with('{'));
-    // C120 and C119 are report-only: a warning never fails the run, `--strict` makes the named check's warnings fail.
-    // conformance: stand-in — the shell file is the data of the C120 layout check, never run; conformance: layout-guess — a shell fixture for the strict-mode test, not a layout this code computes
-    let bad = tree(&[("scripts/x.sh", "#!/bin/sh\nd=$(dirname \"$0\")/../deps\ncd \"$d\"\n")]);
+    // C123 blocks since its first green run (ci.yml 9065, ER-41): its finding is an error, so the run fails with or without
+    // `--strict`. No Rust-host check is report-only any more; how `--strict` turns a report-only check's warnings into a failure is
+    // shown by `check::outcome`'s own tests (`strict_makes_the_named_checks_warnings_fail`).
+    // The binary's name is joined here, as in C123's own samples, so the dev_bin audit does not take this sample for a spawn.
+    let sample = format!(
+        "#[test]\nfn t() {{\n    let _ = std::process::Command::new(env!(\"{}\")).output();\n}}\n",
+        ["CARGO_BIN_EXE", "paddock-dev"].join("_")
+    );
+    let bad = tree(&[("crates/x/tests/bad.rs", &sample)]);
     let loose = same(
         "engine-loose",
-        &["--app", "t", "--root", bad.path().to_str().unwrap(), "--only", "C120"],
+        &["--app", "t", "--root", bad.path().to_str().unwrap(), "--only", "C123"],
     );
     let strict = same(
         "engine-strict",
@@ -154,13 +166,21 @@ fn json_mode_strict_and_the_exit_statuses_agree() {
             "--root",
             bad.path().to_str().unwrap(),
             "--only",
-            "C120",
+            "C123",
             "--strict",
-            "C120",
+            "C123",
         ],
     );
-    assert_eq!(loose.code, Some(check::outcome::CLEAN), "{}", loose.stdout);
+    assert_eq!(loose.code, Some(check::outcome::FINDINGS), "{}", loose.stdout);
     assert_eq!(strict.code, Some(check::outcome::FINDINGS), "{}", strict.stdout);
+    // C120 blocks since its first green run (ci.yml 8869, ER-41): its site fails the run without `--strict`.
+    // conformance: stand-in — the shell file is the data of the C120 layout check, never run; conformance: layout-guess — a shell fixture for the blocking test, not a layout this code computes
+    let guess = tree(&[("scripts/x.sh", "#!/bin/sh\nd=$(dirname \"$0\")/../deps\ncd \"$d\"\n")]);
+    let blocking = same(
+        "engine-c120-blocks",
+        &["--app", "t", "--root", guess.path().to_str().unwrap(), "--only", "C120"],
+    );
+    assert_eq!(blocking.code, Some(check::outcome::FINDINGS), "{}", blocking.stdout);
 }
 
 #[test]
@@ -219,10 +239,6 @@ fn a_marker_in_a_string_literal_is_no_waiver_in_either_host() {
             "crates/a/src/l.rs",
             "// conformance: file-layout-guess — \"filler data\"\n#[cfg(test)]\nmod tests {\n    const M: &str = \"// conformance: layout-guess — pinned layout\";\n    fn a() { let q = base.join(\"deps\"); }\n}\n",
         ),
-        (
-            ".gitea/workflows/w.yml",
-            "jobs:\n  a:\n    steps:\n      - run: echo \"# conformance: dev-before-toolchain — the image has the only compiler\" && ./dev x\n",
-        ),
     ]);
     let r = same(
         "engine-string-markers",
@@ -246,12 +262,12 @@ fn a_marker_in_a_string_literal_is_no_waiver_in_either_host() {
         .iter()
         .map(|f| format!("{}:{}", f["file"].as_str().unwrap(), f["line"]))
         .collect();
-    for want in ["crates/a/tests/s.rs:3", "crates/a/src/k.rs:3", ".gitea/workflows/w.yml:4"] {
+    for want in ["crates/a/tests/s.rs:3", "crates/a/src/k.rs:3"] {
         assert!(sites.iter().any(|s| s == want), "{want} stays a finding: {sites:?}");
     }
 }
 
-/// Every kind of inline waiver of the four ported checks, the bare ones, and a dated waiver beside them.
+/// Every kind of inline waiver of the three ported checks, the bare ones, and a dated waiver beside them.
 fn waiver_tree() -> tempfile::TempDir {
     tree(&[
         (
@@ -261,10 +277,6 @@ fn waiver_tree() -> tempfile::TempDir {
         (
             "crates/a/src/k.rs",
             "fn a(h: HANDLE) {\n    // conformance: pid-kill — a handle this process owns\n    unsafe { TerminateProcess(h, 1) };\n}\nfn b(h: HANDLE) {\n    unsafe { TerminateProcess(h, 1) }; // conformance: pid-kill\n}\nfn c(p: Pid, s: &System) {\n    // conformance: pid-liveness — the pid came from our own child handle\n    let _ = s.process(Pid::from(p));\n}\n",
-        ),
-        (
-            ".gitea/workflows/w.yml",
-            "jobs:\n  a:\n    steps:\n      # conformance: dev-before-toolchain — the image has the only compiler\n      - run: ./dev x\n  b:\n    steps:\n      # conformance: dev-before-toolchain\n      - run: ./dev y\n  c:\n    steps:\n      - run: ./dev z\n",
         ),
         (
             "crates/a/src/l.rs",
@@ -280,7 +292,6 @@ fn waiver_tree() -> tempfile::TempDir {
 #[test]
 fn inline_waivers_are_listed_under_waived_identically_by_both_hosts() {
     let d = waiver_tree();
-    // C119 judges the Paddock repository only (the JavaScript check returns nothing for another app): the same app name in both.
     let r = same(
         "engine-inline-waivers",
         &["--app", "paddock", "--root", d.path().to_str().unwrap(), "--only", PORTED, "--json"],
@@ -300,14 +311,13 @@ fn inline_waivers_are_listed_under_waived_identically_by_both_hosts() {
         .collect();
     assert_eq!(
         listed.len(),
-        6,
-        "freed-port, pid-kill, pid-liveness, dev-before-toolchain and both layout-guess forms: {listed:?}"
+        5,
+        "freed-port, pid-kill, pid-liveness and both layout-guess forms: {listed:?}"
     );
     for (check, reason) in [
         ("C39", "handed to a child that retries"),
         ("C53", "a handle this process owns"),
         ("C53", "the pid came from our own child handle"),
-        ("C119", "the image has the only compiler"),
         ("C120", "filler data only"),
         ("C120", "pinned layout"),
     ] {
@@ -411,36 +421,14 @@ fn a_new_check_gets_inline_waivers_from_the_engine_without_any_waiver_code() {
     assert!(check::report::format_text(&r).contains("waived CX1 a.txt:3  a TODO (until inline: tracked in the backlog)"));
 }
 
-/// The Rust check modules on disk (`src/check/c<n>.rs`; helpers such as `c53_liveness.rs` are not checks), as `c<n>`.
+/// The Rust check modules on disk (`src/check/c<n>.rs`; helpers such as `c53_liveness.rs` are not checks), as `c<n>`, in id order.
 fn rust_check_modules() -> Vec<String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/check");
-    let mut out: Vec<String> = std::fs::read_dir(&dir)
+    check::scan::numbered(&dir, "c")
         .unwrap()
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter_map(|f| f.strip_suffix(".rs").map(str::to_string))
-        .filter(|m| {
-            m.strip_prefix('c')
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-        })
-        .collect();
-    out.sort();
-    out
-}
-
-/// The `register_checks!` lines for these ids, as a mismatch prints them.
-fn macro_lines(ids: &[String]) -> String {
-    ids.iter()
-        .map(|id| format!("    {}::{id},", id.to_lowercase()))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// What `register_checks!` must hold: every `src/check/c<n>.rs` module, in id order (the order of `conformance/src/checks/index.mjs`
-/// while the JavaScript host had the checks).
-fn expected_registry(modules: &[String]) -> Vec<String> {
-    let mut mine: Vec<(u32, String)> = modules.iter().map(|m| (m[1..].parse().unwrap(), m.to_uppercase())).collect();
-    mine.sort();
-    mine.into_iter().map(|(_, id)| id).collect()
+        .into_iter()
+        .map(|n| format!("c{n}"))
+        .collect()
 }
 
 /// The ids `conformance.rust` of `conformance/paddock.ci.json` names, through the one accessor of that contract.
@@ -461,26 +449,22 @@ fn js_list() -> Vec<Value> {
     serde_json::from_slice(&js.stdout).unwrap()
 }
 
+/// The registry is written by build.rs from the files `src/check/c<n>.rs` (nothing names a check by hand): it holds exactly those, in id
+/// order, and `sources()` agrees with it.
 #[test]
 fn the_registry_is_one_list_in_id_order_and_names_every_check_module() {
     let reg = check::registry();
     let ids: Vec<String> = reg.iter().map(|c| c.id().to_string()).collect();
     assert_eq!(check::sources().iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>(), ids);
-    // The macro stays hand-written (Rust has no glob of modules): it is checked against the module files, and a mismatch prints the
-    // whole block to paste (ER-42).
-    let want = expected_registry(&rust_check_modules());
-    assert!(
-        ids == want,
-        "register_checks! in tools/paddock-dev/src/check/mod.rs must name every src/check/c<n>.rs in id order; replace its lines with\n{}",
-        macro_lines(&want)
-    );
+    let want: Vec<String> = rust_check_modules().iter().map(|m| m.to_uppercase()).collect();
+    assert_eq!(ids, want, "the registry must be every src/check/c<n>.rs in id order");
     for entry in check::conformance::list_checks(&reg).as_array().unwrap() {
         assert!(entry["file"].as_str().unwrap().ends_with(".rs"));
     }
 }
 
 /// Pair P3: a check that the JavaScript host no longer lists runs on the Rust host through `conformance.rust` of the contract, and that
-/// list holds nothing else; a check both hosts have (C139 until it is retired) stays in `conformance.only` and agrees on its metadata.
+/// list holds nothing else; a check both hosts have stays in `conformance.only` and agrees on its metadata.
 #[test]
 fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_lists() {
     let js = js_list();
@@ -506,21 +490,11 @@ fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_l
     }
 }
 
-#[test]
-fn a_new_rust_check_file_is_named_in_the_registry_message() {
-    let modules: Vec<String> = ["c119", "c39", "c53", "c999", "c1000"].map(String::from).to_vec();
-    let want = expected_registry(&modules);
-    assert_eq!(want, ["C39", "C53", "C119", "C999", "C1000"]);
-    assert_eq!(
-        macro_lines(&want[3..]),
-        "    c999::C999,\n    c1000::C1000,",
-        "the message gives the exact lines"
-    );
-}
-
 /// Every check the Rust host has and the JavaScript host does not has recorded JS answers to be held to: at least one file in
 /// `tests/fixtures/check/recorded`, `units` or the `expected.json` of C39 and C53, named after it (a check with none was ported without
-/// a parity proof).
+/// a parity proof). A check written in Rust from the start has no JavaScript answers to be held to: it declares `Origin::BornInRust`
+/// in its own `impl Check` (with its own fixtures in `tests/it/check_c<n>.rs`), and a check that says so and also has a JS module is an
+/// error (`check_lists.rs`).
 #[test]
 fn every_rust_only_check_has_recorded_js_answers() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check");
@@ -532,6 +506,18 @@ fn every_rust_only_check_has_recorded_js_answers() {
     for c in check::registry() {
         let id = c.id();
         if js.iter().any(|j| j["id"] == id) {
+            assert!(
+                c.origin() != check::Origin::BornInRust,
+                "{id} has a JS module, so it was not born in Rust: drop `fn origin` from its impl"
+            );
+            continue;
+        }
+        if c.origin() == check::Origin::BornInRust {
+            assert!(
+                dir.join("../../it").join(format!("check_{}.rs", id.to_lowercase())).is_file(),
+                "{id} is born in Rust and has no tests/it/check_{}.rs",
+                id.to_lowercase()
+            );
             continue;
         }
         let low = id.to_lowercase();

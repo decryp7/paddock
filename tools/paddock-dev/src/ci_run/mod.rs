@@ -19,9 +19,11 @@
 //! gives `i`; empty without a shard), as the end-to-end step did, and the download credential of `./dev` (`PADDOCK_DEV_TOKEN`) is not passed on. `export` in one line does not carry to the next (each line is its own shell, as before). `--heavy` puts each line through the machine-wide slot (ER-24), as the pre-push gate does.
 
 pub mod contract;
+pub mod select;
 
-use crate::ci_tool::{describe_status, error_line};
+use crate::log_text::{describe_status, error_line};
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
 use std::collections::HashMap;
 use std::io::Write;
@@ -43,13 +45,14 @@ pub struct RunArgs {
     /// Run every line even after one failed (the exit code is then 1); the default stops at the first failure.
     #[arg(long)]
     pub keep_going: bool,
-    /// Print the lines of the phase, one per line with the folder they run in, and run nothing.
+    /// Print the lines of the phase, one per line with the folder they run in, and run nothing. The run's selection
+    /// (`PADDOCK_PLAN_SELECTION`) does not narrow the list: it is what the contract declares.
     #[arg(long)]
     pub list: bool,
     /// The most seconds one line may run before its process tree is ended.
     #[arg(long, default_value_t = DEFAULT_MAX_SECS)]
     pub max_secs: u64,
-    /// Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_HEAVY`, else `heavy` on PATH.
+    /// Put every line through the machine-wide heavy slot (ER-24): `PADDOCK_THROTTLE`, else `throttle` on PATH.
     #[arg(long)]
     pub heavy: bool,
     /// The repository root (default: the folder with a `.git` above the current one).
@@ -125,7 +128,7 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
 pub fn run(args: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
     let stop = Arc::new(AtomicBool::new(false));
-    crate::pre_push::stop_on_signals(&stop);
+    crate::stop_signals::stop_on_signals(&stop);
     run_with(args, &env, &stop, out, err)
 }
 
@@ -160,21 +163,58 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
             );
         }
     };
-    let lines = match contract::phase_lines(&contract, &args.project, &args.phase).and_then(|l| expand(&l)) {
+    let mut lines = match contract::phase_lines(&contract, &args.project, &args.phase).and_then(|l| expand(&l)) {
         Ok(l) => l,
         Err(e) => return fail(out, e, "fix the phase in the project's paddock.ci.json"),
     };
-    let mut child_env = env.clone();
+    // The plan's selection of this project (ADR 0117 §5): a phase it does not keep is skipped, a test runner gets only its affected
+    // files. A value that cannot be read runs everything (never less than declared) and says so. `--list` answers what the phase
+    // declares, so the selection does not narrow it (a test that reads the contract from inside a CI job, train run 9240).
+    let id = select::project_id(&args.project);
+    let selection = if args.list {
+        ""
+    } else {
+        env.get(select::ENV).map(String::as_str).unwrap_or("")
+    };
+    match select::of(selection, &id) {
+        Ok(Some(n)) => {
+            if n.phases.as_ref().is_some_and(|p| !p.contains(&args.phase)) {
+                let _ = writeln!(
+                    out,
+                    "::notice::ci run {} {}: skipped, not run: this run's selection (the plan job's `selection` output: a smoke set or \
+                     affected tests, ADR 0117) does not keep this phase; the run declares that it was not complete",
+                    args.project, args.phase
+                );
+                return 0;
+            }
+            if !n.files.is_empty() {
+                let (narrowed, kept) = select::narrow_lines(&lines, &n.files);
+                let _ = writeln!(
+                    out,
+                    "::notice::ci run {} {}: only the affected test files run ({kept} test runner line(s) kept): {}",
+                    args.project,
+                    args.phase,
+                    n.files.values().flatten().cloned().collect::<Vec<_>>().join(" ")
+                );
+                lines = narrowed;
+            }
+        }
+        Ok(None) => {}
+        Err(e) => {
+            let _ = writeln!(out, "::warning::ci run {} {}: {e}; every line runs", args.project, args.phase);
+        }
+    }
+    let mut child_env = job_env(env);
     if args.project == "conformance" && contract.get("conformance").is_some() {
         match contract::conformance_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_ARGS".into(), a[1..].join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_RUST_ARGS".into(), a.join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), a.join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),
         }
@@ -182,10 +222,6 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     // The end-to-end step's index: `i` of a shard `i/N`, empty for a leg without one (the WebKit leg), so `bash -u` never meets it unset.
     let shard = env.get("E2E_SHARD").map(String::as_str).unwrap_or("");
     child_env.insert("E2E_INDEX".into(), shard.split('/').next().unwrap_or("").to_string());
-    // The commands never need the download credential of `./dev` itself: it does not reach the programs a contract runs.
-    for secret in ["PADDOCK_DEV_TOKEN", "BUILD_INPUTS_TOKEN"] {
-        child_env.remove(secret);
-    }
     if args.list {
         for l in &lines {
             match l {
@@ -199,19 +235,19 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
         }
         return 0;
     }
-    let heavy = if args.heavy { heavy_prefix(env) } else { Vec::new() };
+    let heavy = if args.heavy { throttle_prefix(env) } else { Vec::new() };
     if args.heavy && heavy.is_empty() {
         return fail(
             out,
-            "--heavy asked for the machine-wide slot, but neither PADDOCK_HEAVY nor `heavy` is available".into(),
-            "install tools/heavy (`cargo install --path tools/heavy --locked`), or run without --heavy",
+            "--heavy asked for the machine-wide slot, but neither PADDOCK_THROTTLE nor `throttle` is available".into(),
+            "install tools/throttle (`cargo install --path tools/throttle --locked`), or run without --heavy",
         );
     }
     execute(args, &root, &lines, &child_env, &heavy, stop, out)
 }
 
-fn heavy_prefix(env: &HashMap<String, String>) -> Vec<String> {
-    crate::pre_push::exec::heavy_prefix(env, &|p| crate::pre_push::exec::on_path(env, p))
+fn throttle_prefix(env: &HashMap<String, String>) -> Vec<String> {
+    crate::throttle::throttle_prefix(env, &|p| crate::pathfind::on_path(env, p))
 }
 
 fn execute(
@@ -229,7 +265,7 @@ fn execute(
         let (text, cwd) = match l {
             Line::Cd(dir) => {
                 let _ = writeln!(out, "+ cd {dir}");
-                if !root.join(dir).is_dir() {
+                if !(crate::pathfind::exists_exact(root, dir) && root.join(dir).is_dir()) {
                     let cause = format!("ci run {} {}: command failed (exit 1): cd {dir}", args.project, args.phase);
                     let _ = writeln!(
                         out,
@@ -288,9 +324,24 @@ fn execute(
     if failed == 0 { 0 } else { 1 }
 }
 
+/// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not
+/// reach the programs a contract runs.
+pub const JOB_ENV_DROPPED: [&str; 2] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN"];
+
+/// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
+/// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line
+/// with it, and the member gate's test rows (`tests <ws>`) take it, less the secrets (`pre_push::exec`), instead
+/// of a list of their own that twice differed from CI (`USER` missing; train 2026-11-26-g).
+pub fn job_env(env: &HashMap<String, String>) -> HashMap<String, String> {
+    env.iter()
+        .filter(|(k, _)| !JOB_ENV_DROPPED.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
 /// The variable through which the push gate hands the executor the build folder of the `cargo nextest run` line of a phase. Not a
 /// `CARGO_*` name: sccache hashes those into its cache key, so the folder goes in as `--config build.target-dir=...` instead.
-pub const GATE_TARGET_DIR: &str = "PADDOCK_GATE_TARGET_DIR";
+pub const GATE_TARGET_DIR: &str = PADDOCK_GATE_TARGET_DIR.name;
 
 /// `line` with the build folder as cargo configuration after `cargo nextest run`, when it is such a line that names no folder
 /// itself (the one accessor of the configuration is [`crate::cargo_target::config_value`]).

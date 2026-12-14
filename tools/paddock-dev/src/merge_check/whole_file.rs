@@ -7,9 +7,10 @@
 //! follow their generator, which is flagged itself.
 
 use super::generated::Generated;
-use super::git::AutoMerge;
-use super::git::short;
-use super::{Finding, Kind, trailers};
+use super::{Finding, Kind};
+use crate::git::AutoMerge;
+use crate::git::short;
+use crate::trailers;
 use std::collections::HashMap;
 
 fn image(path: &str) -> bool {
@@ -78,6 +79,7 @@ pub fn check(parents: &[String], index: usize, l: &Listings, message: &str, gene
             continue;
         }
         out.push(Finding {
+            commit: None,
             kind: Kind::WholeFile,
             subject: path.clone(),
             detail: format!(

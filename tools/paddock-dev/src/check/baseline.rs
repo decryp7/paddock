@@ -10,6 +10,7 @@
 
 use super::finding::Finding;
 use super::jsre::is_js_space;
+use paddock_ci_config::settings::PADDOCK_BASE_REF;
 use paddock_proc::{Limits, run_bounded};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -152,8 +153,44 @@ pub fn reconcile<T>(
     }
 }
 
+/// Files git's own rename detection pairs between two trees: old path to new path.
+pub type Renames = HashMap<String, String>;
+
+/// Gives an entry the path its file has now ([`growth_following`]).
+pub type Rekey<'a, T> = dyn Fn(T, &Renames) -> T + 'a;
+
+/// The merge base of HEAD and `base_ref`, read against the commit the ref means NOW ([`crate::base_ref::resolve`]: a remote's branch is
+/// asked for, never a stale local ref; user decision 336); on the target branch itself (HEAD is its own merge base) the commit's first
+/// parent. A base that cannot be resolved is the error, so a growth check reports "not measured" with the cause.
+pub(super) fn merge_base(root: &Path, base_ref: &str) -> Result<String, (String, String)> {
+    let head = git(root, &["rev-parse", "HEAD"])?.trim_matches(is_js_space).to_string();
+    let tip = crate::base_ref::resolve(root, base_ref).map_err(|why| (format!("Command failed: git merge-base HEAD {base_ref}"), why))?;
+    let base = git(root, &["merge-base", "HEAD", &tip])?.trim_matches(is_js_space).to_string();
+    if base == head {
+        return Ok(git(root, &["rev-parse", "HEAD^1"])?.trim_matches(is_js_space).to_string());
+    }
+    Ok(base)
+}
+
+/// The files renamed between `base` and the work tree (committed, staged or not yet committed), as `git diff -M` reports them, read with
+/// the one `git diff` parser ([`crate::git_diff`], ER-22, ER-42). A register keyed by path follows a rename: its entry counts for
+/// the new path, which is neither growth nor a reason to ask the user (ER-46). A rename that changed content is a rename too; whether the
+/// entry still fits is the register's own judgement of the moved text. Empty when git cannot say (a path git quotes, a failed run): the
+/// stricter reading.
+pub fn renames(root: &Path, base: &str) -> Renames {
+    let mut args = vec!["diff", "--diff-filter=R"];
+    args.extend(crate::git_diff::DIFF_FLAGS);
+    args.push(base);
+    let Ok(text) = git(root, &args) else { return Renames::new() };
+    crate::git_diff::parse(&text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|f| f.old_path.map(|old| (old, f.path)))
+        .collect()
+}
+
 /// `git args` in `root`: standard output, or the error line the JavaScript reports (`Command failed: git ...`) and the standard error.
-fn git(root: &Path, args: &[&str]) -> Result<String, (String, String)> {
+pub(super) fn git(root: &Path, args: &[&str]) -> Result<String, (String, String)> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(args);
     let failed = |e: String| (format!("Command failed: git {}", args.join(" ")), e);
@@ -167,14 +204,14 @@ fn git(root: &Path, args: &[&str]) -> Result<String, (String, String)> {
 /// The ref every baseline's and allow list's growth is measured against: `explicit` (the run's own), else `PADDOCK_BASE_REF`, else
 /// `origin/main`; an empty value is unset. The ONE place that reads `PADDOCK_BASE_REF` (ER-21: C53, C71, C115, C104 and the shared
 /// allow-list reader each read it or forgot it, and a member branch of a train was measured against main, so the train's own entries
-/// counted as its growth). CI's conformance and train-gates jobs and `./dev check --pre-push` set it to the branch's target (the train
+/// counted as its growth). CI's conformance job and `./dev check --pre-push` set it to the branch's target (the train
 /// before, for a train member). A deliberate change of meaning for the blocking baselines (C53, C71, C104, C115): the target branch
 /// instead of `origin/main` (ADR 0098, amendment). JavaScript host: `targetRef` in `conformance/src/util/baseline.mjs`.
 pub fn target_ref(explicit: Option<&str>) -> String {
     explicit
         .filter(|r| !r.is_empty())
         .map(str::to_string)
-        .or_else(|| std::env::var("PADDOCK_BASE_REF").ok().filter(|r| !r.is_empty()))
+        .or_else(|| std::env::var(PADDOCK_BASE_REF.name).ok().filter(|r| !r.is_empty()))
         .unwrap_or_else(|| "origin/main".into())
 }
 
@@ -207,7 +244,8 @@ pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str,
             format!("{FETCH_FIX} A gate that cannot see its target does not pass (ADR 0089)."),
         )
         .unwaivable()
-        .with_outcome(super::outcome::Outcome::NotMeasured);
+        .with_outcome(super::outcome::Outcome::NotMeasured)
+        .as_base_note();
     }
     let fix = if matches!(why, Unmeasured::BaselineUnparsed(_)) {
         PARSE_FIX
@@ -222,6 +260,7 @@ pub fn unmeasured_finding(ci: bool, id: &str, rule: u32, file: &str, what: &str,
         format!("{what}'s shrink-only rule is not enforced here: {}", why.reason()),
         fix,
     )
+    .as_base_note()
 }
 
 /// Whether `root` is a git work tree git itself accepts (a folder with a stray `.git` file, as a fixture has, is not).
@@ -249,6 +288,8 @@ pub enum Growth<T> {
         added: usize,
         /// Entries it has under another exact key.
         moved: Vec<Moved<T>>,
+        /// The exact keys of the added entries, sorted: what the user's approval of the growth names ([`super::growth_approval`]).
+        fresh: Vec<String>,
     },
     /// Not measurable here: a warning (an error in CI for [`Unmeasured::NoBase`]), never silence.
     Unmeasured(Unmeasured),
@@ -286,15 +327,25 @@ pub fn growth<T: Clone>(
     exact: &dyn Fn(&T) -> String,
     loose: Option<&dyn Fn(&T) -> String>,
 ) -> Growth<T> {
-    let lookup = || -> Result<String, (String, String)> {
-        let head = git(root, &["rev-parse", "HEAD"])?.trim_matches(is_js_space).to_string();
-        let mut base = git(root, &["merge-base", "HEAD", base_ref])?.trim_matches(is_js_space).to_string();
-        if base == head {
-            base = git(root, &["rev-parse", "HEAD^1"])?.trim_matches(is_js_space).to_string();
-        }
-        Ok(base)
-    };
-    let base = match lookup() {
+    growth_following(root, base_ref, path, current, entries_of, exact, loose, None)
+}
+
+/// [`growth`] for a register keyed by file path: `rekey(entry, renames)` gives an entry the path git's rename detection says its file
+/// has now ([`renames`], merge base to tree), and is applied to the merge base's entries and to the current ones alike, so an entry
+/// that follows a pure move, written under the old path or rewritten to the new one, is the same entry, not growth (ER-46: only a new
+/// entry needs the user). `None` is [`growth`].
+#[allow(clippy::too_many_arguments, reason = "growth's own arguments and the one rekey hook")]
+pub fn growth_following<T: Clone>(
+    root: &Path,
+    base_ref: &str,
+    path: &str,
+    current: &[T],
+    entries_of: &dyn Fn(&str) -> Option<Vec<T>>,
+    exact: &dyn Fn(&T) -> String,
+    loose: Option<&dyn Fn(&T) -> String>,
+    rekey: Option<&Rekey<'_, T>>,
+) -> Growth<T> {
+    let base = match merge_base(root, base_ref) {
         Ok(b) => b,
         Err((msg, _)) => {
             let first: String = msg.split('\n').next().unwrap_or("").chars().take(120).collect();
@@ -327,8 +378,22 @@ pub fn growth<T: Clone>(
             Vec::new()
         }
     };
-    let r = reconcile(current, &old, exact, loose, &|_, _| true);
+    let (current, old): (Vec<T>, Vec<T>) = match rekey {
+        Some(rekey) => {
+            let map = renames(root, &base);
+            (
+                current.iter().map(|e| rekey(e.clone(), &map)).collect(),
+                old.into_iter().map(|e| rekey(e, &map)).collect(),
+            )
+        }
+        None => (current.to_vec(), old),
+    };
+    let (current, old) = (&current[..], &old[..]);
+    let r = reconcile(current, old, exact, loose, &|_, _| true);
+    let mut fresh: Vec<String> = r.fresh.iter().map(|&n| exact(&current[n])).collect();
+    fresh.sort_unstable();
     Growth::Added {
+        fresh,
         base,
         added: r.fresh.len(),
         moved: r
@@ -374,7 +439,10 @@ mod tests {
         let no_base = Unmeasured::NoBase("no merge base (x)".into());
         let local = unmeasured_finding(false, "CX", 21, "f.json", "the baseline", &no_base);
         assert_eq!((local.severity, local.unwaivable), (super::super::finding::Severity::Warn, false));
+        // Typed, never the text (ER-42): both the warning and the CI error say they are about the base, not about the code.
+        assert_eq!(local.base, Some(super::super::finding::BaseFinding::Note));
         let ci = unmeasured_finding(true, "CX", 21, "f.json", "the baseline", &no_base);
+        assert_eq!(ci.base, Some(super::super::finding::BaseFinding::Note));
         assert_eq!(
             (ci.severity, ci.unwaivable, ci.outcome),
             (
@@ -527,5 +595,26 @@ mod tests {
             growth(d.path(), "main", "l.txt", &current, &of, &exact, None),
             Growth::Added { added: 3, .. }
         ));
+    }
+
+    /// User decision 336, caller class "checks" (growth, renames, moves): a clone whose `origin/main` and `main` are stale still gets
+    /// the merge base of the remote's real tip, so the topic is not blamed for what main took since. Red before the resolver: the
+    /// merge base was the stale tracking ref's commit.
+    #[test]
+    fn the_merge_base_is_the_remotes_tip_not_a_stale_main_or_tracking_ref() {
+        let s = crate::base_ref::fixture::stale();
+        for base_ref in ["origin/main", "main"] {
+            assert_eq!(merge_base(&s.clone, base_ref).unwrap(), s.tip, "base {base_ref}");
+        }
+    }
+
+    /// Positive control, not measured: a remote that cannot be asked is an error with the cause, not the stale ref's merge base.
+    #[test]
+    fn a_remote_that_cannot_be_asked_gives_no_merge_base() {
+        let s = crate::base_ref::fixture::stale();
+        let gone = s.dir.path().join("gone.git");
+        crate::base_ref::fixture::git(&s.clone, &["remote", "set-url", "origin", gone.to_str().unwrap()]);
+        let (msg, why) = merge_base(&s.clone, "origin/main").unwrap_err();
+        assert!(format!("{msg} {why}").contains("cannot ask origin"), "{msg} {why}");
     }
 }

@@ -11,8 +11,9 @@ import { test } from 'node:test';
 import { executableIn, platformId } from '../ci/install-test-browser.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, stepsOf } from './lib/workflow.mjs';
+import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
 import { PADDOCK } from './helpers.mjs';
+import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
 const WORKFLOWS = join(PADDOCK, '.gitea', 'workflows');
@@ -125,7 +126,7 @@ test('in a job that moves the checkout (stable-workspace), every upload-artifact
   for (const file of readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x))) {
     for (const job of parseJobs(read(join(WORKFLOWS, file)))) {
       if (!stable.test(job.text)) continue;
-      for (const step of parseSteps(job.text).filter((st) => /actions\/upload-artifact@/.test(st.uses ?? ''))) {
+      for (const step of parseSteps(job.text).filter((st) => /(actions\/|gitea-)upload-artifact@/.test(st.uses ?? ''))) {
         const path = /^\s+path: (.+)$/m.exec(step.text)?.[1] ?? '';
         // A path that is not a build output (a failure report under the app, uploaded `if: failure()`) is judged by its step.
         if (/if: failure\(\)/.test(step.text)) continue;
@@ -138,20 +139,56 @@ test('in a job that moves the checkout (stable-workspace), every upload-artifact
   assert.ok(checked >= 1, 'app-release.yml at least');
 });
 
+// Every workflow and workflow template, not only the shared actions and the app workflows.
+const allWorkflowFiles = () =>
+  ['workflows', 'workflow-templates'].flatMap((d) =>
+    readdirSync(join(PADDOCK, '.gitea', d)).filter((f) => /\.ya?ml$/.test(f)).map((f) => join(PADDOCK, '.gitea', d, f)));
+
+// Gitea 28 lists only v4 artifacts, and the upstream v4 actions refuse a Gitea server (GHESNotSupportedError): only these forks
+// work, pinned by digest because they have no tags (docs/research/2026-11-ci-artifacts-v4.md). ci.yml and the release path share them.
+const ARTIFACT_FORKS = {
+  'ChristopherHX/gitea-upload-artifact': '81f940d004763f986ba3582c007fd842dd5cb0d7',
+  'ChristopherHX/gitea-download-artifact': '75635f32b4c1c41c4b3d64e8f85210112ed4c9c7',
+};
+const ARTIFACT_STEP = /^\s*(?:- )?uses:\s*(\S*(?:upload|download)-artifact)@(\S+)/gm;
+const wrongArtifactSteps = (text) => [...text.matchAll(ARTIFACT_STEP)].filter(([, action, ref]) => ARTIFACT_FORKS[action] !== ref);
+
 test('the shared actions follow the repo rules: no AI attribution text, Gitea-compatible artifact actions', () => {
-  for (const f of [...names.map((n) => join(ACTIONS, n, 'action.yml')), ...workflows.map((w) => join(WORKFLOWS, w))]) {
+  for (const f of [...names.map((n) => join(ACTIONS, n, 'action.yml')), ...workflows.map((w) => join(WORKFLOWS, w)), ...allWorkflowFiles()]) {
     const text = read(f);
     assert.doesNotMatch(text, /Co-Authored-By|Generated with/i, f);
-    assert.doesNotMatch(text, /actions\/(?:upload|download)-artifact@v4/, `${f}: Gitea supports v3 only`);
+    for (const [line, action, ref] of wrongArtifactSteps(text)) {
+      assert.fail(`${f}: "${line.trim()}": ${action}@${ref} must be the Gitea v4 fork pinned to its digest (${ARTIFACT_FORKS[action] ?? 'no such fork'})`);
+    }
   }
 });
 
-test('setup-rust declares the sccache backend inputs: local disk by default, Redis only when asked for', () => {
+test('positive control: a v3, an upstream v4 or an unpinned artifact step is seen by the artifact-fork check', () => {
+  assert.equal(wrongArtifactSteps('      - uses: actions/upload-artifact@v3\n').length, 1);
+  assert.equal(wrongArtifactSteps('        uses: actions/download-artifact@9bc31d5ccc31df68ecc42ccf4149144866c47d8a # v3\n').length, 1);
+  assert.equal(wrongArtifactSteps('      - uses: actions/upload-artifact@v4\n').length, 1);
+  assert.equal(wrongArtifactSteps('      - uses: ChristopherHX/gitea-upload-artifact@main\n').length, 1);
+  assert.equal(wrongArtifactSteps(`      - uses: ChristopherHX/gitea-upload-artifact@${ARTIFACT_FORKS['ChristopherHX/gitea-upload-artifact']} # v4\n`).length, 0);
+});
+
+test('no workflow, action or doc switches the compile cache by a repository variable any more (user decision 2026-11-21)', () => {
+  const files = spawnSync('git', ['ls-files', '.gitea', 'docs', 'tools', 'conformance', 'scripts', 'AGENTS.md'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  assert.ok(files.length > 50, 'the file list was read');
+  const hits = files.filter((f) => !/\.test\.mjs$/.test(f) && /\.(ya?ml|md|rs|mjs|sh|tsv|toml)$/.test(f) && read(join(PADDOCK, f)).includes('PADDOCK_CI_SCCACHE_BACKEND'));
+  assert.deepEqual(hits, [], 'PADDOCK_CI_SCCACHE_BACKEND is gone: the default is s3, ci.yml\'s sccache_backend input overrides one run');
+  // The override stays, and only as ci.yml's dispatch input.
+  assert.match(read(join(WORKFLOWS, 'ci.yml')), /\n {6}sccache_backend:\n {8}description: /);
+});
+
+test('setup-rust declares the sccache backend inputs: s3 by default, Redis only when asked for', () => {
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
   const declared = declaredInputs(text);
   for (const i of ['sccache-backend', 'sccache-redis-endpoint', 'sccache-redis-db', 'sccache-s3-access-key-id', 'sccache-s3-secret-access-key', 'sccache-s3-endpoint', 'sccache-s3-bucket']) assert.ok(declared.includes(i), `${i} is declared`);
-  // The switch is the Gitea variable, local when it is unset (ER-41: s3 only after its first green run).
-  assert.match(text, /sccache-backend:\n(?:.*\n)*?\s+default: \$\{\{ github\.event\.inputs\.sccache_backend \|\| vars\.PADDOCK_CI_SCCACHE_BACKEND \|\| 'local' \}\}/);
+  // s3 is the default (user decision 2026-11-21); the dispatch input of ci.yml is the only one-run override, no Gitea variable.
+  assert.match(text, /sccache-backend:\n(?:.*\n)*?\s+default: \$\{\{ github\.event\.inputs\.sccache_backend \|\| 's3' \}\}/);
+  // The S3 guard asks the release condition itself (kit.sh release-path), never PADDOCK_DEV_DOWNLOAD, which the same step sets for a job with no read token.
+  assert.match(text, /echo "release=\$\(bash "[^"\n]*kit\.sh" release-path\)" >> "\$GITHUB_OUTPUT"/);
+  assert.match(text, /PADDOCK_CI_RELEASE: \$\{\{ steps\.kit\.outputs\.release \}\}/);
   // The S3 key reaches the one step that runs ./dev ci setup-rust, never $GITHUB_ENV or another step (conformance C141 checks the callers).
   assert.equal(text.split('PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ inputs.sccache-s3-secret-access-key }}').length - 1, 1, 'one step receives the secret');
   assert.doesNotMatch(text, /GITHUB_ENV.*S3_SECRET/);
@@ -205,7 +242,7 @@ function runToolchainStep(env, { toolchains = '', components = '', targets = '',
   const dir = mkdtempSync(join(tmpdir(), 'paddock-rustup-'));
   const text = read(join(ACTIONS, 'setup-rust', 'action.yml'));
   const at = text.indexOf('- name: Rust toolchain\n');
-  const block = text.slice(at, text.indexOf('    # Every Rust job gets', at));
+  const block = text.slice(at, text.indexOf('    # ./dev\'s own binary through the Actions cache', at));
   const body = block.slice(block.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
   mkdirSync(join(dir, 'bin'));
   const calls = join(dir, 'calls');
@@ -387,7 +424,7 @@ test('setup-rust uses ./dev only off the release path, and never a stored tool b
   assert.ok(text.indexOf('- name: Rust toolchain') < text.indexOf('- name: Compile cache and Tauri libraries'));
 });
 
-// Review of ci-in-rust step 1 (P1): ci.yml's wiki, heavy and crates jobs ran setup-rust's ./dev without the tag rule, so a rule 54
+// Review of ci-in-rust step 1 (P1): ci.yml's wiki, throttle and crates jobs ran setup-rust's ./dev without the tag rule, so a rule 54
 // dispatch could take a stored tool binary. Every job that uses the action from this repository carries the rule in its env.
 test('every job that uses setup-rust sets the tag rule for ./dev (it runs ./dev ci setup-rust)', () => {
   const missing = [];
@@ -402,7 +439,7 @@ test('every job that uses setup-rust sets the tag rule for ./dev (it runs ./dev 
   assert.ok(seen >= 15, `the jobs that use setup-rust are found (${seen})`);
   assert.deepEqual(missing, [], 'these jobs run setup-rust without PADDOCK_DEV_DOWNLOAD set by the tag rule in the job env');
   const kit = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  assert.match(read(join(PADDOCK, 'conformance/ci/kit.sh')), /tools\/paddock-dev\/Cargo\.toml" \]; then echo "shell/, 'a checkout without the tool (another repository) keeps the shell steps');
+  assert.match(read(join(PADDOCK, 'conformance/ci/kit.sh')), /tools\/paddock-dev\/Cargo\.toml" \]; then echo "no tools\/paddock-dev in this checkout"[\s\S]*echo "shell \$why"/, 'a checkout without the tool (another repository) keeps the shell steps');
 });
 
 // docs/plans/ci-in-rust.md, WP-1: the build-jobs and job-isolation actions (and the path and port calls of workflows) run ./dev through
@@ -488,7 +525,7 @@ test('the sccache-stats action prints the statistics and tolerates a missing scc
     }
     return found;
   };
-  const rustJobs = ['ipc-endpoints', 'ui', 'e2e', 'conformance', 'tools', 'wiki', 'heavy', 'icons', 'eslint-preset', 'crates', 'crate', 'audit', 'train-gates', 'app', 'paddock-dev']; // audit: ./dev audit compare; conformance: ./dev gates check (C100, ADR 0060)
+  const rustJobs = ['paddock-dev', 'ui', 'e2e', 'e2e-webkit', 'conformance', 'tools', 'crates', 'crate', 'app', 'quick']; // quick: ./dev audit compare and the heavy tool; conformance: ./dev gates check (C100, ADR 0060)
   assert.deepEqual(jobsUsing('setup-rust'), rustJobs, 'setup-rust in every job that builds Rust');
   assert.deepEqual(jobsUsing('sccache-stats'), rustJobs, 'stats after each');
   assert.doesNotMatch(ci, /setup-rust\n\s+if: runner\.os/, 'no OS leg is left out');
@@ -547,7 +584,7 @@ function runSccacheStep(env, shim = 'true') {
   const block = text.slice(at, text.indexOf('- name: Linux dependencies', at));
   const body = block.slice(block.indexOf('run: |\n') + 'run: |\n'.length).split('\n').map((l) => l.slice(8)).join('\n');
   mkdirSync(join(dir, 'bin'));
-  writeFileSync(join(dir, 'bin', 'sccache'), `#!/bin/sh\n[ "$1" = --version ] && echo sccache 0.19.0\n${shim}\nexit 0\n`);
+  writeFileSync(join(dir, 'bin', 'sccache'), `#!/bin/sh\n[ "$1" = --version ] && echo sccache 0.20.1\n${shim}\nexit 0\n`);
   chmodSync(join(dir, 'bin', 'sccache'), 0o755);
   writeFileSync(join(dir, 'step.sh'), body.replaceAll('${{ github.action_path }}', action));
   const ghEnv = join(dir, 'github-env');
@@ -609,7 +646,7 @@ test('the sccache pin is still the release that expands cargo\'s @argfile (LEGAC
   for (const pin of [shell, rust]) {
     assert.equal(
       pin,
-      '0.19.0',
+      '0.20.1',
       'sccache was bumped: check whether it now passes a response file through (mozilla/sccache#2787), then remove LEGACY_BUILD_DIR_LAYOUT or update this pin.',
     );
   }
@@ -620,8 +657,8 @@ test('the sccache pin is still the release that expands cargo\'s @argfile (LEGAC
 // key (every CARGO_* variable is hashed), a --config flag does not reach `tauri build`, and app copies drift (rule 43).
 test('every job that builds Rust on a host sets its build folder with the build-folder action, in a stable checkout', () => {
   const uses = [];
-  // Still on CARGO_TARGET_DIR, to move next: the release and smoke workflows of the reference apps. No other workflow may join them.
-  const notYet = ['service-smoke.yml', 'shell-demo-release.yml', 'workbench-demo-release.yml'];
+  // Still on CARGO_TARGET_DIR, to move next: the release workflows of the reference apps. No other workflow may join them.
+  const notYet = ['shell-demo-release.yml', 'workbench-demo-release.yml'];
   for (const file of readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x))) {
     const text = read(join(WORKFLOWS, file));
     const body = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
@@ -805,6 +842,12 @@ test('stable-workspace keeps a clone at the stable path at the checkout\'s commi
   assert.ok(!existsSync(join(stable, 'left-over.rs')));
 });
 
+// The register of the repository's test time limits (docs/test-time-limits.json), read through its JSON.
+function testLimitClass(name) {
+  const register = JSON.parse(readFileSync(new URL('../../docs/test-time-limits.json', import.meta.url), 'utf8'));
+  return register.classes[name];
+}
+
 // CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
 // a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
 test('stable-workspace ends a hung phase with one ::error:: line naming it, and logs the duration of every phase', () => {
@@ -813,13 +856,15 @@ test('stable-workspace ends a hung phase with one ::error:: line naming it, and 
   mkdirSync(bin);
   // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
   writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
-  const started = Date.now();
-  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: '2' });
-  assert.ok(Date.now() - started < 30_000, 'the step ended by itself, long before the sleeping mv');
+  // The limit bounds every phase, so it must stay above the slowest healthy one on a busy machine: the class "script-phase" of
+  // docs/test-time-limits.json (decision 392). The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase
+  // proves the step ended by its limit, because the sleeping mv would otherwise end it with the move done.
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) });
   assert.notEqual(r.status, 0);
   const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(errors.length, 1, r.stdout);
-  assert.match(errors[0], /stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within 2 s/);
+  assert.match(errors[0], new RegExp(`stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within ${limit} s`));
   assert.match(errors[0], /waiting for a lock/, 'the last output of the phase is in the message');
   assert.match(errors[0], /Next step:/);
   assert.match(r.stdout, /stable-workspace: resolve the job slot's kept folder: done in \d+ s/);
@@ -891,7 +936,7 @@ test('stable-workspace leaves Linux containers alone and never fails a job it ca
 test('CI moves the checkout to a stable path on the host runners only, after Git bash is on PATH on Windows', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const jobs = parseJobs(ci).filter((j) => j.text.includes('uses: ./.gitea/actions/kept-clone'));
-  assert.deepEqual(jobs.map((j) => j.id), ['crate', 'app', 'paddock-dev'], 'the crate job, the apps\' host legs and the developer tool');
+  assert.deepEqual(jobs.map((j) => j.id), ['paddock-dev', 'crate', 'app'], 'the developer tool (first: the longest job, 2026-11-25), the crate job and the apps\' host legs');
   for (const job of jobs) {
     const at = job.text.indexOf('uses: ./.gitea/actions/kept-clone');
     assert.match(job.text.slice(at, at + 160), /\n\s+if: runner\.os != 'Linux'/, `${job.id}: host runners only; on Windows \`shell: bash\` before Git bash is on PATH resolves to WSL`);
@@ -910,18 +955,26 @@ test('the test browser of a host job lives in a kept folder of its job slot, out
   assert.ok(ci.indexOf('PADDOCK_TEST_BROWSER_DIR') < ci.indexOf('uses: ./.gitea/actions/install-test-browser'), 'the folder is chosen before the browser is installed');
 });
 
-test('the WebKit job runs on the Mac runner for pushes to main and v* tags only, and runs the three WebKit projects', () => {
+test('the WebKit job runs on Linux in the CI image when the planner says so (a v* tag, the nightly, the webkit input) and runs the three WebKit projects', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const on = ci.match(/^on:\n((?:[ \t]+.*\n|\n)+)/m)?.[1] ?? '';
   assert.match(on, /push:\n\s+branches: \[main\]\n\s+tags: \["v\*"\]/, 'a push is only main or a v* tag');
   const job = ci.match(/^  e2e-webkit:\n((?:    .*\n|\n)+)/m)?.[1] ?? '';
   assert.notEqual(job, '', 'the e2e-webkit job exists');
-  assert.match(job, /runs-on: macos-latest/);
-  const cond = job.match(/^    if: (.*)$/m)?.[1] ?? '';
-  assert.match(cond, /github\.event_name == 'push'/, 'never a pull request or a manual run');
-  assert.match(cond, /github\.ref == 'refs\/heads\/main'/);
-  assert.match(cond, /startsWith\(github\.ref, 'refs\/tags\/v'\)/);
-  assert.doesNotMatch(cond, /pull_request|workflow_dispatch/);
+  // The CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), where Playwright's WebKit cannot
+  // register with WindowServer: the job runs Playwright's WebKit on Linux, in the image that bakes it in.
+  assert.match(job, /^    runs-on: ubuntu-latest$/m);
+  assert.match(job, /^      image: dev\.decryptology\.net\/decryp7\/paddock-ci:v\d+$/m);
+  assert.doesNotMatch(job, /macos|caffeinate/);
+  // One expression for WebKit (ADR 0113): the planner's `webkit` output (plan_ci::wants_webkit: a tag, the nightly, the webkit input),
+  // which the scope the run declares also reads. The workflow keeps no second condition that could drift from it. The Chromium reference
+  // job reads the same value (user, 2026-11-24: the reference apps' browser jobs are the nightly's, never a branch's or a train's).
+  for (const id of ['e2e-webkit', 'e2e']) {
+    const block = ci.match(new RegExp(`^  ${id}:\\n((?:    .*\\n|\\n)+)`, 'm'))?.[1] ?? '';
+    const cond = block.match(/^    if: (.*)$/m)?.[1] ?? '';
+    assert.match(cond, /needs\.plan\.outputs\.webkit == 'true'/, `${id}: the planner decides whether it runs`);
+    assert.doesNotMatch(cond, /pull_request|inputs\.webkit|github\.ref/);
+  }
   for (const project of ['gallery-webkit', 'shell-demo-webkit', 'workbench-demo-webkit']) assert.match(job, new RegExp(`--project=${project}`));
   assert.match(job, /PADDOCK_WEBKIT: "1"/, 'the projects exist only with PADDOCK_WEBKIT');
 });
@@ -1032,12 +1085,20 @@ test('build-folder keeps a host job\'s build folder outside the checkout as carg
   const mac = runBuildFolder('macOS');
   assert.equal(mac.status, 0, mac.stderr + mac.stdout);
   const kept = join(mac.root, 'home', '.paddock-ci', 'target-spotter-rust-s1');
-  assert.equal(mac.ci.split('\n').slice(1).join('\n'), `[build]\ntarget-dir = '${kept}'\n`, 'cargo reads the folder from the included ci.toml');
+  assert.equal(
+    mac.ci.split('\n').slice(1).join('\n'),
+    `[build]\ntarget-dir = '${kept}'\n[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${kept}=/paddock-target']\n`,
+    'cargo reads the folder from the included ci.toml, and the folder is remapped to one fixed name (the same bytes in any slot)',
+  );
   assert.match(mac.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${kept}$`, 'm'));
   assert.ok(existsSync(kept), 'the kept folder exists');
   const linux = runBuildFolder('Linux');
   assert.equal(linux.status, 0, linux.stderr + linux.stdout);
-  assert.equal(linux.ci, null, 'no ci.toml in a container (an old one is removed)');
+  assert.equal(
+    linux.ci.split('\n').slice(1).join('\n'),
+    `[target.'cfg(all())']\nrustflags = ['--remap-path-prefix=${linux.ws}/target=/paddock-target']\n`,
+    'a container builds in cargo\'s default target/ (no target-dir); the old file is replaced by the remap',
+  );
   assert.match(linux.env, new RegExp(`^PADDOCK_BUILD_FOLDER=${linux.ws}/target$`, 'm'));
   const missing = runBuildFolder('macOS', { include: false });
   assert.notEqual(missing.status, 0, 'a workspace whose config does not include ci.toml would silently build elsewhere');
@@ -1099,17 +1160,37 @@ test('every e2e job of every kit app, ci.yml and debrief.yml runs on a port no o
   }
 });
 
-test('app-gates tests last-packages apart on Linux only, and a host leg leaves them out of clippy, tests and doc tests', () => {
+test('app-gates tests last-packages apart on Linux only, and a host leg leaves them out of clippy and tests; no doc tests run', () => {
   const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
   assert.match(gates, /for pkg in \$LAST_PACKAGES; do exclude\+=\(--exclude "\$pkg"\); last\+=\(-p "\$pkg"\); done/, 'one list feeds the exclusions and the separate run');
-  assert.match(gates, /step \$\{wrap\[@\]\+"\$\{wrap\[@\]\}"\} cargo nextest run --workspace \$\{exclude\[@\]\+"\$\{exclude\[@\]\}"\}/, 'the workspace run never includes them');
-  assert.match(gates, /if \[ "\$RUNNER_OS" = Linux \] && \[ \$\{#last\[@\]\} -gt 0 \]; then step \$\{wrap\[@\]\+"\$\{wrap\[@\]\}"\} cargo nextest run \$\{last\[@\]\+"\$\{last\[@\]\}"\}/, 'Linux runs them after the rest');
-  assert.match(gates, /step cargo clippy --workspace \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
-  assert.match(gates, /step cargo test --workspace \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\} --doc/, 'doc tests: excluded on a host only');
+  assert.match(gates, /scope=\(--workspace\)/, 'the default scope is the whole workspace');
+  assert.match(gates, /sel=\("\$\{scope\[@\]\}" \$\{exclude\[@\]\+"\$\{exclude\[@\]\}"\}/, 'the workspace run never includes them');
+  assert.match(gates, /if \[ "\$RUNNER_OS" = Linux \] && \[ \$\{#last\[@\]\} -gt 0 \]; then\n\s+sel=\(\$\{last\[@\]\+"\$\{last\[@\]\}"\}/, 'Linux runs them after the rest');
+  assert.match(gates, /step cargo clippy "\$\{scope\[@\]\}" \$\{hostexclude\[@\]\+"\$\{hostexclude\[@\]\}"\}/, 'clippy: excluded on a host only');
+  assert.doesNotMatch(gates, /cargo test\b[^\n]*--doc/, 'doc tests are off (crates/README.md, "Doctests")');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /rust-checks: \$\{\{ matrix\.rust_checks \}\}/, 'ci.yml hands rustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /host-rust-checks: \$\{\{ matrix\.host_rust_checks \}\}/, 'ci.yml hands hostRustChecks to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /notices: \$\{\{ matrix\.notices \}\}/, 'ci.yml hands the notices check to app-gates');
   assert.match(read(join(WORKFLOWS, 'ci.yml')), /last-packages: \$\{\{ matrix\.last_packages \}\}/, 'ci.yml hands the contract field to app-gates');
+});
+
+test('hostTests (OS-scoped tests): a host leg builds and tests only its packages, Linux never does, and the nightly runs everything', () => {
+  const gates = read(join(ACTIONS, 'app-gates', 'action.yml'));
+  assert.match(gates, /if \[ "\$RUNNER_OS" != Linux \] && \[ "\$TESTS_ONLY" != true \]; then\n\s+if \[ -n "\$HOST_PACKAGES" \]/, 'only a host leg that is not a rerun of failed tests is scoped');
+  assert.match(gates, /for pkg in \$HOST_PACKAGES; do scope\+=\(-p "\$pkg"\); done; exclude=\(\); hostexclude=\(\)/, '--exclude only goes with --workspace');
+  const ci = read(join(WORKFLOWS, 'ci.yml'));
+  assert.match(ci, /host-packages: \$\{\{ matrix\.host_packages \}\}/, 'ci.yml hands the packages to app-gates');
+  assert.match(ci, /host-filter: \$\{\{ matrix\.host_filter \}\}/, 'ci.yml hands the filterset to app-gates');
+  assert.match(ci, /TEST_PACKAGES: \$\{\{ matrix\.test_packages \}\}/, 'the crate leg reads its packages from the plan');
+  // ER-42: read through the workflow parser, not by counting text: the test step of each of the two jobs reads its filterset from the plan.
+  const ciWorkflow = loadWorkflow('ci.yml');
+  for (const id of ['crate', 'paddock-dev']) {
+    const testSteps = stepsOf(workflowJob(ciWorkflow, id)).filter((st) => st.env?.TEST_FILTER === '${{ matrix.test_filter }}');
+    assert.equal(testSteps.length, 1, `the ${id} leg reads its filterset from the plan, in one step`);
+  }
+  assert.match(ci, /PLAN_FULL_OS: /, 'the plan knows when a run is a full every-OS run');
+  assert.match(read(join(WORKFLOWS, 'nightly.yml')), /os_full: true/, 'the nightly asks for every package on every OS');
+  assert.doesNotMatch(read(join(WORKFLOWS, 'ci.yml')), /tools-macos/, 'the VM tooling job is gone');
 });
 
 test('app-gates reports every failed check: the steps after a failed check still run', () => {
@@ -1140,7 +1221,10 @@ test('a kit app lists the OS legs its old workflow had, keeps its build folder o
     const wf = read(join(WORKFLOWS, `${app}-release.yml`));
     // A release never publishes past red or skipped gates on a tag; the installers of a push or a dispatch wait on nothing that can be skipped
     // (Gitea 28.2 skips a job whose need was skipped, whatever its `if`).
-    assert.match(wf, new RegExp(`\\n  release:\\n(?:.*\\n)*?    needs: \\[plan, gates\\]\\n    if: \\$\\{\\{ needs\\.plan\\.outputs\\.run == 'true' && startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\) && needs\\.gates\\.result == 'success' \\}\\}`), `${app}: the release job needs green gates on a tag`);
+    // A per-machine app (its installer embeds paddock-setup.exe) also waits for paddock-setup's Windows tests (user decision 301): the only tests of the
+    // elevated updater's refusals, run by setup-windows-tests.yml; a tag is not released past them, and a runner that cannot run them stops it (ER-33).
+    const perMachine = wf.includes('stage-paddock-setup.mjs');
+    assert.match(wf, new RegExp(`\\n  release:\\n(?:.*\\n)*?    needs: \\[plan, gates${perMachine ? ', setup-windows-tests' : ''}\\]\\n    if: \\$\\{\\{ needs\\.plan\\.outputs\\.run == 'true' && startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\) && needs\\.gates\\.result == 'success'${perMachine ? " && needs\\.setup-windows-tests\\.result == 'success'" : ''} \\}\\}`), `${app}: the release job needs green gates on a tag`);
     assert.match(wf, /\n  installers:\n(?:.*\n)*?    needs: \[plan\]\n    if: \$\{\{ needs\.plan\.outputs\.run == 'true' && !startsWith\(github\.ref, 'refs\/tags\/'\) \}\}/, `${app}: the installers wait only on the plan`);
     assert.match(wf, new RegExp(`gates:\\n(?:.*\\n)*?\\s+if: .*startsWith\\(github\\.ref, 'refs/tags/${app}-v'\\)`), `${app}: a tag always runs the gates`);
     assert.match(wf, /cancel-in-progress: true/, `${app}: a newer push supersedes (a tag has its own ref)`);
@@ -1207,7 +1291,7 @@ test('the real-browser tests of the crates and of Debrief take turns under nexte
 test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard, the webkit input and uploads the report from the stable workspace", () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.match(ci, /e2e-checks: \$\{\{ matrix\.e2e_checks \}\}\n\s+e2e-shard: \$\{\{ matrix\.e2e_shard \}\}/);
-  const step = /- uses: actions\/upload-artifact@\S+ # v3\n\s+if: failure\(\) && matrix\.e2e_artifacts != ''\n[\s\S]*?\n\n/.exec(ci)?.[0] ?? '';
+  const step = /- uses: ChristopherHX\/gitea-upload-artifact@\S+ # v4\n\s+if: failure\(\) && matrix\.e2e_artifacts != ''\n[\s\S]*?\n\n/.exec(ci)?.[0] ?? '';
   assert.match(step, /path: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}\/\$\{\{ matrix\.e2e_artifacts \}\}/, 'under the stable workspace');
   assert.match(step, /name: \$\{\{ matrix\.app \}\}-\$\{\{ matrix\.e2e_leg \|\| 'ui' \}\}-results-\$\{\{ strategy\.job-index \}\}/, 'one name per leg');
   // `./dev ci run` derives E2E_INDEX (i of i/N) from E2E_SHARD (tools/paddock-dev/src/ci_run/tests.rs); the step hands it the shard.
@@ -1215,14 +1299,13 @@ test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard,
   assert.equal(ciContract('spotter').e2eArtifacts, 'apps/spotter/app/.angular/playwright-results', "the folder the old spotter.yml uploaded");
 });
 
-test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string, and the release dispatch asks for it', () => {
+test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const dispatch = /^  workflow_dispatch:\n((?:    .*\n|\n)+)/m.exec(ci)?.[1] ?? '';
   assert.match(dispatch, /^      webkit:\n(?:        .*\n)*?        type: boolean\n        default: false/m, 'workflow_dispatch has a webkit input');
   assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
   assert.match(ci, /name: app-\$\{\{ matrix\.app \}\}\$\{\{ matrix\.e2e_leg != '' && format\('-\{0\}', matrix\.e2e_leg\) \|\| '' \}\}/, 'parallel legs of one app never share an Angular cache');
-  const gates = /^  gates:\n(?:    .*\n|\n)+/m.exec(read(join(WORKFLOWS, 'spotter-release.yml')))?.[0] ?? '';
-  assert.match(gates, /webkit: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}/, "the pre-tag dispatch covers WebKit like the old bundles run");
+  // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
 });
 
 function runNodeCaches(os, env = {}) {
@@ -1405,15 +1488,16 @@ test('Debrief\'s heavy DuckDB store suites run at most two at a time, in the ove
   assert.match(mine[0], /terminate-after = 6 \}/, 'the same override as their waiver, its limit unchanged');
 });
 
-test('ci.yml runs the icon tests and `install.mjs --check` in an icons job that the plan feeds', () => {
+test('ci.yml runs the icon tests and `install.mjs --check` in steps of the ui job that the plan feeds', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   assert.match(ci, /icons: \$\{\{ steps\.plan\.outputs\.icons \}\}/, 'the plan job exports the icons output');
-  const at = ci.indexOf('\n  icons:\n');
-  assert.ok(at > 0, 'ci.yml has an icons job');
+  const at = ci.indexOf('\n  ui:\n');
+  assert.ok(at > 0, 'ci.yml has a ui job');
   const job = ci.slice(at + 1, ci.indexOf('\n  # ', at + 1) > 0 ? ci.indexOf('\n  # ', at + 1) : undefined);
-  assert.match(job, /needs\.plan\.outputs\.icons == 'true'/, 'the icons job runs when the plan says icons');
-  assert.match(job, /run: \.\/dev ci run icons tests/, 'it runs the icon tests');
-  assert.match(job, /run: \.\/dev ci run icons installed/, 'it runs install.mjs --check');
+  assert.doesNotMatch(job.match(/^    if: (.*)$/m)?.[1] ?? '', /outputs\.(ui|eslint|icons)/, 'the job asks no project: each check step asks its own (C100)');
+  for (const phase of ['tests', 'installed']) {
+    assert.match(job, new RegExp(`if: needs\\.plan\\.outputs\\.icons == 'true'\\n        run: \\./dev ci run icons ${phase}`), `the icons ${phase} step runs when the plan says icons`);
+  }
   const contract = JSON.parse(read(join(PADDOCK, 'icons', 'paddock.ci.json')));
   assert.deepEqual(contract.tests, ['cd icons', 'npm test'], 'the contract holds the icon tests');
   assert.deepEqual(contract.installed, ['node icons/tools/install.mjs --check'], 'and install.mjs --check');
@@ -1453,9 +1537,10 @@ test('every host job that keeps a build folder caps it at the end, with the shar
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const rel = read(join(WORKFLOWS, 'app-release.yml'));
   assert.match(ci, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\n/, "ci.yml's app job prunes on the hosts, even after a failure");
-  assert.ok(ci.indexOf('actions/prune-build-folder') > ci.indexOf('actions/host-cleanup'), 'after the clean-up of the job');
+  const app = parseJobs(ci).find((j) => j.id === 'app').text;
+  assert.ok(app.indexOf('actions/prune-build-folder') > app.indexOf('actions/host-cleanup'), 'after the clean-up of the job');
   assert.match(rel, /- uses: \.\/\.gitea\/actions\/prune-build-folder\n\s+if: always\(\) && runner\.os != 'Linux'\n\s+with:\n\s+drop-bundles: "true"/, "app-release's bundle job prunes on the hosts after the upload");
-  assert.ok(rel.indexOf('actions/prune-build-folder') > rel.indexOf('actions/upload-artifact'), 'only after the installers are uploaded');
+  assert.ok(rel.indexOf('actions/prune-build-folder') > rel.indexOf('gitea-upload-artifact'), 'only after the installers are uploaded');
   const action = read(join(ACTIONS, 'prune-build-folder', 'action.yml'));
   assert.match(action, /kit\.sh" host prune-build-folder "\$MAX_GB" "\$DROP_BUNDLES"/, 'through the kit shim: ./dev ci prune-build-folder, or the shell on the release path');
   const kit = read(join(PADDOCK, 'conformance', 'ci', 'kit.sh'));
@@ -1700,8 +1785,16 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
   // Exempt, with the reason: a job that checks nothing out and writes no file.
   const exempt = new Map([['debrief-runner-check.yml:host', 'prints the host tools\' versions; no checkout, no files']]);
+  // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
+  // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
+  // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
+  const optionalHostJobs = new Map([['ci.yml:dev-tool-prebuild', 'builds ./dev in the shared tools folder before any slot; the legs do the same in build-jobs']]);
+  for (const where of optionalHostJobs.keys()) {
+    const j = jobsWithHost().find((x) => x.where === where);
+    assert.ok(j && /^ {4}continue-on-error: true$/m.test(j.job.text), `${where}: still an optional job`);
+  }
   for (const { job, kind, where } of jobsWithHost()) {
-    if (kind !== 'host' || exempt.has(where)) continue;
+    if (kind !== 'host' || exempt.has(where) || optionalHostJobs.has(where)) continue;
     assert.ok(setsJobTemp(job.text), `${where}: runs on a host without its own TMPDIR (the runner user's temp folder is local runs' too)`);
   }
   for (const where of exempt.keys()) assert.ok(jobsWithHost().some((j) => j.where === where && !j.job.text.includes('actions/checkout')), `${where}: still exempt (no checkout)`);
@@ -1985,6 +2078,8 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
 // Build parallelism (docs/benchmarks.md, 2026-10-30): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
 // the Mac and Windows legs each spelled their own number. CI sets CARGO_BUILD_JOBS in one place, conformance/ci/build-jobs.sh:
 // the runner's share of its host's cores and memory.
+// The script reads each class's layout from docs/ci-fleet.toml (build-jobs.sh fleet_read, user decision 175; tests/it/ci_fleet.rs holds it equal to
+// the Rust reader), with no tool at all; this test holds no copy of the numbers.
 const buildJobs = (env, args = []) =>
   spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
     encoding: 'utf8',
@@ -1997,8 +2092,9 @@ const WINDOWS = { RUNNER_OS: 'Windows', PADDOCK_CI_CORES: '8', PADDOCK_CI_RAM_MB
 const LINUX = { RUNNER_OS: 'Linux', PADDOCK_CI_CORES: '30', PADDOCK_CI_RAM_MB: '65536' };
 
 test('build-jobs gives each runner class its share of the host, never the agents\' cap of two', () => {
-  // The Mac runs three jobs (d7-mac-mini, -2, -3) and keeps 2 of its 14 cores for the agents and the system: 4 each.
-  assert.equal(jobsOf(buildJobs(MAC)), '4');
+  // The Mac runs four jobs (ADR 0120 D8: one runner, d7-mac-mini, capacity 4) and keeps 2 of its 14 cores for the agents and the
+  // system: 3 each.
+  assert.equal(jobsOf(buildJobs(MAC)), '3');
   assert.equal(jobsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '1' })), '13');
   // Windows, which runs two jobs at once, gets its share once the runner says so.
   assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_JOBS_PER_HOST: '2' })), '4');
@@ -2008,7 +2104,7 @@ test('build-jobs gives each runner class its share of the host, never the agents
   assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_CORES: '2', PADDOCK_CI_JOBS_PER_HOST: '4' })), '1', 'never below one');
 });
 
-test('build-jobs gives Linux d-gtr9\'s layout (6 jobs on 30 cores) and names a host with other cores', () => {
+test('build-jobs gives the Linux layout (6 jobs on 30 cores) and names a host with other cores', () => {
   // d-gtr9 since 2026-11-20: 30 CPUs, 64 GiB, runner capacity 6: min(30 / 6, (65536 - 2048) / (6 x 1536)) = 5, 5 test threads
   // (docs/benchmarks.md, "CI job cost, step by step": without a share the jobs ran 1.2 to 1.7 times slower).
   const r = buildJobs(LINUX);
@@ -2019,7 +2115,7 @@ test('build-jobs gives Linux d-gtr9\'s layout (6 jobs on 30 cores) and names a h
   assert.doesNotMatch(r.stdout, /::warning::/);
   // Positive control: another core count is a warning that names both and the next step, never a silent fallback.
   const other = buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16' });
-  assert.match(other.stdout, /::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;.*update the Linux layout/);
+  assert.match(other.stdout, /::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;.*update the Linux class in docs\/ci-fleet\.toml/);
   assert.equal(jobsOf(other), '2');
   // A runner that states its own share is not second-guessed.
   assert.doesNotMatch(buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16', PADDOCK_CI_JOBS_PER_HOST: '4' }).stdout, /::warning::/);
@@ -2058,7 +2154,7 @@ test('build-jobs caps the share by memory: (RAM - kept) / (jobs per host x MB pe
 
 test('build-jobs splits the share between the builds a job runs at once (cargo mutants --jobs N)', () => {
   assert.equal(jobsOf(buildJobs(LINUX, ['2'])), '2');
-  assert.equal(jobsOf(buildJobs(MAC, ['2'])), '2');
+  assert.equal(jobsOf(buildJobs(MAC, ['2'])), '1');
   assert.equal(jobsOf(buildJobs({ ...LINUX, PADDOCK_CI_BUILD_JOBS: '12' }, ['3'])), '4');
   assert.equal(jobsOf(buildJobs(MAC, ['8'])), '1');
   assert.notEqual(buildJobs(MAC, ['0']).status, 0);
@@ -2090,13 +2186,13 @@ test('build-jobs rejects nonsense and leading zeros (bash would read 010 as 8 an
 
 test('build-jobs logs on stderr, prints only the assignments, appends it to GITHUB_ENV, and probes this machine', () => {
   const r = buildJobs(MAC);
-  assert.equal(r.stdout, 'CARGO_BUILD_JOBS=4\nNEXTEST_TEST_THREADS=8\n');
+  assert.equal(r.stdout, 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
   assert.match(r.stderr, /^build-jobs: this host: 14 cores, 65536 MB of RAM/m);
   const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
   const envFile = join(dir, 'env');
   writeFileSync(envFile, '');
   assert.equal(buildJobs({ ...MAC, GITHUB_ENV: envFile }).status, 0);
-  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=4\nNEXTEST_TEST_THREADS=8\n');
+  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
   rmSync(dir, { recursive: true, force: true });
   // The real probes count something on this machine.
   const real = buildJobs({ RUNNER_OS: 'macOS', PADDOCK_CI_RESERVED_CORES: '0' });
@@ -2105,21 +2201,24 @@ test('build-jobs logs on stderr, prints only the assignments, appends it to GITH
 });
 
 // Three macOS runners share one 14-core Mac, but every job's nextest ran num-cpus (14) tests at once, as if it had the
-// host to itself (seen while investigating run 7775's dyno link::model timeouts, which this does not explain: their cause
-// is still open). NEXTEST_TEST_THREADS (which overrides the profile's
-// test-threads) is now the runner class's measured number (macOS: 8), else the job's core share, the share that sets
-// CARGO_BUILD_JOBS (docs/benchmarks.md, "CI share on the shared Mac": the tests mostly wait, so 4 threads made a run 2.3
-// times longer than 14, and 8 matched 14).
+// host to itself. NEXTEST_TEST_THREADS (which overrides the profile's test-threads) is the runner's number, else the job's
+// core share, the share that sets CARGO_BUILD_JOBS. No class has a fixed number: macOS had 8 until 2026-11-24 (3 jobs x 8 on
+// 12 usable cores, ER-48; one dyno lib run alone, not three lanes at once, docs/benchmarks.md, "CI share on the shared Mac").
 const threadsOf = (r) => /^NEXTEST_TEST_THREADS=(\d+)$/m.exec(r.stdout)?.[1];
-test('build-jobs gives nextest the class\'s measured test threads on the shared Mac, else the job\'s core share', () => {
+test('build-jobs gives nextest the job\'s core share on every class, the runner\'s number winning', () => {
   const r = buildJobs(MAC);
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(jobsOf(r), '4', '(14 cores - 2 kept) / 3 jobs per host');
-  assert.equal(threadsOf(r), '8', 'the macOS class measured 8, not the 4 cores of its share');
-  assert.match(r.stderr, /NEXTEST_TEST_THREADS=8 \(the macOS class's measured test threads/);
-  assert.equal(threadsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '0' })), '8');
+  assert.equal(jobsOf(r), '3', '(14 cores - 2 kept) / 4 jobs per host');
+  assert.equal(threadsOf(r), '3', '(14 cores - 2 kept) / 4 jobs per host, no fixed class number');
+  assert.match(r.stderr, /NEXTEST_TEST_THREADS=3 \(\(14 cores - 2 kept\) \/ 4 jobs per host/);
+  assert.equal(threadsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '0' })), '14');
+  // ER-48: lanes x threads fit the usable cores on every class (positive control: 3 x 8 on the Mac's 12 would not).
+  for (const [env, lanes, usable] of [[MAC, 4, 12], [LINUX, 6, 30], [{ ...LINUX, RUNNER_OS: 'Windows', PADDOCK_CI_CORES: '16', PADDOCK_CI_RAM_MB: '32768' }, 3, 16]]) {
+    assert.ok(lanes * Number(threadsOf(buildJobs(env))) <= usable, `${env.RUNNER_OS}: lanes x threads within ${usable} cores`);
+  }
+  assert.ok(3 * 8 > 12, 'control: the former macOS layout oversubscribed');
   // A split job (cargo mutants --jobs N) runs N test runs at once: each gets 1/N.
-  assert.equal(threadsOf(buildJobs(MAC, ['2'])), '4');
+  assert.equal(threadsOf(buildJobs(MAC, ['2'])), '1');
   assert.equal(threadsOf(buildJobs(MAC, ['16'])), '1', 'never below one');
   // Elsewhere the job's core share: (8 cores - 0 kept) / 2 jobs per host.
   const shared = { ...LINUX, PADDOCK_CI_CORES: '8', PADDOCK_CI_RAM_MB: '16316', PADDOCK_CI_JOBS_PER_HOST: '2' };
@@ -2140,8 +2239,26 @@ test('build-jobs gives nextest the class\'s measured test threads on the shared 
   const envFile = join(dir, 'env');
   writeFileSync(envFile, '');
   assert.equal(buildJobs({ ...MAC, GITHUB_ENV: envFile }).status, 0);
-  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=4\nNEXTEST_TEST_THREADS=8\n');
+  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
   rmSync(dir, { recursive: true, force: true });
+});
+
+// ER-48: Playwright's and Vitest's workers each use a core, so lanes x workers stay within the host's cores. PADDOCK_E2E_WORKERS is
+// read by e2eWorkers (ui/projects/paddock-e2e/src/env.ts); Vitest reads VITEST_MAX_WORKERS itself. No class exception.
+const workersOf = (r, name) => new RegExp(`^${name}=(\\d+)$`, 'm').exec(r.stdout)?.[1];
+test('build-jobs gives the e2e and unit-test workers the job\'s core share, the runner\'s number winning, and warns when lanes x workers exceed the cores', () => {
+  const r = buildJobs(MAC);
+  assert.equal(workersOf(r, 'PADDOCK_E2E_WORKERS'), '3', '(14 - 2) / 4');
+  assert.equal(workersOf(r, 'VITEST_MAX_WORKERS'), '3');
+  assert.equal(workersOf(buildJobs(LINUX), 'VITEST_MAX_WORKERS'), '5');
+  assert.equal(workersOf(buildJobs(MAC, ['2']), 'PADDOCK_E2E_WORKERS'), '1', 'a split job halves it');
+  assert.equal(workersOf(buildJobs(MAC, ['16']), 'PADDOCK_E2E_WORKERS'), '1', 'never below one');
+  assert.equal(workersOf(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '3' }), 'PADDOCK_E2E_WORKERS'), '3');
+  assert.doesNotMatch(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '3' }).stdout, /::warning::/);
+  // Positive control: 6 jobs x 8 workers on 30 cores.
+  const over = buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '8' });
+  assert.match(over.stdout, /::warning::build-jobs: PADDOCK_CI_TEST_WORKERS is 8 and the host runs 6 jobs at once: 48 workers on 30 cores/);
+  assert.notEqual(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '0' }).status, 0);
 });
 
 test('no nextest profile says a CI job has its host to itself: the job\'s share comes from build-jobs', () => {
@@ -2158,6 +2275,53 @@ test('no nextest profile says a CI job has its host to itself: the job\'s share 
 
 const workflowFiles = () => readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x));
 const uncommented = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+
+// The worker share above only reaches a job that runs build-jobs (or setup-rust, which runs it when no step did). A job that starts
+// a Vitest or Playwright worker pool without it gets Vitest's default of cores - 1 workers: debrief.yml's frontend job ran 29 on
+// d-gtr9's 30 cores beside five other lanes, and two multi-mount specs ran past the 20 s test timeout (run 8753, job 46355: 20.8 s
+// and 21.9 s; 7.8 s each in the green run 8695 on the same tree). Read with the yaml package (ER-42).
+// `./dev ci run <project> <phase>` is the gate executor: it runs a project's paddock.ci.json commands (`ng test`, Playwright, cargo).
+const POOL = /\bng test\b|\bvitest\b|\bplaywright test\b|\bnpm (?:run )?test\b|\bdev ci run\b/;
+const SHARE = /^\.\/(?:\.?paddock\/)?\.gitea\/actions\/(?:build-jobs|setup-rust)\/?$/;
+const POOL_ACTION = /^\.\/(?:\.?paddock\/)?\.gitea\/actions\/app-gates\/?$/;
+
+/** `file job` of every job that starts a test worker pool before an unconditional build-jobs or setup-rust step; `seen` counts the pool jobs. */
+export function poolJobsWithoutShare(workflows) {
+  const missing = [];
+  let seen = 0;
+  for (const [file, text] of Object.entries(workflows)) {
+    const wf = parseYamlPackage(text) ?? {};
+    for (const [id, j] of Object.entries(wf.jobs ?? {})) {
+      // A caller of a reusable workflow: the called workflow's jobs are checked themselves.
+      if (j?.uses) continue;
+      const steps = j?.steps ?? [];
+      const first = steps.findIndex((s) => POOL.test(uncommented(String(s?.run ?? ''))) || POOL_ACTION.test(String(s?.uses ?? '')));
+      if (first < 0) continue;
+      seen++;
+      const share = steps.findIndex((s) => SHARE.test(String(s?.uses ?? '')) && s.if === undefined);
+      if (share < 0 || share > first) missing.push(`${file} ${id}`);
+    }
+  }
+  return { missing, seen };
+}
+
+test('every job that starts a Vitest or Playwright worker pool takes the job\'s core share first (build-jobs or setup-rust, ER-48)', () => {
+  // Positive control (ER-33), in memory: a pool without the share, one with the share after it, one with a conditional share.
+  const wf = (steps) => `on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n${steps}`;
+  const probe = poolJobsWithoutShare({
+    'none.yml': wf('      - run: npx ng test --watch=false\n'),
+    'late.yml': wf('      - run: npx playwright test\n      - uses: ./.gitea/actions/build-jobs\n'),
+    'cond.yml': wf("      - uses: ./.gitea/actions/build-jobs\n        if: runner.os == 'Linux'\n      - run: npm test\n"),
+    'ok.yml': wf('      - uses: ./.gitea/actions/setup-rust\n      - run: |\n          # vitest in a comment is not a pool\n          npx vitest run\n'),
+    'comment.yml': wf('      - run: |\n          # npx vitest is run by the next job\n          echo none\n'),
+  });
+  assert.deepEqual(probe, { missing: ['none.yml a', 'late.yml a', 'cond.yml a'], seen: 4 });
+
+  const real = Object.fromEntries(workflowFiles().map((f) => [f, read(join(WORKFLOWS, f))]));
+  const { missing, seen } = poolJobsWithoutShare(real);
+  assert.ok(seen >= 10, `the test jobs are found (${seen})`);
+  assert.deepEqual(missing, [], 'these jobs start Vitest or Playwright workers without build-jobs or setup-rust before them (VITEST_MAX_WORKERS, PADDOCK_E2E_WORKERS)');
+});
 
 test('CI never pins the build jobs: only build-jobs sets CARGO_BUILD_JOBS, and no cargo command passes a fixed -j', () => {
   const files = [];
@@ -2298,30 +2462,73 @@ test('no workflow passes every secret on (`secrets: inherit`): a called workflow
   }
 });
 
-test('a release or installer job never runs a downloaded ./dev: PADDOCK_DEV_DOWNLOAD is "0" in each, and in ci.yml on a tag', () => {
+// Decision 383: only a tag (or its rehearsal) is a release. A rule-54 run (the throwaway ref's dispatch of each app's release workflow) and
+// a manual run with gates build the same jobs on a branch: they take the prebuilt ./dev and the shared compile cache like any branch run.
+const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ (?:startsWith\(github\.ref, 'refs\/tags\/'\)|\(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\)) && '0' \|\| '' \}\}/;
+const TAG_OR_REHEARSAL = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}/;
+
+test('only a tag run builds ./dev from source: publish jobs say "0", installer and gate jobs the tag rule, never `inputs.release` (decision 383)', () => {
   const dir = join(PADDOCK, '.gitea', 'workflows');
   const jobsOf = (file) => parseJobs(readFileSync(join(dir, file), 'utf8'));
-  // Every job of a *-release.yml that takes a host slot (builds installers), plus the named ones.
-  const named = { 'app-release.yml': ['bundle', 'release'], 'shell-demo-release.yml': ['bundle'], 'workbench-demo-release.yml': ['bundle'], 'debrief.yml': ['bundle'] };
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml'))) {
-    for (const job of jobsOf(file)) if (job.text.includes('actions/job-isolation')) (named[file] ??= []).push(job.id);
-  }
-  let checked = 0;
-  for (const [file, ids] of Object.entries(named)) {
-    for (const id of new Set(ids)) {
+  // The jobs that publish: they run only on a tag (or stand in for it in a rehearsal), so they keep the literal.
+  const publish = { 'app-release.yml': ['release', 'rehearse-release'], 'debrief.yml': ['release'] };
+  for (const [file, ids] of Object.entries(publish)) {
+    for (const id of ids) {
       const job = jobsOf(file).find((j) => j.id === id);
       assert.ok(job, `${file}: job ${id} exists`);
-      assert.match(job.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, `${file}:${id}: release and installer jobs set PADDOCK_DEV_DOWNLOAD: "0" (ADR 0022: they bypass every cache)`);
+      assert.match(job.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, `${file}:${id}: a publish job builds the tool from source`);
+    }
+  }
+  // Every other job of a release workflow (installers, gates, plan, units) builds from source on a tag only.
+  let checked = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml') || f === 'debrief.yml')) {
+    for (const job of jobsOf(file)) {
+      if ((publish[file] ?? []).includes(job.id) || !/PADDOCK_DEV_DOWNLOAD:/.test(job.text)) continue;
+      const rule = file === 'app-release.yml' ? TAG_OR_REHEARSAL : TAG_ONLY;
+      for (const line of job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l))) {
+        assert.match(line, rule, `${file}:${job.id}: a rule-54 or manual run of this job is not a release: ${line.trim()}`);
+      }
       checked += 1;
     }
   }
-  assert.ok(checked >= 5, `found the release jobs (${checked})`);
+  assert.ok(checked >= 8, `found the release workflows' build jobs (${checked})`);
+  // ci.yml and the actions: a run with \`release: true\` (rule 54's gates) on a branch downloads the tool like any branch run.
   let tagJobs = 0;
   for (const job of jobsOf('ci.yml').filter((j) => j.text.includes('\n      PADDOCK_DEV_TOKEN:'))) {
-    assert.match(job.text, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}/, `ci.yml:${job.id}: a run for a tag builds the tool from source`);
+    assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
-  assert.equal(tagJobs, 11, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the four that take a host slot, ipc-endpoints, conformance, tools-macos, and wiki, heavy, crates and audit (setup-rust runs ./dev); ui, e2e, tools, icons and eslint-preset (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  const root = join(PADDOCK, '.gitea');
+  const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
+  for (const d of readdirSync(join(root, 'actions'))) {
+    const f = join(root, 'actions', d, 'action.yml');
+    if (existsSync(f)) texts.push([join('actions', d), readFileSync(f, 'utf8')]);
+  }
+  const fromRelease = texts.flatMap(([f, t]) => t.split('\n').filter((l) => /PADDOCK_DEV_DOWNLOAD:.*inputs\.release\b/.test(l)).map((l) => `${f}: ${l.trim()}`));
+  assert.deepEqual(fromRelease, [], 'no workflow or action makes a `release` input (rule 54, a manual gates run) build ./dev from source');
+});
+
+test('a macOS or Windows installer leg of a release workflow keeps the shell path: a branch run never builds ./dev there (decision 383, run 10226)', () => {
+  // Measured on workbench-demo-release.yml, run 10226 against 10219: with the tool no longer forced to source on every leg, the
+  // macOS bundle leg built ./dev in 68 s and the Windows one in 163 s (whole jobs +122 s and +133 s) on the two single-machine runners
+  // rule 54 waits for; before, the shell path made no ./dev there (0 s and 4 s). Only the Linux leg gains (147 s to 9 s), so only it drops "0".
+  const dir = join(PADDOCK, '.gitea', 'workflows');
+  const OFF_LINUX = /matrix\.os != 'ubuntu-latest'/;
+  let legs = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml') || f === 'debrief.yml')) {
+    for (const job of parseJobs(readFileSync(join(dir, file), 'utf8')).filter((j) => j.id === 'bundle')) {
+      if (!/(macos|windows)-latest/.test(job.text)) continue; // no macOS or Windows leg
+      const lines = job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l));
+      assert.equal(lines.length, 1, `${file}:${job.id}: one PADDOCK_DEV_DOWNLOAD line`);
+      assert.ok(
+        /PADDOCK_DEV_DOWNLOAD: "0"/.test(lines[0]) || OFF_LINUX.test(lines[0]),
+        `${file}:${job.id}: the macOS and Windows legs must keep PADDOCK_DEV_DOWNLOAD "0" (\`matrix.os != 'ubuntu-latest'\` in the expression): ${lines[0].trim()}`,
+      );
+      legs += 1;
+    }
+  }
+  assert.ok(legs >= 4, `found the release workflows' bundle jobs with a macOS or Windows leg (${legs}: app-release, debrief, the two demos)`);
 });
 
 test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store is written only by main)', () => {
@@ -2330,7 +2537,7 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
   for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
+const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
  * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:
@@ -2394,10 +2601,10 @@ test('the tag-rule check sees a mutated workflow: a token without the rule, and 
   assert.ok(tokenProblems.some((p) => p.includes('PADDOCK_DEV_TOKEN')), `token rule reports: ${tokenProblems.join(' | ')}`);
   // Usage rule: a release workflow whose bundle job no longer sets PADDOCK_DEV_DOWNLOAD (it has no token at all).
   const shell = texts.get(join('workflows', 'shell-demo-release.yml'));
-  const usageProblems = tagRuleProblems('shell-demo-release.yml', shell.replaceAll('      PADDOCK_DEV_DOWNLOAD: "0"\n', ''));
+  const usageProblems = tagRuleProblems('shell-demo-release.yml', shell.replace(/^ {6}PADDOCK_DEV_DOWNLOAD: .*\n/gm, ''));
   assert.ok(usageProblems.some((p) => p.includes('job-isolation runs ./dev')), `usage rule reports: ${usageProblems.join(' | ')}`);
-  // And a direct `./dev` step without the rule.
-  const plan = ci.replace(/^ {10}PADDOCK_DEV_DOWNLOAD:.*\n/gm, '');
+  // And a direct `./dev` step without the rule (the plan job's: its job and its step set it).
+  const plan = ci.replace(/^ {6}(?: {4})?PADDOCK_DEV_DOWNLOAD:.*\n/gm, '');
   assert.ok(tagRuleProblems('ci.yml', plan).some((p) => p.includes('runs ./dev')), 'a ./dev step without the rule is reported');
 });
 
@@ -2471,7 +2678,9 @@ test('a workflow that runs runner-wait runs it in a first job that every macOS o
       return acc;
     };
     for (const [id, j] of Object.entries(jobs)) {
-      if (waiters.includes(id) || !single(j)) continue;
+      // An optional job (`continue-on-error: true` on the job) starts with the plan job on purpose: the early build of ./dev
+      // (ADR 0126). It is one build the Windows legs would make anyway, and nothing waits for it.
+      if (waiters.includes(id) || !single(j) || j['continue-on-error'] === true) continue;
       const up = upstream(id);
       assert.ok(waiters.some((w) => up.has(w)), `${f}: job ${id} runs on macOS or Windows but does not need ${waiters.join(' or ')} (the runner-wait job)`);
     }
@@ -2516,4 +2725,261 @@ test('no setup action or workflow uses the shared /sccache mount as a writable f
     if (/["'\s=]\/sccache(?!-)[\w/.-]*/.test(code) && file !== '.gitea/actions/setup-rust/action.yml') offenders.push(file);
   }
   assert.deepEqual(offenders, [], 'ADR 0111: shared state goes through a keyed cache or an artifact');
+});
+
+// ADR 0115, run 8576: setup-rust's build-jobs step ran ./dev (which builds the tool from source when it is missing) before the tool
+// cache's restore, so 42 of 44 jobs rebuilt it in 130-176 s and the cache was never saved. Read through the workflow accessor
+// (ER-42), not by grepping the files: the first step that runs ./dev is after the step that restores the tool.
+const runsDev = (step) => typeof step.run === 'string' && /kit\.sh"? (?:build-jobs|host|isolation|build-env)|\/dev"? ci |\.\/dev ci /.test(step.run);
+const usesToolCache = (step) => step.uses === './.gitea/actions/dev-tool-cache';
+
+/** The index of the first step that runs ./dev and of the step that restores the tool, in an action's steps. */
+function devOrder(steps) {
+  return { firstDev: steps.findIndex(runsDev), restore: steps.findIndex(usesToolCache) };
+}
+
+for (const name of ['setup-rust', 'node-caches', 'build-jobs']) {
+  test(`${name}: the dev tool cache is restored before the first ./dev call`, () => {
+    const { firstDev, restore } = devOrder(stepsOf(loadAction(name)));
+    assert.ok(firstDev >= 0, `${name} calls ./dev in a step (the finder sees it)`);
+    assert.ok(restore >= 0, `${name} uses the dev-tool-cache action`);
+    assert.ok(restore < firstDev, `${name}: the tool cache (step ${restore}) comes before its first ./dev call (step ${firstDev})`);
+  });
+}
+
+test('the order check sees a ./dev call before the restore (positive control)', () => {
+  const bad = [{ run: 'bash conformance/ci/kit.sh build-jobs' }, { uses: './.gitea/actions/dev-tool-cache' }];
+  const { firstDev, restore } = devOrder(bad);
+  assert.ok(restore > firstDev, 'the finder puts the ./dev call first, so the test above would fail');
+  assert.equal(devOrder([{ uses: './.gitea/actions/dev-tool-cache' }, ...bad.slice(0, 1)]).restore, 0);
+});
+
+// The same order, over every Linux job of every workflow (the three tests above read three actions): a job's first ./dev call
+// builds the tool from source (130-176 s) unless the tool cache restored it first, and the plan job that every other job needs
+// is the one that seeds the cache, so a run on a new hash builds it once, not 30 times in parallel (download audit 2026-11-24:
+// the plan, commits and licence jobs never used the cache; a hash's first run missed in every job at once). Local actions are
+// expanded in order; a step's `env:` and a `dev-token` input reach the actions it calls, as on the runner.
+const ACTION_REF = /^\.\/\.gitea\/actions\/(.+)$/;
+const DEV_CALL = /kit\.sh"? (?:build-jobs|host|isolation|build-env)|\/dev"? ci |\.\/dev[ "]|\bbash "[^"]*\/dev" /;
+/** The ordered ./dev calls and tool-cache uses of a job, with whether a download token reaches each (the job's, a step's or an input). */
+export function toolOrder(steps, token, load, depth = 0) {
+  const out = [];
+  for (const s of steps) {
+    const reach = s.env?.PADDOCK_DEV_TOKEN || s.with?.['dev-token'] || token;
+    if (usesToolCache(s)) { out.push({ kind: 'cache', token: Boolean(reach), step: s.name || s.uses }); continue; }
+    const m = typeof s.uses === 'string' ? ACTION_REF.exec(s.uses) : null;
+    if (m && depth < 4) { out.push(...toolOrder(stepsOf(load(m[1])), reach, load, depth + 1)); continue; }
+    if (typeof s.run === 'string' && DEV_CALL.test(s.run)) out.push({ kind: 'dev', token: Boolean(reach), step: s.name || s.run.split('\n')[0].slice(0, 60) });
+  }
+  return out;
+}
+/** Why a job does not use the tool cache before its first ./dev call, or '' when it does (or never could: it builds from source). */
+export function toolCacheProblem(job, wfEnv, load) {
+  const env = { ...wfEnv, ...job.env };
+  if (String(env.PADDOCK_DEV_DOWNLOAD ?? '').replace(/["']/g, '') === '0') return '';   // builds from source by contract (ADR 0022 section 3.3)
+  const order = toolOrder(stepsOf(job), env.PADDOCK_DEV_TOKEN, load);
+  const dev = order.findIndex((x) => x.kind === 'dev');
+  if (dev < 0 || !order[dev].token) return '';                                          // no ./dev call, or no download credential at all
+  const cache = order.findIndex((x) => x.kind === 'cache');
+  if (cache < 0 || cache > dev) return `the first ./dev call (${order[dev].step}) comes ${cache < 0 ? 'with no tool cache in the job' : 'before the tool cache'}`;
+  if (!order[cache].token) return `the tool cache (${order[cache].step}) gets no download token, so it reports usable=false and nothing is restored or saved`;
+  return '';
+}
+const RELEASE_PATH = new Set(['tag.yml', 'tag-rehearsal.yml', 'throttle-release.yml']);   // a tag's own gates and a release build the tool from source
+test('every Linux job restores the dev tool, with a download token, before its first ./dev call', () => {
+  const problems = [];
+  let jobs = 0;
+  for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml') && !RELEASE_PATH.has(f))) {
+    const wf = loadWorkflow(file);
+    for (const [id, job] of Object.entries(wf.jobs ?? {})) {
+      const runsOn = String(job['runs-on'] ?? '');
+      if (!job.steps || /macos|windows/.test(runsOn)) continue;
+      jobs++;
+      const why = toolCacheProblem(job, wf.env, loadAction);
+      if (why) problems.push(`${file} job ${id}: ${why}`);
+    }
+  }
+  assert.ok(jobs >= 30, `the check saw ${jobs} Linux jobs: one that sees none passes on nothing (ER-12)`);
+  assert.deepEqual(problems, [], 'a ./dev call before the restore builds the tool in this job (130-176 s) and leaves nothing to save: put the dev-tool-cache use (env PADDOCK_DEV_TOKEN) first');
+});
+test('the job order check sees a ./dev call before the restore, a restore with no token, and passes a correct job (positive controls)', () => {
+  const load = () => ({ runs: { steps: [] } });
+  const tc = { uses: './.gitea/actions/dev-tool-cache' };
+  const dev = { run: './dev plan --ci' };
+  const tok = { PADDOCK_DEV_TOKEN: 'x' };
+  assert.match(toolCacheProblem({ env: tok, steps: [dev, tc] }, {}, load), /before the tool cache/);
+  assert.match(toolCacheProblem({ env: tok, steps: [dev] }, {}, load), /no tool cache in the job/);
+  assert.match(toolCacheProblem({ steps: [{ ...tc, name: 'c' }, { ...dev, env: tok }] }, {}, load), /gets no download token/);
+  assert.equal(toolCacheProblem({ env: tok, steps: [tc, dev] }, {}, load), '');
+  assert.equal(toolCacheProblem({ env: { ...tok, PADDOCK_DEV_DOWNLOAD: '0' }, steps: [dev] }, {}, load), '', 'a source-built job needs no cache');
+  // a call inside a local action is found in order
+  const nested = (n) => (n === 'a' ? { runs: { steps: [dev] } } : { runs: { steps: [] } });
+  assert.match(toolCacheProblem({ env: tok, steps: [{ uses: './.gitea/actions/a' }, tc] }, {}, nested), /before the tool cache/);
+  assert.match(toolCacheProblem({ steps: [{ uses: './.gitea/actions/a', env: tok }] }, {}, nested), /no tool cache/, 'a step env token reaches the call inside the action');
+  const cached = (n) => (n === 'a' ? { runs: { steps: [tc, dev] } } : { runs: { steps: [] } });
+  assert.equal(toolCacheProblem({ steps: [{ uses: './.gitea/actions/a', env: tok }] }, {}, cached), '', 'an action that restores first is fine');
+});
+
+test('the dev-tool-cache action restores, verifies, saves and reports from the restore step\'s own outputs', () => {
+  const steps = stepsOf(loadAction('dev-tool-cache'));
+  const text = JSON.stringify(steps);
+  const verify = steps.find((s) => s.id === 'verify');
+  assert.match(verify.run, /steps\.restore\.outputs\.cache-hit/);
+  assert.match(verify.run, /steps\.restore\.outputs\.cache-matched-key/);
+  assert.match(steps.find((s) => s.id === 'save').if, /steps\.verify\.outputs\.save == 'true'/);
+  assert.match(text, /PADDOCK_DEV_TOOL_CACHE_DONE/, 'a later use in the same job does nothing');
+});
+
+// User decision 109: the runner-local store comes before the Actions cache, and only the plan job writes it.
+test('dev-tool-cache reads the runner store before the Actions cache, skips the cache on a store hit, and only a producer writes the store', () => {
+  const action = loadAction('dev-tool-cache');
+  const steps = stepsOf(action);
+  const at = (id) => steps.findIndex((s) => s.id === id);
+  assert.ok(at('store') > at('key') && at('store') < at('restore'), 'key, then the store, then the Actions cache');
+  assert.match(steps[at('restore')].if, /steps\.store\.outputs\.hit != 'true'/, 'a store hit never calls the cache service');
+  assert.match(steps[at('verify')].run, /steps\.store\.outputs\.hit == 'true'/, 'a store hit is verified like a restored one');
+  const keep = steps.find((s) => /dev-tool-store publish/.test(s.run ?? ''));
+  assert.ok(keep, 'a step keeps the verified tool in the store');
+  assert.match(keep.if, /inputs\.producer == 'true'/, 'only a producer writes the store');
+  assert.equal(keep['continue-on-error'], true, 'the store never fails the job');
+  assert.equal(action.inputs.producer.default, 'false', 'a job is a consumer unless it says otherwise');
+});
+
+test('dev-tool-cache saves and confirms only for the producer: every other job restores only', () => {
+  const steps = stepsOf(loadAction('dev-tool-cache'));
+  for (const id of ['save', 'confirm']) {
+    assert.match(steps.find((s) => s.id === id).if, /inputs\.producer == 'true'/, `${id} runs only in the producer`);
+  }
+  assert.match(JSON.stringify(steps.find((s) => /summary/.test(s.run ?? '') && s.env)?.env), /"SAVES":"\$\{\{ inputs\.producer \}\}"/, 'the summary knows whether this job saves');
+  // Positive control of the reader: the restore steps themselves are not gated on the producer.
+  assert.doesNotMatch(steps.find((s) => s.id === 'restore').if, /producer/);
+  assert.doesNotMatch(steps.find((s) => s.id === 'store').if, /producer/);
+});
+
+test('the breaker: the probe comes first, and every actions/cache step of dev-tool-cache and node-caches is skipped when it found the service down', () => {
+  const down = /env\.PADDOCK_ACTIONS_CACHE_DOWN != '1'/;
+  const dtc = stepsOf(loadAction('dev-tool-cache'));
+  assert.equal(dtc[0].id, 'probe', 'the probe is the first step, before any cache call');
+  assert.match(dtc[0].run, /dev-tool-cache\.sh" probe/);
+  const cacheSteps = [...dtc, ...stepsOf(loadAction('node-caches'))].filter((st) => /^actions\/cache(?:\/(?:save|restore))?@/.test(st.uses ?? ''));
+  assert.equal(cacheSteps.length, 5, 'restore, save and confirm of the tool, npm and Angular: the finder sees them all');
+  for (const st of cacheSteps) assert.match(st.if ?? '', down, `${st.id}: skipped when the cache service is down`);
+  // Positive control: a cache step without the guard is seen.
+  assert.doesNotMatch("runner.os == 'Linux'", down);
+});
+
+// No action or workflow step hard-codes `producer: true` but the plan action: runner-wait hands its input on (`${{ inputs.producer }}`),
+// and which job of ci.yml produces is checked through the job model in Rust (tools/paddock-dev/src/run_scope/expected.rs,
+// exactly_one_job_of_ci_yml_produces_the_dev_tool_and_its_action_hands_the_input_on).
+test('only the plan action passes producer: true to dev-tool-cache (the one writer)', () => {
+  const producers = [];
+  for (const n of names) {
+    for (const s of stepsOf(loadAction(n))) if (usesToolCache(s) && String(s.with?.producer) === 'true') producers.push(`actions/${n}`);
+  }
+  for (const file of readdirSync(WORKFLOWS).filter((f) => f.endsWith('.yml'))) {
+    for (const [id, job] of Object.entries(loadWorkflow(file).jobs ?? {})) {
+      for (const s of stepsOf(job)) if (usesToolCache(s) && String(s.with?.producer) === 'true') producers.push(`${file}:${id}`);
+    }
+  }
+  assert.deepEqual(producers, ['actions/plan'], 'the plan action is the one hard-coded producer');
+});
+
+// ADR 0115: every `actions/cache` step is followed, in its own job, by a step that reports it (the cache-report action, or for the
+// workflow template that runs in other repositories, a step named "Cache report" / "Cache save report" that prints the same line).
+// The step reads the cache step's id, so the report is of its own outputs. Read through the YAML reader (ER-42).
+const isCacheStep = (st) => /^actions\/cache(?:\/(?:save|restore))?@/.test(st.uses ?? '');
+const reports = (st, id) => (st.uses === './.gitea/actions/cache-report' || /^Cache (?:save )?report$/.test(st.name ?? '')) && JSON.stringify(st).includes(`steps.${id}.`);
+
+/** Every list of steps of the repository's workflows, templates and actions: [file, steps]. */
+function stepLists() {
+  const out = [];
+  const dirs = [[WORKFLOWS, 'jobs'], [join(PADDOCK, '.gitea', 'workflow-templates'), 'jobs']];
+  for (const [dir] of dirs) {
+    for (const f of readdirSync(dir).filter((x) => /\.ya?ml$/.test(x))) {
+      const doc = parseYaml(read(join(dir, f)));
+      for (const [id, j] of Object.entries(doc.jobs ?? {})) out.push([`${basename(dir)}/${f}:${id}`, stepsOf(j)]);
+    }
+  }
+  for (const n of names) out.push([`actions/${n}`, stepsOf(loadAction(n))]);
+  return out;
+}
+
+/** The cache steps that no step right after them reports: `file: id-or-index`. */
+function unreportedCacheSteps(lists) {
+  const bad = [];
+  for (const [file, steps] of lists) {
+    steps.forEach((st, i) => {
+      if (!isCacheStep(st)) return;
+      const next = steps[i + 1];
+      if (!st.id || !next || !reports(next, st.id)) bad.push(`${file}: step ${i + 1} (${st.id ?? 'no id'})`);
+    });
+  }
+  return bad;
+}
+
+test('every actions/cache step is reported by the step after it, from its own id (the list of unreported steps is empty)', () => {
+  const lists = stepLists();
+  const total = lists.reduce((n, [, steps]) => n + steps.filter(isCacheStep).length, 0);
+  assert.ok(total >= 30, `the finder sees the cache steps (${total})`);
+  // dev-tool-cache and node-caches report in their own summary steps (conformance/test/dev-tool-cache.test.mjs and above).
+  const own = ['actions/dev-tool-cache', 'actions/node-caches'];
+  const bad = unreportedCacheSteps(lists.filter(([f]) => !own.includes(f)));
+  assert.deepEqual(bad, [], 'put the cache-report action right after the cache step (ADR 0115)');
+});
+
+test('the unreported-step finder sees a cache step with no report after it (positive control)', () => {
+  const steps = [{ id: 'c', uses: 'actions/cache@abc' }, { run: 'echo' }];
+  assert.equal(unreportedCacheSteps([['x', steps]]).length, 1);
+  assert.equal(unreportedCacheSteps([['x', [{ uses: 'actions/cache/save@abc' }, { uses: './.gitea/actions/cache-report' }]]]).length, 1, 'a step with no id cannot be reported');
+  const ok = [steps[0], { uses: './.gitea/actions/cache-report', with: { hit: '${{ steps.c.outputs.cache-hit }}' } }];
+  assert.deepEqual(unreportedCacheSteps([['x', ok]]), []);
+});
+
+// The build-jobs step runs on every release and tag leg of the hosts, where the tool may not be built. It once read the layout
+// through `bash ./dev ci fleet` with the error stream discarded, which built the tool from source in the step (+60 s on the Mac, +160 s on
+// Windows, run 10233 against 10219) and logged nothing about it (ER-27). The layout is now read by conformance/ci/build-jobs.sh (fleet_read) from the
+// file itself; this fixture's `dev` is a trap that records any start, and the step must never start it, with or without a rustc.
+function fleetFixture(t, { fleet = true, fleetText } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'paddock-fleet-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
+  copyFileSync(join(PADDOCK, 'conformance', 'ci', 'build-jobs.sh'), join(root, 'conformance', 'ci', 'build-jobs.sh'));
+  if (fleet) {
+    mkdirSync(join(root, 'docs'));
+    if (fleetText === undefined) copyFileSync(join(PADDOCK, 'docs', 'ci-fleet.toml'), join(root, 'docs', 'ci-fleet.toml'));
+    else writeFileSync(join(root, 'docs', 'ci-fleet.toml'), fleetText);
+  }
+  const marker = join(root, 'dev-was-started');
+  writeFileSync(join(root, 'dev'), `#!/bin/sh\necho "$@" >> "${marker}"\nexit 1\n`);
+  chmodSync(join(root, 'dev'), 0o755);
+  mkdirSync(join(root, 'bin'));
+  writeFileSync(join(root, 'bin', 'rustc'), '#!/bin/sh\nexit 0\n');
+  chmodSync(join(root, 'bin', 'rustc'), 0o755);
+  const run = (env) =>
+    spawnSync('bash', [join(root, 'conformance', 'ci', 'build-jobs.sh')], {
+      encoding: 'utf8',
+      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, ...env },
+    });
+  return { root, marker, run };
+}
+
+test('build-jobs reads docs/ci-fleet.toml itself and never starts ./dev, so a release leg builds no tool in that step', (t) => {
+  const f = fleetFixture(t);
+  const r = f.run(MAC);
+  assert.equal(existsSync(f.marker), false, `build-jobs started ./dev (it builds the tool from source on a host without one): ${existsSync(f.marker) ? read(f.marker) : ''}`);
+  assert.equal(jobsOf(r), '3', `the Mac share comes from the file: ${r.stderr}`);
+  // ER-27: what was read, from where, and how long it took.
+  assert.match(r.stderr, /build-jobs: fleet layout of class macOS read from \S*docs\/ci-fleet\.toml in \d+ s/, r.stderr);
+});
+
+test('build-jobs says why the layout is not held: an unreadable file or a line it cannot read, never silence', (t) => {
+  const missing = fleetFixture(t, { fleet: false });
+  const a = missing.run(MAC);
+  assert.equal(existsSync(missing.marker), false, 'no ./dev start for a missing file either');
+  assert.equal(jobsOf(a), undefined, 'CARGO_BUILD_JOBS stays unset (ER-33)');
+  assert.match(a.stdout + a.stderr, /::warning::build-jobs: the fleet layout is not held \(.*docs\/ci-fleet\.toml cannot be read/, a.stdout + a.stderr);
+  const bad = fleetFixture(t, { fleetText: '[default]\njobs_per_host = 1\nreserved_cores = two\n' });
+  const b = bad.run(MAC);
+  assert.equal(jobsOf(b), undefined);
+  assert.match(b.stdout + b.stderr, /::warning::build-jobs: the fleet layout is not held \(.*ci-fleet\.toml:3: .*reserved_cores = two/, b.stdout + b.stderr);
 });

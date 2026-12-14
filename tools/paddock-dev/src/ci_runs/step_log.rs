@@ -1,0 +1,230 @@
+//! The first error of a failed job, read from the failed step itself (user decision 349, 2026-12-09; ER-21, ER-33, ER-42).
+//!
+//! The jobs API lists every step with its name, its conclusion and the second it started and completed. The raw job log has no
+//! step boundary for a main step, but every line carries the runner's time stamp, so a step's own part of the log is the lines
+//! stamped between its start and its end. The error comes from that part only, never from text matching across the whole job:
+//! run 9969's one line named a passing negative control's output (`svg-drift: draw.io ... no-such-drawio`, printed minutes
+//! before the failing step) instead of the `cargo deny` failure, and train bb's earlier fix of the same reader did not hold.
+//!
+//! A step is read in this order, the first that finds a line wins:
+//! 1. the step's own annotation: the last `::error::` or `##[error]` line of the step, other than the runner's generic exit line
+//!    and the `failed (exit N): <command>` wrapper that `./dev` prints after a command;
+//! 2. the last rustc `error[E....]:` line;
+//! 3. the `failed (exit N): <command>` wrapper;
+//! 4. the last line of output before the runner's `##[error]Process completed with exit code N.` line, with the exit code;
+//! 5. nothing: `first error not found (step <name>)` (ER-33), never a line from another step.
+
+use crate::log_text::plain;
+
+/// One step of a job, as the jobs API lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepSpan {
+    /// The step's name.
+    pub name: String,
+    /// The second it started (`2026-12-09T03:44:44Z`), when the API gave one.
+    pub started: Option<String>,
+    /// The second it completed, when the API gave one.
+    pub completed: Option<String>,
+}
+
+/// The most characters of a first-error line.
+const CLIP: usize = 160;
+/// The runner's own line for a `run:` step that exited with a code.
+const RUNNER_EXIT: &str = "Process completed with exit code ";
+/// What `./dev` prints after a command that failed, with its exit code.
+const WRAPPER: &str = "failed (exit ";
+
+/// The first 19 characters of an ISO time (`YYYY-MM-DDTHH:MM:SS`), when `s` starts like one. Such times compare as text.
+fn second(s: &str) -> Option<&str> {
+    let b = s.as_bytes();
+    let shaped = b.len() >= 19
+        && b[..19].iter().enumerate().all(|(i, c)| match i {
+            4 | 7 => *c == b'-',
+            10 => *c == b'T',
+            13 | 16 => *c == b':',
+            _ => c.is_ascii_digit(),
+        });
+    shaped.then(|| &s[..19])
+}
+
+/// The lines of `log` stamped within `step`'s start and end, without stamps and colours. A line without a stamp (a continuation)
+/// belongs to the stamped line before it. `None` when the step has no usable times or the log holds no line in its range.
+pub fn step_lines(log: &str, step: &StepSpan) -> Option<Vec<String>> {
+    let start = second(step.started.as_deref()?)?;
+    let end = second(step.completed.as_deref()?)?;
+    let mut inside = false;
+    let mut out = Vec::new();
+    for raw in log.lines() {
+        if let Some(at) = second(raw) {
+            inside = start <= at && at <= end;
+        }
+        if inside {
+            out.push(plain(raw));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The text after an annotation marker at the start of `line`.
+fn annotation(line: &str) -> Option<&str> {
+    let l = line.trim_start();
+    l.strip_prefix("::error::").or_else(|| l.strip_prefix("##[error]"))
+}
+
+/// Whether `line` is a rustc error (`error[E0433]: ...`).
+fn rustc_error(line: &str) -> bool {
+    let l = line.trim_start();
+    l.strip_prefix("error[E").is_some_and(|code| {
+        let digits = code.bytes().take_while(u8::is_ascii_digit).count();
+        digits > 0 && code[digits..].starts_with("]:")
+    })
+}
+
+fn clip(s: &str) -> String {
+    s.trim().chars().take(CLIP).collect()
+}
+
+/// The error of one step from its own lines, or `None` when they hold none.
+fn error_in(step: &str, lines: &[String]) -> Option<String> {
+    let exit = lines.iter().position(|l| annotation(l).is_some_and(|t| t.starts_with(RUNNER_EXIT)));
+    let body = &lines[..exit.unwrap_or(lines.len())];
+    let own = |wrapper: bool| {
+        body.iter()
+            .rev()
+            .filter_map(|l| annotation(l))
+            .find(|t| t.trim_start().starts_with(WRAPPER) == wrapper)
+    };
+    if let Some(t) = own(false) {
+        return Some(clip(t));
+    }
+    if let Some(l) = body.iter().rev().find(|l| rustc_error(l)) {
+        return Some(clip(l));
+    }
+    if let Some(t) = own(true) {
+        return Some(clip(t));
+    }
+    let code = lines[exit?]
+        .trim_start()
+        .trim_start_matches("##[error]")
+        .strip_prefix(RUNNER_EXIT)?
+        .trim_end_matches('.')
+        .to_string();
+    Some(match body.iter().rev().find(|l| !l.trim().is_empty()) {
+        Some(last) => format!("{} (step {step:?} exited with code {code})", clip(last)),
+        None => format!("step {step:?} exited with code {code} and printed nothing"),
+    })
+}
+
+/// The first error of a failed job: the error of its first failed step, read from that step's own lines of `log`
+/// (see the module's order). `step` is `None` when the job's step list names no failed step.
+pub fn first_error(log: Option<&str>, step: Option<&StepSpan>) -> String {
+    let Some(step) = step else {
+        return "first error not found (no failed step in the job's step list)".to_string();
+    };
+    log.and_then(|l| step_lines(l, step))
+        .and_then(|lines| error_in(&step.name, &lines))
+        .unwrap_or_else(|| format!("first error not found (step {:?})", step.name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn step(name: &str, from: &str, to: &str) -> StepSpan {
+        StepSpan {
+            name: name.to_string(),
+            started: Some(from.to_string()),
+            completed: Some(to.to_string()),
+        }
+    }
+
+    /// Run 9969's shape: an earlier, passing step printed a negative control's `::error::` line; the failing step printed no annotation
+    /// and ended on the tool's verdict line and the runner's exit line.
+    const RUN_9969: &str = "2026-12-09T03:38:11.7641741Z ::error::ci-image/Dockerfile: svg-drift: draw.io '/tmp/x/no-such-drawio' is not runnable\n\
+        2026-12-09T03:44:44.6172127Z   308 passed (5.7m)\n\
+        2026-12-09T03:44:44.6688505Z ::group::Run cargo deny check\n\
+        2026-12-09T03:46:21.9722326Z \n\
+        2026-12-09T03:46:21.9774860Z advisories FAILED, bans ok, licenses ok, sources ok\n\
+        2026-12-09T03:46:22.0105115Z ##[error]Process completed with exit code 1.\n\
+        2026-12-09T03:46:22.1800879Z Success - Post actions/checkout@11d5960a\n";
+
+    #[test]
+    fn the_error_comes_from_the_failed_step_not_from_a_passing_steps_negative_control() {
+        let gates = step("App (fmt, clippy, advisories)", "2026-12-09T03:44:44Z", "2026-12-09T03:46:24Z");
+        assert_eq!(
+            first_error(Some(RUN_9969), Some(&gates)),
+            "advisories FAILED, bans ok, licenses ok, sources ok (step \"App (fmt, clippy, advisories)\" exited with code 1)"
+        );
+        // Positive control (ER-33): the step that did print that annotation gets it.
+        let svg = step("Tests", "2026-12-09T03:38:00Z", "2026-12-09T03:38:30Z");
+        assert!(first_error(Some(RUN_9969), Some(&svg)).starts_with("ci-image/Dockerfile: svg-drift"));
+    }
+
+    #[test]
+    fn the_steps_own_annotation_beats_the_runners_exit_line_and_the_command_wrapper() {
+        let s = step("Gates", "2026-12-09T01:00:00Z", "2026-12-09T01:00:09Z");
+        let log = "2026-12-09T01:00:01.0Z error[E0599]: no method named `x`\n\
+                   2026-12-09T01:00:02.0Z ::error::failed (exit 101): cargo clippy\n\
+                   2026-12-09T01:00:03.0Z ##[error]Process completed with exit code 1.\n";
+        // The compiler's line over the wrapper, then the wrapper alone, then a real annotation over both.
+        assert_eq!(first_error(Some(log), Some(&s)), "error[E0599]: no method named `x`");
+        let wrapper = "2026-12-09T01:00:02.0Z ::error::failed (exit 101): cargo clippy\n2026-12-09T01:00:03.0Z ##[error]Process completed with exit code 1.\n";
+        assert_eq!(first_error(Some(wrapper), Some(&s)), "failed (exit 101): cargo clippy");
+        let own = "2026-12-09T01:00:01.0Z error[E0599]: no method named `x`\n\
+                   2026-12-09T01:00:02.0Z ::error::icons: the pin is 1.2.3. Fix: rebuild the image\n\
+                   2026-12-09T01:00:03.0Z ::error::failed (exit 101): cargo clippy\n\
+                   2026-12-09T01:00:04.0Z ##[error]Process completed with exit code 1.\n";
+        assert_eq!(first_error(Some(own), Some(&s)), "icons: the pin is 1.2.3. Fix: rebuild the image");
+    }
+
+    #[test]
+    fn lines_after_the_runners_exit_line_and_unstamped_continuations_are_read_right() {
+        let s = step("Gates", "2026-12-09T01:00:00Z", "2026-12-09T01:00:05Z");
+        // A post step in the step's last second prints its own error annotation after the exit line: not the step's.
+        let log = "2026-12-09T01:00:01.0Z tests failed\n\
+                   a continuation line without a stamp\n\
+                   2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 3.\n\
+                   2026-12-09T01:00:05.0Z ::error::post: something else\n";
+        assert_eq!(
+            first_error(Some(log), Some(&s)),
+            "a continuation line without a stamp (step \"Gates\" exited with code 3)"
+        );
+        let silent = "2026-12-09T01:00:02.0Z ##[error]Process completed with exit code 2.\n";
+        assert_eq!(
+            first_error(Some(silent), Some(&s)),
+            "step \"Gates\" exited with code 2 and printed nothing"
+        );
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_read_says_so_and_never_borrows_a_line_from_elsewhere() {
+        let log = "2026-12-09T01:00:01.0Z ::error::a line of another step\n";
+        let named = |s: &StepSpan| first_error(Some(log), Some(s));
+        // No failed step in the step list.
+        assert_eq!(
+            first_error(Some(log), None),
+            "first error not found (no failed step in the job's step list)"
+        );
+        // No times, malformed times, no line in the range, no log, and a range with no error in it.
+        let none = StepSpan {
+            name: "X".into(),
+            started: None,
+            completed: None,
+        };
+        assert_eq!(named(&none), "first error not found (step \"X\")");
+        assert_eq!(named(&step("X", "yesterday", "today")), "first error not found (step \"X\")");
+        assert_eq!(
+            named(&step("X", "2026-12-09T02:00:00Z", "2026-12-09T02:00:05Z")),
+            "first error not found (step \"X\")"
+        );
+        assert_eq!(
+            first_error(None, Some(&step("X", "2026-12-09T01:00:00Z", "2026-12-09T01:00:05Z"))),
+            "first error not found (step \"X\")"
+        );
+        let quiet = "2026-12-09T01:00:01.0Z all fine\n";
+        assert_eq!(
+            first_error(Some(quiet), Some(&step("X", "2026-12-09T01:00:00Z", "2026-12-09T01:00:05Z"))),
+            "first error not found (step \"X\")"
+        );
+    }
+}

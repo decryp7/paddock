@@ -20,24 +20,106 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-/// A repository with two commits: `a.txt`, `d/b.txt`, `d/e/c.bin` (not UTF-8), then `a.txt` changed and `d/b.txt` removed.
+/// Where a template records the commit ids its tests use (one per line), inside `.git` so the working tree stays what git made.
+const IDS: &str = ".git/paddock-ids";
+
+/// The ids a template recorded: reading them starts no process.
+fn ids(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join(IDS))
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// The two-commit repository, built once per machine (rule 102): `a.txt`, `d/b.txt`, `d/e/c.bin` (not UTF-8), then `a.txt` changed and
+/// `d/b.txt` removed. It also allows partial clones, which the blob test needs and the others do not mind. It records `first` and
+/// `second` in [`IDS`].
+fn two_commits() -> PathBuf {
+    paddock_testkit::git_fixture::template(
+        "git-reader-two-commits",
+        include_str!("reader.rs"),
+        |r, _| {
+            git(r, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(r);
+            git(r, &["config", "uploadpack.allowFilter", "true"]);
+            std::fs::create_dir_all(r.join("d/e")).unwrap();
+            std::fs::write(r.join("a.txt"), "one\n").unwrap();
+            std::fs::write(r.join("d/b.txt"), "bee\n").unwrap();
+            std::fs::write(r.join("d/e/c.bin"), [0u8, 159, 146, 150, 10]).unwrap();
+            git(r, &["add", "--all"]);
+            git(r, &["commit", "-q", "-m", "one"]);
+            let first = git(r, &["rev-parse", "HEAD"]).trim().to_string();
+            std::fs::write(r.join("a.txt"), "two\n").unwrap();
+            std::fs::remove_file(r.join("d/b.txt")).unwrap();
+            git(r, &["add", "--all"]);
+            git(r, &["commit", "-q", "-m", "two"]);
+            let second = git(r, &["rev-parse", "HEAD"]).trim().to_string();
+            std::fs::write(r.join(IDS), format!("{first}\n{second}\n")).unwrap();
+        },
+    )
+}
+
+/// A private copy of the two-commit repository with its commit ids `first` and `second`: no git start.
 fn repo() -> (tempfile::TempDir, String, String) {
     let d = paddock_testkit::tempdir();
-    let r = d.path();
-    git(r, &["init", "-q", "-b", "main"]);
-    std::fs::create_dir_all(r.join("d/e")).unwrap();
-    std::fs::write(r.join("a.txt"), "one\n").unwrap();
-    std::fs::write(r.join("d/b.txt"), "bee\n").unwrap();
-    std::fs::write(r.join("d/e/c.bin"), [0u8, 159, 146, 150, 10]).unwrap();
-    git(r, &["add", "--all"]);
-    git(r, &["commit", "-q", "-m", "one"]);
-    let first = git(r, &["rev-parse", "HEAD"]).trim().to_string();
-    std::fs::write(r.join("a.txt"), "two\n").unwrap();
-    std::fs::remove_file(r.join("d/b.txt")).unwrap();
-    git(r, &["add", "--all"]);
-    git(r, &["commit", "-q", "-m", "two"]);
-    let second = git(r, &["rev-parse", "HEAD"]).trim().to_string();
+    paddock_testkit::git_fixture::copy_tree(&two_commits(), d.path());
+    let mut ids = ids(d.path()).into_iter();
+    let (first, second) = (ids.next().unwrap(), ids.next().unwrap());
     (d, first, second)
+}
+
+/// A private copy of the two-commit repository with a third commit that adds `big.txt` (10 000 bytes), for the size cap: the folder,
+/// the new head and the id of `big.txt`. Its own template, built from the first one, so the three setup starts are paid once.
+fn big_repo() -> (tempfile::TempDir, String, String) {
+    let t = paddock_testkit::git_fixture::template(
+        "git-reader-big-object",
+        include_str!("reader.rs"),
+        |r, _| {
+            paddock_testkit::git_fixture::copy_tree(&two_commits(), r);
+            std::fs::write(r.join("big.txt"), "x".repeat(10_000)).unwrap();
+            git(r, &["add", "big.txt"]);
+            git(r, &["commit", "-q", "-m", "big"]);
+            let head = git(r, &["rev-parse", "HEAD"]).trim().to_string();
+            let oid = git(r, &["rev-parse", &format!("{head}:big.txt")])
+                .trim()
+                .to_string();
+            std::fs::write(r.join(IDS), format!("{head}\n{oid}\n")).unwrap();
+        },
+    );
+    let d = paddock_testkit::tempdir();
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    let mut ids = ids(d.path()).into_iter();
+    let (head, oid) = (ids.next().unwrap(), ids.next().unwrap());
+    (d, head, oid)
+}
+
+/// A partial clone (`--no-checkout --filter=blob:none`) of the two-commit template, made once; its blobs come from that template
+/// (its promisor remote), which no test writes into. A private copy of it: no git start.
+fn partial_clone() -> tempfile::TempDir {
+    let origin = two_commits();
+    let t = paddock_testkit::git_fixture::template(
+        "git-reader-partial-clone",
+        include_str!("reader.rs"),
+        |b, _| {
+            let origin = origin.display().to_string();
+            // conformance: path-text — a file:// URL for git clone (URLs use `/`), not a path compared with another
+            let url = format!("file://{}", origin.replace('\\', "/"));
+            let out = TestCommand::new("git")
+                .args(["clone", "-q", "--no-checkout", "--filter=blob:none", &url])
+                .arg(b)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        },
+    );
+    let d = paddock_testkit::tempdir();
+    paddock_testkit::git_fixture::copy_tree(&t, d.path());
+    d
 }
 
 fn reader(root: &Path) -> Reader {
@@ -219,23 +301,9 @@ fn reads_by_object_id_start_no_git_and_answer_as_git_does() {
 /// A partial clone omits blobs: gix does not have them, so the reader asks git, which fetches them from the promisor remote.
 #[test]
 fn a_blob_a_partial_clone_omitted_is_read_through_git() {
-    let (d, first, _) = repo();
-    git(d.path(), &["config", "uploadpack.allowFilter", "true"]);
-    let clone = paddock_testkit::tempdir();
-    let origin = d.path().display().to_string();
-    // conformance: path-text — a file:// URL for git clone (URLs use `/`), not a path compared with another
-    let url = format!("file://{}", origin.replace('\\', "/"));
-    let target = clone.path().join("c");
-    let out = TestCommand::new("git")
-        .args(["clone", "-q", "--no-checkout", "--filter=blob:none", &url])
-        .arg(&target)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let (_origin, first, _) = repo();
+    let clone = partial_clone();
+    let target = clone.path().to_path_buf();
     let mut g = gix_reader(&target);
     assert!(g.in_process());
     assert_eq!(
@@ -266,14 +334,7 @@ fn a_folder_gix_cannot_open_is_read_through_git_alone() {
 /// checked against the object's header first. The commit and trees on the way are under the cap.
 #[test]
 fn an_object_over_the_cap_is_an_error_in_process_and_through_git() {
-    let (d, _, _) = repo();
-    std::fs::write(d.path().join("big.txt"), "x".repeat(10_000)).unwrap();
-    git(d.path(), &["add", "big.txt"]);
-    git(d.path(), &["commit", "-q", "-m", "big"]);
-    let head = git(d.path(), &["rev-parse", "HEAD"]).trim().to_string();
-    let oid = git(d.path(), &["rev-parse", &format!("{head}:big.txt")])
-        .trim()
-        .to_string();
+    let (d, head, oid) = big_repo();
     let mut g = gix_reader(d.path()).with_max_object(5_000);
     assert!(g.in_process());
     for spec in [oid.clone(), format!("{head}:big.txt")] {

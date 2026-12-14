@@ -1,0 +1,12 @@
+2026-11-29T13:37:20.3997635Z Job: ui
+2026-11-29T13:42:14.3212894Z ::error::ci-image/Dockerfile: svg-drift: draw.io '/tmp/svg-drift-test-7Y1z8B/no-such-drawio' is not runnable (ENOENT), the pin is 1.2.3. Fix: use the CI image built with DRAWIO_VERSION=1.2.3 (ci-image/README.md), or set DRAWIO to that version of draw.io desktop.
+2026-11-29T13:44:23.5896792Z Success - Post ./.gitea/actions/sccache-stats
+2026-11-29T13:44:24.0785180Z Success - Post Angular build cache
+2026-11-29T13:44:24.2670392Z Success - Post npm download cache
+2026-11-29T13:44:24.2852121Z Success - Post ./dev tool cache
+2026-11-29T13:44:24.3037379Z Success - Post ./.gitea/actions/node-caches
+2026-11-29T13:44:24.3278924Z Success - Post ./dev tool cache
+2026-11-29T13:44:24.3475400Z Success - Post ./.gitea/actions/setup-rust
+2026-11-29T13:44:24.5222828Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-11-29T13:44:24.5223690Z Cleaning up container for job ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+2026-11-29T13:44:25.2994118Z Job succeeded

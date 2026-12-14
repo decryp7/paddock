@@ -3,7 +3,8 @@
 //! `::error::` line naming both versions when they differ or when the channel is a floating one (`stable`, `beta`, a date). A release
 //! is therefore never built with a floating stable, whatever the job's environment says (`RUSTUP_TOOLCHAIN` outranks the file).
 
-use crate::ci_tool::{NETWORK_ENV, ToolCall, error_line};
+use crate::ci_tool::{NETWORK_ENV, ToolCall};
+use crate::log_text::error_line;
 use clap::Args;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
@@ -69,7 +70,7 @@ pub fn command(a: &RustPinArgs) -> Result<Report, CliError> {
         Some(r) => r.clone(),
         None => {
             let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("current folder: {e}")))?;
-            crate::worktree::git::Git::at(&cwd)
+            crate::worktree::git::git_at(&cwd)
                 .text(&["rev-parse", "--show-toplevel"])
                 .map(|t| PathBuf::from(t.trim()))
                 .map_err(|e| CliError::failure(format!("rust-pin: {e}")))?

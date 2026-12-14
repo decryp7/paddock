@@ -6,7 +6,7 @@ use paddock_ipc::{RemoteError, codes};
 use paddock_plugin_api::host_file::{HostFile, HostFileRef};
 use paddock_plugin_api::output::OutputWriter;
 use paddock_plugin_api::prelude::*;
-use paddock_plugin_api::protocol::{McpBudget, McpToolInfo, ViewInfo};
+use paddock_plugin_api::protocol::{McpBudget, McpToolInfo, Progress, ViewInfo};
 use paddock_plugin_api::tools::ToolTask;
 use paddock_settings::{
     ApplyError, Configurable, FieldKind, SectionOwner, SettingField, SettingsSection, ValidValues,
@@ -246,7 +246,7 @@ impl Tool for FixtureTool {
                     kind: "fixture".into(),
                     stoppable: true,
                 });
-                ctx.report("job-1", Some(0.5), "halfway");
+                ctx.report("job-1", Progress::new(0.5).ok(), "halfway");
                 Ok(json!("started"))
             }
             "save" => {
@@ -531,9 +531,13 @@ pub fn locate_misbehaving() -> Result<PathBuf, String> {
 }
 
 fn locate_bin(name: &str) -> Result<PathBuf, String> {
+    // Before the look for a built program: a warm run must judge the test's name as a cold one does.
+    paddock_testkit::build_cost::charge(
+        "paddock_plugin_test::fixture::locate (cargo build -p paddock-plugin-test)",
+    );
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let dir = paddock_testkit::cargo_layout::profile_dir_for(&exe)?;
-    find_or_build(&dir, name, || crate::process::build_with_cargo(name))
+    find_or_build(&dir, name, || crate::process::build_with_cargo(name, &dir))
 }
 
 /// `<dir>/<name>` (with `.exe` on Windows) when it exists, else what `build` makes of it.

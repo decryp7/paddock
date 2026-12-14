@@ -19,11 +19,11 @@
 //! - Liveness of a raw pid has one public answer, the three-valued [`presence`] (rule 53): "could not look" is
 //!   [`Presence::Unknown`], never "gone". There is no bool `is_alive(pid)`:
 //!
-//!   ```compile_fail,E0425
+//!   ```text
 //!   let _ = paddock_proc::is_alive(1);
 //!   ```
 //!
-//!   ```compile_fail,E0425
+//!   ```text
 //!   let _ = paddock_proc::may_be_alive(1);
 //!   ```
 //!
@@ -46,7 +46,9 @@
 //! Processes are named by identity ([`ProcessId`]: pid plus start time), never by a bare pid, because the OS hands a freed
 //! pid on (Windows at once): anything ended is first checked to still be the process that was meant (ADR 0033).
 //!
-//! Unix children lead their own process group (killed with `killpg`); every supervised Windows child runs in a kill-on-close
+//! A supervised Unix child runs in a process group: the group of its guard's keeper when the orphan guardian is on (the keeper
+//! leads it, [`guardian`]), else a group of its own; [`kill_tree`] of the child ends that group (through the keeper, by
+//! identity, for a guarded child; with `killpg` of the child's pid otherwise). Every supervised Windows child runs in a kill-on-close
 //! job object, which ends the whole tree by handle, so its helpers end with it even when they left its tree or the app
 //! crashed. Both are backed by a walk of the process table, by identity, for helpers that left the group or the job.
 
@@ -63,12 +65,19 @@ mod instance;
 mod job;
 mod login;
 pub mod own;
+mod owner;
+pub mod queue_stall;
+#[cfg(any(test, feature = "test-support"))]
+pub mod recorded;
 mod run;
 mod runstate;
+pub mod scope;
 pub mod self_test;
 mod session;
 mod stall;
 mod start;
+#[cfg(any(test, feature = "test-support"))]
+pub mod statewait;
 mod supervised;
 mod sys;
 mod tree;
@@ -121,7 +130,7 @@ pub use login::{
 pub use paddock_env::starts;
 pub use run::{
     DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, RunError, run_bounded,
-    run_bounded_noting, run_bounded_with_input,
+    run_bounded_noting, run_bounded_with_input, run_bounded_with_input_noting,
 };
 pub use runstate::{RunState, run_state};
 pub use session::{FINISH_GRACE, Session, SessionError, SessionLimits};
@@ -133,13 +142,14 @@ pub use start::{
 pub use supervised::{MemoryCap, Registry, Sampler, Supervised, end_all, global_registry};
 pub use tree::{
     Presence, Terminated, TreeEnding, ask, ask_outcome, descendants_of, end, end_unreaped_group,
-    kill_tree, presence, processes_mentioning, processes_with_command_lines, terminate,
+    kill_tree, presence, processes_inside, processes_mentioning, processes_with_command_lines,
+    terminate,
 };
 pub use usage::{
-    CpuSample, MAX_TREE, OsSource, ProcEntry, ProcessSource, Row, Table, descendants, identity,
-    parse_pss, process_memory, read_children, read_pss, snapshot, table_from, tree_cpu_time,
-    tree_cpu_time_from, tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of,
-    tree_memory_with,
+    CpuSample, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Row, Table, descendants,
+    identity, listing_started, parent_of, parse_pss, process_memory, read_children, read_pss,
+    snapshot, table_from, table_of_listing, table_reads, tree_cpu_time, tree_cpu_time_from,
+    tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of, tree_memory_with,
 };
 pub use waited::{Sink, run_waited, run_waited_cancellable, run_waited_noting};
 pub use warm::warm_up;

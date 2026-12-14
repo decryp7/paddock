@@ -33,6 +33,9 @@ they are used.
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
+8. **A before/after record names the commit it measured.** Before writing "after", check
+   `git merge-base --is-ancestor <change> <run head>` for the run you read: a run on a head that does not contain the change measures
+   something else (ER-33; the WP-C record of 2026-12-12 first read train bk's runs as "after" while they carried none of the change).
 
 ## Results template
 
@@ -83,6 +86,803 @@ uses it, results in
   (`pre_push/exec.rs`).
 
 ## Results of shared tooling
+
+### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
+
+- **Question:** what limit does a healthy test never reach and a hung one reaches soon (ER-12), per test-cost class: the jsdom unit specs of
+  the seven Angular unit-test targets, and the four dyno-platform tests that start a stand-in `smartctl`.
+- **Method:** read the logs of CI trial 10210 (Linux runner, one vitest job per app, job ids 69210 dyno, 69214 pitwall, 69211 pitcrew,
+  69217 spotter; verbose reporter, tests listed with their time) and the failed run 10207 (dyno and pitwall specs under load) and run 10218
+  (job 69479, `crate (windows-latest)` of dyno). Nothing was re-run for this; the numbers are the runs' own.
+- **`unit-spec` (vitest, jsdom, mock backend):** the slowest single test with coverage off is 0.63 s (spotter), 1.46 s (pitwall), 1.25 to
+  1.44 s (dyno), 1.85 s (pitcrew); the median test is 0.2 to 0.4 s. In the coverage pass (dyno 69141, pitwall 69145) the slowest tests are
+  1.7 s (dyno) and 4.9 s (pitwall, a settings-page test that mounts the whole page). On a busy runner (run 10207) five healthy dyno and
+  pitwall tests took 5.05 to 5.83 s and were stopped by vitest's default 5 s. Debrief's own 20 s (its `vitest-base.config.mts`, written for
+  multi-step store tests with coverage on small runners) is replaced by the shared value; its specs were not in these runs (not measured).
+- **Value:** `UNIT_SPEC_LIMIT_MS` = 30 000 in `ui/vitest-preset.mts` (the measurement is in the comment beside it): six times the slowest
+  test measured, five times the slowest loaded one; a real hang still ends in half a minute. `hookTimeout` is the same value. Every target
+  names `vitest-base.config.mts` as its `runnerConfig`; `ui/test/limits/vitest-limits.spec.ts` fails when one does not.
+  Probe: a spec that waits 6.5 s passes under `ng test paddock-ui` with the preset (the 5 s default stopped such a test before).
+- **`stand-in` (Rust, dyno-platform, a stand-in `smartctl` started through `crate::process`):** on the Windows runner (run 10218) the four
+  tests `an_unreadable_usb_drive_...`, `a_copy_installed_after_...`, `a_drive_that_prints_nothing_...` and `apple_silicon_scan_...` all ended
+  at 11.87 to 11.92 s on their first try (the product's 10 s `TOOL_TIMEOUT` plus the kill), at the same moment as `fakes_answer_what_they_
+  were_given` (11.8 s, passed): one stall of the host of about 12 s, not four slow tests. The retry of each took 0.26, 0.32, 0.42 and 0.69 s;
+  the slowest other stand-in test of the run took 2.3 s.
+- **Value:** `TEST_TOOL_TIMEOUT` = 30 s in `dyno-platform::hardware` (compiled only for tests; the product's `TOOL_TIMEOUT` stays 10 s and a
+  test asserts both): 2.5 times the 12 s stall seen, 13 times the slowest normal run.
+- **`script-phase` (conformance, `stable-workspace.sh` under a fake `mv` that never returns):** the test set `PADDOCK_STABLE_WORKSPACE_TIMEOUT` to
+  2 s, which bounds every phase, not only the hung one; the phases before it logged `done in 0 s` and `1 s` (whole seconds, so up to just
+  under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
+  register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
+  phase proves the step ended by its limit).
+- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+  the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
+  value or basis. The next limit adds a class there with its measurement here.
+- **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
+
+### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
+
+- **Question:** why paddock-testkit's tests that make a `TestCommand` took 5 to 8 s (median) on the Windows runner and 0.01 s on macOS
+  (the entry below), and why the lib binary's `every_command_names_this_test_process_as_the_lifeline` took 5.0 s against 0.5 s for the
+  `it` binary's `env::the_kits_folders_...`.
+- **Method:** probe tests on exp/testcommand-first-cost (never merged; commit 64846c97e plus its waiver line), each its own nextest
+  process, printing the time of each phase of the first `TestCommand` with `success-output = "final"`. Windows: CI trial 9800, job 60996
+  (`crate (windows-latest)`, 5 test threads, the full crates run beside it). macOS: the Mac mini, one local run (1-minute load about 20).
+- **Windows, run 9800 (ms):** first `TestCommand::new` 13072 (lib), 12581 (`it`), 14122 (`it`, after `env_lock`); the second 143 and 91;
+  a `TestCommand` start of `cmd /d /c exit 0` 430 and 244 against 205 for a plain start. The lib breakdown: `ambient` 0.8,
+  `toolchain_sources` 3586 (8 programs), `toolchain_dirs` 3670, `link_folder` 6066, `git_root_of` 189, `tail_dirs` 270, then `curated`
+  again 10691. The `PATH` had 36 folders.
+- **macOS (ms):** first `TestCommand::new` 2.7 to 3.1, every phase under 1.
+- **Cause:** `toolchain_sources` tried each of the 8 toolchain names in every `PATH` folder with every `PATHEXT` suffix, one file look
+  each (up to 36 x 13 per name on the runner), and `curated` ran it three times (itself, through `toolchain_dirs`, and twice more inside
+  `link_folder`). The lib against `it` difference was not the binary: the same first use costs 12.6 to 14.1 s in both; the readings that
+  looked cheap ran when the host was quieter.
+- **Fix (fix/testkit-toolchain-lookup-once):** `resolve_all` finds many names with one listing of each `PATH` folder and one look at
+  each file found (the same answers as one name at a time: a test keeps the old lookup as its reference); the toolchain is found once per
+  set of machine values and handed to `link_folder`; the `NAMED_TOOLS` are found in one pass too. Budget test: working out the curated
+  `PATH` for 20 folders looked 240 times before and at most 76 (3 per folder plus 16) after. Windows after, CI trial 9802 of the fix
+  (job 61038, 5 test threads, one reading): the 247 kit tests' median 0.12 s, p90 1.41 s, longest 2.80 s
+  (`process::a_childs_shell_finds_the_tools_the_scripts_call`); `env::the_kits_folders_...` 0.92 s, `a_child_sees_only_listed_...`
+  1.60 s, the lifeline test 0.75 s (before: medians 0.5 to 7.6 s, worst passes 41 to 57 s). The crate job's nextest run took 187 s
+  for 3974 tests (run 9800, the same job before the fix: 298 s for 4585). That trial was red on one assertion of the new behaviour
+  test that compared the found path's text (`tool.EXE` against `tool.exe`; the found spelling is the old one), fixed to compare
+  paths. With the cause gone, the Windows-only 300 s class for paddock-testkit is removed: the kit's tests keep the profile's 60 s.
+  Confirming trial 9805 on 1b4df7d59 (job 61114, green, 3974 tests in 163 s): the 220 kit tests' median 0.10 s, p90 0.87 s, longest
+  1.79 s.
+- **Side finding:** a build folder made by `./dev worktree build-dir` has no `CACHEDIR.TAG` (the tool makes the folder, so cargo does not
+  tag it), so locally every `TestCommand` links the toolchain into its own folder ("has no CACHEDIR.TAG" note in the Mac probe run); cheap
+  on macOS, the cost ADR 0107 removed on the CI runner.
+
+### 2026-12-05, paddock-testkit and the Linux service model on Windows (fix/crates-windows-test-cost-class)
+
+- **Why measured:** CI trial 9796 (job 60915, `crate (windows-latest)`) failed on the 60 s stop of the crates' ci profile:
+  paddock-service `model_linux::every_sequence_of_the_linux_alphabet_keeps_the_invariants` on both tries, and four paddock-testkit `it`
+  tests (`env::the_kits_folders_use_the_captured_temp_folder_not_a_changed_tmpdir`, `process::a_child_sees_only_listed_names_whatever_the_machine_has`,
+  `process::a_build_child_gets_the_runs_target_folder_and_build_variables_but_a_plain_one_does_not`,
+  `process::a_builder_childs_git_has_no_background_maintenance_and_a_test_identity`) on the first try (FLAKY, 27.6 to 48.2 s on the second).
+- **Source:** the `PASS`/`TMT` lines of nextest in the job logs of every completed `crate (<os>-latest)` job of ci.yml and nightly.yml runs
+  9323 to 9796 (among the last 350 runs of the repository, read through the Gitea API on 2026-12-05); the readings per test are in the
+  tables. The 16-thread Windows runs 9529, 9530, 9532 and 9533 (the layout fault of 2026-11-30, above) are left out of the Windows
+  figures unless named. One reading per test per run; the runner's load is not in the logs (not measured).
+- **The trial's host:** three Windows jobs of run 9796 on the 16-vCPU runner at once (`paddock-dev`, `crate`, `app dyno`; no other run's
+  Windows job overlapped, read from the jobs' start and end times). From 03:48 to 03:52 UTC the crate job's five test threads stayed busy
+  (about 300 thread-seconds a minute) but finished 6 to 93 tests a minute against 400 to 900 before: the host was saturated for four minutes,
+  and every test that ran then was slow.
+- **The Linux model (paddock-service), seconds:**
+
+  | OS | readings | median | p90 | max |
+  |---|---:|---:|---:|---:|
+  | Linux | 17 | 0.26 | 0.34 | 0.36 |
+  | macOS | 103 | 0.61 | 0.88 | 11.5 |
+  | Windows | 104 | 8.5 | 23.0 | 55.0 (9532, 16 threads); 46.5 (nightly 9578); stopped at 60 s twice in 9796 |
+
+  33 times Linux on Windows for pure in-memory work: each of its 4760 runs (2 starts x every sequence of 13 events up to depth 3) made a
+  real temporary folder, and every manager call read the system clock five to seven times (the cost the crash model removed with a fixed
+  clock, CI run 7646: 13 to 25 microseconds a reading on the Windows runner). **Change:** the rig keeps no folder (the record is in memory,
+  the data folder is never written) and its managers read a fixed clock, as the crash model's do. Local, Mac mini (M4 Pro, 14 cores),
+  `cargo nextest run -p paddock-service -E 'test(every_sequence_of_the_linux_alphabet)'`, debug test build, warm, five runs each in turn in one throttle slot (1-minute load about 8 to 10): before 0.43 to 0.47 s, after 0.10 s (0.101 to
+  0.104 s), 4.5 times less; the same 4760 runs and invariants.
+  Windows, CI trial 9797 of this branch (job 60951, 5 test threads, two Windows jobs on the runner): 0.305 s (median before 8.5 s), all
+  4581 tests passed; the four kit tests that stopped in 9796 took 10.7 to 11.3 s.
+- **paddock-testkit, seconds (Windows, 5 test threads):** the tests that make a `TestCommand` or start a child are bimodal: 84 tests have a
+  median over 0.4 s (0.4 to 7.6 s), the rest 0.04 to 0.2 s. The same tests take 0.01 to 0.05 s on macOS and 0.003 to 0.01 s on Linux. The
+  `it` binary alone is 557 s of test time per Windows job (the sum of its tests' times over its 88 runs, divided by 88), the largest of the
+  workspace (paddock-git `it` 64 s, paddock-throttle `it` 84 s). Quietest run (9619): longest kit test 5.4 s; worst pass 41.3 s (nightly
+  9727); in 9796, four stopped at 60 s and a fifth passed in 57.0 s.
+- **Reading:** a busy host, not a hang and not the tests' own work, is what reached 60 s (ER-12). The model was doing needless work, so it
+  was made cheaper and keeps the 60 s stop. The kit's tests are a Windows cost class: their cost is the OS's process start and folder work
+  (a quiet process start is 28 to 45 ms on that runner, "Batched git reads" above), multiplied by the other jobs on the host. They get ADR
+  0103's size class as a waivered override in `crates/.config/nextest.toml`, Windows only: ADR 0121's rule, the quiet longest (5.4 s)
+  times the worst measured contention (15), 81 s, rounded up to the moderate tier, 300 s.
+- **Not measured:** why a first `TestCommand::new` without a child costs 5.0 s (median) in the lib binary's
+  `process::tests::every_command_names_this_test_process_as_the_lifeline` but 0.5 s in the `it` binary's `env::the_kits_folders_...` on the
+  same runs (both build the curated toolchain parts once per process); the runner's load per run; that the Windows-only override is
+  applied on the runner (trial 9797 passed with no test over 30 s, so no SLOW line shows which period it had); more than one reading after
+  the change.
+
+### 2026-12-04, ready-check lanes, cold against warm (`./dev merge ready-check`, user decision 259)
+
+- **Commit:** `feat/merge-ready-check` at the stable-lanes commit (its tip is in the hand-off), base origin/main c4d4c9289.
+- **What ran:** the same command twice in a row, `./dev merge ready-check fix/dyno-lost-wakeups fix/assistant-gate-stop-wins perf/throttle-dynamic-share`
+  (3 branches, 3 lanes, the real rows: fmt, conformance, gates-register, clippy, goldens, overlap-tests through the shared throttle queue).
+  Cold: no `ready-check-lane-*` worktree and no `gen-check/ready-check-lane-*` folder existed, so each lane was made and every generator and
+  build folder of it started empty (sccache's machine-wide cache was on in both). Warm: the three lanes and their folders were the cold run's.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same queue throughout. 1-minute load at start:
+  8.9 (cold), 9.3 (warm).
+- **Result (wall clock, one run each):** cold 2276 s (37.9 min), warm 558 s (9.3 min): 4.1 times faster. Both: 3 ok, exit 0.
+- **Reading it:** the wall time includes time queued in throttle behind other agents' steps, which this run could not remove, so the
+  ratio is a measurement of one busy afternoon, not a constant. The earlier pid-named scratch worktrees (every run cold) took 3 h 30 min for
+  13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
+  to the new base; folders are kept, so only what changed rebuilds).
+
+### 2026-12-12, ready-check lane build folders, cold against warm (`./dev merge ready-check`, user decision 368)
+
+- **Commit:** `fix/ready-check-warm-scratch` (its tip is in the hand-off), base origin/main 161cc4ea6; the tool ran from that worktree's `./dev`,
+  so the cap and the lane hold were live.
+- **Sizes (the cap):** `du -sh` of each lane's folders on the Mac mini, read-only, 2026-12-12, before the run: in-tree `crates/target` 9.3, 20, 9.3
+  and 15 GiB (lanes 0 to 3); `tools/paddock-dev/target` 12, 15, 11 and 11 GiB; `tools/throttle/target` 0.6 to 1.0 GiB; lane 3 also `apps/debrief`
+  2.5, `apps/dyno` 7.3, `apps/pitcrew` 1.2 GiB; lane 3's gen-check folder 23 GiB in all; after the runs below lane 0's gen-check
+  `tools-paddock-dev` folder is 2.8 GiB. 20 GiB per workspace (`scratch::CAP_BYTES`, the push gates' `kept::CAP_GB`) is above every workspace
+  folder but the largest `crates` (20 GiB, at the cap), so it removes runaway growth, incremental caches first.
+- **What ran:** `./dev merge ready-check chore/agents-md-slim --base origin/main` twice in a row; one branch, so one lane (lane 0). Cold: lane 0's
+  in-tree build folders were moved aside first and it had no gen-check folder (none existed for lanes 0 to 2), so every build folder of the lane
+  started empty (sccache's machine-wide cache was on in both runs). Warm: the folders the cold run left. Lane 0's moved-aside folders were put
+  back afterwards.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same throttle queue throughout. 1-minute load:
+  23.4 at the cold start, 32.5 at its end; 10.1 at the warm start, 17.1 at its end.
+- **Result (one run each; the row table, `row-timings.tsv` of each run):**
+
+  | row | cold: queued s | cold: run s | warm: queued s | warm: run s |
+  |---|---|---|---|---|
+  | goldens (builds in the lane's gen-check folder) | 1873.6 | 130.0 | 1044.5 | 60.0 |
+  | conformance | - | 49.4 | - | 0.0 (pass record) |
+  | gates-register | - | 15.2 | - | 0.0 (pass record) |
+  | clippy, clippy-windows tools/paddock-dev | - | 0.0 (pass record) | - | 0.0 (pass record) |
+
+  Wall clock: cold 2093 s, warm 1129 s; both `ok`, exit 0.
+- **Reading it:** the build that ran, goldens, took 2.2 times less in a warm lane (130.0 s against 60.0 s). The wall clock is mostly time queued in
+  throttle behind other agents' steps (89% cold, 93% warm), so it says little about the folders. Not measured: Clippy in a cold against a warm
+  in-tree folder (the branch's tree on this base already had pass records from its author's push, so both runs reused them; a branch with
+  no record would build them), and a warm run after `main` has moved (the lane resets to the new base and only what changed rebuilds). One
+  run each on a busy machine: a guide, not a claim (ER-28).
+
+### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
+
+- **Verdict: not changed.** Turning incremental compilation off cuts the cold build's file events by 73%, its folder by 42% and its files by 87%,
+  and a cold build is 10 to 15% faster, but a warm rebuild after a one-line change is 3 times slower (20 to 21 s against 63 to 72 s). The
+  setting stays at cargo's default. A repeat of the measurement is worth it only with a different warm change or a remote build cache.
+- **Commit:** c4d4c9289 (origin/main) plus the WP-1 commit; A = the default, B = `--config profile.dev.incremental=false`; nothing else differs.
+- **Machine (read at run time):** Apple M4 Pro, 14 cores, macOS 27.2.1; cargo 1.100.0, sccache 0.20.1 (not used for the measured runs).
+- **Load:** every run was admitted by a 5-minute load under 12 (read just before it started: 7.1 to 11.9, loads.txt of the run). The 5-minute load
+  was not held under 12 during the runs: other agents' trains ran through the same queue (a run waited 12 to 35 min for its slot, shown in
+  the wall_total column of the raw rows, never in `ran`). This is a shared machine, so the numbers are an indication; the interleaving is
+  what makes the pairs comparable.
+- **Build:** debug (the `test` profile inherits `dev`: `debug = "line-tables-only"`), `RUSTC_WRAPPER` off (`--config build.rustc-wrapper=''`), so
+  every crate was compiled. `CARGO_BUILD_JOBS` not set (cargo's default, 14).
+- **Command:** `cd crates && ./dev throttle -- cargo test --workspace --exclude paddock-startup --no-run --locked --config
+  "build.target-dir='<own folder per variant and pair, from ./dev worktree build-dir>'" [--config profile.dev.incremental=false]`.
+  `paddock-startup` is left out because `--workspace` without `--all-features` does not compile its `tauri` tests (an existing fault of that
+  command, found by this run's first attempt, 142 s lost; not in scope).
+- **Warm change:** one `const _: u32 = <random>;` line appended to `paddock-proc/src/lib.rs` (a crate many others depend on), removed again after
+  the run; each variant's warm run follows its own cold run in the same folder.
+- **Runs:** 2 pairs interleaved (pair 1: A then B, pair 2: B then A), cold then warm in each. Time is `ran` from throttle's summary (the queue wait
+  taken out). CPU is user plus system of the whole process tree (`/usr/bin/time -l`), valid here because no sccache server compiles for us.
+  Events are file-level FSEvents counted by a stream on the variant's own build folder only (a small Swift subscriber, 0.2 s latency,
+  started before and flushed after each run; 0 events dropped in every run), so other agents' churn is not in the count. Size and files are
+  `du -sk` and `find -type f` of the folder after the run.
+- **Numbers (pair 1 / pair 2):**
+
+  | Measure | A default | B incremental off | B against A |
+  |---|---|---|---|
+  | Cold, wall | 206.0 / 202.2 s | 176.0 / 182.2 s | -15% / -10% |
+  | Cold, CPU | 439.2 / 442.6 s | 376.3 / 392.4 s | -14% / -11% |
+  | Cold, FSEvents | 71,851 / 71,846 | 19,377 / 19,326 | -73% |
+  | Cold, folder | 6.05 GB, 58,650 files | 3.52 GB, 7,854 files | -42%, -87% |
+  | Warm (one change in paddock-proc), wall | 21.4 / 20.2 s | 62.6 / 71.7 s | +193% / +255% |
+  | Warm, CPU | 75.4 / 73.8 s | 158.3 / 168.1 s | +110% / +128% |
+  | Warm, FSEvents | 42,291 / 42,284 | 2,776 / 2,823 | -93% |
+  | Warm, folder after the rebuild | 5.96 GB, 71,206 files | 3.62 GB, 7,854 files | -39%, -89% |
+
+- **Reading:** both directions are real. Without incremental compilation a build writes no per-crate incremental session folders, which are most of the
+  files and events; but a rebuild then compiles each changed crate and every dependent in full instead of reusing sessions. The test builds
+  of an agent are mostly this warm kind (edit, rebuild, run), so the cost lands on the common step. The fseventsd saving is real but small
+  against the build-time cost and is better taken from the sources that need no trade (WP-1).
+- **Not measured:** the same with sccache on (B's cold build then reads the cache and A's incremental crates are never cached, so the cold
+  direction would favour B further; the warm cost does not change, the changed crates miss the cache either way); other workspaces and
+  the apps; a one-line change in a leaf crate (the warm cost would be smaller for both); `cargo nextest` run time (the tests' own time does
+  not depend on the incremental setting, only link-time artefacts do).
+- **Raw rows** (variant, scenario, pair, wall, ran, cpu, events, KiB, files), kept with the run's scratch folder, not committed.
+
+### 2026-12-03, a test step that grows its threads when it is left alone (perf/throttle-dynamic-share, user decision 253)
+
+- **Question:** throttle gives an admitted step `cores / share` test threads (`gate::step_threads`), fixed at admission. Would a step
+  that took 7 of 14 threads gain enough, once the other step ends, to be worth building a "grow when alone" share?
+- **Commit:** origin/main 785f69c95 (no code change; this branch only records the result).
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, other agents' gates running (not a quiet machine).
+- **Common practice:** the GNU make jobserver hands out tokens a client may take more of while it runs
+  ([POSIX jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html): "To obtain an extra slot you must read a
+  single character from the jobserver"); cargo and rustc use that protocol for compiler processes and build scripts, capped by `-j`
+  ([build scripts, jobserver](https://doc.rust-lang.org/cargo/reference/build-scripts.html#jobserver),
+  [`build.jobs`](https://doc.rust-lang.org/cargo/reference/config.html#buildjobs)); rustc's parallel front end (`-Z threads`) also
+  takes jobserver tokens but is nightly-only ([parallel rustc](https://blog.rust-lang.org/2023/11/09/parallel-rustc/)). The test runners
+  take a fixed count at start: nextest's `-j/--test-threads` and `NEXTEST_TEST_THREADS` ([running](https://nexte.st/docs/running/);
+  no jobserver client, the only tracker hit is [#27](https://github.com/nextest-rs/nextest/issues/27)) and libtest's `--test-threads`
+  ([tests](https://doc.rust-lang.org/rustc/tests/index.html)). So only a build phase could grow mid-run, and Paddock's steps cap build
+  jobs at `CORES_PER_SLOT = 2` whatever their share; a test phase cannot.
+- **How often a shared step runs alone:** throttle's own logs, 2026-11-26 to 2026-12-03 (181 h, 7,408 slot-lane steps), replayed
+  machine-wide (`command started` to `command ended`, slot and quick lanes; scripts in the agent's scratch folder, not kept). Test steps
+  (`nextest`, `cargo test` or `ci test-cache run`) with share 2 ran 46.8 h, of which 18.9 h (40 %) with no other heavy step; 338 nextest
+  steps were admitted with nothing else running but share 2 (the load rule allowed 2). Share-1 test steps (28.4 h) already had 14 threads.
+  Per push or member gate with such a step (282 gates over 300 s): gate span median 491 s, mean 836 s; its share-2 test steps ran alone
+  median 124 s, mean 142 s, of which test execution (nextest's `Summary` time, median 0.99 of the step) mean 82 s; that is 9.8 % of all
+  gate time.
+- **A/B, the step alone at 7 against 14 test threads:** `cargo nextest run --profile ci --locked --no-fail-fast -j <7|14>` in
+  `tools/paddock-dev` (3,321 tests, debug, binaries prebuilt and not rebuilt), each run its own `./dev throttle` step, started only under
+  a 5-minute load of 12 and ended if it passed 20 (3 runs at 14 ended so and are not counted). Interleaved 7, 14, 14, 7, 7; wall and
+  CPU (user + sys) from `/usr/bin/time -l`; "other step" is the time another throttle step ran beside it.
+
+  | Run | Test threads | Wall s | CPU s | Load 1/5/15 at start | Other step beside it |
+  |---|---|---|---|---|---|
+  | 1 | 7 | 396.2 | 1,719 | 9.7 / 10.8 / 10.6 | 61 % |
+  | 2 | 14 | 256.5 | 1,730 | 3.7 / 11.1 / 13.3 | 20 % |
+  | 3 | 14 | 254.5 | 1,716 | 5.6 / 11.5 / 13.4 | 67 % |
+  | 4 | 7 | 347.0 | 1,666 | 4.5 / 11.8 / 13.5 | 100 % |
+  | 5 | 7 | 347.2 | 1,653 | 3.6 / 10.0 / 12.4 | 92 % |
+
+  14 threads took 26 to 36 % less wall time than 7 (254 to 257 s against 347 to 396 s) for 0 to 5 % more CPU.
+- **Gain per gate (an upper bound):** the alone test execution of a gate (mean 82 s) times 26 to 36 % is 21 to 30 s a gate, 2.5 to 3.5 %
+  of gate time (9.8 % x 26 to 36 %); a train of 8 members saves at most 3 to 4 minutes of summed member-gate time, less where its gates
+  overlap. It is the ideal: nextest cannot take threads mid-run, so a real build would get less.
+- **Reading:** under the 5 % bar of the brief; not built, no ADR. Not measured: a quiet machine (every run had another step beside it for
+  20 to 100 % of its time, so these are indications), a second workspace (`crates`), the CI runners (they do not run throttle's shared
+  slots), and two steps of 14 threads at once (oversubscription instead of a share).
+
+### 2026-12-03, three heavy slots against two on the shared Mac (docs/bench-heavy-slots, user decision 219)
+
+- **Commit:** 7ce037363 (origin/main). A = 2 slots, B = 3 slots, the same throttle binary for both.
+- **Machine (read at run time):** Mac16,11, Apple M4 Pro, 14 cores (10 performance, 4 efficiency), 64 GiB, macOS 27.2.1 (26B131);
+  cargo 1.100.0, cargo-nextest 0.9.152.
+- **Load:** every run started at a 1-minute load under 3, a 5-minute load under 8 (series 2; under 12 in series 1) and no step in the
+  shared queue. No run was fully quiet: other agents' push gates and UI tests ran through the shared queue during 12 of the 13 runs (the
+  overlap column below, read from the shared queue's log). B3 and A5 are left out: the 5-minute load passed the 11.9 brake (`gate.rs`
+  `SLOT_LOAD_SHARE`), so B3 ran one step at a time and A5's third step waited 388 s. W1 was a warm-up.
+- **Build:** debug, no sccache for the measured steps (`RUSTC_WRAPPER=` set empty), build folders warmed once before the series.
+- **The knob:** `THROTTLE_SLOTS` accepts 1..64 but `gate::allowed_slots` never goes above `MAX_AUTO_SLOTS` (2), so the documented knob
+  cannot give 3. B needed a scratch build of `tools/throttle` with `MAX_AUTO_SLOTS = 3` and `SLOT_LOAD_SHARE = [0.85, 0.85]` (the same brake
+  for the third slot). Not committed. Both arms used that binary with `THROTTLE_SLOTS=2` or `3` and a private `THROTTLE_DIR`, so the
+  benchmark held no shared slot.
+- **Workload (per run, in this order, 1 s apart):** `touch crates/*/src/lib.rs tools/paddock-dev/src/lib.rs`, then three steps, each
+  `throttle run` with its own build folder: (1) `cargo nextest run --profile ci --workspace --all-features --locked --no-fail-fast` in
+  `crates` (5627 tests); (2) the same without `--workspace --all-features` in `tools/paddock-dev` (3262 tests); (3) `./dev gen check
+  --only planner-golden,ci-host-golden,hakari,shared-crate-features,rust-check-lists`. throttle set the threads (`step_threads`): A
+  `NEXTEST_TEST_THREADS=7`, B `4`, `CARGO_BUILD_JOBS=2` in both (checked in each run's throttle log).
+- **Measures:** total wall until all three steps ended; each step's queue and run seconds from `THROTTLE_STATUS_FILE`; CPU (user + sys)
+  per step from `/usr/bin/time -l`; every 5 s the load average, `memory_pressure -Q` free share, `vm.swapusage` and the compressor's pages.
+- **Runs:** 13 runs in two series, interleaved: W1 A1 B1 A2 B2 A3 B3, then B4 A4 B5 A5 B6 A6. 5 valid runs each.
+- **Per run** (queue / run seconds; CPU is all three steps):
+
+  | Run | Slots | Total wall (s) | crates tests | paddock-dev tests | gen check | CPU (s) | Load at start (1/5/15) | 1-min load mean / peak | Min free memory | Other agents' steps overlapping |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | A1 | 2 | 381 | 0 / 108 | 0 / 380 | 106 / 81 | 2309 | 2.9 / 9.5 / 9.7 | 19.1 / 54.0 | 90 % | none |
+  | B1 | 3 | 533 | 0 / 146 | 0 / 532 | 0 / 61 | 2249 | 2.7 / 11.4 / 11.8 | 10.7 / 25.5 | 89 % | 13 steps, 123 s |
+  | A2 | 2 | 395 | 0 / 106 | 0 / 393 | 106 / 85 | 2329 | 2.7 / 5.4 / 8.5 | 18.2 / 46.1 | 89 % | 1 step, 6 s |
+  | B2 | 3 | 532 | 0 / 146 | 0 / 531 | 0 / 63 | 2242 | 3.0 / 9.1 / 10.5 | 10.1 / 20.6 | 89 % | 12 steps, 140 s |
+  | A3 | 2 | 439 | 0 / 115 | 0 / 438 | 117 / 112 | 2353 | 2.9 / 7.2 / 9.3 | 25.9 / 58.0 | 89 % | 15 steps, 248 s |
+  | B3 | 3 | 539 | left out: brake, one step at a time | | | 2423 | 13.6 / 16.0 / 15.2 | 37.9 / 83.7 | 89 % | 6 steps, 532 s |
+  | B4 | 3 | 547 | 0 / 155 | 0 / 546 | 0 / 66 | 2263 | 2.9 / 7.1 / 14.0 | 14.3 / 31.5 | 89 % | 9 steps, 370 s |
+  | A4 | 2 | 390 | 0 / 117 | 0 / 389 | 117 / 85 | 2330 | 2.5 / 7.2 / 11.6 | 19.6 / 46.5 | 88 % | 10 steps, 214 s |
+  | B5 | 3 | 570 | 0 / 153 | 0 / 569 | 0 / 63 | 2302 | 2.7 / 5.1 / 8.5 | 14.2 / 22.3 | 88 % | 6 steps, 107 s |
+  | A5 | 2 | 440 | left out: brake, gen queued 388 s | | | 2362 | 2.9 / 4.8 / 6.8 | 16.3 / 33.3 | 88 % | 6 steps, 144 s |
+  | B6 | 3 | 572 | 0 / 150 | 0 / 571 | 0 / 61 | 2280 | 2.3 / 8.0 / 9.2 | 14.1 / 28.9 | 85 % | 13 steps, 245 s |
+  | A6 | 2 | 384 | 0 / 108 | 0 / 383 | 106 / 81 | 2310 | 2.7 / 6.0 / 8.7 | 17.1 / 46.2 | 87 % | 7 steps, 12 s |
+
+- **Numbers (medians of the 5 valid runs each; range in brackets):**
+
+  | Measure | A: 2 slots | B: 3 slots | Verdict |
+  |---|---|---|---|
+  | Total wall | 390 s (381 to 439) | 547 s (532 to 572) | B 40 % slower; the ranges do not overlap |
+  | Total wall, the 3 least-overlapped runs | 384 s (A1, A6, A2) | 533 s (B5, B1, B2) | same |
+  | paddock-dev tests, run | 389 s | 546 s | 4 test threads against 7 |
+  | crates tests, run | 108 s | 150 s | |
+  | gen check, queue / run | 106 / 85 s | 0 / 63 s | B starts it at once and ends it 2 min sooner |
+  | CPU, all three steps | 2329 s | 2263 s | 3 % less in B: the same work, not contention |
+  | 1-minute load, mean / peak | 19.1 / 46.5 | 14.1 / 25.5 | B leaves cores idle |
+  | Memory free, lowest | 87 % | 85 % | never short; swap used stayed at 1 MB; compressor 2.7 to 4.2 GiB |
+
+- **Memory measure:** system-wide (`memory_pressure` free share, `vm.swapusage`, compressor pages); no per-process footprint.
+- **Notes:** the wall time is the longest step's, and that step is slower with three slots: throttle gives each step `cores / n` test
+  threads when it is admitted (`gate::step_threads`), and the share does not grow when the other steps end. In B the crates tests and the
+  gen check ended after 150 s and 63 s, and the paddock-dev tests then ran alone on 4 threads of 14 for about 400 s (mean load 14 against
+  19). The same CPU in a longer wall is idle cores, not contention. Other agents' steps do not explain the gap: A3 and A4, with 214 to
+  248 s of overlap, were 9 to 58 s slower than A1; the B runs were 150 to 190 s slower with 107 to 370 s of overlap, and B5 (107 s) was
+  among the slowest. This matches the 2026-11-25 measurement
+  ([Concurrent push-gate test rows](#concurrent-push-gate-test-rows-on-the-shared-mac-2026-11-25-featheavy-two-slots-when-idle-base-4284e23d5)):
+  three at once finished fewer gates an hour than two. Not measured: a continuous queue (where a freed slot is taken at once), Windows
+  and Linux, and a mix of steps of equal length. Raw output: the run folders under `<dev-targets>/bench-heavy-slots/runs` (not kept).
+- **Recommendation: keep 2 slots** (`MAX_AUTO_SLOTS = 2`). ER-48 would allow 3 here (3 x 4 test threads = 12 of 14 cores, 3 x 2 build
+  jobs, memory never below 85 % free of 64 GiB), but on this mix 3 slots were 40 % slower end to end for the same CPU. Raising it would
+  need `MAX_AUTO_SLOTS` and a third `SLOT_LOAD_SHARE` entry in `crates/paddock-throttle/src/gate.rs` (lines 160 and 164), not a
+  configuration line; the user decides.
+
+### 2026-12-02, the Windows Clippy of an inactive app in a push (feat/push-xwin-inactive-apps, user decision 218)
+
+- **Commit:** this branch, base 4d75d2277 (`refactor/gate-rows-one-table`). The `clippy-windows <ws>` row now runs for an app that opts in with `windowsClippy` while the app is inactive; `fmt` and `clippy` stay left out.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load about 7 to 10 (other agents), so an indication only; debug build through sccache, `cargo xwin` with the warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files apps/dyno/crates/dyno-core/src/lib.rs --only clippy-windows` (one comment line appended to the file, reverted after each run); this is the one row a push that touches only Dyno adds.
+- **Runs:** 3, single.
+- **Numbers (row run time, seconds, 0.0 s queued each time):**
+
+  | Run | State of the worktree's xwin build folder | `clippy-windows apps/dyno` |
+  |---|---|---|
+  | 1 | cold (first run in this worktree) | 139.9 |
+  | 2 | warm, no source change | 0.5 |
+  | 3 | warm, one comment line added to `dyno-core/src/lib.rs` | 9.9 |
+
+- **Positive control:** a fixture app (one crate whose helper is used only by a `cfg(unix)` `main`) is green under `cargo clippy --locked --all-targets -- -D warnings` on the host and red under the row's own command (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --locked -- -D warnings`: "function `only_unix_calls_this` is never used"). Run by hand once; the standing tests plan the row and fail the push when it fails (a Windows SDK download is not a hermetic test, ER-14, and CI has no xwin).
+- **Notes:** a cold folder costs about 2.3 minutes once per worktree and app, then 0.5 to 10 s a push; `kept-folders.toml` already declares the xwin folder. Not measured: Pitwall's row, a push touching both apps, and a run on a loaded host.
+
+### 2026-11-30, the git fixtures of the paddock-git reader tests (test/paddock-git-reader-fixture)
+
+- **Commit:** this branch, base f94b1f276. Rule 102 (`git_fixture::template`); the incident was Windows runs 9530 and 9532, where these tests went from 3 to 6 s to 20 to 60 s.
+- **Machine:** Mac mini, macOS 27.2, debug build through sccache, 1-minute load about 17 (other agents), so an indication only; the Windows runner is not measured here.
+- **Command:** `cargo nextest run -p paddock-git --locked --test it`, 5 runs before and 5 after, each run one process per test; the per-test wall time nextest prints, mean of 5 (warm: the templates exist). The runs were taken one set after the other, not interleaved (the base test binary was not kept), so differences under about 0.05 s are noise.
+- **Setup starts per test (git processes, before to after):** `repo()` 7 to 0 in 8 tests; the blob test 7 + config + clone = 9 to 0; the cap test 7 + add, commit, 2 x rev-parse = 11 to 0. Built once per machine instead: 7 (two-commit template, plus its `config`), 4 more for the big-object template, 1 (`clone`) for the partial-clone template. The `starts()` counts the tests assert (the reader's own git starts) are unchanged. C174 flagged `repo` (7 starts) before and is clean after.
+- **Numbers (mean wall seconds per test, before to after):** blob test 0.351 to 0.251; cap test 0.340 to 0.230; walk 0.272 to 0.201; files_at 0.241 to 0.170; folder-as-file 0.230 to 0.161; by-object-id 0.304 to 0.242; two-hundred-reads 0.277 to 0.242; newline request 0.166 to 0.034. Tests with no repository (`a_git_that_ends`, the mode test, the gix-cannot-open test) did not change (0.12 to 0.20 is load noise). The cold run that builds the templates took 0.68 s for the whole binary.
+- **Notes:** about 0.1 s a test saved on a Mac whose git start is cheap; the runner measures about 45 ms a start on Windows ([git fixture repositories of the ci_runs tests](#results-of-shared-tooling)), so 7 to 11 starts a test is 0.3 to 0.5 s idle and far more under load, where each start slowed 10 times in runs 9530 and 9532. A Windows number needs a run there.
+
+### 2026-11-30, the plan readers on the graph planner (feat/one-planner-readers, user decision 178)
+
+- **Commit:** feat/one-planner-readers 1cb0ffa52 (the readers call `plan::planned`) against its base, feat/graph-grade-fields 2062c7be2.
+- **Machine:** the Mac mini, in the branch's worktree, release builds of `./dev` copied out and run one after the other (base, change,
+  base, change; 7 pairs), load average 9 to 19 during the runs. The walls are medians with the range, CPU is user plus system.
+- **Numbers:**
+
+  | Command | Base wall | Change wall | Base CPU | Change CPU |
+  |---|---|---|---|---|
+  | `./dev plan --ci` (a workflow_dispatch with `PLAN_BASE`) | 4.81 s (4.79 to 4.85) | 3.39 s (3.36 to 3.89) | 11.0 s | 9.7 s |
+  | `./dev check --pre-push --dry-run` (its plan step dominates) | 1.82 s (1.80 to 2.32) | 3.89 s (3.78 to 6.06) | 2.6 s | 10.9 s |
+  | `./dev plan origin/main` | 5.89 s (3.75 to 15.4) | 5.03 s (3.53 to 13.4) | 10.5 s | 10.0 s |
+
+- **Reading:** the push and member gate now build the model's world (the graph planner's input) where they read only the rule tables
+  before: about 2 s of wall and 8 s of CPU more per push (accepted, decision 178). `plan --ci` is faster because the need plan of the
+  whole tree reuses the request's world and the rule tables are no longer planned beside it. `plan origin/main` already ran the graph
+  planner. A first `plan --ci` measurement before the world was shared was 5.17 s wall and 17.6 s CPU.
+
+### 2026-11-29, where the Windows `./dev` build sits on a train run's critical path (docs/adr-dev-binary-per-hash)
+
+- **Commit:** origin/main 76d63f857 (train 2026-11-28-ag). Not a new run: job start and end times of train runs 9412 and 9403 from the
+  Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), and the build times of the `build-jobs` step from the entry "the Windows legs of
+  ci.yml" on `fix/windows-leg-time` (13a0a0a5f, not on main when read).
+- **Machine:** the CI runners: the plan job on d-gtr9 (Linux container), the Windows legs on the Windows runner (capacity 3).
+- **Numbers (seconds from the plan job's start):**
+
+  | Measure | 9412 (76d63f857) | 9403 (9d812f1ba) |
+  |---|---|---|
+  | Plan job ends | 81 | 72 |
+  | Windows legs start | 83 | 80 |
+  | `./dev` build in a Windows leg (`built paddock-dev ... in N s`) | 143 | 128 |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 | 717, 727 |
+  | Last job that is not on Windows ends | 664 | 644 |
+  | Windows ahead of every other job (critical margin) | 96 to 106 | 73 to 83 |
+
+  ci.yml runs on 2026-11-28 (from 06:42 +08:00, the API's newest 100 runs): 8 on `train/*`, 9 on `trial/*`, 6 on `main`. The
+  `paddock-dev` generic package holds 5 to 9 new versions a day (2026-11-25 to 2026-11-28), one per landed tool hash.
+- **Reading:** the Windows legs are the critical path of both runs, and both legs start only after the plan job. A build of `./dev` on
+  Windows that starts with the plan job overlaps its 72 to 81 s; the legs then wait on the host's build lock for the rest (about 50 to
+  60 s) instead of the whole build. Expected saving on the run's wall time: about 70 to 80 s per first run of a tool hash. Not measured
+  yet: ADR 0126 WP-1 records the real figure here.
+
+### 2026-11-29, the Windows `./dev` built early by the `dev-tool-prebuild` job: the legs' wait (ci/dev-prebuild-job, trial run 9484)
+
+- **Commit:** the trial of `ci/dev-prebuild-job` (97847a0c3) merged onto origin/main 1633f84cd, one run (`./dev ci dispatch ci.yml --trial`),
+  ci.yml run 9484 on `trial/ci/dev-prebuild-job`. A first run of a tool hash (the branch changes `tools/paddock-dev`), so nothing was in the
+  host's tools folder and neither store had it. Job times from the Gitea API (`/actions/runs/<id>/jobs`, 1 s resolution), the same reading as
+  the entry above.
+- **Machine:** the CI runners (plan on d-gtr9, the Windows runner with capacity 3, the Mac runner). One run, no repeat: a measurement of one
+  shape, not a distribution. The Dyno release run 9482 held the Windows and Mac runners until the trial was dispatched.
+- **Numbers (seconds from the plan job's start):**
+
+  | Measure | 9412 and 9403 (before) | 9484 (after) |
+  |---|---|---|
+  | `dev-tool-prebuild` starts, builds `./dev` (`built paddock-dev ... in N s`) | not there | 1, built in 121 s |
+  | Plan job ends | 81, 72 | 70 |
+  | Windows legs start | 83, 80 | 77, 78 |
+  | `build-jobs` step in the `paddock-dev` leg (the wait for the tool) | 161 s | 54 s |
+  | `build-jobs` step in the `crate` leg | 160 s | 49 s |
+  | Windows legs end (`paddock-dev`, `crate`) | 770, 760 and 717, 727 | 556, 301 |
+  | Last job that is not on Windows ends | 664, 644 | 600 (`paddock-dev (macos-latest)`) |
+  | Windows ahead of every other job | 96 to 106 and 73 to 83 | behind it by 44 and 299 |
+
+- **Reading:** the legs' wait for the tool fell from 160 s to 49 to 54 s (about 106 to 111 s each): they meet the prebuild's one build at
+  the host's build lock instead of making their own. In this run the Windows legs are no longer the critical path. The run is not the same
+  shape as 9412 and 9403: a trial is a member run with narrowed tests (`os-scoped` and the plan's reach), so the wall times above show the
+  move of the legs, not the saving of a full run. The expected saving in the entry above (70 to 80 s per first run of a hash) is the
+  overlap with the plan job; this run shows 106 to 111 s on the `build-jobs` step, 49 to 54 s of which is still the wait for the build that
+  began at the start.
+- **A cost the first version had:** the prebuild step ended at 391 s although the build was done at about 130 s: the two `./dev` calls it
+  made after the build (`--wrapper-hash`, `self hash`) took 263 s on the busy host (not explained: not measured which call, or why), and
+  held a Windows slot for 423 s. The step now reads the hash from the launcher's own line and calls `./dev` again only when the tool was
+  already in the host's folder, and prints the duration of each phase; that version was not run on the Windows host (the trial is one run).
+- **Not measured:** the `cargo build --timings` of the Windows build (option g of the ADR: which crates recompile) is not recorded: it needs a
+  Windows run of its own, and the ADR's step for it was not built. The CI tier (work packages 2 and 3) is not in this run.
+
+### 2026-11-29, the self-scheduled disk clean's cost on a heavy step (feat/disk-clean-self-scheduled)
+
+What the check adds to the first heavy `./dev` step of a process: the environment test, one `git config` read (the dev-targets folder), one
+read-only index query and, only when no clean started in the last 6 hours and the last finished one is under 7 days old, one `df`.
+Measured as `dev throttle -- true` with `PADDOCK_THROTTLE=/usr/bin/env` (so the machine-wide queue is not in the number), release builds,
+base (main 09dd868dd) against the branch, interleaved A/B, 15 pairs per row, a throwaway index and root (`PADDOCK_DISK_INDEX`, `PADDOCK_DISK_ROOTS`,
+`TMPDIR`), Mac mini, load 6 to 19 (a busy host: ranges, not one number; ER-28):
+
+| State of the index | base median (min) | branch median (min) | difference of medians |
+| --- | --- | --- | --- |
+| clean 1 h ago, last start 7 h ago (not due; `df` runs) | 52.1 ms (26.7) | 60.5 ms (28.3) | +8.4 ms (min +1.6) |
+| clean 1 h ago, start 1 min ago (backoff; no `df`) | 65.5 ms (40.1) | 56.6 ms (35.3) | -8.8 ms (noise: the branch is faster than base) |
+
+So the added cost is a few milliseconds, inside the noise of a loaded host. When a clean is due, the step also starts the detached child: the parent
+returned in 50 ms in the end-to-end run below, and the child (nice 10, own process group) finished a clean of an empty root in 0.7 s on its own.
+End to end on a throwaway root: last clean 8 days ago, the first step started the clean (log, both stamps written), the second step and a step with
+`CI=true` started none. Not measured: the added cost with the real dev-targets index on a large index (the query is two keyed reads of a table
+of two rows), and the clean's own duration on the real dev disk.
+
+### 2026-11-29: tests never reach the real CI server (fix/tests-never-reach-ci)
+
+One seam (`ci_server::resolve`, plus the transport guard in `wait::CurlOnce`) refuses the real Gitea under a test run; the shared stand-in is
+`paddock_testkit::ci_server::url()`. The whole `tools/paddock-dev` suite (`cargo nextest run`, default profile, 3165 tests before, 3170 after
+with the new ones), through `./dev throttle`, Mac mini, load 6 to 10, Gitea up, one run each:
+
+| Run | wall | result |
+| --- | --- | --- |
+| before (base 76d63f857 + the golden stand-in) | 278.2 s | 3164 passed, 1 failed (C102: the golden listener was not in docs/ipc-endpoints.toml) |
+| after | 262.4 s | 3170 passed |
+
+The new push-plan test without `GITHUB_SERVER_URL`: with the guard off it timed out at 120.0 s (the stop; the plan read the real server and its retrying reader held it, Gitea answering 401 to
+anonymous reads at the time; cause not separated further); with the guard on it ends at 1.9 s with the refusal. Tests found reaching the real server: only
+the three golden plan tests already moved by fix/golden-audit-timeout; no other test in the suite hit the refusal (checked over the full
+output of a run with `--success-output immediate`). Not measured: the suite with Gitea down (it was up for both runs).
+
+### 2026-11-28: golden plan tests offline (fix/golden-audit-timeout)
+
+Cause of the `member-audits` 120 s stops on `golden::ci_plan_declares_a_scope_that_is_complete_only_when_it_covers_a_push_to_main`
+and `golden::a_member_run_narrows_nextest_to_the_reached_packages_and_a_full_run_never_does`: no fixture or planner cost. A `push`
+plan calls `plan_cmd::green_base`, which reads main's CI runs from `GITHUB_SERVER_URL` (default: the real Gitea). The tests did not set it,
+so with Gitea down (API 401, git 500, 2026-11-28) the retrying reader (`wait::Retrying`, READ_HOLD) held the plan: one `plan --ci`
+on a push took 300.7 s wall for 0.3 s CPU (`sample` showed it in `CurlHttp::get_json` sleeping). The fixture build is 0.1 s.
+Fix: the golden tests point `GITHUB_SERVER_URL` at a local stand-in that answers an empty run list (ER-14).
+
+Machine: Mac mini, 1-minute load 6.6 (before) and 5.4 (after), via `./dev throttle`, debug test profile, single run each.
+
+| Test (alone, `golden::` filter) | before (Gitea down) | after |
+| --- | --- | --- |
+| ci_plan_declares_a_scope... | timed out at 120.0 s | 6.4 s |
+| a_member_run_narrows_nextest... | timed out at 120.0 s | 4.9 s |
+| whole `golden::` set (11 tests) | not finishing | 16.6 s |
+
+Not measured: with Gitea up the old tests (one real round trip each, a fraction of a second); the member-audits profile as a whole
+on an idle machine.
+
+
+### 2026-11-28, the in-test fixture build and the parent's configuration (fix/in-test-build-flags)
+
+- **Commit:** base 9d812f1ba (origin/main), this branch. Question from the test build cost class entry below: the in-test `cargo build` does not get the parent's `--config` rustflags.
+- **Machine:** Mac mini, Apple M4 Pro, cargo 1.100.0, cargo-nextest 0.9.152, 1-minute load 12 to 13 (other agents). `RUSTC_WRAPPER` empty, a fresh build folder for each row, one run per row, through `./dev throttle`.
+- **What a test sees:** nextest 0.9.152 gives a test `CARGO`, `CARGO_HOME`, `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, `NEXTEST_*`, `RUSTUP_*` and its package folder as the working folder; none of the parent's command-line `--config` (no rustflags, no build folder) and no `CARGO_ENCODED_RUSTFLAGS`. So a child cargo reads configuration from files below the package folder (the CI build folder's `crates/.cargo/ci.toml`, included by `crates/.cargo/config.toml`) and nothing else. Cargo: https://doc.rust-lang.org/cargo/reference/config.html#hierarchical-structure.
+- **Command:** `cargo nextest run -p paddock-plugin-host --test it -E 'test(build_a_typed_failure_is_not_a_fault)'` (the test starts `cargo build -p paddock-plugin-test --bin paddock-plugin-fixture` through `fixture::locate`), after `--no-run` of the same package, in `crates`.
+- **Numbers:**
+
+  | Parent's configuration | Fixture build in the test | Test |
+  |---|---|---|
+  | A: build folder and remap rustflags in `ci.toml` (CI's shape), before and after | reuses the parent's compiled graph: the whole test 1.2 s, then 0.4 s warm | passes |
+  | D, before: only `--config build.target-dir=<dir>` (what `./dev` and AGENTS.md pass) | the child builds into `crates/target`, not `<dir>` | fails twice in a row: `<dir>/debug/paddock-plugin-fixture is not there and could not be built` (1.1 s, 0.3 s) |
+  | D, after: the same command line | builds into `<dir>`, reusing the parent's graph: the whole test 1.2 s, then 0.4 s warm | passes |
+  | C: `--config` build folder and `--config` remap rustflags on the command line (the P2 shape) | the child compiles the fixture's graph again: test 35.7 s (the cold build), and it fails as in D | fails |
+
+- **Result:** `paddock_plugin_test::process::build_command` now gives the child the running test's build folder as `--config build.target-dir=...` (never `CARGO_TARGET_DIR`: sccache hashes it), so D passes. The other in-test builds of the build class (Pitcrew's `fake_runner`, Debrief's store worker) already pass the folder through `TestCommand::cargo_target_dir`; `cargo-paddock-plugin`'s `cli` builds a tiny project in a temp folder, so it never shared the parent's folder. Rustflags given only on the command line cannot reach a child by any means cargo or nextest offers (row C), so they are not passed: flags that must reach in-test builds belong in a `.cargo` file below the package folder, as `ci.toml` has them (row A). A nextest setup script would start its cargo with the same blind spot, so it was not added.
+- **Not measured:** the CI runners (run 9371's own log was not read: that the child lacked the flags there remains inferred from P2, row A says a `ci.toml` child does get them), Windows, a release-profile parent (the child still builds the dev profile).
+
+### 2026-11-28, C99 fetch limits (fix/c99-fetch-fail-fast)
+
+- **Commit:** base c5cd28247, this branch. CI run 9395 (conformance C99, `cargo fetch --target aarch64-apple-darwin` for apps/debrief): `spawnSync cargo ETIMEDOUT` after about 15 minutes (the old 900 s spawn limit of each `cargo fetch`).
+- **Machine:** Mac mini, Apple M4 Pro, cargo 1.100.0, load from other agents; registry reached over the LAN. One run per row.
+- **Command:** (F1) `cargo fetch --locked --target aarch64-apple-darwin --target x86_64-apple-darwin` in `apps/debrief`, warm and with an empty `CARGO_HOME`; (F2) the same as two calls, one per target; (F3) `cargo fetch` of a one-dependency crate whose registry is a black hole (`sparse+http://10.255.255.1/`, no answer), with cargo's defaults (`CARGO_HTTP_TIMEOUT=30`, `CARGO_NET_RETRY=3`) and with the values C99 now sets (20 and 1). Settings: https://doc.rust-lang.org/cargo/reference/config.html#nethttp and `#netretry`.
+- **Numbers:**
+
+  | Row | Time |
+  |---|---:|
+  | F1 one call, warm | 0.4 s |
+  | F2 two calls, warm | 0.6 s |
+  | F1 one call, cold `CARGO_HOME` | 17.7 s |
+  | F2 two calls, cold `CARGO_HOME` | 13.3 s (run once each; the download dominates, the call count is noise) |
+  | F3 dead network, cargo defaults | 132 s (4 tries of 30 s) |
+  | F3 dead network, `CARGO_HTTP_TIMEOUT=20`, `CARGO_NET_RETRY=1` | 42 s (2 tries of 20 s) |
+
+- **Result:** C99 runs one `cargo fetch` for both Apple targets (cargo takes `--target` twice) with `CARGO_NET_RETRY=1` and `CARGO_HTTP_TIMEOUT=20` (a caller's own value wins), and the spawn limit of that call is 120 s, about 7 times the 17.7 s cold fetch (a hang detector, ER-12). A dead network ends with `cargo fetch: network timeout talking to the registry (crates.io, dev.decryptology.net); retry the job`, a not-measured finding of C99, never a pass (ER-33). The 15 minutes of run 9395 are not explained by a silent network (that ends in 132 s with cargo's defaults); a network that trickles bytes above `http.low-speed-limit` would never hit cargo's own timeout, and only the spawn limit ends that case (inferred, not read from the log).
+- **Not measured:** a cold fetch on the CI runner (the 120 s margin is from this Mac's 17.7 s; a run of the `conformance` job that times out at 120 s on a slow runner is the signal to re-measure), a trickling network.
+
+### 2026-11-28, test build cost class (fix/nextest-build-cost-class)
+
+- **Commit:** measured on a scratch copy of origin/main a3d3d98ee (the tests unchanged: the class and its names are this branch); CI numbers from run 9371 (trial/tmp/sccache-remap-measure at 664b2228e, the `crate (ubuntu-latest, 1/3)` and `(2/3)` jobs 54415 and 54416).
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2.1, rustc 1.100.0 (rust-toolchain.toml), debug test profile. A fresh build folder for every row and no sccache (`RUSTC_WRAPPER=` empty); one build at a time through `./dev throttle`.
+- **Load:** 1-minute load 19.8 at the start of the first row, 7.3 at the end of the last (other agents' work on the host).
+- **Cause (CI run 9371):** the run followed a change of the rustflags (the remap of the build folder's path), and CI selects `paddock-plugin-host` and `cargo-paddock-plugin` without `paddock-plugin-test`, so the fixture is not prebuilt: `paddock_plugin_test::fixture::locate` starts `cargo build -p paddock-plugin-test --bin paddock-plugin-fixture` inside the test. Reproduced in P2 with a parent that has `--config` rustflags the child cargo does not get (that the child lacks them in run 9371 is inferred from P2, not read from the log): the child rebuilds the fixture's dependency graph from nothing. Every test that locates the fixture waits on that one build (cargo's build lock), so the whole family reaches the limit together, and only the first try's compiled work is kept for the retry.
+- **Command:** (P1) `cargo build --quiet -p paddock-plugin-test --bin <name>` in `crates`, one fixture after the other; (P2) `cargo nextest run -p paddock-plugin-host -p cargo-paddock-plugin --all-features --no-fail-fast --config "target.'cfg(all())'.rustflags=['--remap-path-prefix=<build folder>=/paddock-target']"` with a nextest configuration that stops nothing for 30 minutes (the CI shape: the parent has flags the children lack, and CI selects only these two packages, so the fixture is not prebuilt); (P3) `cargo build --quiet -p pitcrew-service --example fake_runner` in `apps/pitcrew`; (P4) `cargo build -q -p debrief-store-worker` in `apps/debrief/app/src-tauri`; (P5) the stand-in's `rustc --edition 2021 -C debuginfo=0` as `paddock-testkit`'s `compile_stub` runs it.
+- **Runs:** single (n = 1 each): a cold build is the thing measured, and it cannot be repeated without emptying the folder.
+- **Numbers:**
+
+  | Measure | Time |
+  |---|---|
+  | P1: plugin fixture, cold folder | 40.7 s (`paddock-plugin-fixture`), then 0.7 s (`-v1`) and 0.6 s (`misbehaving`) over its dependencies |
+  | P2: the 13 slowest tests of the 123 (those that locate the fixture), cold in-test rebuild | 39.6 s to 41.0 s each, the run 43.0 s (14 tests over 30 s), 84.3 s with the test build |
+  | P2: the same tests with the fixture prebuilt (`-p paddock-plugin-test` selected too) | 0.1 s to 2.3 s each |
+  | CI run 9371, 10 tests (`cargo-paddock-plugin::it test_command` 5, `paddock-plugin-host::it faults` 5) | try 1 stopped at 60.01 s to 60.02 s (TMT) all ten; try 2 passed in 37.4 s to 38.6 s, one in 45.8 s (`a_crashing_plugin_is_restarted_after_the_back_off_and_then_quarantined`). A cold CI build is therefore about 60 s plus the 38 s to 46 s the retry still needed, near 100 s |
+  | P3: Pitcrew's `fake_runner` example, cold | 138.3 s |
+  | P4: `debrief-store-worker`, cold, from the app's folder | 412.3 s |
+  | P4b: Debrief's `health::commands::tests::build_a_real_store_worker_...` as nextest ran it (the app's test program built, the worker not; the ci profile), cold in-test `cargo build -p debrief-store-worker` | 249.3 s for the test (try 1; it then failed at the link for want of `libduckdb` in the child's environment, a setup fault of this run, and passed in 5.9 s once `apps/debrief/.cargo/libduckdb.toml` named the library); the class's 1800 s held it where the ci profile's 90 s would have stopped it |
+  | P5: the stand-in compile | 0.3 s |
+  | The other builds in tests: `cargo-paddock-plugin` flow's tiny project, `paddock-testkit`'s one-file crate | 0.2 s to 1.2 s (warm folder, nextest's own times, run once) |
+
+- **The class:** a test that starts a compiler or `cargo build` has the name prefix `build_` (`paddock_testkit::build_cost`). Members, found by running the tests with the charge in place (a test of another name fails with the new name): 54 tests of `crates` (22 `paddock-plugin-host::it faults`, 12 `features`, 12 `install`, 5 `cargo-paddock-plugin::it test_command`, 1 `flow`, 2 `paddock-plugin-test::it fake`), 1 of `paddock-testkit::it process` (a real `cargo build` of a one-file crate), 21 of Pitcrew's `supervision` and 1 of Debrief's `health::commands::tests`. Budgets (hang backstops, ER-12): `crates` 300 s (7x the cold 40.7 s, 3x the CI 100 s), Pitcrew 900 s (6.5x the 138 s), Debrief 1800 s (4.4x the 412 s). Not in the class: the stand-in compile (P5, 0.3 s; `StandIn::install` is in hundreds of tests and none of them was slow in run 9371), `cargo metadata`, `cargo tree` and `cargo generate-lockfile` (no compiler; the graph class of paddock-dev), and Debrief's `debrief-plugin-dotnet` real-runtime fixture (`dotnet build`, skipped where no SDK is installed, and no CI runner has one).
+- **Notes:** the first number of each row is the cold one; the margins are the ones the paddock-dev time tiers use (ADR 0121), kept as a backstop for a hang and not as a performance limit. The in-test build not inheriting the parent's `--config` flags is the cause of the 60 s, and is left as it is here: a build in a test is a class of its own cost, and a class that never needed the default limit again is what this change records. Raw output: the measuring script's log of 2026-11-28, kept in the author's scratch folder only.
+
+### 2026-11-28, the overlap-tests row in sync-member (feat/sync-member-overlap-tests)
+
+- **Commit:** this branch (41b29b1a1), base a3d3d98ee. Rule 100 amendment accepted (user, 2026-11-28, in chat).
+- **Machine:** Mac mini, macOS 27.2, debug build through sccache, 1-minute load 12 to 15 (other agents).
+- **Command:** `./dev check --pre-push --priority train --only goldens,overlap-tests --overlap-since <fork> --base origin/main` on a real sync tip: `origin/fix/flaky-touched-grading` (80 commits behind main, 5 files of paddock-dev changed) with `origin/main` merged in (clean merge, 42 paddock-dev files changed on main); `merge sync-member origin/main` ran all seven rows on it and passed.
+- **Numbers:** the overlap was `paddock-dev` in workspace `tools/paddock-dev`: `overlap-tests tools/paddock-dev` 170.9 s run, 73.7 s queued (the `ci test-cache run` of that one package, shadow mode, so no pass was reused); `goldens` skipped (no golden input changed), 0 s. The rustfmt, Clippy and conformance rows of the same sync took the times of the existing static rows.
+- **Notes:** a member and main that share no package skip the row at the cost of one more plan (not timed separately). The row has no hang limit of its own yet (`HANG_LIMITS` has none for `overlap-tests`; the 60-minute row cap applies) because it has one measured run; add one after more syncs.
+
+### 2026-11-28, the golden row in the push gate (fix/prepush-golden-rows)
+
+- **Commit:** base a3d3d98ee, this branch (before the commit: the working tree of the branch).
+- **Machine:** Mac mini, 14 cores, macOS 27.2, debug test build through sccache, 1-minute load 15 to 17 (other agents).
+- **Command:** `./dev gen check --only ci-run-golden,planner-golden,ci-host-golden` (what the `goldens` row runs for a change that reaches all three), one cold and one warm run; the per-entry times are gen check's own "built in" and "current in" lines.
+- **Numbers:**
+
+  | Entry (tests) | Build, cold | Run, cold | Build, warm | Run, warm |
+  |---|---|---|---|---|
+  | `ci-run-golden` (1 test, `--lib`) | 52.9 s | 49.5 s | 0.7 s | 1.1 s |
+  | `planner-golden` (`golden::`, `plan_graph_ci::`, `repo_graph_net::graph_recorded_rule_goldens`, `--test it`) | 18.1 s | 38.0 s | 0.3 s | 18.6 s |
+  | `ci-host-golden` (`build_jobs_golden::`, `host_steps_golden::`) | 0.2 s | 1.0 s | 0.2 s | 1.0 s |
+  | Whole command | 2 min 40 s | | 23 s | |
+
+- **Notes:** the golden tests are cheap to run (about 21 s warm for all three, 1.1 s for the one a `.gitea/actions` change reaches); what costs is compiling the test profile of paddock-dev after a source change (cold 71 s, the first run in a fresh build folder). The row runs only the entries a change reaches (`ci-run-golden` alone for an action or workflow edit) and is skipped with a reason for any other change. The cold run of `ci-run-golden` took 49.5 s for a test that takes 1 s in nextest: it is the first link and start of the lib test binary, not the test. Plan time: the repository model is built for the `reads` of `ci-run-golden` only when no path already marks it (an action or workflow edit is marked by a path, so no model is built); for any other change it costs 1.6 s on top of a 2.1 s `./dev check --pre-push --dry-run` (3.6 s and 4.0 s with it, 2.07 s and 2.09 s with `reads` emptied, same tree, two runs each).
+
+### 2026-11-28, the queue model in memory (fix/throttle-queue-model-windows)
+
+- **Commit:** base e7e278361 (the model on the real lock folder) against this branch (the model in memory, 12 seeds on the real folder).
+- **Machine:** Mac mini, 14 cores, macOS 27.2, debug test build, 5-minute load 5 to 9 (other agents); Windows: the `crate` job's Windows leg (windows-latest), measured by the CI trial (run 9333), below.
+- **Command:** `./dev throttle -- sh -c 'cd crates && cargo nextest run -p paddock-throttle --test it the_queue_model'`, one run each (nextest's own per-test time).
+- **Numbers:**
+
+  | Measure | Base | Change |
+  |---|---|---|
+  | macOS: the queue model, 1200 seeds | 8.3 s (16 s to 28 s under the agents' load, 2026-11-27) | 1.26 s in memory (`the_queue_model_has_no_wait_cycle_and_never_exceeds_the_maximum`) |
+  | macOS: the real-folder sweep | (inside the 8.3 s) | 1.53 s for the whole test, which also reruns the 1200 in-memory seeds; 12 real seeds alone 0.15 s to 0.27 s |
+  | Windows CI, run 9286, job 53444 | try 1 stopped at 180.06 s (TMT), try 2 passed in 132.5 s | trial run 9333, job 53741 (windows-latest): 3.12 s in memory, 4.64 s the real-folder test (macOS runner, job 53714, same run: 1.23 s and 2.62 s) |
+
+- **Reach of the real-folder seeds:** the in-memory sweep reaches 20 kinds of operation on the folder (take, probe, read, write, rename, remove, each on the slot lock, the slot record, tickets, high and drain markers and the temporary files). With 1 seed per maximum 4 are missed (the high marker's write, read, rename and the log removal); with 2 per maximum none; the test uses 4 and fails naming what a smaller number would miss.
+- **Notes:** 7 ms per seed on the Mac and about 110 ms to 150 ms per seed on Windows (132 s to 180 s for 1200): file-system work, as the old waiver said. The cost moved from 1200 real runs to 12.
+
+### 2026-11-28, the throttle tests off the real folder (fix/throttle-tests-windows-io)
+
+- **Commit:** base a3d3d98ee against this branch.
+- **Machine:** Windows before: the `crate` job's Windows leg of trial run 9373, job 54434 (nextest's own per-test time, the runner loaded by the other jobs: the same queue-model tests took 3.1 s and 4.6 s in run 9333); macOS after: Mac mini, debug test build, one run through `./dev throttle`.
+- **Command:** `cargo nextest run -p paddock-throttle --test it` (the per-test times of the whole `it` binary).
+- **Numbers:** every paddock-throttle test over 5 s in job 54434, and what each is now.
+
+  | Test (`paddock-throttle::it`) | Windows before (run 9373) | Change | macOS after |
+  |---|---|---|---|
+  | `admission::the_history_is_bounded_oldest_first_and_a_row_cannot_push_the_others_out` | over 60 s on both tries (TMT) | 1,600 atomic file rewrites become 7 real records and one seeded file; the bounds walk the pure `history::trimmed` (`trimmed_keeps_the_newest_per_row_and_overall_oldest_first`, 0.01 s) | 0.15 s |
+  | `priority::a_queue_that_makes_no_progress_ends_stalled_and_names_the_holder` | try 1 over 60 s, try 2 passed at 40.3 s (FLAKY) | in memory (`Rig::mem`) | 0.08 s |
+  | `priority::a_waiter_behind_a_holder_past_its_cap_stalls_after_the_limit` | 53.2 s | in memory | 0.04 s |
+  | `slots::the_queue_model_on_the_real_folder_reaches_every_operation_the_full_sweep_reaches` | 47.0 s | 6 real seeds instead of 12 (2 per maximum reach all 20 kinds; 1 does not) | 1.27 s |
+  | `slots::the_queue_model_has_no_wait_cycle_and_never_exceeds_the_maximum` | 15.8 s | in memory already; the per-agent file-system query (a path resolve and a drive query on Windows) is skipped; the 180 s waiver is deleted | 1.18 s |
+  | `slots::the_queue_models_checks_see_an_over_maximum_and_a_container_run_beside_another_step` | 8.8 s | same | 0.44 s |
+  | `priority::a_waiter_behind_a_live_holder_inside_its_cap_is_not_stalled` | 8.7 s | in memory, the 5 s poll workaround is gone | 0.17 s |
+  | `priority::a_queue_that_keeps_moving_is_waited_for_past_the_stall_limit` | 7.7 s | same | 0.18 s |
+  | `props::guard_paths_never_panic`, `props::the_real_process_table_never_panics_on_any_pid` | 6.3 s, 4.5 s | not changed: a property test of a pure path rule and a real process table probe, not queue logic | 3.8 s, not measured |
+
+- **Windows after:** not measured yet; the trial that proves it has not been dispatched (held by the user, 2026-11-28). The Windows leg of that trial fills this in.
+- **Controls:** with the stall rule changed in `paddock-proc` (no live-holder exemption, or no reset on a changed picture) the in-memory `inside_its_cap` and `keeps_moving` tests fail; with the history's per-row or overall bound off by one the pure test and the file test both fail.
+- **Notes:** the cause is the same as for the queue model (2026-11-28, above): a fake-clock poll does real lock-folder calls, and the stall tests poll for 300 to 1200 s of fake time at 200 ms. A real-folder test of each operation kind stays in the real-folder sweep.
+
+### 2026-11-27, the tool's own build through sccache (ci/dev-selfbuild-sccache)
+
+- **Commit:** origin/main 7da64dedb plus this branch (the `dev` launcher's `selfbuild_cached`). Evidence: CI run 9248 (the plan job's cold `./dev` build took 90 s on Linux, 183 s on the Windows paddock-dev leg, 47 s on macOS; the Mac and Windows sccache "0%" is a kept build folder, not a fault: 3 requests executed, 96 to 101 non-cacheable).
+- **Machine (local numbers):** Mac mini, 14 cores, macOS 27.2, `CARGO_BUILD_JOBS=6`, rustc 1.100.0, sccache 0.20.1 with its own empty `SCCACHE_DIR` and port, `RUSTC_WRAPPER=` empty for the plain variants (the worktree's shim would otherwise answer from the shared cache), each build in a fresh target folder, through `./dev throttle`. Load 9 to 15 (the first 2 plain builds ran at 18 to 35); wall time is an indication, CPU time (user + sys of `time -p`, the compile server's included for the cached builds) is the measure.
+- **Command:** `PADDOCK_DEV_HASH=bench cargo build [--release] --locked --quiet --config build.target-dir=<fresh>` in `tools/paddock-dev`. Variants: **a** as today (release, no wrapper); **b** `RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0`, the dependencies in the cache and the tool's own inputs changed (a new `PADDOCK_DEV_HASH`: the tool's own crate misses, 1 miss of 313 requests); **c1** release with `opt-level = 1`; **c3** `opt-level = 0`; **c2** the dev profile; **d** b with `opt-level = 1`. Follow-on: `paddock-dev plan origin/main --explain` and `gates check` on the built binary, CPU time.
+- **Runs:** 2 builds each (a, c1, c2, c3), interleaved with the others; b and d twice (rep 1 cold cache, rep 2 changed inputs).
+- **Numbers (macOS):**
+
+  | Variant | Build wall | Build CPU | `plan` CPU | `gates check` CPU |
+  |---|---|---|---|---|
+  | a today (release) | 89 s, 67 s | 384 s, 347 s | 1.1 s | 5.5 s |
+  | b sccache, deps cached, tool inputs changed | 44 s | 179 s (client 21 + server 158) | 1.1 s | not run (same binary as a) |
+  | b sccache, cold cache (empty) | 57 s | not measured (the server's CPU was not timed) | | |
+  | c1 opt-level 1 | 56 s, 56 s | 287 s, 291 s | 1.1 s | 6.2 s (+13%; user time +19%) |
+  | c3 opt-level 0 | 26 s, 26 s | 102 s, 104 s | 4.8 s (x4) | 17.3 s (x3) |
+  | c2 dev profile | 40 s, 36 s | 179 s, 170 s | 5.6 s (x5) | 19.9 s (x3.6) |
+  | d opt 1 + sccache, deps cached, inputs changed | 35 s | 142 s | not run | not run |
+
+- **Reading:** the cheaper profiles lose: opt-level 0 and the dev profile cut the build by 70% but make every later `./dev` command 3 to 5 times dearer, and the binary serves every job of the run (about 100 commands), so they cost more than they save; opt-level 1 saves 16 to 37% of the build wall (25% of its CPU) and costs 6 to 13% more CPU on every command. The compile cache keeps the follow-on cost at zero and halves the build CPU, since the dependencies come from the cache and the tool's own crate is the only miss (about 35 s of the 44 s). The key is stable only for one build folder path (the same crate built in another folder missed 83 of 313 requests: OUT_DIR is in the keys of build-script crates), which is why the launcher builds in the one folder `<tool folder>/target/rustc-<compiler>` and sets `SCCACHE_BASEDIRS`. Chosen: b (ER-44, ER-20).
+- **Linux runner (CI trial of ci/dev-selfbuild-bench, a measurement job beside the plan job, never landed):** a trial of `ci/dev-selfbuild-bench` (run 9274, the tools job; a measurement step on the real runner d-gtr9: 30 cores, `CARGO_BUILD_JOBS=5`, other jobs running beside it, the S3 two-level store from setup-rust for the sccache variants; the same variants as above; wall time and the client's CPU time, so the cached builds' CPU is the client's only). Rep 1 is the one that shows the cache (rep 2 reuses rep 1's entries: all hits):
+
+  | Variant (rep 1; rep 2 in brackets for the plain ones) | Build wall | Build CPU (user + sys) | `plan` CPU |
+  |---|---|---|---|
+  | a today | 148.7 s (132.7 s) | 557 s (530 s) | 0.94 s to 1.0 s |
+  | b sccache, first build (cache holds some dependencies from other jobs) | 122.2 s | 15.6 s (client) | |
+  | b sccache, dependencies cached, tool inputs changed | 36.2 s | 12.8 s (client) | 0.81 s to 0.86 s |
+  | c1 opt-level 1 | 78.6 s (109.7 s) | 344 s (470 s) | 1.0 s to 1.45 s (+6% to +50%) |
+  | c3 opt-level 0 | 35.7 s (48.7 s) | 117 s (170 s) | 5.5 s to 9.0 s (x6 to x9) |
+  | d opt-level 1 and sccache, inputs changed | 36.6 s | 15.1 s (client) | not run |
+
+  On the runner the cached build with changed inputs is 3.7 to 4.1 times faster than today (36 s against 133 to 149 s), a cheaper profile reaches 79 to 110 s (opt-level 1) or 36 to 49 s (opt-level 0, with a `plan` that costs 6 to 9 times more CPU), and opt-level 1 adds nothing once the cache is there (d 36.6 s against b 36.2 s).
+- **Plan job's "built ... in N s" line (trial of this branch):** run 9278 (cache folder empty): `dev: compile cache of the self-build (/sccache/paddock-dev-build-cache): 0 hits, 319 misses.` and `built paddock-dev ... in 129 s` (the bench's plain build on the same runner under load: 133 to 149 s; run 9248 on a quieter day: 90 s); run 9282 (the next tool hash, the folder filled by run 9278): `318 hits, 1 misses` and `built paddock-dev ... in 55 s`. The tool's cache key (the hash) is the same with the cache on or off (`the_compile_cache_does_not_change_the_hash`). The macOS leg of run 9278 printed the new label: `sccache-stats: warm build folder: 1 executed, all changed first-party crates; the rest fresh in the kept folder (97 non-cacheable calls are not compiles). A hit rate of 0%25 here is not a fault.` (the `%25` is GitHub's annotation escape of the percent sign in the raw log; the UI shows `%`).
+- **Not measured:** the Windows and macOS legs through the cache (they keep their build folders warm and are not changed); the cache's growth over many runs (limit 5 GB, sccache evicts); a hit rate with two jobs of different hashes at once (one build at a time under the lock).
+
+### 2026-11-27, trials yield to train runs; planned legs count as Mac and Windows (fix/trials-yield-to-trains)
+
+- **Commit:** origin/main 7da64dedb plus this branch's change. Not a new run: the saving is read from the recorded timeline of train run 9248 against trial run 9247 (CI replay of the two runs), so it is an expected figure.
+- **Machine:** the CI runners: d-gtr9 (6 Linux slots, `conformance/ci/runner-slots.json`) and the Windows runner (3 slots).
+- **Method:** trial 9247 (a member trial of `ci.yml`) was dispatched while train run 9248 of the same workflow was queued. The run lists and job timestamps of both runs were read. `classes_of` found no Mac or Windows class in `ci.yml` (a planned matrix is not a literal value), so neither `ci dispatch` nor `runner-wait` guarded those slots.
+- **Numbers:**
+
+  | Measure | Before | Expected after |
+  |---|---|---|
+  | 9248 `plan` job queued | 87 s (behind 9247's Linux jobs) | 0 s of trial load: the trial waits for the train run to finish |
+  | 9248 `crate (windows-latest)` queued | 315 s (9247 held 2 of 3 Windows slots) | the Windows slots are free of the trial |
+  | Critical-path cost of the trial | about 117 s or more | 0 s |
+  | `ci.yml` runner classes seen by `classes_of` | none | macOS and Windows |
+
+- **Reading:** a trial now waits (at most its `--max`) while a `train/*` run of the same workflow is queued or running, so the train's `plan` and Windows legs start at once. The cost moves to the trial, which is not on a train's critical path. A trial that waits for the whole `--max` ends with an `::error::` naming the train run. Tests: `ci_runs::dispatch::tests::a_trial_waits_while_a_train_run_of_its_workflow_is_queued` and the two beside it. Not measured: the real saving. The next train run with a trial dispatched beside it gives it; record it here.
+
+### 2026-11-27, train priority in throttle (feat/throttle-train-priority)
+
+- **Commit:** origin/main 696f472f4 plus this branch's change (a debug build of tools/throttle, the binary the tests ran).
+- **Machine:** Mac mini, 14 cores, macOS 27.2; 1-minute load 6 at the start of the runs; each run in its own empty lock folder (`THROTTLE_DIR`), `THROTTLE_SLOTS=1`, `THROTTLE_POLL=1`, `run --no-gate` of `sleep` commands, so the real queue was not touched. Times are whole seconds from `date +%s`, one run per case (the order, not the second, is the result).
+- **Method:** two shells' worth of runs started by hand, as an agent and an integrator would. Case A: H (normal, `sleep 12`) holds the slot; N (normal, `sleep 2`) starts at t+2 and queues; T (`--high`, `sleep 2`) starts at t+4. Case B: H2 (`sleep 10`) holds the slot; N2 (normal, `sleep 1`) queues at t+2; T2 (`--high`) queues at t+3 and is killed with `kill -9` at t+5.
+- **Numbers:**
+
+  | Case | Result |
+  |---|---|
+  | A: order of the two waiters after H ends (t+12) | T (the later, train) finished at t+15, N (the earlier, normal) at t+17: train went first |
+  | A: what N said while it waited | `normal waiting 2s: waiting behind train work: train (pid <pid>)` |
+  | B: N2 after the killed T2 | H2 ended at t+10, N2 finished at t+11 (ran at once, no wait for the dead marker); high markers left in the folder: 0 |
+
+- **Reading:** a train step goes before an earlier normal waiter, normal work goes on as soon as no train marker is left, a SIGKILLed train waiter blocks nobody (its marker is removed by the next poll), and the wait line says who it waits behind. Fake-clock tests for the same four facts: `tools/throttle/tests/it/priority.rs`. Not measured: a train step among several slots, or on Windows. Method of the run: tools/throttle/README.md, "Train priority".
+
+### 2026-11-26, slot locks on kernel file locks against directory locks (feat/throttle-rename-filelock)
+
+- **Commit:** origin/main 202d0a181 (directory locks, the release binary of that tree) against the file-lock tree of this branch (a debug build: the handoff time is poll-bound, not code-bound)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2; 5-minute load 11 to 17 during the runs (other agents' builds); each run in its own empty lock folder, no shared state
+- **Method:** `heavy run --no-gate` of `sh` commands, `HEAVY_SLOTS=1`, `PLOCK_POLL=1`, 5 interleaved pairs of runs per binary, times read with `perl -MTime::HiRes` in the commands; the script is not kept (twelve lines of shell)
+  1. *Two agents contend for one slot:* A holds the slot for 2 s, B starts 0.5 s later and queues; handoff = B's command start minus A's command end.
+  2. *A holder killed with SIGKILL:* K runs `sleep 8`; 2 s in, `kill -9` on K's heavy (its command goes on for 6 s more); then W starts `heavy run`; time = W's command start minus the kill.
+- **Numbers:**
+
+  | Measure | Directory locks (main) | File locks (this branch) |
+  |---|---|---|
+  | handoff to a queued waiter, 5 runs | 0.59 to 0.61 s | 0.57 to 0.61 s |
+  | next run after the holder is SIGKILLed, 5 runs | 6.26 to 6.37 s (it waited for the orphaned command to end) | 0.02 to 0.04 s |
+
+- **Notes:** the handoff is the poll interval (1 s here; the waiter looks again once a poll), so the lock kind does not change it. The SIGKILL case changes from "as long as the orphan lives" to "at once": the kernel frees the lock when heavy's handle closes. The price, stated in tools/heavy/README.md: the orphaned command is no longer counted against the slot, so the next step starts beside it. Not measured: Linux and Windows, a loaded host with two real gates (the live gates of other agents were not touched), a network file system (refused by design).
+
+### 2026-11-26, shared npm and ui/dist cache (feat/npm-ui-cache)
+
+- **Commit:** `feat/npm-ui-cache` over `origin/main` `8333e185f`; the change under test is `./dev deps` (`tools/paddock-dev/src/deps_cache.rs`)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, macOS 27.2.1, APFS; worktrees and the cache on the same volume (`<dev-targets>`); other agents shared the machine
+- **Load:** the 1-minute load was 20 to 50 during every run below (5-minute load 25 to 35), so the absolute times are inflated; the A/B pairs ran one after the other
+- **Workload:** the root workspace of this commit: 541 `node_modules` folders (43,087 files, 582 MiB; 6 workspace `node_modules` folders), `npm ci --no-audit --no-fund` (npm 11.19.1, Node 24.22.0, registry reachable, npm's own http cache warm), then `npm run build -w ui` (`ui/dist` 9 MiB, css 124 KiB)
+- **Before:** the two commands above, after removing `node_modules`, `ui/dist` and `ui/projects/paddock-ui/css`. **After, cold:** `./dev deps ui` with no cache entry (the same two commands, then a store of each result). **After, warm:** `./dev deps ui` with both entries present
+- **Runs:** before and warm: pairs, interleaved (the second pair below); cold: once (it needs an empty cache). Not repeated more than that: the effect is an order of magnitude
+- **Numbers (wall seconds):**
+
+  | Step | Before (`npm ci` + ui build) | After, cold (`./dev deps ui`) | After, warm (`./dev deps ui`) |
+  |---|---|---|---|
+  | Pair 1, load 50 | 26.0 | | 1.48 |
+  | Pair 2, load 44 | 13.4 | | 1.45 |
+  | Separate run, load 20 to 25 | 6.3 + 10.6 = 16.9 | | 1.9 to 2.2 (three runs, `node_modules` 0.8 to 1.0 s, ui 1.0 to 1.3 s) |
+  | Separate run, load 48 | | 52.0 (npm ci 22.1, build 26.1; the two stores cost 1.9 and 0.3) | |
+
+  The cold run costs about 2 s more than the plain commands (the store, a clone of each result); every later worktree costs 1.5 to 2 s
+  instead of 13 to 26 s, whatever the load, because a hit runs no install and no build.
+- **Cheaper operation (ER-20):** the clone is one `clonefile(2)` of the whole folder on macOS. `cp -cRP` of the same 43,087 files took
+  5.0 s (the first version of this code, 5.3 s for `node_modules`) and `clonefile(2)` 0.46 s; removing a clone is 1.7 to 2.0 s. A
+  clone shares the file data until a file is written, so a cached entry plus N worktrees hold about one copy on disk. Parallelism does
+  not apply: a hit is one call, a miss is one `npm ci` that must not run twice.
+- **Checks made on a cloned tree:** `npm run build -w ui` (Angular, 18 s), `npm run test:tokens` (Vitest, 532 tests) and the e2e build guard
+  (`staleBuilds(ui, 'ui-dist')` empty) all pass; workspace links in a clone are relative (`node_modules/@decryp7/paddock-conformance ->
+  ../../conformance`), so they point into the clone's own worktree.
+- **Not measured:** other disks (a clone across volumes is a plain copy); Linux reflinks; the apps' own builds.
+
+### 2026-11-26, what the two whole-tree gate rows read (ADR 0116, declared input sets for `conformance-tests` and `member-audits`)
+
+- **What:** a one-off trace of every `open`, `stat`, `lstat`, `opendir` and `fopen` under the checkout during one green run of each row, by a
+  throw-away `DYLD_INSERT_LIBRARIES` interposer (macOS, non-SIP binaries only: node and the cargo-built test binaries; `git` and `/bin/sh` children
+  are not seen). Distinct paths, `node_modules`, `.git` and build folders left out. Not kept in the repository (a measurement tool, not a check).
+- **Host and tree:** Mac mini, load 28 to 50 during the runs (a trace, not a timing); tree `247afe10e`.
+- **Results:**
+
+| Row | Run | Distinct paths read | Where |
+|---|---|---|---|
+| `conformance-tests` (`node test/run-tests.mjs`, 1203 tests) | 78 s | 13,675 | apps/* 5,900, conformance 2,600, ui 1,100, tools/paddock-dev 1,000, `.gitea` 190, crates/* about 1,500, docs, scripts, icons, templates, eslint |
+| `member-audits` (83 tests) | 117 s | 36,087 | apps/* 15,800, tools/paddock-dev 5,700, icons 2,400, ui 3,900, crates/* about 2,500, conformance 670, docs, `.gitea` |
+
+- **Reading:** both rows read files in every top-level folder of the tree, the apps and the shared crates included. Any declared input set that
+  is sound is the whole tree minus build output, so a folder-level declared key reuses no more than the whole-tree key does today. A tighter key
+  needs a per-run read set (hash the files a green run read, check them on the next run; Bazel's and ccache's dynamic dependency
+  tracking), which needs a tracer on every OS (dyld interposition here, `LD_PRELOAD` on Linux, nothing equivalent on Windows without a driver) and
+  gives a key that no author can review. The rows also read the base ref (the growth tests) and the clock (waivers), which the whole-tree key
+  already carries. Decision recorded in ADR 0116 (amendment 2026-11-26): no `Class::Declared`; `member-audits` can join `reuse::class_of`'s whole-tree class
+  (one line, the gate owner's file) if the exact-tree repeat is worth it.
+- **Not measured:** the child processes (`git`, shells, `./dev` started by tests), Linux and Windows, a trace of a failing run.
+
+### 2026-11-26, test-result cache: an unchanged Cargo package reuses its pass (feat/adr-0116-test-result-cache)
+
+- **What:** `./dev ci test-cache run --workspace crates --only paddock-limits,paddock-names,paddock-metrics` (nextest `ci` profile,
+  `--all-features`, debug build) with the local store (`<git common dir>/paddock-pre-push/test-cache`). Three small packages, 171 tests.
+- **Host:** Mac mini, macOS arm64, 5-minute load about 20 before the runs (1-minute 8 to 12), nothing else of mine running. Single runs,
+  not interleaved A/B pairs: an indication, not a range (rule 4 above). Debug build, because the quantity is "run or skip".
+- **Runs (worktree A, then worktree B at another commit, each with its own build folder):**
+
+| Run | Targets | Reused | Ran | nextest time |
+|---|---|---|---|---|
+| A, empty store (cold build folder) | 3 | 0 | 3 | 96.4 s |
+| B, same inputs, other worktree and commit, shadow mode | 3 | 0 (3 would be) | 3 | 68.8 s (cold build folder) |
+| B again with `--reuse` | 3 | 3 | 0 | 0.0 s |
+| B after a one-line edit to `paddock-names`, committed, `--reuse` | 3 | 2 | 1 (`paddock-names`) | 1.9 s (warm build) |
+
+- **Reading:** the key is the same in both worktrees and commits (the graph's node hash is content, not commit), so a second
+  worktree, and a train after a branch gate, skip an unchanged package. A one-line change reran only the changed package here (the
+  other two do not depend on it). The cold runs are dominated by compiling the `crates` workspace once per build folder; the cache
+  removes the tests and their per-package build, not a cold workspace build.
+- **Not measured:** a full 58-package run, CI runner classes, the shared S3 store (bucket and keys not available when this ran), the
+  wall time of a train round, interleaved A/B.
+
+### 2026-11-24, pre-push row reuse on an unchanged tree (feat/check-result-reuse-v2)
+
+- **Commit:** `285c68695` (one commit over train 2026-11-25-b `cfe8a8592`); the change under test is paddock-dev only
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, macOS 27.2.1; other agents' builds and pre-push runs shared the machine
+- **Load:** 1-minute load about 30 to 130 during runs A and B (heavy's load gate held the compiles); queued time is reported apart
+- **Build:** the dev binary `./dev` built for that commit (release); `CARGO_BUILD_JOBS=2`
+- **Command:** in the branch's worktree, clean tree, one after the other: A `./dev check --pre-push --no-reuse` (before), B
+  `./dev check --pre-push` (runs every row and stores the green ones), C `./dev check --pre-push` again (after)
+- **Runs:** single, not repeated
+- **Numbers:**
+
+  | Row | A, reuse off (run / queued) | B, stores (run / queued) | C, unchanged tree |
+  |---|---|---|---|
+  | lockfile, fmt tools/paddock-dev | 0.2 s, 2.5 s | 1.1 s, 8.7 s | reused |
+  | clippy tools/paddock-dev | 265.4 s / 194.1 s | 0.8 s / 650.2 s (warm build folder) | reused |
+  | clippy-linux tools/paddock-dev | 24.3 s / 947.5 s | 32.7 s / 5.2 s | reused |
+  | conformance, gates-register | 25.5 s, 4.8 s | 62.0 s, 12.7 s | reused |
+  | commit-lint, locks-guard | 0.1 s, 4.0 s | 0.2 s, 12.2 s | ran again: 0.2 s, 4.9 s (never reused: they read commits and the base) |
+  | **Whole command** | **1,439 s** | **794 s** | **9 s** |
+
+- **Notes:** most of A and B is waiting for the heavy slot under the load gate, so the saving on a quiet machine is smaller: the
+  row run times of B add up to about 130 s, all but about 5 s of which C did not repeat. C's 9 s include the planner, the two rows
+  that always run, the version probes (`cargo --version`, `rustc -vV`, `docker --version`, `node --version`) and hashing the dev
+  binary. The records are `<git common dir>/paddock-pre-push/reuse/<key>.json`, beside `step-history.jsonl`. Not measured: a push
+  through the hook (a throw-away worktree of the same commit; the key leaves the checkout path and the build folder out, which
+  `the_checkout_path_and_build_folder_are_not_in_the_key` checks), a member gate, and other machines. Raw output was kept only in the
+  agent's scratch folder.
+
+### 2026-11-25, member gate reuse on a train (feat/train-gate-reruns-overlaps)
+
+- **What:** how many of a train's member-gate rows can rest on the members' own green rows, now that the `tests` and `tests-linux`
+  rows are keyed too (they were never reused before: the shared store held 447 records, none of them a tests row).
+- **Part 1, from the history (no run):** for every member merge of trains 2026-11-26-f, -g, -h and -i, whether the member's head and
+  the merge agree on each touched Cargo workspace's inputs (the workspace, `crates` for an app, `.cargo`, `lint`,
+  `rust-toolchain.toml`, `ui/projects/paddock-ui`, `.gitea`) and on `tools/paddock-dev` (the `dev` binary in every key). Script:
+  `git diff --quiet <merge>^2 <merge> -- <inputs>` per workspace.
+- **Numbers (part 1):** 26 member merges that touch a Cargo workspace (75 workspace checks); 0 workspaces whose inputs match, and the `dev` differs in all 26.
+  Every member was branched from an older main than its train, and main changed `crates`, the apps and `tools/paddock-dev` in
+  between (13 of the 18 merges of trains f and g changed `tools/paddock-dev`), so the member's green rows are of another tree.
+- **Notes:** with these inputs the reuse would have rerun every row on these trains, whatever the key held for `dev`. Two changes
+  follow (user, 2026-11-25): a member runs its final member gate after merging origin/main (AGENTS.md, "Before hand-back"), and the
+  `dev` hash keys only the rows `dev` computes itself, so a member that changes `tools/paddock-dev` no longer reruns the Cargo,
+  Clippy and tests rows of the others.
 
 ### 2026-11-16, unit suites with the test leak detector (feat/test-leak-detector)
 
@@ -151,7 +951,7 @@ failing mode.
 - **Load:** 1-minute load 9.0 to 9.8 at the start and end of the runs (other agents' builds were running)
 - **Build:** the `./dev` wrapper's binary, unchanged by the measurement
 - **Corpus:** this repository: 13,163 tracked files; the cone is `crates,ui,scripts,docs,tools,apps/spotter`
-- **Command:** `HEAVY_LOCK_DIR=/Volumes/d8sst7/dev-targets/heavy-slots engineering-rules/scripts/heavy.sh ./dev worktree add <name> --base origin/main -b <branch> --owner implementer:meas --root /Volumes/d8sst7/dev-targets/wt --agent <id> [--sparse crates,ui,scripts,docs,tools,apps/spotter]`, then `du -sk <folder>`
+- **Command:** `HEAVY_LOCK_DIR=/Volumes/d8sst7/dev-targets/heavy-slots engineering-playbook/scripts/heavy.sh ./dev worktree add <name> --base origin/main -b <branch> --owner implementer:meas --root /Volumes/d8sst7/dev-targets/wt --agent <id> [--sparse crates,ui,scripts,docs,tools,apps/spotter]`, then `du -sk <folder>`
 - **Runs:** 3 runs of each, interleaved; median and range of the wall time as `date` differences; disk is the same every run
 - **Numbers:**
 
@@ -170,10 +970,177 @@ failing mode.
   `pre-push done` line: queue time = `waited` (lock) + `held` - `ran` (the load gate, which runs while the lock is held)
 - **Command:** `grep " done rc=" pitcrew-lock-activity.log | perl -ne 'print "$1 ",$4+$3-$2,"\n" if /Z (\S+) done rc=\S+, ran (\d+)s \(held (\d+)s, waited (\d+)s\)/'`, sorted
 - **Numbers:** 145 steps, all `pre-push`: p50 21 s, p90 386 s, p95 703 s, p99 993 s, max 1,187 s
-- **Notes:** the basis of `QUEUE_MAX` (30 min) as the whole push's queue allowance (tools/paddock-dev/src/pre_push/exec.rs, ADR
+- **Notes:** (superseded 2026-11-21 by the stall limit below) the basis of `QUEUE_MAX` (30 min) as the whole push's queue allowance (tools/paddock-dev/src/pre_push/exec.rs, ADR
   0102 amendment 2026-11-15): one step's worst wait (about 20 min) fits; a push whose heavy steps wait 30 min in all is a busy
   machine's finding, reported "not measured" with the time queued and the load. Not measured: the queue time per push (the log
   does not say which push a step belonged to).
+
+### 2026-11-21, pre-push heavy queue progress gaps (fix/push-gate-queue-stall)
+
+- **Commit:** 3d776b605 (main when measured)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2; the shared machine with other agents running
+- **Source:** heavy's activity log (`pitcrew-lock-activity.log` in heavy's lock folder), 2026-11-14 13:02Z to 2026-11-21 10:12Z, 22,646 lines
+- **Method:** the queue's progress events are the `took the lock` and `done rc=` lines; a gap is the time between two consecutive events with at least one `waiting` line inside it (somebody was waiting, nothing moved). A short Python script over the log (not kept; the log is in the machine's temp folder).
+- **Numbers:** 1,386 gaps: p50 81 s, p90 314 s, p95 453 s, p99 813 s, max 1,446 s (the five longest: 1,112, 1,143, 1,182, 1,443 and 1,446 s)
+- **Queue length:** the most steps waiting at once in the same log: 13 (`position N of 13`). Rows of the three refused pushes of 2026-11-21 (watch-rescan push4, push5, push6): 45 rows decided per push (32 passed + 13 not measured, 31 + 14, 30 + 15) and 20 skipped; the longest of those gate runs was 76 minutes (the log files' times, 15:32 to 16:48), and the push of this change itself, with the new gate, ran 95 minutes (5,705 s, 27 rows passed, none not measured: clippy crates queued 1,225 s and ran 312 s, clippy-windows crates queued 758 s and ran 339 s, doctest crates queued 593 s and ran 334 s).
+- **Derived limits (ER-12):** `WAIT_BACKSTOP` = 2 x 13 x 1,122 s (the slowest healthy row, "Doctest row of the push gate") = 29,172 s (8 h 6 min); the member gate's outer `TIMEOUT` is 24 h, 15 times the longest push gate run seen (95 min). Both are backstops for a hung client or gate: the judgement is the row cap and the queue's progress.
+- **Holders count while they live:** a holder whose record is inside the cap its own row lives under (the waiter's `--run-max`, `ROW_CAP` + grace, 3,675 s) is progress by itself, so a waiter behind a healthy 31 to 60 minute step is not stalled; past the cap it is not live, and the same picture ends the wait a stall limit later.
+- **Notes:** the basis of `QUEUE_STALL` (30 min, 1,800 s) in `tools/paddock-dev/src/throttle.rs`: over the longest gap seen, so a queue that moves is never ended. A holder that runs longer is ended by its own row cap. The per-push totals it replaces (15 min of run, 30 min of queue) were exceeded by three pushes on 2026-11-21 with no row running too long: 13, 14 and 15 rows, and 5 rows, were not measured. Not measured: the gaps of a quiet machine.
+
+### 2026-11-24, scope grace: from the stop request to the exit (feat/adr-0119-wp1-scope)
+
+- **Commit:** 9f6b241dc plus the uncommitted ADR 0119 WP-1 change (the measured code is `paddock_proc::ask` and the guardian handshake as committed)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 27 to 35 during the runs (other agents' builds and tests)
+- **Build:** debug (the `it` test binary of paddock-proc); node v24.22.0
+- **Corpus:** stand-in children, each started, waited for until it prints `ready`, then asked to stop (`paddock_proc::ask`: SIGTERM by identity); the exit is seen through the held `Child` (`try_wait` every 0.2 ms)
+- **Command:** `cd crates && cargo nextest run -p paddock-proc --test it --run-ignored only -E 'test(measure_grace)' --no-capture -j 1` (`PADDOCK_SCOPE_GRACE_RUNS`, default 200; the trap kind and the first start run a quarter of it)
+- **Runs:** single run per kind; median, 99th percentile and worst
+- **Numbers:**
+
+  | Measure | n | Median | p99 | Worst | Verdict |
+  |---|---|---|---|---|---|
+  | Rust program, default SIGTERM action | 200 | 1.0 ms | 20.9 ms | 45.1 ms | well inside the grace |
+  | `sh` running `sleep`, default action | 200 | 0.8 ms | 4.4 ms | 6.7 ms | well inside |
+  | node program, default action | 200 | 1.7 ms | 8.4 ms | 10.4 ms | well inside |
+  | `sh` script that traps SIGTERM to clean up, one-second steps | 50 | 1.01 s | 1.02 s | 1.02 s | the worst kind: the trap runs when the current foreground command ends |
+  | first start of a process with the orphan guardian (start, guardian check, `serving` answer, child start) | 50 | 6.0 ms | 28.0 ms | 28.0 ms | far inside the 10 s `SERVING_BOUND` |
+
+- **Second run** after the WP-1 review (commit 460e7d60d plus the review round; the guardian now starts in `Scope::new`, so the
+  first-start row measures `Scope::new` plus the first start), 1-minute load 9.5 to 16.5:
+
+  | Measure | n | Median | p99 | Worst |
+  |---|---|---|---|---|
+  | Rust program, default SIGTERM action | 200 | 0.46 ms | 0.91 ms | 3.1 ms |
+  | `sh` running `sleep`, default action | 200 | 0.45 ms | 1.7 ms | 2.7 ms |
+  | node program, default action | 200 | 1.1 ms | 6.8 ms | 8.8 ms |
+  | `sh` script that traps SIGTERM, one-second steps | 50 | 1.01 s | 1.01 s | 1.01 s |
+  | `Scope::new` plus the first start, guardian included | 50 | 4.6 ms | 5.3 ms | 5.3 ms |
+
+- **Notes:** the scope's `GRACE` is 2 s (`paddock_proc::FINISH_GRACE` itself since the WP-1 review): twice the worst kind measured (a script whose step is one second), equal to `paddock_proc::FINISH_GRACE`, and paid once per scope end, since every child is asked at once. A script with longer foreground steps is ended after the grace (reported as `ended`, not `asked`). The guardian's `SERVING_BOUND` (10 s) only meets a guardian stopped before its owner check (App Tamer, a debugger); a refused guardian answers at once with end of file. Windows is not measured: `ask` sends WM_CLOSE to a program's windows and a console program refuses it, so the end there is immediate for console children. Raw output: the test's `grace:` lines, not kept.
+
+### 2026-11-24, the conformance-line test of the CI model: main, the graph train and the cut (fix/graph-train-conformance-line-test-cost)
+
+- **Commits:** main d04af7b46, train/2026-11-23-graph fe331ca55, and the fix on top of it; debug test builds, `CARGO_BUILD_JOBS=2`
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, shared with two train CI runs: 1-minute load 42 to 121 (main
+  against train) and 24 to 32 (train against fix), so CPU time (user + sys, children included) is the measure and wall time an indication
+- **Command:** the lib test binary run directly, `--exact ci_run::tests::adding_a_check_changes_no_golden_row_but_the_rest_of_the_conformance_line_does --test-threads 1`, under `/usr/bin/time -p`, 5 interleaved rounds per pair; a `sample` of one train run for where the time goes
+- **Where the time goes (train):** 91% of the test thread in `gates::ci::build` (the walk of every step of every job, per matrix leg);
+  the test built the whole model four times and reads only ci.yml's rows
+- **Main against train:** CPU 10.1-11.8 s (median 10.5) against 11.4-12.4 s (median 11.7), +11%. The train's model code adds two leg keys
+  and a `hostTests` read per app; the rest is real new work, the steps the train added to the workflows (text +6.3%, 494 to 525 KB of
+  workflows and actions; ci.yml +160 lines, debrief.yml +86), multiplied by the matrix legs. No repeated parse, `cargo metadata` or git start
+- **Train against fix:** CPU 8.3-9.4 s (median 8.7) against 4.7-5.1 s (median 4.9), -44%: `rows_of` builds the model from ci.yml alone
+  (every action and contract kept) and the test keeps one full build as the control that the narrowing loses no row. So the other
+  workflows were about 70% of each build. Alone on the CI Mac runner the test took 12.6 s (run 8838); beside two heavy jobs it was stopped
+  at 60 s on both tries (jobs 47411, 47644)
+
+### 2026-11-24, test time tiers (feat/test-hang-by-progress, ADR 0121 amendment)
+
+- **Inputs:** the final run of "test cost classes" below (8 test threads, median 1-minute load 38.9 on the shared Mac): wall times are
+  upper bounds of each test's own work. Contention: 5 to 15 times the local time for whole-tree tests in jobs 47411 (run 8830 macOS) and
+  47644 (the coordinator's reading of both job logs); 15 is used. The train replay's rule tables: 157.6 to 185.9 s of one thread
+  (2026-11-23, below)
+- **Tiers (longest test x 15, rounded up to Bazel's tiers):** unclassed 16.3 s -> 245 s, moderate 300 s (ci profile); `tree` 41.4 s ->
+  621 s, long 900 s; `graph` without the replay 26.9 s -> 404 s, long 900 s; the train replay 186 s -> 2790 s, eternal 3600 s
+- **Check:** `./dev ci test-cost --wall-asserts --log <that run>` with the tiers: 0 tests whose time x 15 passes their stop; 19 asserts on
+  elapsed wall time in 15 tests (ci_run, input_hash, load, local_sccache, pre_push::exec 8, heavy_tool, stall 2 asserts, worktree::ops),
+  report-only, each a fix item: an injected clock or a CPU bound
+- **Not measured:** CPU time per test (it comes with `./dev test-guard`); Linux and Windows
+
+### 2026-11-24, test cost classes (feat/test-cost-classes, ADR 0121)
+
+- **Commit:** train/2026-11-23-graph at fe331ca55 with this change; before = the train's `tools/paddock-dev/.config/nextest.toml`
+  (per-name waivers and the `repo-graph` filter, `--config-file`), after = the class table. The same build and binaries for both
+  (debug test profile, `CARGO_BUILD_JOBS=2`)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, shared with the graph train's CI jobs and other agents. Load sampled
+  every 30 s during each run (1-minute load average): before min 30.5, median 41.9, max 57.3 (19 samples); after min 32.0, median 38.9,
+  max 47.2 (11 samples). A first after run with an earlier inventory ran at median 59.5 (max 105.6) and is used only for the inventory
+- **Command:** `NEXTEST_TEST_THREADS=8 cargo nextest run --profile ci --locked --no-fail-fast` (8 = the macOS runner's test threads,
+  build-jobs) in tools/paddock-dev, with a `cargo` first on PATH that logged each `metadata` call with its test and `NEXTEST_TEST_GROUP`,
+  and `PADDOCK_TEST_COST_REPORT` set (the charge report)
+- **Runs:** 1 before, 1 after (final tree); n = 1 each, so the numbers are an indication of the shape, not a distribution
+- **Numbers:**
+
+| | before | after |
+|---|---|---|
+| suite wall time | 556 s (2588 tests; 2 FLAKY whole-tree tests that hit the 60 s stop on try 1, plus 3 failures of this change's own new tests and audit under the old config) | 306 s, 2588 passed, 0 FLAKY |
+| graph class (44 tests): sum, max, median, over 30 s | 754 s, 146.9 s, 8.5 s, 8 | 408 s, 79.2 s, 7.3 s, 1 |
+| tree class (29 tests): sum, max, median, over 30 s | 655 s, 59.1 s, 18.3 s, 7 | 269 s, 41.4 s, 7.8 s, 1 |
+| unclassed (2501): sum, max | 1158 s, 23.3 s | 902 s, 16.3 s |
+| `ci_run::tests::..._conformance_line_does` (runs 8830, 8843) | 59.1 s (1 s from its stop) | 11.6 s (12.6 s alone, per the coordinator) |
+| `repo_model::code::tests::on_the_real_tree_...` | 32.5 s | 10.1 s |
+| `check_engine::this_working_tree_...` | 54.0 s | 11.1 s |
+| `repo_graph_net::train_replay_...` | 146.9 s | 79.2 s |
+| `cargo metadata` calls outside `repo-graph` (shim) | 0 of 1028 | 0 of 1028 |
+| charges recorded / outside their group | n/a | 1032 / 0 (4 more than the shim: two `pre_push::tests` run cargo in a child whose environment the test replaces) |
+
+- **Inventory (the first after run, median load 59.5):** the class table without the `pre_push::` module in a group: the eight
+  `tests/it` `pre_push::` tests that start `./dev check --pre-push` over the real tree took 22 to 52 s (6 to 30 s before, in the old
+  group), so they joined the tree class; the charge named the two `src` `pre_push::tests` above. `./dev ci test-cost` on the final run:
+  one unclassed test over a quarter of its stop, `golden::ci_plan_declares_a_scope_...` 16.3 s (a fixture plan, not the real tree; a
+  fix item, not a class).
+- **Not measured:** Linux and Windows (the landing run of the train with this change, read with `./dev ci test-cost --run <id>`, is the
+  first; run 8838 Windows had `on_the_real_tree_` at 29.8 s alone); more than one run per side.
+
+### 2026-11-24, which paddock-dev tests run `cargo metadata`, and the repo-graph group (fix/graph-train-r5-repo-graph-group)
+
+- **Commit:** 47a27bf1f (train/2026-11-23-graph) before, the same with the new `tools/paddock-dev/.config/nextest.toml` after
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2; shared with other agents and CI. 1-minute load 8 to 13 during the
+  run before, 29 to 36 during the run after, so the wall times are an indication, not an A/B
+- **Command:** `cargo nextest run --profile ci --test-threads 6 --no-fail-fast` (paddock-dev, every binary, debug build,
+  `CARGO_BUILD_JOBS=2`) with a `cargo` first on PATH that logged each `metadata` call (manifest, the test that started it, found as the
+  ancestor process started with `--exact`, and the test's `NEXTEST_TEST_GROUP`), then ran the real cargo unchanged
+- **Runs:** 1 before, 1 after
+- **Numbers:** 2576 tests, all passed both times; 1028 `cargo metadata` calls both times, none from an unknown test. Before: 15 tests
+  outside the group made calls: 7 over the real tree's 25 workspaces (`repo_model::code::tests::on_the_real_tree_` 9.7 s,
+  `repo_model::tests::every_declared_smoke_set_` 1.3 s, `repo_graph_net::every_register_under_docs_is_owned` 9.1 s, its three
+  `generators::` tests 8.1 to 11.1 s, `repo_graph_net::train_replay_` 98.4 s) and 8 over fixture trees (2 to 16 calls, 0.2 to 5.4 s).
+  After: 0 calls outside the group. Those 15 tests took 417 s in all before and 499 s after (the load was about three times higher);
+  `on_the_real_tree_` 9.7 s to 7.5 s. Suite wall time 297.8 s before, 389.9 s after (load, and the group's two slots)
+- **Not measured:** Windows, where the test was FLAKY (job 47457: stopped at 60 s, then 23.4 s); the landing run on the new head is the
+  check
+
+### 2026-11-24, the repository model's ownership test: where the time goes, and the cut (fix/owner-test-windows-cost)
+
+- **Commit:** 727810fe9 (train/2026-11-23-graph) against the fix, both built as the test profile (debug), `CARGO_BUILD_JOBS=2`
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2; the train's CI and other agents shared it: 1-minute load 69 to 147
+  during the A/B (not a quiet run, so CPU time is the measure of work and wall time an indication)
+- **Source:** the checkout's tracked files (14,291; 692 outside every project folder, which the test asks about)
+- **Method:** phase timers and counters added for the measurement only (not committed): `Instant` around each phase, a counter of
+  working-tree reads, `paddock_env::starts::count_starts()` for process starts. A/B: both test binaries run directly, interleaved, 8 rounds
+  each, `/usr/bin/time -p` (user and sys include the child processes)
+- **Work of one run:** 29 process starts (25 `cargo metadata`, one per Cargo workspace; 2 `git ls-files`; 1 `git grep`; 1 `git cat-file
+  --batch-command`); 3,354 working-tree file reads (2,662 to build the world, 692 for the reach) plus 692 blobs at HEAD (36.8 MB through the
+  one cat-file process); parses: 428 Rust sources with syn (2.5 MB), about 2,200 JS/TS files with oxc, 58 YAML files (27 workflows, 31
+  actions); 4,628 model nodes
+- **Phases before (quietest single run, load about 50):** `cargo metadata` x 25 0.60-0.70 s; CI adapter 0.71 s (of it 0.33 s matching 137
+  dynamic script words against all 14,291 paths, twice each); code adapter 2.07 s (syn parse and visit 0.84 s; oxc parse 0.83 s in a debug
+  build); reach 0.75 s (HEAD blobs 0.37 s; the owner lookups 0.30 s: every node visited per changed file, three times)
+- **Cuts:** oxc parser crates built with `opt-level = 3` in the dev profile as syn already is (oxc parse 0.83 s to 0.11 s); each macro's
+  tokens parsed once in the reads finder (`macro_pieces` parsed every macro a second time); syn parses in 4 threads (`PARSE_WORKERS`,
+  results in input order); the model's owner lookups through a file index (0.30 s to 0.003 s); glob matching over the tracked set by its
+  literal prefix and its longest literal run (0.33 s to 0.16 s)
+- **A/B (8 rounds each):** CPU user + sys: before 6.75-7.87 s (mean 7.35 s), after 4.59-5.48 s (mean 5.10 s), -31%. Wall: before
+  17.5-26.8 s (median 22.1 s), after 7.5-15.1 s (median 10.9 s). Process starts: 29 before and 29 after (pinned by the test now).
+  Stress: 10 of 10 passed in the ci profile at a load of 115 to 125 (5.9-11.4 s)
+- **Windows (estimated from the counts, not measured):** 29 starts at about 45 ms (54 with the rustup proxy in front of each `cargo`) are
+  about 1.3-2.4 s and unchanged; the rest is the parse work and the 3,354 file reads through Defender, which the cut reduces by the same
+  CPU share. Run 8694 try 2 took 18.2 s; at the Mac's ratio the fix would take about 9-12 s. Try 1's 60 s stop came under load beside the
+  other tests that run `cargo metadata` over every workspace; the test now joins their `repo-graph` group in the ci profile.
+- **Not cut, and why:** the 25 `cargo metadata` runs (one per workspace is the input the graph needs); the 36.8 MB of HEAD blobs (the
+  reach's content detection reads both sides of every changed file; answering them through gix in process took 2.0 s in a debug build
+  against 0.37 s through git, measured and reverted); pipelining cat-file requests (a pipelined shell run of the same reads took 0.33 s:
+  the cost is the bytes, not the round trips)
+
+### 2026-11-23, the repository model's ownership test without the OS placement (fix/owner-test-batched-git)
+
+- **Commit:** 64e01dd84 (train/2026-11-23-graph) against the fix
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2; 1-minute load 26 over the window (an indication, not a quiet run). Debug build (the test profile), `CARGO_BUILD_JOBS=2`
+- **Source:** the checkout's own tracked files (about 14,000, of which about 700 outside every project folder)
+- **Command:** `cargo nextest run -E 'test(every_tracked_file_of_the_tree)'` (paddock-dev lib), run alone; git starts counted with a `git` shim on PATH that logs every call
+- **Numbers:** git starts: 5 before and 5 after (two `ls-files`, one `grep`, two `cat-file --batch-command` readers), the same for any tree size. Wall time: before 15.4 s and 15.0 s, after 8.6, 8.7 and 8.5 s. A sample of the run before: 99% of the test thread was in `read_graph` deriving the OS placement (`os_placement::derive`, lexing every Rust source of three workspaces); the model's own work (`build_world`, `reach_in`) was the rest
+- **Notes:** run 8674 (Windows) timed out at 60 s on try 1 and took 37.9 s on try 2; the cause was not git starts (the reader was already one process per revision) but this placement work, which the test never reads. `read_graph_unplaced` skips it for the repository model's own checks; `read_graph` (plans) still derives it. What remains is the model's parsing of every source file (syn, oxc, the lexers) in a debug build. Not measured: Windows.
 
 ### 2026-11-12, SVG drift check: font metrics (ci/svg-drift-check)
 
@@ -211,11 +1178,13 @@ corpora are in each app's file.
 | [`crates/paddock-download/benches/segmented.rs`](../crates/paddock-download/benches/segmented.rs) | One stream against 2, 4 and 8 segmented connections, each connection rate-limited | `cargo bench -p paddock-download --features http`; `PADDOCK_BENCH_MIB` (32), `PADDOCK_BENCH_RATE_MIB` (8) | An in-process server; no network | none | No | [lessons](lessons.md) |
 | [`crates/paddock-bench`](../crates/paddock-bench) + [`bench-nightly.yml` template](../.gitea/workflow-templates/bench-nightly.yml) | The harness for rule 16: `Recorder`, `bench/<app>.results.json`, `bench/budgets.toml` (limit, tolerance, regression), `paddock-bench check` | see [crates/README.md](../crates/README.md#paddock-bench-plan-x26) | — | Whatever an app's `budgets.toml` says | **No app uses it yet** | — |
 | `perf/proc-per-pid`: `crates/paddock-proc/examples/watch_cpu.rs` (branch, not on main) | A process watcher's own CPU: whole process table against one pid | `cargo run --release -p paddock-proc --example watch_cpu -- 60` (Unix) | A `sleep` child | none (ADR 0024 D7: ≤ 0.5% of a core) | No | branch CHANGELOG |
-| C29 window weight ([`conformance/src/window-weight`](../conformance/src/window-weight)) | JS each window loads before first paint (rule 35) | `ng build --stats-json`, then `paddock-conformance window-weight [kind] [--max kB] [--record]` | The build | `windowWeight` in `paddock.conformance.json`, **not configured anywhere** (C29 warns) | `ci.yml` conformance (warns) | — |
+| Window weight ([`conformance/src/window-weight`](../conformance/src/window-weight)) | JS each window loads before first paint (rule 35) | `ng build --stats-json`, then `paddock-conformance window-weight [kind] [--max kB] [--record]` | The build | `windowWeight` in `paddock.conformance.json`, **not configured anywhere** | none (its check C29 was retired on 2026-11-24, configured nowhere) | — |
 | `./dev hook pre-tool-use` (RT-4, [ADR 0083](adr/0083-agents-cannot-write-outside-their-own-worktree.md) §2) | Per-call time of the installed guard binary on a PreToolUse call, the shim around it, and the binary's size growth | 300 runs of `<git-common-dir>/paddock/hooks/paddock-dev hook pre-tool-use` with a JSON call on stdin, as described in the section below (the script is not kept) | A short, a 6 KB and a malformed call | none yet (the plan expects about 4 to 6 ms) | No | [results](#hook-per-call-cost-and-binary-size-rt-4-2026-11-10) |
 | `./dev gates check` (C100, [ADR 0060](adr/0060-every-check-runs-somewhere.md)) | Run time of the meta-check: 328 checks, the CI model, 3,192 Rust files scanned, the docs | `./dev gates check` (release build of `tools/paddock-dev`) | This repository | none (ADR 0060: quote it only from here; a few seconds at most) | `ci.yml` conformance job, `nightly.yml` c100 job | [results](#2026-11-08-dev-gates-check) |
+| `./dev deps ui` (shared npm and ui/dist cache) | `npm ci` plus the ui build in a fresh worktree, before against cold and warm cache | `./dev deps ui` | This repository's root workspace | none | No | [results](#2026-11-26-shared-npm-and-uidist-cache-featnpm-ui-cache) |
 | Angular build budgets in `ui/angular.json` | Initial chunk size | `npm run build -w ui` (and each demo's build) | — | gallery 1.5 MB / 3 MB; shell-demo 500 kB / 1 MB; workbench-demo 580 kB / 1 MB (warn / error) | `ci.yml` ui jobs, through `ng build` | — |
-| `./dev ci timings` ([`tools/paddock-dev/src/ci_runs/timings.rs`](../tools/paddock-dev/src/ci_runs/timings.rs); the script `scripts/ci-timings.mjs` that made its recorded golden was deleted on 2026-11-18) | CI wall time, queueing, runners, per-step and compile/test phases, critical path (Gitea API, read-only) | `GITEA_TOKEN=… ./dev ci timings [--repos paddock] [--limit 30] [--cache DIR] [--out docs/research/2026-10-ci-timings.md] [--json-file F]` (default repo: `paddock`; the script defaulted to the old per-app repos) | Gitea run history | none | No (manual) | [research/2026-10-ci-timings.md](research/2026-10-ci-timings.md) |
+| `paddock_proc::scope::GRACE` ([`crates/paddock-proc/tests/it/scope.rs`](../crates/paddock-proc/tests/it/scope.rs), `measure_grace`, [ADR 0119](adr/0119-every-process-is-held-by-its-handle-and-ends-with-its-scope.md) WP-1) | Time from a stop request (SIGTERM by identity) to the exit, per kind of child; the first start with the orphan guardian | `cd crates && cargo nextest run -p paddock-proc --test it --run-ignored only -E 'test(measure_grace)' --no-capture -j 1` (Unix) | Stand-in children | none (it sets the grace constant, ER-12) | No | [2026-11-24](#2026-11-24-scope-grace-from-the-stop-request-to-the-exit-featadr-0119-wp1-scope) |
+| `./dev ci timings` (`tools/paddock-dev/src/ci_runs/timings.rs`, removed on 2026-11-24 with the command; the script `scripts/ci-timings.mjs` that made its recorded golden was deleted on 2026-11-18) | CI wall time, queueing, runners, per-step and compile/test phases, critical path (Gitea API, read-only) | `GITEA_TOKEN=… ./dev ci timings [--repos paddock] [--limit 30] [--cache DIR] [--out docs/research/2026-10-ci-timings.md] [--json-file F]` (default repo: `paddock`; the script defaulted to the old per-app repos) | Gitea run history | none | No (manual) | [research/2026-10-ci-timings.md](research/2026-10-ci-timings.md) |
 
 Not benchmarks, though the names suggest it:
 - `ui/e2e/shell-demo-startup.spec.ts` checks the start-up contract (splash, ready, pings). Its 1.5 s busy loop simulates
@@ -262,7 +1231,7 @@ Not benchmarks, though the names suggest it:
 | Debrief plugin memory | cap 1024 MB; import ≤ 512 MB (proposed) | Debrief ADR 0031; [plugins research](research/2026-10-plugins-memory-and-manager.md) | `evtx_memory.rs` (ignored, fails today) |
 | Debrief profile operations | 100–2000 ms each | Debrief [profiling.md](../apps/debrief/docs/profiling.md#performance) | `debrief-profile` `perf.rs` (CI, debug, budgets × 20) |
 | Debrief start-up (macOS) | fails over tree CPU 600 ms (host idle median 30% or more) or 875 ms (busy), or a mark over 5 times its baseline (firstInteractive 3100 ms); baselines windowCreated 208 … firstInteractive 620 ms (2026-11-17) | Rule 16, Debrief ADR 0058 | `startup-bench.mjs` (nightly, manual and every `debrief-v` tag) |
-| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief); C29 (not configured) |
+| First-paint JS | Debrief main 1355 kB, About 480 kB; other apps not set | Rule 35 | `window-weight.mjs` (Debrief) |
 | Angular initial bundle | Debrief 185/192 kB; Dyno 900 kB/1.5 MB; Pitcrew 1/2 MB; Pitwall 1.2/2 MB; Spotter 1/2 MB; gallery 1.5/3 MB; shell-demo 500 kB/1 MB; workbench-demo 580 kB/1 MB | Rule 35 | `ng build` in CI |
 | Idle process | ≤ 0.5% of a core, ≤ 1 wake-up/s | [ADR 0024](adr/0024-background-work-contract.md) D7 | **nothing** shared; Debrief's gate is planned |
 | Cancel latency | 250 ms target (`CANCEL_LATENCY_TARGET_MS`); progress at most every 100 ms | [ADR 0008](adr/0008-long-operations.md) | mechanism constants, no wall-clock test (by design) |
@@ -368,6 +1337,7 @@ Results of shared crates (rule 48: shared code records here), newest first.
 - **Notes:** measured on macOS, not on the CI image. Check on the first CI run that the Linux host's
   `cargo tree --target aarch64-apple-darwin` prints the same line shape; a different shape shows as "check broken: the
   cargo tree output has a line this probe cannot read", never as a pass. No budget until the CI number exists (rule 48).
+
 ### 2026-11-09, paddock-proc: the orphan guardian's cost per child (fix/chromium-orphan-guard)
 
 - **Commits:** A, the first shape (21abc8d71: a keeper and a guardian `sh` per child). B, the Rust guardian (69205f941:
@@ -481,6 +1451,9 @@ Quoted by `conformance/ci/build-jobs.sh` (the macOS layout) and the fix/main-aft
 
 - **Used for:** the macOS class defaults in `conformance/ci/build-jobs.sh`: 3 jobs per host, 2 cores kept (4 build
   jobs per job) and 8 test threads (`NEXTEST_TEST_THREADS`), the fewest threads that matched 14 in the dyno lib run.
+- **Superseded 2026-11-24:** the 8 test threads were removed (3 jobs × 8 threads on 12 usable cores broke ER-48, and this block measured one project's
+  lib tests alone, single runs, never three lanes at once, so it does not support an exception). macOS now takes the core share, 4. The cost the
+  block shows for it, 47.8 s against 15.7 s for the dyno lib tests, is accepted by the user's decision of 2026-11-24 ("cut the Mac now").
 - **Notes:** 3 jobs × 4 rustc plus about 10 agent threads is 22 busy threads, which slowed the probe by about 1.5 times, not
   the 20 times seen in run 7775; so the share is not what timed it out, and that timeout is not reproduced here. In the
   job logs the probe took 15–26 s every time its run overlapped dyno-bench's all-core tests (4 of 4) and about 7 s when it
@@ -494,6 +1467,7 @@ Quoted by `conformance/ci/build-jobs.sh` (the macOS layout) and the fix/main-aft
   - probe beside dyno-bench's cpu and memory tests: 3.85, 3.55 (load 4.1 before, 8.1 after)
   - dyno lib tests without the model tests: 14 threads 20.77 (load 4.3), 4 threads 47.77 (5.9), 8 threads 15.65 (3.8)
   - The job-log figures (7–27 s, the overlaps) are from the logs of runs 7690–7782 on Gitea.
+
 ### 2026-11-09, the first start of a freshly linked program on macOS (docs/adr-0071-ready-or-exit)
 
 Quoted by [ADR 0071](adr/0071-ready-or-exit-never-a-fixed-start-budget.md) (context and "Parallelism and cost").
@@ -576,6 +1550,7 @@ job logs say, so the ADR can quote them.
 - **Memory measure:** not applicable (test durations from logs).
 - **Notes:** the job logs are kept in the coordinator's scratch folders (`main-after-7761/logs`, `pitwall-e2e-health`),
   not in the repository; Gitea keeps them for its retention period.
+
 ### 2026-11-09, test-double survey: scan and shipped feature trees
 
 Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Parallelism and cost").
@@ -606,6 +1581,7 @@ Quoted by [ADR 0073](adr/0073-no-test-doubles-in-a-shipped-build.md) ("Paralleli
 - **Memory measure:** not measured.
 - **Notes:** round 3 was about 15 to 120 times slower in every workspace at once (2.7 to 50.5 s against 0.10 to 0.82 s). The cause was not diagnosed; most likely
   `cargo metadata` waited on a Cargo lock held by another agent's build. These are indications under load, not budgets.
+
 ### 2026-11-09, C58 prototype: unit walk and mode b (ADR 0075)
 
 Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md) (Parallelism and cost).
@@ -637,6 +1613,7 @@ Quoted by [ADR 0075](adr/0075-copy-waivers-are-data-bound-to-the-landing-unit.md
   two large union units of the Pitwall line (52 and 56 commits); the ADR's WP-3 batches them, and the same ranges are
   re-measured (time and memory) after WP-3, as a new block here. Raw output in the change's
   scratch folder, not kept in the repository.
+
 ### 2026-11-09, a syn scan of every spawn site in the monorepo (docs/adr-0076-owned-background-work)
 
 Quoted by [ADR 0076](adr/0076-owned-background-work.md) ("Parallelism and cost", the cost of check C42).
@@ -993,7 +1970,7 @@ These are ordered by impact.
    - Family: ADR 0024's idle budget for every app.
    - ADR 0018's frame and scroll budgets.
    - Dyno's 1% overhead.
-   - C29 window weight outside Debrief.
+   - Window weight outside Debrief.
    - The palette and menu budget in [plans/workbench.md](plans/workbench.md).
 3. **Benchmarks that are missing:**
    - Start-up for every app except Debrief, which rule 16 names first.
@@ -2336,6 +3313,12 @@ save more, on each OS? And did the user's Defender process exclusions for git ch
 - **Result:** the dispatch input switched the S3 level on in every job (`sccache: local disk .../s3, then S3 bucket ... (through the timeout guard on 127.0.0.1:<port>)` on all 15 jobs that compile or start the server); all three classes reached RustFS, wrote to it (5,240 writes, 0 failures) and read from it (385 L1 hits, 208 of them on macOS in the `paddock-dev` job, whose crates the earlier trials had stored). The guard cut **no** request: its logs held 185 lines `was quiet for 10 s and is closed` (idle keep-alive connections, routine) and no `did not answer`. One guard ended by its 15-minute idle limit in a job whose compiles were more than 15 minutes apart; from then on that job used its local disk alone (a connect to the guard is refused, which sccache's `l0` policy ignores). That is the measured cause for the change of the idle limit to 6 hours (`Limits::default`); the job's own end stops the guard. The hit rate of a first run is low by construction (macOS 31%, Linux 15%, Windows 0.6%); the second run of the same head is the measurement of the shared cache, and was not made (one run per head).
 - **Not measured:** a second run's hit rate, the time saved on a full ci.yml run, and a store that hangs on the real runners (none did).
 
+## sccache on RustFS as the default everywhere it is allowed (2026-11-21, feat/sccache-s3-default)
+
+- **Question:** with `s3` as the default of `setup-rust` and of `./dev sccache env` (user decision 2026-11-21), what are the hit rates (L0 disk, L1 S3) per runner class and on the developer's Mac?
+- **Not measured yet:** the first-run hit rates of ci.yml on the three runner classes and of a local `./dev sccache env` session will be added here, with their run ids, after the first full CI run on this change (docs/research/2026-11-19-sccache.md, section 8, "Not measured"). Until then the only numbers are the 2026-11-20 trial above (run 8363, a dispatch with `sccache_backend=s3`).
+- **dev-tool cache (same branch):** `conformance/ci/dev-tool-cache.sh` read the wrong lines of `./dev --wrapper-hash`, so in run 8509 every Linux job logged "gave no hash" and built `./dev` cold (about 1 to 2 minutes per job, about 40 jobs a run). The minutes saved by the fix are not measured yet: the second job of the first run on this change should log `state=hit`; its time and the first job's build time will be recorded here.
+
 ## CI job cost, step by step (2026-11-20, docs/ci-job-cost-research)
 
 Quoted by [docs/research/2026-11-20-ci-job-cost.md](research/2026-11-20-ci-job-cost.md).
@@ -2430,3 +3413,1009 @@ Quoted by [docs/research/2026-11-20-ci-job-cost.md](research/2026-11-20-ci-job-c
   and 3,878 (8346), macOS 2,545 and 1,680, Linux 814 (8346); `merge_check` 1,089 / 303 / 53, `golden` 643 / 189, `queue`
   637 / 388 / 58; queue tests 7.3 s median on Windows.
 - **Fixed waits:** `waitForTimeout` 10 in Debrief's specs, 3 in Dyno's, 5 in `ui/e2e`, 0 in Pitwall's.
+
+## OS-scoped tests: minutes saved on the Windows and macOS legs (2026-11-22, feat/os-scoped-tests, WP-5)
+
+Rule: a test runs on Windows or macOS only when its code behaves differently there (`hostTests` in the CI contracts, conformance C155;
+docs/research/2026-11-22-os-scoped-tests.md). The note's estimates, from the job logs of run 8554 (train 18, full, green), before anything
+moved: Windows about 16 of 55 job-minutes (paddock-dev about 10, crate about 2.5, the apps about 3.5), macOS about 4.5 of 39 plus 4 to 8
+for the deleted `tools-macos` job and 3 to 5 per debrief.yml run; per train (two to three ci.yml runs) 35 to 50 Windows and 10 to 35 macOS
+minutes. These are estimates, not results.
+
+**Measured at landing: not yet.** Read the first CI run after this branch lands on main (a full run, not a member run: member runs also
+narrow by package) and record here, per job, the minutes of `crate (windows|macos)`, `paddock-dev (windows|macos)`, `app <app>
+(windows|macos)` and debrief.yml's `rust tests (macOS)` against run 8554 (and debrief 8547 for the macOS tests), and the Windows and macOS
+span of the run: the run id to read is `TBD` (the first ci.yml run on main after the landing; the integrator fills it in from
+`./dev ci verdict` in the same step that records C155's first green run in docs/gates.toml). Method: Gitea API job metadata, started to
+completed, as in the table of the note (`jobs.py` over `/actions/runs/<id>/jobs`), nextest wall and test count from each job log's
+summary line.
+
+| Job | run 8554 (before) | first run after landing | tests before | tests after |
+|---|---|---|---|---|
+| paddock-dev (windows) | 14.9 min | TBD | 1,871 | about 1,000 of 1,871 expected (1,264 of 2,319 listed on macOS) |
+| paddock-dev (macos) | 7.5 min | TBD | 2,285 | TBD |
+| crate (windows) | 11.4 min | TBD | 4,813 | TBD |
+| crate (macos) | 12.1 min | TBD | | TBD |
+| app dyno (windows) | 16.6 min | TBD | | TBD |
+| app dyno (macos) | 7.7 min | TBD | | TBD |
+| debrief `rust tests (macOS)` | 5.6 and 11.5 min (8496, 8547) | TBD | | TBD |
+| tools-macos (VM tooling tests) | 4 to 8 min | deleted | | |
+
+The test counts a host leg runs, listed from the tree before landing (what `cargo nextest list` selects with each leg's filter) are in the
+CHANGELOG entry of this change.
+
+## Worker budget: Vitest and Playwright workers in the ER-48 lane budget (2026-11-22, feat/fixed-wait-checks)
+
+Cause: ER-48 counted cargo jobs and nextest threads per lane, not the other worker pools of a job. Vitest's default in a non-watch run is
+`availableParallelism() - 1` workers (`getDefaultMaxWorkers` in vitest 5.0.5, `dist/chunks/index.1TqnEahn.js`), so every `ng test` job
+on a shared host used the whole host, as cargo had before 2026-11-20 (docs/benchmarks.md, "CI job cost, step by step"). Playwright's default
+is half the cores, and the configs set 1 (`paddockConfig`, Dyno, Spotter, Pitcrew, Pitwall, ui) or, in Debrief, 2 on CI. Change:
+`./dev ci build-jobs` (and `conformance/ci/build-jobs.sh`) also write `PADDOCK_E2E_WORKERS` and `VITEST_MAX_WORKERS`, the job's core share
+((cores - kept) / jobs per host / split; no class exception, the macOS 8 threads are nextest's and were measured for nextest only);
+Vitest reads `VITEST_MAX_WORKERS` itself, and `e2eWorkers` (`@decryp7/paddock-e2e`) takes the smaller of the variable and a config's own count
+and warns naming both. A runner can set `PADDOCK_CI_TEST_WORKERS`; the step then warns naming both numbers when it times the jobs per host
+over the cores.
+
+Measured on this tree (no CI run, a quiet-enough 14-core Mac, `uptime` load 13 at the time, so the numbers are counts, not times):
+
+| Check | Before | After |
+|---|---|---|
+| Debrief's real vitest config (`apps/debrief/app/vitest-base.config.mts`) resolved through `vitest/node` `resolveConfig`, `VITEST_MAX_WORKERS` unset / set to 4 | `maxWorkers` 13 | 4 |
+| `build-jobs` goldens (`tests/it/build_jobs_golden.rs`, `build_jobs.rs`) for the three classes | no worker variable | Linux 5, Windows 5, macOS 4 |
+
+Lanes times workers per host, from the class layout (lanes x workers against the usable cores):
+
+| Class | Lanes | Cores usable | Vitest before | Vitest after | Playwright (configs, CI) after |
+|---|---|---|---|---|---|
+| Linux d-gtr9 | 6 | 30 | 6 x 29 = 174 | 6 x 5 = 30 | at most 1 (Debrief 2), capped at 5 |
+| Windows | 3 | 16 | 3 x 15 = 45 | 3 x 5 = 15 | at most 1 (Debrief 2), capped at 5 |
+| macOS | 3 | 12 | 3 x 13 = 39 | 3 x 4 = 12 | at most 1 (Debrief 2), capped at 4 |
+
+Not measured: the run time of the Vitest jobs at the lower worker count (the first full CI run after this lands says; ER-12: a count that
+turns out too low is raised only with that measurement recorded here). Playwright was already within the budget (workers 1, Debrief 2), so
+its row changes only where a host's share falls below a config's own count.
+
+### 2026-11-24: a job outside the budget (debrief.yml frontend, run 8753; fix/debrief-vitest-timeouts-8753)
+
+debrief.yml's `frontend` and `e2e` jobs and nightly.yml's `dialog-commands` ran no build-jobs step, so `VITEST_MAX_WORKERS` was never set:
+Vitest started 29 workers on d-gtr9 beside the run's five other lanes (rust tests, four e2e shards). Same tree in both runs (no change under
+`ui/` or `apps/debrief` between 727810fe9 and 27a7dd840), CI job logs:
+
+| Run (frontend job) | vitest Duration | per-test p90 / p99 / max | tests >= 15 s | the two failing tests |
+|---|---|---|---|---|
+| 8695 (45748), green | 134.2 s | 4.4 / 9.5 / 14.2 s | 0 | 7.8 s, 7.8 s |
+| 8753 (46355), red | 167.1 s | 6.2 / 13.8 / 21.9 s | 8 (3 over 20 s) | 20.8 s, 21.9 s (timeout 20 s) |
+
+Per-test ratio red/green over the 940 tests of 0.5 s or more: median 1.15, p90 2.29, p99 4.39. A third test ("evaluates every tile kind of
+the demo dashboard") ended at 20.75 s.
+
+Local, the dev Mac (14 cores, load 13 to 29 from the train's CI, so times not absolutes), the full Debrief suite with `--coverage`, the
+same tree, `VITEST_MAX_WORKERS` set:
+
+| Workers | Runs | outliers-view test, median (max) | traces test, median (max) | per-run slowest test, median (max) | suite wall |
+|---|---|---|---|---|---|
+| 5 (d-gtr9's share after this fix) | 20 | 0.86 s (1.53 s) | 1.28 s (2.71 s) | 2.07 s (3.50 s) | 82 to 151 s |
+| 26 (about twice the cores, as the 29 on d-gtr9 with its neighbours) | 5 | 4.96 s (5.66 s) | 5.49 s (7.27 s) | 7.54 s (9.37 s) | 78 to 108 s |
+
+More workers barely shorten the suite (the host has no free cores to give) but make each test 4 to 6 times longer, which is what a fixed
+per-test timeout sees. Scaled to CI's headroom (20 s / 7.8 s = 2.6 times the green time), all 20 runs at 5 workers stay inside the bound
+(the slowest of the two tests 2.71 s against 3.3 s) and none of the 5 at 26 do (3.4 to 7.3 s, every one of the ten over its bound). Not measured: the frontend job's time on d-gtr9 at 5 workers (the next debrief.yml run says; it is not the run's
+critical path, the e2e shards end 6 to 9 minutes after it in runs 8695 and 8753).
+
+## Planner run time before the repository graph model (2026-11-23, docs/adr-repo-graph-model, base 803aed12d)
+
+The baseline ADR 0117 §9 holds the graph model to. Dev Mac (14 cores, load about 15 at the time, so the numbers are a ceiling), `./dev`
+already built, one run each, `/usr/bin/time -p`:
+
+| Command | real | user | sys |
+|---|---|---|---|
+| `./dev plan --all` | 2.90 s | 0.38 s | 0.35 s |
+| `./dev plan origin/main~20 --explain` | 12.79 s | 3.92 s | 3.55 s |
+
+Not measured: the spawn count (WP-1 adds the budget test), and the same commands on the Linux runner.
+
+## Planner with the repository model beside it (2026-11-23, feat/repo-graph-model WP-1 to WP-3, 05455f446)
+
+ADR 0117 §9 and §10 budget the model at the planner's own time or less. Dev Mac (14 cores, 1-minute load 13 to 20), the tool binary
+run directly (`./dev --print-binary`), two warm runs each, `/usr/bin/time -p`:
+
+| Command | real | user | sys |
+|---|---|---|---|
+| `plan origin/main~20 --explain` (the rule tables alone) | 0.65 s, 0.75 s | 0.30 s, 0.31 s | 0.24 s, 0.25 s |
+| `plan origin/main~20 --compare` (the rules, then the model: CI, Cargo and code adapters, reach, selection) | 1.06 s, 1.03 s | 0.34 s, 0.35 s | 0.30 s, 0.31 s |
+
+The first, cold `--compare` run took 7.24 s real (the batched reader's object reads and the `git grep` for read candidates cold).
+The model's processes: at most one `git cat-file --batch-command` per reader (two readers, pinned by
+`repo_model::tests::the_bulk_reader_starts_at_most_one_git_for_many_files_and_the_control_counts_one_per_reader`), one `git grep -l`,
+and no `cargo metadata` of its own (it replays what `read_graph` recorded). Not measured: the Linux runner, and a cold run per adapter.
+
+## Planner with oxc imports and syn reads (2026-11-23, feat/repo-graph-wp3, fa390b7ea)
+
+ADR 0117 §10 budgets the whole extraction at 3 s on the dev Mac. Dev Mac (14 cores) under other agents' load (1-minute load 25 to
+31), the tool binary run directly, two warm runs each, the shell's `time`:
+
+| Command | real | user | sys |
+|---|---|---|---|
+| `plan --files README.md --explain` (the rule tables alone) | 1.27 s, 0.87 s | 0.39 s, 0.34 s | 0.35 s, 0.28 s |
+| `plan --files README.md --compare` (the rules, then the model with the oxc, syn, CI, Cargo and code adapters) | 3.00 s, 4.58 s | 2.70 s, 2.81 s | 0.60 s, 0.63 s |
+| `plan 59e5f7ec3^ 59e5f7ec3 --explain` | 0.90 s, 1.29 s | 0.34 s, 0.43 s | 0.28 s, 0.40 s |
+| `plan 59e5f7ec3^ 59e5f7ec3 --compare` | 2.64 s, 5.09 s | 2.71 s, 3.04 s | 0.87 s, 1.04 s |
+
+The code adapter alone over the real tree (release build, `repo_model::code::tests::on_the_real_tree_every_read_candidate_parses_with_syn`,
+`--no-capture`): 1.13 s for one `git grep -l`, 420 Rust sources through `syn` (0 fell back to the text scan) and 1,810 JS/TS files
+through `oxc_parser` and `oxc_resolver`; the text scan of the same 421 read candidates took 0.20 s (472 reads). The model now costs
+about 2.4 s of user time over the rule tables, single-threaded: above the 3 s budget once the machine is loaded. Not done yet: the
+`parallel` feature (rayon over the parsers, §9), a cold run, and the Linux runner.
+
+## Import and cfg scan of the whole repository (2026-11-23, docs/adr-repo-graph-model)
+
+The lower bound ADR 0117 §10 compares a parser with. Dev Mac under load (about 15), one run each, `/usr/bin/time -p`, over the tracked files:
+
+| Files | Count | Bytes | Scan | real |
+|---|---|---|---|---|
+| `*.ts`, `*.mjs` | 3,780 + 633 | 24.1 MB + 4.8 MB | `grep -oE` for relative `from`/`import`/`require(` specifiers (15,743 hits) | 0.81 s to 0.86 s |
+| `*.rs` | 3,732 | 46.3 MB | `grep -oE` for `use crate::`, `mod x;`, OS `cfg` (8,115 hits) | 0.91 s |
+
+Not measured: `oxc_parser` and `syn` on the same files (WP-3, WP-6), and the Linux runner.
+
+## The base search reads the run list in pages (2026-11-23, ADR 0117 WP-4)
+
+`ci_runs::green::find_base` reads the Actions run list (all branches and events, newest first, 50 a page) once and matches runs to
+main's first-parent commits in memory, so a base costs the pages plus two calls (the job list and the plan log) for each run that is
+evidence, never a call per commit. `MAX_PAGES` (6) bounds it; the measurement behind it (read-only API, no load on the runner):
+
+| Measure | Value |
+|---|---|
+| Runs listed on 2026-11-23 over 12 pages | 600, from 2026-11-07 11:43 to 2026-11-23 07:00 (16 days, 37 a day on average) |
+| Runs a day, newest 6 days (all workflows, all branches) | 29, 25, 21, 38, 33, 44 (ci.yml 7, 11, 7, 13, 4, 12) |
+| Position of the landing run 8610 (train 19, 11-22) in the list | index 38, page 1 |
+| `MAX_PAGES` 6 | 300 runs, 6.8 days at the busiest day measured (44 a day); about 8 days at the average |
+
+So a base up to about a week old is found; an older one plans everything (the safe side), which is what a base older than the pages
+means. Narrowing the request to ci.yml is not possible (the API's list takes `event`, `branch`, `status` and `head_sha`, not a
+workflow, and a train's run is a `workflow_dispatch` on a `train/*` branch, which a `branch=main` filter would drop). Raise `MAX_PAGES`
+only with a new measurement recorded here (ER-12).
+
+## OS placement derived from the code: what `std::process::Command` decides, and the cost of deriving (2026-11-23, feat/repo-graph-wp6, ADR 0117 WP-6)
+
+`./dev` derives which packages and modules run on the Windows and macOS legs from the code (`tools/paddock-dev/src/os_placement.rs`
+over the repository graph's `os` edges, `crates/paddock-repo-graph/src/model/os.rs`); the `hostTests` of each contract hold only
+exceptions with a reason. ADR 0117 §7 asked to measure, before it is used, how much narrowing the marks by `std::process::Command`
+moves tests on or off a host OS.
+
+Method: `os_placement::derive` and `derive_without` over `git ls-files` of this branch (base `59e5f7ec3` merged with
+`origin/feat/os-scoped-tests` `9959bcb3f`), each workspace of a contract that declares `hostTests`, with every signal on, with
+the `layer` signal (portable-layer entry points: `std::process::Command`, `paddock_proc::command`, file locks) left out, and with the
+`dependency` signal left out. Counts are packages (module prefixes for paddock-dev) that a host leg tests. Dev Mac, debug build,
+load average about 21 (not a quiet machine: counts are exact, times are indications).
+
+| Workspace | Known | All signals | Without `layer` | Without `dependency` |
+|---|---|---|---|---|
+| `crates` (packages) | 58 | 49 | 47 (`paddock-git`, `paddock-siblings`; 31 `#[test]`s) | 49 |
+| `apps/debrief` | 47 | 27 | 27 | 27 |
+| `apps/dyno` | 12 | 10 | 10 | 10 |
+| `apps/pitcrew`, `pitwall`, `spotter` | 4, 6, 5 | 3, 6, 4 | 3, 6, 4 | 3, 6, 4 |
+| `tools/paddock-dev` (modules) | 298 | 125 | 116 (9 modules: `ci_runs::reservation`, `gates::shell`, `golden_cmd`, `load`, `pre_push::warm`, `release_isolation::ledger`, `repo_inputs`, `repo_model`, `repo_model::code`) | 125 |
+
+Result. Dropping `std::process::Command` narrows 2 of 49 crates (31 tests) and 9 of 125 modules; every app is unchanged. It would
+also take Windows and macOS tests away from code that starts `git`, `cargo` or a shell, where the per-process cost differs most per
+OS (about 45 ms a git start on the Windows runner against 6 ms on the Mac, ER-20, Paddock train 14). So the signal is kept: the saving
+is small and it is the unsafe direction. The `dependency` signal (`sysinfo`, `notify`, `tauri`, the OS-API crates) adds nothing to the
+placement on this tree (every package it marks has a code signal already); it stays as the net for a crate that gains such a
+dependency before it gains a call. `os:layer` is a mark of its own (`select_os(.., ignoring)` leaves it out), so the measurement can be
+repeated on any tree: `derive_without(root, files, read, &[Signal::Layer])`.
+
+Against the hand lists of `feat/os-scoped-tests`: every package of the old lists is derived (46 of 46 in `crates`, 27, 10, 3, 4, 4 in
+the apps); the derivation adds `paddock-bench` and `paddock-log` (`env::consts::OS`), `paddock-workspace-hack` (a `[target.'cfg(..)']` table;
+it has no tests), and `pitwall-core` (`env::consts::OS`) and, by the code, `pitwall-app`, which `lastPackages` keeps off the host
+legs. For paddock-dev 101 listed prefixes become 125 derived modules (the import edge now also carries through `ci_run`, `hook::install`,
+`merge_check::git` and others), 17 listed prefixes with no OS signal stay as `add` exceptions with a reason (host-runner production
+code of the CI kit and the callees of host code inside the dev-Mac folders), and the 24 `only.macos-latest` entries stay as `only`
+exceptions (user decision 2026-11-22).
+
+Cost of deriving, release build, load average about 21, all workspaces one after the other: 1.24 s for `crates` 257 ms,
+`apps/debrief` 492 ms, `apps/dyno` 210 ms, `tools/paddock-dev` 87 ms, the rest 230 ms; one bulk read of each workspace's `.rs` files and a
+substring prefilter that skips the lexer for a file with none of the signal words. The same derivation in a debug build without the
+prefilter took 5.6 to 6.5 s (the build and the prefilter were changed together, so the prefilter's share is not separated). The planner
+runs it once per plan, only for the workspaces whose contract declares `hostTests`.
+
+## Train replay: rule tables against the model (2026-11-23, feat/repo-graph-wp57, ADR 0117 WP-5)
+
+`./dev plan --replay 9cbd77a63..803aed12d`: 392 non-merge commits (the member commits of trains 15 to 20), each planned against its
+parent by the rule tables and by the model, on a debug build of the tool, Dev Mac (14 cores, 15-minute load 27 to 35), one run each.
+
+| Run | rule tables | model | wall |
+|---|---|---|---|
+| one thread | 157.6 s, 185.9 s | 15.5 s, 18.0 s | 2 m 18 s and over 3 min |
+| four threads (`repo_model::replay::WORKERS`) | in the same total | in the same total | 77.9 s and 91.5 s (the test `repo_graph_net::train_replay_has_no_unlisted_narrowing`) |
+
+The rule tables are 90% of the time (git reads per commit); the model reads each tree once and each commit's texts through its batched
+reader. The replay test's nextest budget (`tools/paddock-dev/.config/nextest.toml`) cites this block. Not measured: the Linux runner and
+a release build. Node hashes (`./dev plan --hash crate:crates/paddock-proc,crate:crates/paddock-slots`): 2.7 s wall, one `git ls-tree`,
+one `git status`, one `rustc -vV`, same load.
+
+## paddock-dev tests under load (2026-11-23, fix/bounded-test-runs, base 64e01dd84)
+
+Dev Mac (14 cores), debug build, `cargo nextest run` default profile with 4 workers unless stated. The load figures are the 1/5/15-minute
+load averages, which include the other agents and the graph train's CI.
+
+| What | Before | After | Load |
+|---|---|---|---|
+| full suite, nextest, 4 workers | 2574 passed in 328.5 s (2 slow) | 6 runs with 4 to 6 CPU burners: 5 all passed (327.6, 326.3, 542.7, 277.4, 294.4 s), 1 had one failure (`worktree::concurrent::two_adds...`, an open fix item in docs/lessons.md) | before: 15 to 33 / 18 to 22 / 18 to 20; after: started at a 15-minute load under 30 (21 to 30), peaks 57 / 48 while the train CI ran |
+| full `it` suite, plain libtest (the binary run directly, 14 threads) | stalled at 81 and at 142 finished tests; git children in disk wait 20 s to over 2 min each | 723 passed in 161 s | 19 to 25 / 21 to 22 / 24 |
+| `worktree::list_clean::clean_dry_run` after `check_c129::a_control_holds...`, plain, 1 thread | stopped at 300 s | 1.0 s (alone: 1.1 s) | 11 to 20 / 21 / 25 |
+| `os_scoped::a_new_skip_or_only_entry...` | 31.5 s | 9.4 s | about 21 to 27 / 22 to 25 |
+| `os_scoped::an_approval_the_merge_base_already_covers...` | 10.5 s | 3.4 s | same |
+| `ci_run::tests::adding_a_check_changes_no_golden_row...` | 8.7 s | 5.0 s | same |
+| one `gates::ci::build` of the real tree (debug) | 2.15 to 2.2 s; 6 to 13 s while the plain run held the disk | (unchanged) | 18 / 22 / 24 |
+| `slots::a_holder_lets_go_when_its_lifeline_process_ends` | red: 60.8 s, "slot s1 never became free" | 0.59 s | about 28 / 37 / 28 |
+
+The cause of the plain-harness stall: a deleted working folder makes macOS's getcwd read the user temp folder (about 992,000 entries)
+for every git start, with disk0 at about 32,000 operations a second (`iostat`, 4 KB transfers). See docs/lessons.md, 2026-11-23,
+"The long paddock-dev test hangs had one cause".
+
+## Member gate: CI tests of the touched workspaces (2026-11-25, feat/member-check-touched-tests)
+
+Dev Mac (14 cores, 64 GiB), the CI image native (arm64, `tools/linux-container.sh --ci-image`, 4 CPUs, warm build volume from the
+Linux Clippy). The member is this branch itself (it touches `tools/paddock-dev` only); `./dev check --pre-push --member-gate --base
+origin/main`. Up to three rows run at once (`workers`: one at machine load 20 or more), but a push runs as many heavy steps at once as it has workers (1 until 2026-11-26, then as many as heavy's slots and the load allow, ADR 0102 amendment 2026-11-26): the rows beyond heavy's slots queue, and the cheap rows run beside them. "queued" is the wait for the machine-wide heavy slot, beside other agents' gates. (Corrected 2026-11-26: this said "three at a time through the heavy slot", which was wrong. Since feat/gate-row-timings a run prints and records a per-row table of queued s, run s and concurrency: `row-timings.tsv` in the run's log folder. The `tests-linux` rows below were removed on 2026-11-26: no container runs on this Mac.)
+
+| Row | Selected | Run | Queued | Load (1/5/15) |
+|---|---|---|---|---|
+| `tests tools/paddock-dev` (macOS, `ci` profile, 4 threads) | 2428 tests (112 skipped by the profile) | 376.1 s | 135.3 s | started at 5-minute 23.9 |
+| same, second run (clone at the branch head) | 2428 | 556.7 s (nextest 425.1 s) | 125.9 s | 42 / 19 / 21 |
+| `tests-linux tools/paddock-dev` (container, OS-scoped by module) | 1519 of 2540 (1021 not OS-conditional) | 117.2 s (nextest 85.2 s) | 374.2 s | 9 / 18 / 21 |
+| whole member gate, first run (all rows) | | 1905 s wall | | 24 / 24 / 18 at the start |
+
+Added per member that touches paddock-dev: about 380 to 560 s of macOS test run and about 120 s of container run, which run beside
+the other rows; the slot queue, not the tests, set the wall time. The OS scope (the `hostTests` placement derived from the code)
+leaves 40% of paddock-dev's tests off the container run; a pure workspace (no marked package or module) has no container run at all.
+Not measured: a `crates` member (the container would also compile the whole shared-crate workspace) and the guardian-as-user step.
+
+## Concurrent push-gate test rows on the shared Mac (2026-11-25, feat/heavy-two-slots-when-idle, base 4284e23d5)
+
+Two interleaved rounds: round 1 in the order 1, 2, 3 gates at once, round 2 in the order 3, 2, 1. r2n2 overlapped this branch's own push
+gate (mean 1-minute load 18.5) and still matched r1n2.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2, other agents running (the loads below include them).
+- **Workload, one "gate":** the push gate's `tests tools/paddock-dev` row in its own detached worktree and build folder:
+  `touch src/lib.rs`, then `CARGO_BUILD_JOBS=2 NEXTEST_TEST_THREADS=<14/n> cargo nextest run --locked --no-fail-fast` (debug, no sccache,
+  dependencies warm; rebuilds paddock-dev and its test binaries, then 2557 tests). n gates at once, each with 14/n test threads.
+- **Each batch** ran as one `./dev heavy` step and started only while the 5-minute load was under 12. Wall and CPU (user + sys of the
+  whole tree) from `/usr/bin/time -l`; load and `memory_pressure` free share sampled every 5 s.
+- **Scripts:** a batch script and a driver in the agent's scratch folder (not kept); the commands are the ones above.
+
+| Batch | Gates at once | Test threads each | Wall per gate (s) | CPU per gate (s) | Batch wall (s) | Gates per hour | Load at start (1/5/15) | Mean 1-min load | Min memory free |
+|---|---|---|---|---|---|---|---|---|---|
+| r1n1 | 1 | 14 | 149.6 | 854.9 | 150 | 24.0 | 4.6 / 8.4 / 14.8 | 11.8 | 69 % |
+| r1n2 | 2 | 7 | 244.8, 244.9 | 876.6, 880.1 | 245 | 29.4 | 7.9 / 11.2 / 13.9 | 13.9 | 69 % |
+| r1n3 | 3 | 4 | 421.1, 421.1, 417.3 | 906.0, 908.1, 899.2 | 422 | 25.6 | 18.9 / 14.5 / 14.4 | 19.7 | 68 % |
+| r2n3 | 3 | 4 | 477.5, 476.3, 477.3 | 902.1, 898.4, 903.6 | 478 | 22.6 | 4.6 / 8.4 / 12.3 | 24.3 | 68 % |
+| r2n2 | 2 | 7 | 246.7, 247.1 | 888.8, 890.4 | 247 | 29.1 | 4.5 / 11.7 / 14.6 | 18.5 | 69 % |
+| r2n1 | 1 | 14 | 146.3 | 843.7 | 146 | 24.7 | 6.4 / 11.9 / 14.3 | 13.0 | 69 % |
+
+Reading: two gates at once finished 18 to 22 % more gates per hour than one (29.1 to 29.4 against 24.0 to 24.7) for 3 to 5 % more CPU
+per gate; three at once finished fewer than two (25.6 and 22.6), with 6 to 7 % more CPU per gate than one (contention: the 1-minute load rose to about 20 on 14 cores). Memory
+was never short (68 % free at the lowest; a gate's largest process is about 1.4 GiB). So heavy caps at two slots (`MAX_AUTO_SLOTS = 2`)
+and opens the second under a 5-minute load of 0.85 x cores (11.9 here): every batch started under 12, and there two beat one; above it
+nothing measured says a second step helps. The round-1 3-gate batch started during another agent's burst (1-minute load 18.9); round 2
+repeated it from a quiet start (4.6) and was slower still (22.6 gates per hour, mean 1-minute load 24.3), so three is not a gain.
+
+## Member gate: parallel heavy rows (2026-11-26, feat/gate-two-heavy-rows)
+
+ER-20, one real gate, two runs on the same tree (this branch, 38 changed files in `tools/paddock-dev`, `docs/`, `conformance/`):
+`./dev check --pre-push --member-gate --no-reuse --base origin/main`, a Mac with 14 cores, other agents' gates running throughout.
+Serial is `PADDOCK_HEAVY_AT_ONCE=1` (the rule since 2026-11-15); parallel is the default, one heavy step per worker (3 workers, heavy's
+slots and load gate deciding). The study of train i's member gate (1 h 45 min, 64 % queue, 36 % run) is the serial baseline of the
+production gate.
+
+| Run | Wall | Load 1/5/15 at start | at end | Heavy steps at once | Failed rows |
+|---|---|---|---|---|---|
+| serial (limit 1) | 1547 s | 22.1 / 16.3 / 15.8 | 5.1 / 11.4 / 14.4 | 1 | `conformance-tests` (a load-dependent conformance test, see below) |
+| parallel (default) | 721 s | 5.1 / 11.4 / 14.4 | 44.5 / 26.0 / 18.6 | 3 | `conformance-tests` (same), `tests tools/paddock-dev` (a timing assumption in the new concurrency test, fixed: the fake now holds a batch together) |
+
+| Row | serial queued / run (s) | parallel queued / run (s) |
+|---|---|---|
+| clippy crates | 183.4 / 1.0 | 83.3 / 0.8 |
+| clippy-windows crates | 0.0 / 0.9 | 67.9 / 0.8 |
+| clippy tools/paddock-dev | 161.9 / 4.1 | 5.2 / 0.4 |
+| conformance-tests | 109.8 / 81.5 | 15.5 / 73.7 |
+| member-audits | 0.0 / 105.2 | 15.7 / 91.1 |
+| tests crates | 135.8 / 320.7 | 167.7 / 78.6 |
+| tests tools/paddock-dev | 26.2 / 325.3 | 162.4 / 450.7 |
+
+The wall time fell to 47 % (1547 s to 721 s) with three heavy steps at once; the per-row table shows where: the serial run's rows waited
+for each other (concurrent 1), the parallel run's started beside two others (concurrent 3), and the queued seconds stayed a separate
+column, so waiting for the machine is still told from running. The two runs are not a controlled A/B: the load differed (the serial run
+started at 22, the parallel one at 5 and ended at 44 because the gate and other agents were all running), and the clippy rows reuse a
+warm build folder, so their run times are about one second. `tests tools/paddock-dev` ran 450.7 s in parallel against 325.3 s serial
+because its threads were heavy's share of the cores (`step_threads`: cores divided by the steps in flight) beside two other test rows.
+One pair is a measurement, not a distribution (ER-28): repeat it on a quiet machine before quoting the factor. A failed
+`conformance-tests` row in both runs is `verify reads the real dev self hash --json shape`, which took 30 to 37 s under load; it is not
+touched by this change.
+
+## Git fixture repositories of the ci_runs tests (2026-11-26, perf/slow-git-tests, base 8333e185f)
+
+Train n's Windows paddock-dev job (CI run 9118) spent 710 s of its test time in 75 tests over 5 s; the slowest were `ci_runs::trial::tests::*`
+(13 to 24 s each) and the `ci_runs::green::tests::*` that read `train_g_shape` (9 to 14 s). Cause, confirmed by reading the fixtures: each test
+built its own repository with 14 to 17 `git` starts (trial's `world()`: 17; green's `train_g_shape()`: 14) before its own work, and a git start
+costs about 45 ms on the Windows runner against about 6 ms here (rule 85's measure of 2026-11-18). The test-side fix: each fixture is built
+once per machine and recipe in `<temp>/paddock-git-fixture-templates/<name>-<hash of the recipe source>` (`paddock_testkit::git_fixture::template`, the shared module since rule 102, 712 KB
+in all) and each test copies it with plain file copies (`copy_tree`): no git start, no shared mutable state. nextest runs each test in its own
+process, so a `OnceLock` per binary would have shared nothing. Budget tests: `a_world_is_a_private_copy_of_the_template_and_costs_no_git_start`
+(a counter of git starts on the test's thread: a world costs 0) and `a_shape_is_a_private_copy_of_its_template_with_the_same_commits`.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, macOS 27.2, shared. Debug build, `cargo nextest run` of the 56 tests of the filter
+  (`ci_runs::trial::tests`, `ci_runs::green::tests`, the clean-revert test, the syn real-tree test), warm build folder.
+- **Load:** 1/5/15-minute load at the start 20.7 / 29.3 / 26.2 (before), 15.8 / 22.7 / 24.3 (after, warm templates). Not a quiet machine
+  (rule 2 above): single runs, so the times are indications; the difference in git starts is exact.
+- **Not measured on Windows:** the estimate below is the Mac ratio scaled by the start cost, not a run.
+
+| Family | Tests | Git starts of the fixture per test, before / after | Sum of test times on the Mac, before | after (templates warm) |
+|---|---|---|---|---|
+| `trial::tests` with a `world()` | 8 | 17 / 0 | 11.7 s (1.1 to 2.2 s each) | 4.7 s (0.3 to 1.2 s each) |
+| `green::tests` reading `train_g_shape` | 8 | 14 / 0 | 4.7 s (0.47 to 0.9 s each) | 1.5 s (0.07 to 0.33 s each) |
+| `dispatch_guards` clean-revert test | 1 | one repository, one test: unchanged | 0.8 s | 0.5 s (noise) |
+| `graph_on_the_real_tree_every_read_candidate_parses_with_syn` | 1 | unchanged | 10.1 s | 7.7 s (noise); the syn extract is 0.85 s and the text scan 0.38 s of it, the rest is `read_graph` (`cargo metadata`, the production path under test) |
+
+Windows estimate: a trial test of 13 to 24 s there is about 40 git starts at 45 ms plus file work; 17 of them go, so about 5 to 10 s each (the
+`prepare` and `prune` calls under test still start git); a shape test of 9 to 14 s goes to about 1 to 2 s (all its starts were the build). About
+150 s of the trial and green families' time becomes about 50 s. The first test process on a machine builds each template (the same cost as before,
+once); a cold CI job pays it once per recipe change, not per test.
+
+Left as it was: the syn test (its time is `cargo metadata`, which a shared parse would not remove, and a per-binary share does not exist under
+nextest) and `prune`'s one `merge-base --is-ancestor` per live trial ref (no bulk form answers it; commented `// per-item:`).
+
+## Local sccache: a second worktree hits the first one's entries (2026-11-26, fix/sccache-local-reuse, base 202d0a181)
+
+- **Machine:** Mac mini, Apple M4 Pro, macOS 27.2, other agents running; 1-minute load 41 to 75 at the time (an indication, not a timing).
+- **Setup:** `./dev sccache env` of this branch (debug build) on a private port, a private tool home and a fresh local disk, with the shared
+  S3 store behind it under this machine's prefix `paddock-ci/macOS-aarch64`. The base list was the 206 worktrees of the repository (the
+  list this branch computes); the main checkout and both measured worktrees were in it. `SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS` as in the tool.
+- **Workload:** `cargo build -p paddock-repo-files --lib` (dev profile, `-j 4`) in `crates/`, a fresh target folder each time (outside every
+  base), `--zero-stats` before each build. 112 compile requests executed per build (the crate and its dependencies).
+
+| Build | Worktree | Server state | L0 (disk) hits | L1 (S3) hits | L1 writes |
+|---|---|---|---|---|---|
+| 1 | A | empty disk | 0 | 0 | 109 |
+| 2 | B (another worktree, clean target) | same server | 101 | 0 | 119 |
+| 3 | B, `CARGO_INCREMENTAL=0` | same server | 101 | 0 | not recorded |
+| 4 | B, a second server with an empty disk | empty disk, same prefix | 0 | 101 | 0 |
+
+- **Reading:** a second worktree hits 101 of 112 requests, the other 11 being the crate itself, its build scripts and crates that read
+  `CARGO_MANIFEST_DIR` (kept per checkout on purpose). With an empty disk the same 101 come from the S3 store, so a worktree on
+  another machine or after a disk wipe reuses them too. `CARGO_INCREMENTAL=0` does not change a key.
+- **Local against CI:** the 112 requests of build 1 found no entry that CI had stored under the same prefix (L1 hits 0 of 112, while the
+  prefix held 1000 or more CI objects from 2026-11-19 on). So the keys of a local build and of CI's jobs do not match today, third-party
+  crates included. The difference is not `CARGO_INCREMENTAL` and not the checkout folder (bases strip it); the cause is not yet
+  identified (candidates: the command mode and profile of CI's steps, rustflags, the toolchain path). The common prefix is in place so
+  that the entries share once the keys do.
+
+## Local keys against CI's: the two CARGO variables (2026-11-26, fix/sccache-key-env, base 202d0a181)
+
+Why a local build found none of CI's compile-cache entries (the earlier block "Local sccache: a second worktree hits...": 0 of 112).
+
+- **Method:** `SCCACHE_LOG=debug` prints each compile's hash key; the key is the object's name in the S3 store
+  (`<prefix>/<k0>/<k1>/<k2>/<key>`), so a key's presence and `last-modified` say whether CI stored it. The same units were compiled with
+  `cargo nextest run -p paddock-diag -p paddock-updater --no-run` (308 keys) in four environments and each key looked up with a signed HEAD
+  (a throwaway script, not kept). A stored CI entry (`stable_deref_trait`, its `-C extra-filename` hash and the fingerprint json equal to
+  a local build's) gave a leaf crate with the same cargo unit and a different sccache key.
+- **Cause:** sccache 0.20.1 (`src/compiler/rust.rs`, `generate_hash_key`) hashes every `CARGO_*` variable of the compile except a few
+  (`CARGO_MAKEFLAGS`, `CARGO_TARGET_DIR`, `CARGO_BUILD_*`, ...). CI's jobs have `CARGO_INCREMENTAL=0` (setup-rust) and
+  `CARGO_TERM_COLOR=always` (the workflows' `env`); a local shell has neither. Not the checkout folder (bases strip it), not the registry
+  path (same HOME), not the toolchain, not the profile.
+
+| Environment of the compile | Keys among the 308 that CI had stored before 2026-11-23 |
+|---|---|
+| neither variable | 0 |
+| `CARGO_INCREMENTAL=0` only | 0 |
+| `CARGO_TERM_COLOR=always` only | 0 |
+| both | 166 |
+
+- **Fix:** the RUSTC_WRAPPER shim that `./dev sccache env` writes exports the two variables for a rustc compile (`CI_KEY_ENV`), so sccache
+  sees them whatever the caller's shell has; cargo's own environment is unchanged (no colour codes in piped output, incremental builds
+  of workspace crates stay).
+- **Cross hit, measured:** a private server (fresh disk, S3 behind it under `paddock-ci/macOS-aarch64`), this branch's shim, a worktree that
+  had never built, no CARGO variable in the shell, the same command: 294 compile requests executed, **174 L1 (S3) hits**, 0 L0, 117 misses
+  (the workspace crates, which keep their checkout path, and what no CI job built with that command), 117 writes.
+- **CI side (same branch):** setup-rust now exports both variables to `$GITHUB_ENV` from the same definition (`CI_KEY_ENV`), so every job
+  that sets up the cache has the same key class. Before it, only jobs whose workflow or job `env` had `CARGO_TERM_COLOR=always` did. Jobs
+  that call setup-rust and had it: `app-fuzz.yml` fuzz; `ci.yml` app, crate, heavy, paddock-dev; `debrief.yml` bundle, plan, plugin-sdk,
+  rust-lint, rust-test, rust-test-macos, tauri-smoke; `nightly.yml` dialog-window-probe. Jobs that called setup-rust and lacked it (a key
+  class of their own, so no sharing with the rest): `ci.yml` audit, conformance, crates, e2e, e2e-webkit, tools, ui; `nightly.yml` audit,
+  c100, escapes, generators, ipc-endpoints; `dev-tool.yml`, `heavy-release.yml` and `app-release.yml` jobs (release and tag builds never read the
+  store). The per-job `CARGO_TERM_COLOR` lines stay: they colour the log of jobs that have no cache.
+- **Limits:** Windows has no shim (the wrapper is the sccache binary), so a local Windows build does not share. The shell copy of
+  setup-rust (release path) exports the two variables too, as its twin test requires.
+
+## Pre-push reuse after the member gate, and the train-audits guard (2026-11-26, feat/reuse-member-audits)
+
+ER-20, a Mac with 14 cores. **(1) Member gate, then the push hook, on one clean tree** (`check --pre-push --member-gate --base origin/main`, then
+the hook's own form, `--refs-from-stdin` in a throw-away worktree): every row the gate ran was reused by the hook (lockfile, fmt, Clippy,
+`conformance`, `conformance-tests`, `gates-register`); only `commit-lint` (0.1 s, never reused: it reads commits) ran again, and
+`member-audits` and `tests` are member-gate-only by design. **(2) The train-audits guard's command**
+(`check --pre-push --member-gate --only member-audits,conformance --base origin/main`) on one commit: 221 s (computed), 112 s (computed
+again, because `origin/main` had moved between the two runs: a train landed), then 6 s and 6 s (both rows `reused`, `origin/main` still).
+With `member-audits` in the whole-tree class a repeat costs 6 s, not about 2 to 4 minutes. **Why rows re-ran in train o:** a whole-tree row's
+key holds the resolved tip of the base (`origin/main`), so any landing or fetch between the member gate and the push makes conformance and
+the audits run again; and a member's gate plans only its own delta (the merge's first parent as base), so rows of earlier members'
+workspaces were not in the plan of the gate that ran last. `merge check --gates --gates-base origin/main` on the last member plans the whole
+train's rows. Not changed, for a decision: keying the whole-tree rows on `merge-base(HEAD, base)` instead of the base's tip would survive
+landings, but conformance's checks that read the base's files (shrink-only lists) could then judge an older base; that trade is ER-33's.
+
+
+## Merge check: heavy generators deferred to the final gen check (2026-11-26, perf/merge-check-generators, base 43c28c456)
+
+ER-20, ER-36, a Mac with 14 cores. Train s's integrator saw `./dev merge check` take 10 to 23 minutes per merge (host load 12 to 29). **Cause:** the
+step runs every generator of `docs/generators.toml` the merge changed against its first parent, and a heavy one builds a workspace
+(`ci-run-golden`: `cargo test --no-run --lib` of tools/paddock-dev), then `./dev gen check --base origin/main` ran them all again on the train.
+**Measured** (load 12 to 17, sccache on, warm build folder): merge `8fa93ff0f` (due: `notices-dyno`, `ci-run-golden`): 236 s before (notices
+41 s, build 139 s, test 54 s), 1.3 s after. Merges that make no generator due (`15cc05b38`, `bc248b630`): 2.3 s and 1.7 s, unchanged. **Change:** a
+heavy generator is named `deferred` in the merge check (never a pass, ER-33) and runs once in the final `gen check --base origin/main`, whose due set is
+the union of every merge's; `--heavy-generators` runs them per merge. Fast generators still run per merge. Also seen: the per-merge
+`ci-run-golden` was STALE on a mid-train merge that a later member fixed, so the per-merge run named a member that was not at fault.
+Not measured: the final gen check on a whole train (it runs what the per-merge steps ran before, once).
+
+
+## Mutation testing of the diff: first on the Mac, then as a CI job (2026-11-27, feat/member-gate-mutants, base 7da64dedb)
+
+ER-12, ER-36, user decision 127. cargo-mutants 27.1.0 `--in-diff` (nextest `ci` profile, `--in-place` in a scratch checkout of the committed head) over
+the Rust functions changed in `tools/paddock-dev` and `crates/` (`./dev mutants gate --base <rev> [--shard k/n]`, `mutants_gate.rs`). It first ran
+as a member-gate row on the Mac; the user moved it to ci.yml's `mutants` job (Linux, trains and dispatch, report-only).
+
+**CI trial, run 9349** (ci.yml on `trial/feat/member-gate-mutants`, eight shards `0/8` to `7/8`, the whole diff of this branch against origin/main as
+the base, one run, a busy Linux runner pool): the paddock-dev diff has 106 mutants (14 per shard, 8 in the last). Every shard first builds the tool's
+tree and runs the unmutated tests (about 9 minutes: the build and a test run of about 6 minutes), then each mutant takes about 11 to 12 minutes (its
+rebuild and the package's full test run; sccache did not start in the shards, "the sccache server did not start"). The run limit of 3300 s ended every
+shard after 4 to 6 mutants: 3321 to 3363 s per shard, 38 of 106 mutants measured in all, the rest reported "not measured". Per shard (mutants tested:
+caught / MISSED / unviable): 0/8 6: 3/1/2; 1/8 4: 1/3/0; 2/8 4: 0/4/0; 3/8 4: 3/1/0; 4/8 4: 4/0/0; 5/8 4: 3/1/0; 6/8 6: 5/0/1; 7/8 6: 1/4/1.
+Timeouts 0. **17 MISSED**, each a warning naming its function and mutation, all in the new module itself: `Outcomes::count` (`-> 1`), `Real::mutants`
+(`Ok(Default::default())`, `<<` to `>>`), `Real::diff` (`Ok(String::new())`), `exit_code` (`Some(-1)`, the match arm), `tail` (`String::new()`,
+`"xyzzy"`), `baseline_failures` (`||` to `&&`), `measure` (`<` to `<=`), `command_gate` (two `delete !`), `scratch_tmp` and `remove_scratch` (`-> ()`):
+the code that starts programs and cleans up has no test that reaches it, which is what the job is for.
+Earlier trials of the same branch found each cause of a red baseline in the checkout, one per run (9285: no dev-targets folder in CI; 9331 and 9334: the
+offline `cargo metadata` tests need throttle's dependencies fetched first, as the paddock-dev job does; 9340: `graph_train_replay_has_no_unlisted_narrowing`
+needs the whole git history, so the checkout is a shared clone and not an archive; 9342: a hardlinked clone fails across devices). Run 9326 (four
+shards) saw 25 mutants per shard and the cap of 12 refused them, which led to eight shards and a cap of 16.
+**Choices:** shard count 8 (static: a planned count needs a planner output and a job-model change), at most 16 mutants per shard, the per-mutant hang
+detector 900 s, the run limit 3300 s. At about 12 minutes a mutant on Linux a shard measures 4 to 6, so a full read of a diff of 100 mutants needs about
+20 shards; today the job is a sample, which is acceptable only while it is report-only.
+
+**After landing, in mutants.yml (2026-11-28, ci/mutants-after-landing, user decision 143).** The job left ci.yml (its eight shards held the Linux runner and
+trains queued 43 to 62 minutes); `mutants.yml` plans the shards from the mutant count (6 mutants a shard, at most 12) and runs them one at a time.
+**Run 9374** (a dispatch on this branch, base `e01de611c`, head `08816cec2`; the diff is `command_plan`, `command_gate` and the new `scratch_parent`):
+the plan job took 3.5 minutes (`./dev mutants plan`: 4 mutants in `tools/paddock-dev`, none in `crates`, so one shard `0/1`); the shard waited
+about 35 minutes for a Linux slot (queued 01:37, started 02:13) and ran 31.1 minutes (02:13:10 to 02:44:18), of which `./dev mutants gate` took 1712 s
+for 4 mutants: 0 caught, 2 MISSED (both in `scratch_parent`: `-> Ok(Default::default())` and `delete !`), 0 timeouts, 2 unviable. **sccache
+started in this shard** (main's setup-rust, no fix from `fix/sccache-start-reliable`): 664 compile requests, Rust hits 216 of 315, 68.6 %. **Per-mutant time:**
+1712 s over 4 mutants is an upper bound of 428 s (7.1 minutes) a mutant, and that figure still holds the control crate, the checkout and the unmutated
+build and tests (two mutants did not compile, so two built and ran tests); the earlier 11 to 12 minutes (trial 9349, sccache not started) are therefore
+at least 40 % lower. Not measured: the per-mutant time alone (the gate prints only the total; cargo-mutants' own per-mutant lines are not in the
+job log), and whether sccache starts in every shard (one run: the start problem was intermittent in 9349). Limits: one run, one shard, 4 mutants.
+
+**Earlier Mac measurement** (member-gate row, train y's members, each run at the member's merged commit against its first parent; a Mac at a 15-minute
+load of 10 to 17): (a) `refactor/test-cache-outcome-type` (1229b913b, `tools/paddock-dev/src/test_cache`): 20 mutants. The unmutated build took 51 s
+and the package's tests 170 s; each mutant took 8 s of build and about 150 s of tests (about 2.7 minutes). The run was cut by the first run limit (3300 s)
+after 20 verdicts: 16 caught, 2 MISSED, 2 unviable, 0 timeouts. Missed: `test_cache/cmd.rs:333` `replace == with != in run` and `cmd.rs:369` `replace
+match guard nightly with true in run`. (b) `test/proc-state-waits` (7f00c206c, `crates`): 18 listed, 9 run, 115 s and 122 s in two runs: 4 caught, 2 MISSED,
+3 unviable. Missed: `paddock-proc/src/statewait.rs:49` `replace * with / in wait_state` and `paddock-chromium/src/launch/tests.rs:247` `replace
+started_in_the_background_end with ()`. (c) `fix/gate-row-stall` (33d79dc62, `pre_push/budget.rs` and `exec.rs`): 23 listed, 12 run, 3162 s (queued 359 s
+before): 12 caught, 0 MISSED, 0 timeouts. cargo-mutants' default copy of one workspace folder cannot run `tools/paddock-dev`'s tests (they read the
+repository around it and its dev-dependencies' `../../crates` paths are not rewritten; the baseline failed in 6 s), which is why the mutants run in place
+in a checkout. Limits: three Mac diffs and one CI run, each once; the findings were read from the runs' output and not judged one by one for true positives.
+
+## Mutation testing: the per-mutant cost (2026-11-28, fix/mutants-fast, main c5cd28247)
+
+ER-12, ER-20, ER-37. Why mutants.yml took hours: runs 9393 and 9400 (read from the Gitea API) and four mutants of train ae's diff on the Mac.
+**CI before.** Run 9400 (train ae, base `0cb699637`, 156 mutants: 134 in `tools/paddock-dev`, 22 in `crates`) planned 12 shards; shard 0/12 ran
+72.8 minutes (`./dev mutants gate` 3359 s) and measured 7 of its 12 paddock-dev mutants before the 3300 s run limit (about 7 minutes a mutant
+with the shard's setup), and its `crates` part was NOT MEASURED: the unmutated tree failed, every `real_browser` test of paddock-chromium
+("Running as root without --no-sandbox"), because the job lacked ci.yml's `PADDOCK_BROWSER_NO_SANDBOX`. Run 9393 (237 mutants) planned 12 slices
+of 20, over the per-shard cap of 16: ten shards refused their paddock-dev slice in about 0.5 minutes, printed it as a plain line, and the record
+said "shards success". These were not yields to a train; a yielded shard also measured nothing, and the old record could not tell either.
+**Mac, the same four mutants** (`src/ci_setup_rust.rs` 264 and 269, `--shard 0/34` of train ae's paddock-dev diff, all caught; cargo-mutants
+27.1.0 `--in-place`, nextest 0.9.152, 14 cores at a 1-minute load of 7 to 46; phase times from cargo-mutants' `debug.log`):
+
+| run | nextest | incremental | baseline build + test | per mutant: build, test | 4 mutants |
+| --- | --- | --- | --- | --- | --- |
+| A, before | `--profile ci` | on (the Mac's default) | 45.9 s + 227.7 s | 5.2 to 6.8 s, 174.9 to 248.1 s | 18 min |
+| A0, as CI builds | `ci` + `--max-fail=1:immediate --retries=0` | `CARGO_INCREMENTAL=0` | skipped | 21.6 to 28.0 s, 5.5 to 6.2 s | 2 min |
+| B, after | `ci` + `--max-fail=1:immediate --retries=0` | on (`MUTANTS_ENV`) | 54.7 s + 258.0 s | 5.1 to 11.4 s, 11.2 to 12.2 s | 6 min with the baseline |
+
+In A the first mutant's one failing test was number 732 of 2990 and the run went on to the end (248 s, the test tried twice): the `ci` profile has
+`fail-fast = false` and `retries = 1`. **Per caught mutant: about 200 s before, 16 to 24 s after (8 to 14 times less).** A mutant no test catches
+still runs the whole suite (the baseline's 228 to 258 s here, about 6 minutes in a Linux shard, trial 9349), so it costs the same as before; an
+unviable one costs its build. CI builds with `CARGO_INCREMENTAL=0` (setup-rust, for sccache), which made each mutant's build 4 times the
+incremental one here (A0 against B) on 14 cores, and more on a Linux shard's 5 build jobs.
+**Expected in CI, not measured:** with the verdict mix of the CI runs so far (9349, 9374, 9393 shard 11, 9400 shard 0: 31 caught, 20 missed, 14
+unviable), about 2.3 minutes a mutant (half the mutants caught in under a minute, a third at a whole suite), against about 7 before. A shard of
+`SHARD_TARGET` 10 is then about 35 minutes with about 12 minutes of setup, control and unmutated build and tests; at most `MAX_PER_SHARD` 14 (about
+44 minutes, under the 75-minute job cap). Train ae: 156 mutants in 12 slices of 13, all measured, about 8 hours one shard at a time on one Linux
+slot (before: 12 shards of 72 to 75 minutes, about 15 hours, with about half of the mutants cut by the run limit and `crates` not measured).
+**Choices:** no `--baseline=skip` (run 9400's baseline is what found the missing sandbox opt-in; a green CI run of the commit ran in another job's
+environment), the hang detector stays 900 s (four times the Mac suite, 2.5 times the Linux one), `--test-workspace` stays off (cargo-mutants already
+tests only the mutated package; paddock-dev is one package of 2990 tests, and a narrower filter would turn caught mutants into false MISSED ones).
+Limits: four mutants of one file, all caught, one run each on a loaded Mac; no missed mutant timed with the new arguments; no CI run yet.
+**Then (user decision 2026-11-28, in chat):** at most 60 mutants a landing (`MAX_PER_LANDING`, round-robin over the changed functions; train ae's
+156, 134 of them in 46 functions of tools/paddock-dev: 60 chosen, 96 NOT MEASURED in the plan and the record) and two shards at once (`max-parallel: 2`, each yielding to a train
+at its start). Expected for train ae, not measured: six slices of 10, about 35 minutes each, about 1.75 hours.
+
+## Push gate hang limits of the long rows (2026-11-27, fix/gate-row-stall)
+
+ER-12, ER-36, a Mac with 14 cores. When the local sccache server hung on 2026-11-27 a gate row sat idle until the 60-minute row cap: the rows had
+`--queue-stall` and `--run-max` and no `throttle --stall`. **Measured** (`step-history.jsonl` of this checkout, passed steps only; `max_gap_secs` is
+the longest time between two progress events, so an upper bound of the time with no output and no CPU that `--stall` counts): longest gap
+clippy 230.1 s (844 steps), clippy-windows 291.0 s (352), conformance-tests 294.8 s (592), member-audits 113.1 s (201), tests 291.5 s (123).
+**Change:** each of these rows runs under `throttle --stall S`, S at least three times the longest gap, in 5-minute steps: 900 s, 900 s, 900 s, 600 s,
+900 s (`HANG_LIMITS` in `pre_push/budget.rs`, which holds the measured gaps beside them). A hung row ends with exit 81 and reads "not measured: hung (no
+output, no CPU for S s)" with the next step, never a pass; a hung row now costs 10 to 15 minutes, not 60. Not measured: a real sccache hang through the
+gate (the stand-in test exercises the reading of exit 81; `throttle`'s own tests end a silent idle command and leave a silent busy one alone).
+
+## paddock-dev host legs: OS-independent areas leave Windows and macOS (expected saving, 2026-11-27, ci/paddock-dev-os-scope)
+
+Expected, not measured: nothing was run on a host. **Source:** the per-area test seconds of run 9212 (jobs 52148 macOS, 52162 Windows) in the
+block "paddock-dev test time by area" of docs/benchmarks.md on branch docs/paddock-dev-test-split (ADR [0125](adr/0125-paddock-devs-tests-always-run-and-the-crate-is-layered-before-any-split-by-area.md)). Decision 114
+(user, 2026-11-27): the host legs run only OS-specific tests, so `tools/paddock-dev/paddock.ci.json` skips `merge_check::` (except `merge_check::git::`),
+`ci_runs::` (except `dispatch_guards::`; `reservation::` stays macOS only), `ci_run::`, the planner's model and readers and `repo_model::hash::` and
+`replay::` from both hosts. **Windows:** merge_check 545 s and ci_runs plus ci_run 228 s of 1,191 s summed per-test seconds (65%) leave; the kept
+`merge_check::git::` and `ci_runs::dispatch_guards::` tests are not separated in the source, so the saving is at most 773 s (about 180 s of the
+282 s test step in 9212 if the share holds), plus part of repo_model 53 s and the other skipped areas (not separated in the source).
+**macOS:** merge_check 88 s and ci_runs plus ci_run 86 s of 817 s (21%) at most (the kept git and reservation tests are inside these figures); about
+75 s of the 360 s test step. **Linux** runs everything, unchanged. Limits: per-test seconds sum the threads; the wall share is the sum share. The
+real figure is read from the first run after the change.
+
+## paddock-dev test time by area and churn per train (2026-11-27, docs/paddock-dev-test-split, base e60b56d27)
+
+Read-only, from CI logs (no test was run). **Source:** nextest's per-test `PASS [ Ns]` lines of the paddock-dev jobs of runs 9212 (jobs
+52161 Linux, 52148 macOS, 52162 Windows) and 9180 (51687, 51674, 51688), fetched through the Gitea API; history from `git log
+--first-parent --diff-merges=first-parent origin/main`. **Test step against job:** 9212 Linux 302 s of 11.8 min (the `./dev` tool cache
+missed: 4.7 min), macOS 360 s of 8.1 min, Windows 282 s of 10.5 min; 9180: 295 s of 8.4, 329 s of 5.8, 458 s of 8.9 min. **Sum of per-test
+seconds** (9212): Linux 861 s over 2,702 tests, macOS 817 s over 2,379, Windows 1,191 s over 1,322. **Whole-repository classes** (ADR 0121
+`graph_`, `tree_`, `live_`): Linux 480 s (56%; 9180: 58%), macOS 143 s (17%), Windows 146 s (12%); 450 of Linux's 480 s are in `tests/it`.
+**Largest areas:** Linux it/tree 159 s, it/repo_graph_net 85 s, pre_push (unit and it) 129 s, it/host_steps 68 s, it/wrapper 60 s;
+macOS pre_push 154 s, merge_check 88 s, ci_runs and ci_run 86 s, it/wrapper 82 s; Windows merge_check 545 s (46%), ci_runs and ci_run
+228 s. **Module graph:** 45 of 66 top-level `src/` modules (125,963 of 140,334 lines) form one strongly connected component of `crate::`
+references; about 65 items cross a five-layer sketch upwards. **Churn:** 20 of 20 trains in two weeks changed tools/paddock-dev; the 15
+trains of 2026-11-26/27 touched 16 areas on average, and 11 of 15 changed a layer every area uses. **Replay** (share of today's test seconds
+each option would have run; whole-repository classes keyed on the whole tree): trains 93 to 98% for every option, members 55 to 78% against
+82% today. Limits: the layering is a sketch; per-test seconds sum the threads. Quoted by ADR [0125](adr/0125-paddock-devs-tests-always-run-and-the-crate-is-layered-before-any-split-by-area.md).
+
+## sccache build-folder remap: the same bytes in every slot (2026-11-28, ci/sccache-remap-build-folder, user decision 142)
+
+**Question.** Windows CI missed sccache across runner slots because compiled libraries embed the slot's build-folder path (trial 9286: every serde rlib held
+`target-paddock-crate-s3` twice, so the bytes differed by slot and so did the key of every dependent). **Change.** `build-folder` writes
+`[target.'cfg(all())'] rustflags = ['--remap-path-prefix=<build folder>=/paddock-target']` to `.cargo/ci.toml` on all three OSes (a Linux container: the remap alone).
+**Option and sources.** rustc's stable `--remap-path-prefix` (rustc book, "Command-line arguments"). Cargo's `trim-paths` is still unstable on the pinned cargo 1.100.0
+(`cargo -Z help` lists `-Z trim-paths`; cargo reference, "Unstable features") and would remap the sources too, which the decision excludes. The key is `target.<cfg>`, not
+`build.rustflags`: cargo uses one source of rustflags and a matching `target.<cfg>` entry (the root config's Windows `+crt-static`) beats `build.rustflags`
+(cargo reference, "Configuration"); all matching `target.<cfg>` entries are joined (checked: both flags reach rustc).
+
+**Local proof (Mac mini, rustc 1.100.0).** `cargo build -p serde_json` in `tools/throttle` into two fresh folders, no sccache, `CARGO_INCREMENTAL=0`:
+
+| Build | serde_core rlib | serde_json rlib | itoa, memchr, zmij |
+|---|---|---|---|
+| no remap, folders A and B | DIFFERENT (1 slot path inside) | DIFFERENT | identical |
+| remap in `ci.toml` form, folders A and B | IDENTICAL (0 slot paths, `/paddock-target/debug/build/serde_core/<h>/out/private.rs`) | IDENTICAL | identical |
+
+With a private sccache server (`SCCACHE_BASEDIRS` naming both folders) the second folder hit 5 of 5 Rust compiles, so the remap argument (which names the folder) does not enter the key.
+
+**CI proof (trial run 9371 of a throwaway branch with a temporary proof step; the step is not in this branch).** Same method on each leg, two fresh folders, rlibs compared with `cmp`:
+macOS (job 54346, slot s4) and Windows (job 54418, slot s1): with the remap serde_core and serde_json are IDENTICAL (`/paddock-target` twice inside, no slot path); without it
+both are DIFFERENT. Windows' `cfg(all())` table therefore joins with `+crt-static` and the remap matches the `C:/...` folder. The macOS slot folder also held a serde_core restored
+from the cache with `target-paddock-crate-s3` inside: the old defect, seen in slot s4.
+
+**Panics and backtraces.** A test crate whose build script writes `gen.rs` into `OUT_DIR` and `include!`s it, built with the remap: `file!()` of an own file `src/lib.rs`,
+`Location::caller()` `src/lib.rs:8:43`, an own panic `src/lib.rs:14:56`; the generated file shows `/paddock-target/debug/build/probe/<h>/out/gen.rs` (also in its panic location).
+Source paths are unchanged; only build-script output is renamed, so a debugger cannot open it from the printed path (it is generated).
+
+**sccache statistics, Windows crate leg.** Before (run 9325, job 53572, slot s2, a warm build folder): 43 compiles executed, L0 hits 0, L1 (S3) hits 0, misses 43, S3 writes 16,
+write failures 22. After, first run with the new flags (run 9371, job 54418, slot s1): 1101 executed (the flag changes every key and every fingerprint, once), S3 hits 0, misses 1101,
+**S3 write failures 888, writes 0**; the guard logged the store not answering within 10 s. macOS (job 54346): 1113 executed, L0 hits 26, S3 hits 0, write failures 984. So the
+S3 hit rate after the change could **not be measured**: the first run only fills the cache, and the store refused most writes, so a later slot found little to hit. A second run
+(the real branch's trial) is held (user: RustFS is being moved).
+**First-run cost.** Every Rust job rebuilt everything once (crate Windows 41 min against 6 to 13, macOS 21 min against 4 to 10). On Linux, ten plugin tests that build a fixture binary
+inside the test hit the 60 s hang limit and passed on the retry (flaky-as-failure, so the jobs were red): cold cache after the flag change, not a path effect; one more run on a filled cache is
+needed to confirm. A Linux container's path is the same in every lane, so the remap helps Linux only across workspaces; the user decided to apply it there too.
+**Not measured:** S3 hits after the change; a warm second run; Linux hit rates.
+
+## Member audits in a developer's push (2026-11-28, fix/prepush-member-audits)
+
+Question: can a developer's `./dev check --pre-push` run the `member-audits` profile, so a builder meets `safe_remove_lint` and its
+neighbours before the train does (twice on 2026-11-28: `std::fs::remove_dir_all` in the mutants branch and in `test_cache/probe.rs`
+passed the push and failed the member gate)? user, 2026-11-28, in chat (the narrowed source-audit set and the prose-only skip).
+
+- **Machine:** the shared Mac mini (arm64), other agents and trains running; `./dev throttle`, `RUSTUP_AUTO_INSTALL=0`, sccache, a warm
+  build folder for the lib and `it` test binaries. One run per row.
+- **Command:** `cargo nextest run --profile member-audits --locked --no-tests=fail` in `tools/paddock-dev`: all 91 audits, against the 56
+  that remain when the `graph_` and `tree_` cost classes (src/test_cost.rs) are left out.
+
+  | What | Load (1 min) | Tests | nextest s | Whole command s |
+  |---|---:|---:|---:|---:|
+  | whole profile, run 1 (the `it` binary built just before) | about 20 | 91 | 112.4 | 133.7 |
+  | whole profile, run 2, warm | 7 to 13 | 91 | 105.0 | 105.5 |
+  | source audits (no `graph_`, `tree_`), run 1, warm | 7 to 13 | 56 | 9.8 | 17.9 |
+  | source audits, run 2, warm | 7 to 13 | 56 | 16.7 | 17.1 |
+
+- **Result:** the whole profile is about 105 s warm on a busy machine (the 2026-11-17 figure of 35 s was at load 6.6, before the audits
+  grew; the row's mean in step-history is 113 s), over the 60 s line. 35 of the 91 audits are `graph_` and `tree_` tests (`cargo metadata`
+  and whole-tree reads, two at a time by the nextest groups) and are most of the time. The source audits (`safe_remove_lint`,
+  `cargo_target_lint`, `dev_bin`, `check_allow_list`, `parity_corpus`, the `no_source_file_*` tests, the live checks) take about 17 s. So a
+  developer's push runs the source audits (`gates::audit_dev_filter`) and the member gate runs all 91. A change of only prose under
+  `docs/adr`, `docs/research`, `docs/plans`, `docs/planned`, or `docs/wiki` (`gates::AUDIT_BLIND`) skips the row with its reason.
+- **Positive control:** a file `src/zz_control.rs` with `std::fs::remove_dir_all` fails `safe_remove_lint` in the developer subset (and
+  C178 on the unlisted module); the file was removed after the run.
+- **Not measured:** a cold build folder for the whole branch, a quiet machine, and the full `./dev check --pre-push` of this branch
+  (see the hand-back report).
+
+## Gate rows whose child queues: priority passed on, queue told from run (2026-11-28, fix/gate-rows-child-queue, base c5cd28247)
+
+Question: why did the member gate's `goldens` row take 424 to 589 s when its build took 12 to 23 s, and does passing the gate's priority
+on and reading the child's queue through a status file remove it? (Class: throttle queue time counted as run time; train i's row
+study 64% queue, member-audits' queues of 156 s and 370 s.)
+
+- **Cause (diagnosed by the coordinator, before):** `./dev gen check` was started without `--priority train`, so its throttled build
+  queued at normal priority while every train-lane row overtook it; `gen check` buffers its build output, so the watchdog saw "no unit
+  finished for ~313 s, 0.1 s CPU"; `row-timings.tsv` counted the queue as run time (the row is not heavy, so no `throttle` timed it).
+- **Machine:** the shared Mac mini (arm64), other agents and trains running (1-minute load 17.7 at the start); `./dev throttle`, sccache,
+  warm build folders. One run per row, one run of the after case.
+- **Command (after):** `./dev check --pre-push --member-gate --priority train --only goldens,clippy,conformance-tests --base origin/main`
+  with one comment line appended to `tools/paddock-dev/src/ci_run/mod.rs` (a declared input of `ci-run-golden`, so the row is planned;
+  the line was removed after the run).
+
+  | Row | Before (train rows, coordinator's reading) queued s | run s | After queued s | run s |
+  |---|---:|---:|---:|---:|
+  | `goldens` | counted in run: 424 to 589 total | (build 12 to 23) | 0.0 | 30.0 |
+
+  Beside it in the same after run: `clippy crates` queued 156.6 s, `conformance-tests` queued 156.3 s (normal train rows waiting for a
+  slot, as designed), so the row was not fast because the machine was idle.
+- **Result:** the child's own status file (`goldens-<hash>.queue.jsonl` in the run's log folder) shows the two `throttle` runs of
+  `gen check` queued and admitted within 0.001 s and ran 27.4 s and 1.8 s; the row's table line splits queued 0.0 from run 30.0. The
+  before figures are the coordinator's diagnosis of earlier member-gate runs, not re-measured on this tree (no old build of `./dev` was
+  run again), so the 424 to 589 s to 30.0 s step is two different runs of the same row, not an A/B pair.
+- **Positive controls (unit tests):** a fake child that reports queued then admitted is judged waiting, not stuck, with its 7 s queue in
+  the row's `queued`; a silent child with the same duration is still ended as stuck; the row cap (3 s) does not cut a child that queued
+  6 s and does cut a silent one of the same length.
+- **Not measured:** a member gate whose goldens row queues for minutes behind a loaded train (no such queue formed in the after run), and
+  a gate with an older `throttle` on PATH (it writes no status file: the row is then watched as before, never taken as waiting).
+
+## The moved-path row in the push gate (2026-11-28, feat/moved-path-check, C183)
+
+Question: what does the `moved-paths` row cost, so a push that renames or deletes a file learns that a path register still names it before the full
+conformance run does (user, 2026-11-28, in chat: two gate rounds in the paddock-dev split)?
+
+- **Machine:** the shared Mac mini (arm64), other agents running; the release build of `./dev` warm; `/usr/bin/time -p`, three runs each.
+- **Command:** `./dev check run --only C183` (the row's command: one `git diff --name-status -M` against the merge base, 33 register files read,
+  the positive control run first).
+
+  | What | Wall s |
+  |---|---:|
+  | clean tree (no rename, no deletion), 3 runs | 0.69, 0.67, 0.67 |
+  | one staged rename of a file `docs/gates.toml` names, 3 runs | 1.17 (first), 0.71, 0.67 |
+  | `./dev check --pre-push --only moved-paths --no-reuse` with that rename (the whole gate: plan, row, table), 2 runs | 7.1, 7.2 |
+
+- **Result:** the check itself is about 0.7 s. The row runs only when the push has a rename or a deletion (`Change::moved`, one more
+  `git diff --name-status -M -z --diff-filter=DR` in `discover`); any other push skips it with its reason, so it costs nothing there. The
+  gate's 7 s are the planner and the table, paid by every row.
+- **Positive control:** the staged rename of `apps/debrief/scripts/ci/check-smoke-dialogs.mjs` gave one warning, `docs/gates.toml:181 ... moved to
+  ...-moved.mjs`; the file was moved back after the run. The fixture-repository tests in `tests/it/check_c183.rs` hold the same shape.
+- **Not measured:** a cold build of `./dev`, a quiet machine, and the row on a push that deletes hundreds of files (one `git diff` of the same size
+  as the push's own file list).
+
+## Host tests in a developer's push (2026-11-29, feat/push-runs-affected-tests)
+
+User decision 164 (2026-11-29): `./dev check --pre-push` runs the `tests <ws>` row of the member gate (one row builder, `gates::tests_gate`)
+for the Cargo workspaces the push touches, narrowed to the packages the planner reaches (merge base to tip) and through `ci test-cache run`.
+Reason: four times a branch passed its author's push and failed the train's member gate on a host test the push skipped.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, other agents' gates running (1-minute load 18.5 at the start of the first run). Rows
+  wait for the machine-wide heavy slot; "queued" is that wait and never run time. `--base` was the commit before the change.
+- **Commands:** `./dev check --pre-push --base origin/main` (paddock-dev change, whole gate); `./dev check --pre-push --base <tip> --only tests`
+  (crates change, a one-line comment in `crates/paddock-slots/src/lib.rs` on a throw-away branch, dropped); `--dry-run` (docs change).
+- **Not measured:** a warm test cache with reuse on (`docs/test-cache.toml` is still in shadow, so every package that was reached ran, 0 reused).
+
+| Change | Row | Packages run | Run | Queued |
+|---|---|---|---|---|
+| `tools/paddock-dev` (this change's own push: gates.rs, tests.rs, AGENTS.md) | `tests tools/paddock-dev` | 1 of 1 (the workspace is one package, listed in `no_test_cache`, so nothing narrows or reuses) | 271.4 s (nextest 267.9 s) | 911.7 s |
+| `crates` (`paddock-slots` one line) | `tests crates --filter 'package(=paddock-slots)'` | 1 of 62 (61 outside the filter, none stored) | 127.2 s (nextest 124.4 s, mostly build) | 490.5 s |
+| docs only (`docs/benchmarks.md`) | none: `tests` skipped, "nothing but documentation, or no Cargo workspace of its own, changed" | 0 | 0 s | 0 s |
+
+Reading: the added wall time of a developer's push is the row's run time plus the slot queue behind other gates, about 2 to 4.5 minutes of
+run for a paddock-dev or a one-package crates change; a docs change adds none. A paddock-dev change always runs the whole workspace.
+
+## Slow rows detached after a developer's push (2026-12-08, feat/push-slow-rows-after-push, decision 323)
+
+User decision 323 (2026-12-08): a developer's push runs the fast rows only and starts the slow rows (`tests <ws>`, `text-audits <ws>`) detached on the
+exact pushed commit; the member gate reuses a green record of the member's head. Reason: the host tests of decision 164 waited 30 to 60 minutes behind
+train work in throttle's queue and were the main cost of every review round.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, other agents' gates running (1-minute load 4.0 to 8.6 at the start of each run, from `uptime`).
+- **Change measured:** this branch's own push, `tools/paddock-dev` plus docs (19 changed files at the first run). Every run is one run, wall time of the
+  whole `./dev check --pre-push` command (`date +%s` before and after), so a guide and not a claim (ER-28).
+- **Before (the old shape, the full gate):** `./dev check --pre-push --base origin/main` on the working tree, no stdin, which is the `Branch` shape that
+  still runs every row: **525 s wall**; its `tests tools/paddock-dev` row 410.6 s run plus 32.0 s queued, the other rows 0.1 to 80 s each. The machine
+  was lightly loaded, so the queue was short; the push's whole cost beyond the fast rows was 443 s here.
+- **After (the hook's shape):** `./dev check --pre-push --refs-from-stdin --remote origin` fed the push's own line (`refs/heads/feat/... <sha> ... 000`):
+  **182 s wall** at the first run (conformance-tests 133.5 s was the longest row; five rows red on fixable findings, all rows ran) and **117 s wall** at the last
+  commit with every fast row green except the expired C50 date (conformance-tests 81.3 s, conformance 42.5 s, member-audits 24.6 s). `tests tools/paddock-dev`
+  is listed as skipped with the reason "a developer's push runs only the fast rows; the slow rows run detached on the pushed commit".
+- **The detached run itself** (the command the hook starts, `check --pre-push --refs-from-stdin --set slow` fed the same line, run by hand here because
+  this branch's push could not yet start it: C50 was red on origin/main): **415 s wall**, `tests tools/paddock-dev` 408.4 s run, 0.0 s queued; it ran no
+  fast row and wrote `<state>/slow-rows/<sha>.json` with `passed` for `tests tools/paddock-dev` and `skipped` for `text-audits`.
+- **Why the saving is larger in practice than here:** the host tests wait in throttle's queue behind train work. The step queue of every push run since
+  decision 164 (`queue-times.log`, 1,257 push runs from 2026-11-29 to 2026-12-08, queued plus run seconds of the push's heavy steps): median 798 s, 75th
+  percentile 1,787 s, 90th percentile 3,681 s; queued alone median 426 s, 90th percentile 3,175 s. The fast rows are cheap and mostly outside the heavy
+  queue; the host tests are the part that waits. After this change that wait is not the push's.
+- **Not measured:** the push wall time under a 30 to 60 minute train queue (the machine was not in that state); a detached run superseded by a newer push
+  (tested with a stand-in starter, `detached_slow::tests`, never with a real process); the member gate's saving on a real train (it skips the member's
+  `tests <ws>` rows when the record is green, and `overlap-tests` still runs on the combined tree).
+
+## The Rust check lists (2026-11-28, feat/generated-check-lists)
+
+Question: what do the generated check lists cost (user, 2026-11-28, in chat: each check declares itself once; the lists are generated and checked by `./dev gen check`)?
+
+- **Machine:** the shared Mac mini (arm64), other agents running (1-minute load about 12); `/usr/bin/time -p`, three runs each; the `./dev` binary warm.
+- **Commands:** `./dev check lists --check` (the `rust-check-lists` entry of docs/generators.toml: read the registry, the JavaScript module names, the contract and
+  the README, compare) and, for comparison, the JavaScript generator `node conformance/bin/paddock-check-lists.mjs --check` and `./dev --version`.
+
+  | What | Wall s |
+  |---|---:|
+  | `./dev check lists --check`, 21 checks, 3 runs | 0.61, 0.63, 0.64 |
+  | `./dev --version` (the wrapper alone), 3 runs | 0.98, 1.23, 1.17 |
+  | `node conformance/bin/paddock-check-lists.mjs --check`, 59 modules, 3 runs | 0.07, 0.05, 0.05 |
+
+- **Result:** the generation inside the process is under 1 ms (`ms` in the command's own line); what a run costs is starting `./dev`. The registry and the test module
+  lines are written by `build.rs` in one directory listing each (file names only); a cold build of the tool runs it once, and cargo reruns it only when
+  `src/check` or `tests/it` change.
+- **Not measured:** a cold build of `./dev` with and without the script, and a Windows or Linux run.
+
+### 2026-11-29, the CI tier on the real server: the first train-like run (feat/dev-launcher-ci-tier, run 9491)
+
+- **Commit:** `train/2026-11-29-dev-binary-trial` (7d649e4ca): ci/dev-prebuild-job, ci/dev-ci-tier-writer and feat/dev-launcher-ci-tier
+  together, plus one throwaway commit that gives the Windows legs' `build-jobs` step a fresh `PADDOCK_DEV_HOME` (so the host's shared tools
+  folder cannot answer and the launcher must ask a store). ci.yml run 9491, a member run (`base` = origin/main 09dd868dd), first run of the
+  tool hash 951e6763. The run was cancelled after the Windows legs had started their own builds (the evidence below was complete).
+- **Machine:** the CI runners; one run, no repeat.
+- **Numbers and facts:**
+
+  | Measure | Value |
+  |---|---|
+  | `dev-tool-prebuild` start / build step / publish step | 3 s / 151 s (`built paddock-dev ... in` about 121 to 150 s) / 8 s |
+  | the step's outcome line | `ready 951e6763... from built`, then `published yes` |
+  | the CI tier after the run | one version `951e6763...`: `paddock-dev-x86_64-pc-windows-msvc.exe` 28,412,928 bytes and its `.sha256` (105 bytes) |
+  | the Windows legs' read (fresh folder), at 82 s + 15 s | main store HTTP 404, then CI tier **HTTP 401** after 0 s; the leg built the tool |
+  | the prebuild's own read after its build | main store 404, CI tier 401 (it had built the tool before the tier held it) |
+
+- **Reading:** the writer works on the real server (the user's bot, secret and organisation): train ref, nothing in either store, binary
+  first and `.sha256` last, 8 s. The reader does not: the 401 is the read token. `BUILD_INPUTS_TOKEN` is, from the member lists (the token's owner is
+  not read), the bot `paddock-ci-reader`, which is a member of `paddock-build-inputs` but not of `paddock-build-ci` (members of the new organisation: its owner and
+  `paddock-ci-bot`). Until that bot can read the new organisation's packages (a user step: a team with read access to packages, or the
+  organisation's visibility), every non-`main` job gets one `::warning::` naming the tier and builds, as the ADR's failure table says.
+  The legs could not be shown downloading: the download from the CI tier is tested against stand-in servers only
+  (`tests/it/wrapper_download.rs`).
+- **The step after the build, confirmed:** with the `./dev` calls taken out the prebuild step took 151 s in this run (run 9484's first
+  version: 391 s); the hash comes from the launcher's own line.
+- **Not measured:** a leg that downloads from the CI tier on the real server (needs the read access above); the cleanup rule's run.
+
+## The real-folder watcher tests on a saturated fseventsd (2026-11-30, docs/adr-watcher-tests)
+
+Measured for the watcher-tests ADR (`docs/adr/0127-a-file-watcher-test-asserts-what-the-watch-promises-the-logic-on-the-fake-source-the-os-watch-in-one-smoke-test-per-os-in-a-quiet-lane.md`), base `f94b1f276`. No user data: the tests write invented files in temporary
+folders.
+
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores; other agents' gates running (1-minute load 11.3 at the start, 5.1 at the end; 15-minute
+  load 17.3 to 14.8). **fseventsd** (`ps -o pcpu,rss,etime -p $(pgrep -x fseventsd)`, read before and after): 101% CPU, 11.1 to 11.2 GB
+  resident, up 3 days 0 h. The 2026-11-21 lesson measured the same state at 6.5 days (100 to 130% CPU, 12.7 GB).
+- **Command:** `./dev throttle -- cargo nextest run -p paddock-watch -p paddock-packs --all-features -E 'test(/^native::a_real|^native::the_real/)'
+  --stress-count 25 --no-fail-fast --test-threads 1` in `crates/` (default profile, no retries).
+- **Not measured:** a run with fseventsd restarted (the agent does not restart a system daemon, ER-14); a run at the failing loads (32 to 48).
+
+| Test | Runs | Failed | Min | Median | p90 | Max |
+|---|---|---|---|---|---|---|
+| `paddock-watch::it native::a_real_folder_change_reaches_the_action_and_a_recursive_watch_sees_sub_folders` | 25 | 0 | 1.66 s | 2.55 s | 4.16 s | 5.00 s |
+| `paddock-packs::it native::the_real_watcher_applies_an_added_a_broken_and_a_deleted_pack` | 25 | 0 | 0.52 s | 1.88 s | 3.97 s | 6.02 s |
+
+For comparison, the same tests in CI on the Windows runner (`ReadDirectoryChangesW`): 0.31 to 0.88 s (run 9533 and 9539, `crate (windows-latest)`),
+and the 2026-11-21 lesson's probe on a healthy fseventsd: about 10 ms per event. Reading: on a saturated fseventsd each test spends seconds
+waiting for its first event; 25 green runs at this load say nothing about the 1-in-many failures at load 32 to 48 (ER-28).
+
+## Windows crate job: per-test cost of the process-spawning tests with 5 and with 16 test threads (2026-11-30, fix/fleet-layout-host-root)
+
+- **Why measured:** `docs/ci-fleet.toml` (train ao, 529dac3a6) was missing from the host runners' bootstrap checkout, so the `build-jobs` step
+  printed "the fleet layout is not held", set no `NEXTEST_TEST_THREADS` and nextest ran 16 threads on the 16-vCPU Windows VM that runs 3 jobs
+  at once (ER-48). The 60 s limit of the process-spawning tests stays as it is: it is a hang detector (ER-12) and these numbers are the
+  measured class behind it.
+- **Machine:** the Windows CI runner (16 vCPU, capacity 3), runs 9412 to 9533 of ci.yml, the `crate (windows...)` job. Numbers read from
+  the job logs (nextest `PASS [s]` lines and the `Summary` line); no repeats, one reading per run.
+- **Tests:** `blob`, `cap`, `newline` are `paddock-git` `reader::a_blob_a_partial_clone_omitted_is_read_through_git`,
+  `reader::an_object_over_the_cap_is_an_error_in_process_and_through_git`, `reader::a_request_with_a_newline_is_refused_before_git_sees_it`;
+  `shell`, `gitceil` are `paddock-testkit` `process::a_childs_shell_finds_the_tools_the_scripts_call`,
+  `process::a_childs_git_stops_at_the_temp_root_and_still_finds_a_repository_below_it`. A `TMT` is a nextest timeout (60 s), `t1`/`t2` the try.
+- **Numbers (seconds):**
+
+  | Run | Job | Test threads | Slow tests | blob | cap | newline | shell | gitceil |
+  |---|---|---|---|---|---|---|---|---|
+  | 9412 | 54981 | 5 | - | 5.7 | 5.5 | 4.7 | 10.2 | 9.1 |
+  | 9464 | 55304 | 5 | - | 4.9 | 4.5 | 3.7 | 2.7 | 2.6 |
+  | 9472 | 55414 | 5 | - | 3.9 | 3.7 | 3.0 | 4.1 | 4.1 |
+  | 9477 | 55479 | 5 | - | 4.6 | 4.2 | 3.3 | 3.5 | 3.4 |
+  | 9503 | 55833 | 5 | - | 14.7 | 14.1 | 13.4 | 4.0 | 3.4 |
+  | 9504 | 55856 | 5 | - | 15.7 | 15.5 | 13.8 | 4.5 | 3.2 |
+  | 9510 | 55943 | 5 | - | 3.3 | 2.8 | 1.7 | 5.3 | 5.5 |
+  | 9511 | 55995 | 5 | - | 26.0 | 29.1 | 25.7 | 5.4 | 3.4 |
+  | 9516 | 56019 | 5 | - | 3.2 | 2.8 | 2.2 | 2.2 | 2.4 |
+  | 9517 | 56042 | 5 | - | 3.8 | 3.4 | 3.0 | 2.1 | 2.2 |
+  | 9531 | 56277 | 5 | - | 5.5 | 5.4 | 4.5 | 2.2 | 2.7 |
+  | 9538 (trial of the fix) | 56390 | 5 | 0 | 4.1 | 4.1 | 3.4 | 2.5 | 2.5 |
+  | 9529 | 56231 | unset (16) | 15 | 19.3 | 19.0 | 17.7 | 15.0 | 12.3 |
+  | 9530 | 56254 | unset (16) | 52 | TMT 60.0, then 53.4 | TMT 60.1, then 50.7 | 49.2 | 26.9 | 30.7 |
+  | 9532 | 56300 | unset (16) | 38 | 22.4 | 22.1 | 21.1 | TMT 60.0, then 42.2 | 42.9 |
+  | 9533 | 56323 | unset (16) | 62 | 23.4 | 23.2 | 19.4 | 40.3 | 36.1 |
+
+- **Reading:** with 5 threads the five tests take 2 to 6 s on most runs (a few runs at 13 to 29 s while another Windows job ran beside
+  them); with 16 threads on a host that runs 3 jobs they take 12 to 60 s and two timed out at the 60 s limit. The limit is unchanged: the
+  right figure is the 5-thread cost class (a few seconds, a wide margin under 60 s); the 16-thread runs were the wrong layout, not a slow
+  test. The ER-48 rule that fixes it is the layout file read on every host.
+- **After the fix (trial run 9538):** the Windows `crate` and `paddock-dev` jobs set `NEXTEST_TEST_THREADS=5` and `CARGO_BUILD_JOBS=5`, the macOS jobs 3 and 3, and no job prints "fleet layout is not held"; the Windows crate job ran 4534 tests.
+- **Not measured:** a repeat of the 16-thread runs.
+
+## C187 per run (2026-12-02, feat/owned-records-check, rule 105)
+What a run of the owned-records check costs, against the push gate's conformance run. Method: the live test `live_c187_the_real_tree_runs_and_blocks_nothing`
+(`cargo nextest run -E 'test(c187) | test(c181)'`, macOS, a loaded shared machine: one run, wall time, not interleaved, so a guide and not a
+claim, ER-28). Results:
+- C187 over the live tree (tree open, file list, 3933 tracked `.rs` files read, 412 of them parsed with `syn` because they hold one of the five words): 0.72 s.
+- C181, the comparable `syn` check over the same files, in the same run: 0.96 s.
+- Added to a push: one more check in the conformance row, which already reads every `.rs` file for C174 to C181; the text prefilter keeps the parse to 10.5% of the files.
+No other check is removed. It is justified by the reproduced rows E1 to E3, E5 to E8, E10 and E11 of ADR NEW-owned-records, which no other check sees (PRINCIPLES, one in, one out).
+
+## text-audits row and C189 per run (2026-12-05, feat/plan-text-audit-inputs, decision 270)
+What the new push and member-gate row costs, and what the completeness check costs. Method: `./dev check --pre-push --member-gate --files
+crates/paddock-proc/src/identity.rs --only text-audits` on the Mac mini, a loaded shared machine (load 8 to 13 five-minute, `uptime` before each run),
+one run each, wall time, not interleaved, so a guide and not a claim (ER-28). The row is `./dev ci test-cache run --workspace apps/pitwall --filter
+'(package(=pitwall-server) & test(=service::tests::the_elevated_registration_touches_no_folder_the_user_controls))'`. Results:
+- text-audits apps/pitwall, first run (the test binary of pitwall-server built from cold in a kept build folder, sccache warm for the shared crates): 153.6 s run, 0 s queued. The compile is the cost, not the test.
+- The same row again with the build kept: 4.1 s run. One test, text only.
+- Positive control, a banned `std::fs::metadata` added to the non-test part of `identity.rs`: the row goes red in 11.4 s (the rebuild of paddock-proc and pitwall-server plus the test) with `paddock-proc identity.rs uses fs::`.
+- C189 over the live tree (`./dev check run --only C189`: 1590 files read, parsed with `syn` only where a file holds `include_str`, `include_bytes`, `..` or a declared test name): 2.3 s wall, 1.6 s user including the start of `./dev`.
+- A change that touches no declared read file skips the row (no process, no build). Pitwall's shell tests (`pitwall-app`) are in the same row when their file changes; they build the Tauri shell and are the dear case (not measured here: no change to `.gitea/workflows/pitwall-release.yml` or `crates/paddock-shell/permissions/window-classes.toml` was made in the run).
+Added to the gates: one row, planned only for an inactive app's declared audit, and one report-only check (ER-41). No gate is removed; the row replaces the rule-54 run as the first place the change is seen (decision 270).
+
+## gen-check cap (2026-12-11, fix/worktree-lock-expiry, decision 380)
+Why 200 GiB and what the pass costs. Method: `du -sk` of each folder directly under `<dev-targets>/gen-check` on the Mac mini (Vault disk 88% used),
+read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a claim (ER-28). Results:
+- 59 per-worktree folders, 653.9 GiB in all. Median 5.5 GiB, 90th percentile 26.8 GiB, largest 51.3 GiB (`charts-round-10`); the two
+  `ready-check-lane-*` folders are 39.3 and 46.6 GiB and are held while a ready-check runs.
+- Cap chosen: 200 GiB for the whole container (`kept_folders::gen_check::CAP_BYTES`): about 36 median folders or the four largest, a third of what
+  had piled up. The cap removes runaway growth; a folder removed is rebuilt by its worktree's next `gen check` (a cold build of the largest
+  workspace set took 40 minutes for a ready-check lane, `merge_check/ready_check/scratch.rs`), which is why the least recently used goes first
+  and a worktree with a live owner or a process inside is never touched.
+- The pass runs only inside `./dev disk clean` (weekly, or when the disk is above 70% used), so its cost is one size walk of each folder.
+- Applied live, dry run (`./dev disk clean --dry-run`, 2026-12-11, load 11 to 15, one run, wall time, not interleaved): 351.7 s in all (47.7 s user,
+  291.4 s system, almost all of it `lsof` for the per-folder process scans `disk clean` already did before this change). The new parts: the lock
+  release listed 76 locked worktrees of this repository once and would release 10 (owner gone or unknown 7+ days, pushed, clean) and keep 66 with their
+  reason (51 with commits on no remote, 15 with uncommitted changes); `./dev worktree clean --dry-run` alone is 70.4 s wall. The cap found
+  453.1 GiB in the container (the weekly clean had already trimmed it from 654 GiB) and would remove 10 folders, 178.0 GiB, least recently used
+  first; the container stays over its 200 GiB cap (275 GiB) because the rest belong to worktrees locked by a live owner or in use, which is said
+  with a `::warning::` and the next step. Nothing was removed (dry run).
+
+## Kept-clone history fetch for origin/main (2026-12-02, ci/kept-clone-has-main)
+
+- **Why measured:** the macOS and Windows kept clone is fetched at depth 1 for speed (ADR 0025); the fix adds a second fetch of commits only
+  (`--filter=tree:0`, `--unshallow`, the job's commit and `+refs/heads/main:refs/remotes/origin/main`) so `git merge-base HEAD origin/main`
+  works as on Linux. Does it keep the speed reasons?
+- **Commit:** base b4bb34e2a; the fetch of `fetch_history` in `tools/paddock-dev/src/ci_host/kept_clone.rs` and `conformance/ci/kept-clone.sh`.
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2.1; 1-minute load 17 to 30 (other agents' gates running), so the times are upper readings.
+- **Corpus:** a temporary bare copy of this repository (10 735 commits on main) as a `file://` origin with `uploadpack.allowFilter` and
+  `allowAnySHA1InWant`, as the kept-clone tests do, and temporary clones of it under the session scratch folder. The runner's own folders and
+  the Gitea server were not touched; a `file://` origin has no network time, so seconds are the server-side and local work only, and the
+  transfer is the pack size.
+- **Command:** per job, A: `git fetch -q --depth=1 --no-tags --filter=blob:none origin <sha>`; B: A, then
+  `git fetch -q --no-tags --filter=tree:0 [--unshallow] origin <sha> +refs/heads/main:refs/remotes/origin/main` and
+  `git merge-base <sha> refs/remotes/origin/main`. Five jobs in turn on one reused clone each (A and B alternating), the origin's `main` moved to the job's commit before each (20, 20, 15 then 5 commits apart).
+- **Runs:** one sequence, five jobs, plus an earlier two-job sequence that gave the same first-job numbers (history fetch 0.78 s and 0.81 s, 4.40 MiB).
+- **Numbers:**
+
+  | Measure | A (depth 1 only) | B (with history) |
+  |---|---|---|
+  | First job on a new clone: extra fetch | none | 1.2 to 1.4 s, 4.4 MiB (commits only) |
+  | Later jobs on the reused clone: extra fetch | none | 0.12 to 0.17 s |
+  | Later jobs: extra bytes in `.git` per job | none | about 10 to 20 KiB (the unshallow resends nothing it holds) |
+  | Clone size (pack) after five jobs | 0.9 MiB | 4.4 MiB |
+  | `git merge-base <sha> origin/main` | fails (no parent) | the fork point |
+
+- **Notes:** a tag run (`fresh: true`) and a clone remade over `PADDOCK_KEPT_CLONE_MAX_MIB` pay the first-job cost again (1 to 2 s, 4.4 MiB, growing about 0.4 MiB per 1 000 commits). Not measured: the transfer on the runner's network to Gitea, and the Windows runner. The run's own `fetch <sha>` phase line in the job log carries the real figure and now includes this fetch.
+
+### 2026-12-08, the Windows Clippy of Pitcrew and Debrief in a push (chore/windows-clippy-all-apps, user decision 321)
+
+- **Commit:** this branch, base 92545a8a2. `windowsClippy` is now set in `apps/pitcrew/paddock.ci.json` and `apps/debrief/paddock.ci.json` (Dyno and Pitwall already had it), so the `clippy-windows <app>` row (`cargo xwin clippy --target x86_64-pc-windows-msvc --workspace --all-targets --all-features --locked -- -D warnings`) runs for them whenever a push reaches the app, tests included. Run 9846 (Windows E0433 in a test import) is what it would have caught.
+- **Machine:** Mac mini M4 Pro, 14 cores, macOS 27.2, 1-minute load 14 to 60 (other agents), so an indication only; debug build through sccache, warm Windows SDK cache.
+- **Command:** `./dev check --pre-push --no-reuse --files <one core lib.rs of the app> --only clippy-windows` (one comment line appended, reverted after each run). Run 1 is a cold xwin build folder (first run in this worktree), run 2 the same row after a one-line change.
+- **Runs:** 1 cold and 1 warm per app, single.
+- **Numbers (row run time, seconds; the queue wait is not run time):**
+
+  | App | Cold build folder | Warm, one line changed |
+  |---|---|---|
+  | Pitcrew | 103.4 | 3.0 |
+  | Debrief | 177.2 | 12.7 |
+
+- **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+## Rule 54's `./dev` step: before and after WP-C (2026-12-12, decision 383)
+
+Measured from the Actions job logs and step timings through the runs API (`/usr/bin/python3 -I`; the token is read from the environment
+and printed nowhere). The step is "Run ./.gitea/actions/build-jobs": it runs `dev-tool-cache`, then `kit.sh`, which gets `./dev` for the job
+(a composite step, so its time includes making the tool). Runner `d-gtr9` (Linux), the Mac and Windows runners.
+
+**The train bk measurement (median 195 s over 21 Linux jobs, no gain over the old 175 s) was taken on code without WP-C.**
+`ci/rule54-not-a-release` (299d15ea8, d1d7dc01e) was moved to train bl and is not in `origin/main` (a9648be8e; `git merge-base
+--is-ancestor` says no), so the seven rule-54 runs of bk (10189, 10194, 10201, 10209, 10217, 10219, 10220, tree = bk's tip plus the
+activation commit) ran the pre-WP-C workflows. 26 of the 32 Linux jobs that run the step (all but Debrief's six non-bundle jobs) log
+`kit: shell (PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run))` and `dev-tool-cache: this job builds ./dev from source (PADDOCK_DEV_DOWNLOAD=0 ...)`,
+and the compile cache was off: `sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run)`, sccache stats of
+the bundle, quick-check and app jobs 0 to 2 hits in 643 to 1494 compile requests (0.00 to 0.31 %).
+
+**What the prebuilt tool does and does not do.** A rule-54 run tests a train tip before it lands, and `paddock-dev` is published to the main
+store only from `main` after a landing. For a train tip the store answers `HTTP 404` (`paddock-dev-x86_64-unknown-linux-gnu.sha256`, also for
+macOS and Windows), so the tool is never fetched in a rule-54 run; the gain comes from the runner's compile cache of the self-build
+(`/sccache/paddock-dev-build-cache`) and the runner's tool store, not from a download.
+
+Same-run evidence of that path in bk's Debrief run 10189 (its non-bundle jobs were not forced to `0`): `dev: built paddock-dev ... in 25 s (not
+downloaded)` with `compile cache of the self-build: 325 hits, 0 misses`, then the other jobs of the run 9 to 15 s; the step 10 to 41 s. In an
+ordinary ci.yml run (10164, the train's own full run) the step is 0 to 3 s because `dev-tool-cache` restores the tool.
+
+**After: one dispatch of `workbench-demo-release.yml` on `ci/rule54-not-a-release` itself (run 10226, green, 16 min)**, not a throwaway ref and not a
+train tip (the branch's base is older: rustc 1.99.1 where main has 1.100.0), against the same workflow in bk's run 10219:
+
+| job | step before (10219) | step after (10226) | whole job before | whole job after |
+|---|---|---|---|---|
+| gates (Linux, first job of the run) | 179 s | 87 s (built in 84 s, 6 hits, 319 misses: another compiler than the cache holds) | 450 s | 363 s |
+| bundle (Linux) | 147 s | 9 s (built in 7 s, 325 hits, 0 misses) | 463 s | 352 s |
+| bundle (macOS) | 0 s | 70 s (built in 68 s) | 287 s | 409 s |
+| bundle (Windows) | 4 s | 177 s (built in 163 s) | 485 s | 618 s |
+
+So WP-C does take effect: the Linux jobs stop building the tool from source (-90 to -110 s a job here; 195 s to about 10 s once the cache has
+the compiler's objects, 80 s when it has not). **But it makes the macOS and Windows installer jobs slower**: their `build-jobs` step was 0 and 4 s
+because the shell path never made `./dev` there, and now builds it (68 s, 163 s) on the two single-machine runners that rule 54 waits for
+(12.5 h in bk, almost all of it waiting for runners). Whole job +122 s and +133 s. One run each; no repeat, so these are single readings (load not
+controlled; nothing else ran on those runners in 10226).
+
+**After 2: the same workflow on the take-over branch (run 10233, green, 16 min; head 075ebd160, which contains 299d15ea8 and d1d7dc01e: checked with
+`git merge-base --is-ancestor`; base merged with origin/main a9648be8e, so rustc 1.100.0 like the runners' compile cache).** The macOS and Windows
+bundle legs keep `PADDOCK_DEV_DOWNLOAD: '0'` (`matrix.os != 'ubuntu-latest'`; their logs say `kit: shell (PADDOCK_DEV_DOWNLOAD=0 ...)`), only Linux drops it:
+
+| job | step before WP-C (10219) | step, WP-C for all legs (10226) | step, WP-C Linux only (10233) | whole job before / 10226 / 10233 |
+|---|---|---|---|---|
+| gates (Linux) | 179 s | 87 s | 52 s | 450 / 363 / 367 s |
+| bundle (Linux) | 147 s | 9 s | 11 s | 463 / 352 / 332 s |
+| bundle (macOS) | 0 s | 70 s | 59 s | 287 / 409 / 329 s |
+| bundle (Windows) | 4 s | 177 s | 158 s | 485 / 618 / 593 s |
+
+Linux keeps the gain (-95 to -127 s a job in the step) with a matching compiler. **The shell path no longer gives 0 s on macOS and Windows, and this is not
+WP-C.** In 10233 the macOS step's 59 s sit between `build-jobs: this host: ...` and `build-jobs: CARGO_BUILD_JOBS=...` (0.4 s in 10219). That gap is
+`fleet_load` in `conformance/ci/build-jobs.sh`, which runs `bash ./dev ci fleet` with stderr hidden: on a runner without a built tool it builds `./dev`
+from source before the layout is read. `fleet_load` came with main's 529dac3a6 and 3ed9a4716 (the shell build-jobs route), after train bk's runs. So on main
+a release or tag run pays about 60 s (macOS) and 160 s (Windows) too; the old 0 s and 4 s cannot come back by keeping `'0'`. One run each; load not controlled.
+
+Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ...`), and the macOS and Windows cost over repeats. Next step (outside this
+branch): let the shell route read the fleet layout without building the tool (a plain file read of docs/ci-fleet.toml, or the prebuilt tool), or cache the build.
+
+## The build-jobs step on the Mac and Windows release legs: `fleet_load` no longer builds `./dev` (2026-12-13)
+
+Found while measuring rule 54's `./dev` step ("Rule 54's `./dev` step: before and after WP-C", on `ci/rule54-not-a-release`): the shell route of
+`conformance/ci/build-jobs.sh` read the fleet layout with `bash ./dev ci fleet` and its error stream discarded, which builds the tool from source on a host
+that has none (the Mac and Windows legs on the shell path): 59 s on the Mac and 158 s on Windows in run 10233, with no log line.
+Fix: `fleet_read` in the same script reads `docs/ci-fleet.toml` directly, logs what it read and how long it took, and names the cause when it cannot;
+`tests/it/ci_fleet.rs` holds it equal to `dev ci fleet` for every class.
+
+Measured by one dispatch of `workbench-demo-release.yml` on `fix/fleet-load-no-build` (run 10241, green; head 9f2b787bd; ancestry checked with
+`git merge-base --is-ancestor 9f2b787bd origin/fix/fleet-load-no-build`: the change is in the run's head). The step is "Run ./.gitea/actions/build-jobs",
+from the runs API; the run before the change is 10233 (head 075ebd160, which carries `fleet_load` as it was):
+
+| leg | step before (10233) | step after (10241) | log line of the read |
+|---|---|---|---|
+| bundle (macOS) | 59 s | 0 s | `fleet layout of class macOS read from ... in 0 s (not through ./dev ...)`, then `CARGO_BUILD_JOBS=3` |
+| bundle (Windows) | 158 s | 2 s | `fleet layout of class Windows read ... in 0 s`, then `CARGO_BUILD_JOBS=5` |
+| bundle (Linux) | 11 s | 0 s | |
+| gates (Linux) | 52 s | 0 s | |
+
+Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
+bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
+not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).

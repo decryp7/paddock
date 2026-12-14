@@ -17,7 +17,7 @@
 //! - `tauri` (feature `tauri`): the `paddock://service-health` and `paddock://notifications` events to
 //!   every window, the commands (`health_snapshot`, `health_repair`, `notifications_*`) and their table.
 //!
-//! ```
+//! ```text
 //! use paddock_health::{Cause, Health, RepairAction, ServiceSpec, ServiceState};
 //!
 //! let health = Health::new(
@@ -49,7 +49,9 @@ pub use model::{
     Snapshot, cause_key,
 };
 /// The family's clock port (`paddock_jobs::time`): the notification centre reads [`Clock::wall_ms`].
-pub use paddock_jobs::time::{Clock, FakeClock, SystemClock};
+#[cfg(any(test, feature = "test-support"))]
+pub use paddock_jobs::time::FakeClock;
+pub use paddock_jobs::time::{Clock, SystemClock};
 pub use registry::{Registry, Repair, ServiceSpec, Sink, SpecError};
 
 #[cfg(feature = "tauri")]

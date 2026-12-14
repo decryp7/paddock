@@ -1,5 +1,5 @@
-// ci-runs-reader: ci flakes: flaky tests over a window of runs
-//! `ci flakes`: the tests CI marked flaky or saw fail, over a window of runs (ADR 0082 D6).
+// ci-runs-reader: flaky tests over a window of runs (the history of ci triage)
+//! The tests CI marked flaky or saw fail, over a window of runs (ADR 0082 D6): the flake history that `ci triage` reads.
 //!
 //! What counts, per test and per run (a run counts once however many jobs, attempts or retries show the test):
 //!
@@ -17,11 +17,15 @@
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
 use super::time::{date_of, parse_ms};
-use serde_json::{Value, json};
+use crate::job_outcome::JobOutcome;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most pages of the run list read (50 runs a page); a window that needs more is reported incomplete.
 pub const MAX_PAGES: u32 = 60;
+
+/// The most job lists read to find plan-only runs among the successful runs that are otherwise not read (one list a run, newest first; the
+/// server has no list of one workflow's jobs over many runs). The runs past it stay in the count and the report names them.
+pub const MAX_SUCCESS_JOB_LISTS: usize = 150;
 
 /// How a test got on the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,17 +38,6 @@ pub enum Kind {
     VitestFailed,
     /// Failed, then passed on a later attempt or a rerun of the same commit.
     FailedThenPassed,
-}
-
-impl Kind {
-    fn name(self) -> &'static str {
-        match self {
-            Kind::Flaky => "flaky",
-            Kind::Failed => "failed",
-            Kind::VitestFailed => "vitest-failed",
-            Kind::FailedThenPassed => "failed-then-passed",
-        }
-    }
 }
 
 /// One test of the report.
@@ -73,7 +66,7 @@ pub struct NotMeasured {
     pub why: String,
 }
 
-/// Where the window ends (`--until`).
+/// Where the window ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Until {
     /// Now.
@@ -82,21 +75,6 @@ pub enum Until {
     Date(String),
     /// The newest run whose commit starts with this.
     Commit(String),
-}
-
-impl Until {
-    /// `--until` as typed: a date, else a commit prefix (at least 7 hex digits).
-    pub fn parse(s: &str) -> Result<Until, String> {
-        if s.len() == 10 && parse_ms(&format!("{s}T00:00:00Z")).is_some() {
-            Ok(Until::Date(s.to_string()))
-        } else if s.len() >= 7 && s.chars().all(|c| c.is_ascii_hexdigit()) {
-            Ok(Until::Commit(s.to_ascii_lowercase()))
-        } else {
-            Err(format!(
-                "--until \"{s}\" is neither a date (YYYY-MM-DD) nor a commit of at least 7 hex digits"
-            ))
-        }
-    }
 }
 
 /// What to measure.
@@ -131,7 +109,7 @@ pub struct Report {
     pub since: String,
     /// The last day of the window.
     pub until: String,
-    /// The finished runs of the app in the window.
+    /// The finished runs of the app in the window, without the plan-only ones ([`Report::plan_only`]).
     pub runs: usize,
     /// Failed job logs read.
     pub logs_read: usize,
@@ -143,6 +121,8 @@ pub struct Report {
     pub never_ran: usize,
     /// Cancelled runs of the app's own workflows, whose jobs are not read.
     pub cancelled_not_read: usize,
+    /// Successful runs left out of `runs` because every job past `plan` was skipped: they say nothing about a test.
+    pub plan_only: usize,
     /// Where the app's settings were read from.
     pub config_source: String,
     /// What could not be measured, job by job.
@@ -155,62 +135,6 @@ impl Report {
     /// Whether every run of the window was measured.
     pub fn complete(&self) -> bool {
         self.not_measured.is_empty() && self.gaps.is_empty() && self.runs > 0
-    }
-
-    /// The report as text for people.
-    pub fn text(&self) -> String {
-        let mut l = vec![format!(
-            "{}: flaky and failed tests {} to {} ({} days, {}); {} runs, {} failed job logs read",
-            self.app, self.since, self.until, self.days, self.repo, self.runs, self.logs_read
-        )];
-        if self.rows.is_empty() {
-            l.push(if self.complete() {
-                "no flaky or failed test found in the measured runs".into()
-            } else {
-                "no flaky or failed test found in the runs that could be measured (see below)".into()
-            });
-        } else {
-            let width = self.rows.iter().map(|r| r.name.chars().count()).max().unwrap_or(4).min(110);
-            l.push(format!(
-                "{:<width$}  {:<28}  {:>5}  {:>5}  last seen",
-                "test", "kinds", "count", "runs"
-            ));
-            for r in &self.rows {
-                let kinds = r.kinds.iter().map(|k| k.name()).collect::<Vec<_>>().join(",");
-                l.push(format!(
-                    "{:<width$}  {:<28}  {:>5}  {:>5}  {}",
-                    r.name, kinds, r.count, r.runs, r.last_seen
-                ));
-            }
-        }
-        if self.non_test_failures > 0 {
-            l.push(format!(
-                "{} failed job(s) failed outside any test runner (build, lint, setup) and are not counted",
-                self.non_test_failures
-            ));
-        }
-        if self.cancelled_not_read > 0 {
-            l.push(format!(
-                "{} cancelled run(s) not read (counted and listed here; they do not change the exit code)",
-                self.cancelled_not_read
-            ));
-        }
-        if !self.config_source.is_empty() {
-            l.push(format!("settings read from {}", self.config_source));
-        }
-        if self.runs == 0 {
-            l.push("NOT MEASURED: no finished run of this app in the window, so this says nothing about flakes".into());
-        }
-        for g in &self.gaps {
-            l.push(format!("NOT MEASURED: {g}"));
-        }
-        for n in &self.not_measured {
-            l.push(format!("NOT MEASURED: run {} job {}: {}", n.run, n.job, n.why));
-        }
-        if !self.complete() {
-            l.push("The list is incomplete: a gap above is not evidence of no flakes (ER-33).".into());
-        }
-        l.join("\n")
     }
 
     /// The text of the `::error::` annotation of an incomplete measurement: the cause and the next step.
@@ -230,42 +154,32 @@ impl Report {
             ));
         }
         format!(
-            "ci flakes {}: not measured: {}. Next step: fix the cause or widen --days, then run it again; \
+            "flake history of {}: not measured: {}. Next step: fix the cause or widen the window (`ci triage --days`), then run it again; \
              an incomplete list is not evidence of no flakes.",
             self.app,
             causes.join("; ")
         )
     }
-
-    /// The report as JSON.
-    pub fn json(&self) -> Value {
-        json!({
-            "app": self.app,
-            "repo": self.repo,
-            "days": self.days,
-            "since": self.since,
-            "until": self.until,
-            "runs": self.runs,
-            "logsRead": self.logs_read,
-            "complete": self.complete(),
-            "flakes": self.rows.iter().map(|r| json!({
-                "name": r.name,
-                "kinds": r.kinds.iter().map(|k| k.name()).collect::<Vec<_>>(),
-                "count": r.count,
-                "runs": r.runs,
-                "lastSeen": r.last_seen,
-            })).collect::<Vec<_>>(),
-            "nonTestFailures": self.non_test_failures,
-            "neverRan": self.never_ran,
-            "cancelledNotRead": self.cancelled_not_read,
-            "configSource": self.config_source,
-            "notMeasured": self.not_measured.iter().map(|n| json!({"run": n.run, "job": n.job, "why": n.why})).collect::<Vec<_>>(),
-            "gaps": self.gaps,
-        })
-    }
 }
 
 /// Whether a workflow file is the app's own (`dyno.yml`, `dyno-release.yml`): all its jobs are the app's.
+/// Whether a job's log is searched for failed and FLAKY tests: a failure, a cancel, a job that never finished or ended in an
+/// unknown word (its log may still name a test). A pass is not, and a skipped job has no log.
+fn is_failed(o: &JobOutcome) -> bool {
+    match o {
+        JobOutcome::Failed | JobOutcome::Cancelled | JobOutcome::Unfinished | JobOutcome::Unknown(_) => true,
+        JobOutcome::Passed | JobOutcome::Skipped => false,
+    }
+}
+
+/// Whether a run's jobs show a plan-only run (decision 198): the `plan` job passed and every other job was skipped, so no test ran.
+/// Gitea marks such a run success (a skipped job does not fail it). A run with no `plan` job, a failed one or any job that ran is not.
+fn plan_only(jobs: &[TimedJob]) -> bool {
+    let is_plan = |j: &TimedJob| j.name == "plan";
+    jobs.iter().any(|j| is_plan(j) && j.outcome == JobOutcome::Passed)
+        && jobs.iter().filter(|j| !is_plan(j)).all(|j| j.outcome == JobOutcome::Skipped)
+}
+
 fn own_workflow(app: &str, file: &str) -> bool {
     file == format!("{app}.yml") || file.starts_with(&format!("{app}-"))
 }
@@ -374,6 +288,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         non_test_failures: 0,
         never_ran: 0,
         cancelled_not_read: 0,
+        plan_only: 0,
         config_source: req.config_source.clone(),
         not_measured: Vec::new(),
         gaps: req.preconditions.clone(),
@@ -398,18 +313,43 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         }
     }
     let mut never_ran_jobs: BTreeSet<(u64, u64)> = BTreeSet::new();
+    let (mut job_lists, mut unchecked_success) = (0_usize, 0_usize);
     for run in finished {
         let own = own_workflow(app, run.workflow());
         let last = run.run_attempt;
         if own && run.conclusion == "success" && last == 1 {
-            report.runs += 1; // nothing failed, nothing to read
+            // Nothing failed, so there is no log to read; only whether anything ran past the plan is unknown. One job list a run, up to the
+            // budget; the runs past it are counted and named, never treated as checked.
+            if job_lists < MAX_SUCCESS_JOB_LISTS {
+                job_lists += 1;
+                // per-item: the server has no jobs-of-many-runs call; one list per successful run, at most MAX_SUCCESS_JOB_LISTS a window
+                match client.attempt_jobs(run.id, None) {
+                    Ok(Some(jobs)) if plan_only(&jobs) => {
+                        report.plan_only += 1;
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(e) => report.not_measured.push(NotMeasured {
+                        run: run.id,
+                        job: "(the job list of a successful run)".into(),
+                        why: format!("whether it ran anything past the plan could not be read: {e}"),
+                    }),
+                }
+            } else {
+                unchecked_success += 1;
+            }
+            report.runs += 1;
             continue;
         }
         let mut attempts: Vec<Vec<TimedJob>> = Vec::new();
         let mut unread = false;
+        let mut plan_only_run = false;
         for n in 1..=last {
             match client.attempt_jobs(run.id, (n < last).then_some(n)) {
-                Ok(Some(jobs)) => attempts.push(jobs.into_iter().filter(|j| own || app_job(app, &j.name)).collect()),
+                Ok(Some(jobs)) => {
+                    plan_only_run = n == last && run.conclusion == "success" && plan_only(&jobs);
+                    attempts.push(jobs.into_iter().filter(|j| own || app_job(app, &j.name)).collect())
+                }
                 Ok(None) => {
                     unread = true;
                     attempts.push(Vec::new());
@@ -433,9 +373,13 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         if attempts.iter().all(Vec::is_empty) && !unread {
             continue; // a shared workflow's run with no job of this app
         }
+        if plan_only_run {
+            report.plan_only += 1;
+            continue;
+        }
         report.runs += 1;
         for (k, mine) in attempts.iter().enumerate() {
-            for job in mine.iter().filter(|j| j.failed()) {
+            for job in mine.iter().filter(|j| is_failed(&j.outcome)) {
                 if job.is_caller() {
                     continue; // a reusable workflow's caller: its children are listed beside it
                 }
@@ -453,7 +397,11 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                             job: label,
                             why: format!(
                                 "the server has no log for it (the job ended {})",
-                                if job.conclusion.is_empty() { "unknown" } else { &job.conclusion }
+                                if job.outcome == JobOutcome::Unfinished {
+                                    "unknown".to_string()
+                                } else {
+                                    job.outcome.to_string()
+                                }
                             ),
                         });
                         continue;
@@ -494,7 +442,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                     attempts[k + 1..]
                         .iter()
                         .flatten()
-                        .any(|j| j.name == job.name && j.conclusion == "success")
+                        .any(|j| j.name == job.name && j.outcome == JobOutcome::Passed)
                 } else {
                     rerun_passed(client, &passed, &mut later_jobs, run, &job.name, &mut report.not_measured)
                 };
@@ -519,6 +467,11 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
                 }
             }
         }
+    }
+    if unchecked_success > 0 {
+        report.gaps.push(format!(
+            "{unchecked_success} successful run(s) not checked for plan-only (the budget is {MAX_SUCCESS_JOB_LISTS} job lists a window), so they stay in the run count"
+        ));
     }
     if report.never_ran > 0 {
         report.gaps.push(format!(
@@ -572,7 +525,7 @@ fn rerun_passed(
     for id in ids.iter().filter(|id| **id > run.id) {
         let jobs = cache.entry(*id).or_insert_with(|| client.attempt_jobs(*id, None));
         match jobs {
-            Ok(Some(jobs)) if jobs.iter().any(|j| j.name == job && j.conclusion == "success") => return true,
+            Ok(Some(jobs)) if jobs.iter().any(|j| j.name == job && j.outcome == JobOutcome::Passed) => return true,
             Ok(Some(_)) => {}
             Ok(None) => not_measured.push(NotMeasured {
                 run: run.id,
@@ -592,9 +545,8 @@ fn rerun_passed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ci_runs::exit_of;
     use crate::ci_runs::testutil::Fake;
-    use paddock_cli::Exit;
+    use serde_json::{Value, json};
 
     // Real captured output of cargo-nextest 0.9.151 and @playwright/test 1.64.1 (see each file's first line).
     const R1_FAIL: &str = include_str!("../../tests/ci-runs/nextest-r1-fail.log");
@@ -724,7 +676,6 @@ mod tests {
 
     fn measure(f: &mut Fake) -> Report {
         let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "s3cr3t");
-        c.backoff_ms = 0;
         collect(&mut c, &request(Vec::new()), &mut |_| {}).unwrap()
     }
 
@@ -846,11 +797,6 @@ mod tests {
             r.gaps
         );
         assert!(!r.complete());
-        assert!(
-            r.text().contains("NOT MEASURED: 1 failed job(s) have no step timings"),
-            "{}",
-            r.text()
-        );
     }
 
     #[test]
@@ -927,27 +873,16 @@ mod tests {
         f.json(&jobs_url(116), jobs(&[(1161, "crate (macos-latest)", "cancelled")]));
         let r = measure(&mut f);
         assert_eq!(r.cancelled_not_read, 2, "runs 108 (own) and 115 (shared, with an app job)");
-        assert!(r.text().contains("2 cancelled run(s) not read"), "{}", r.text());
-        assert_eq!(r.json()["cancelledNotRead"], 2);
     }
 
     #[test]
-    fn the_exit_code_follows_completeness_first_and_findings_only_on_request() {
+    fn an_incomplete_report_has_an_error_line_with_the_cause_and_the_next_step() {
         let mut f = scenario();
         let incomplete = measure(&mut f);
         assert!(!incomplete.rows.is_empty() && !incomplete.complete());
-        assert_eq!(exit_of(&incomplete, true), Exit::Failure);
-        assert_eq!(exit_of(&incomplete, false), Exit::Failure);
-        let mut complete = incomplete.clone();
-        complete.not_measured.clear();
-        complete.gaps.clear();
-        assert_eq!(exit_of(&complete, true), Exit::Findings);
-        assert_eq!(exit_of(&complete, false), Exit::Ok);
-        complete.rows.clear();
-        assert_eq!(exit_of(&complete, true), Exit::Ok);
         let line = incomplete.error_line();
         assert!(
-            line.starts_with("ci flakes dyno: not measured: ") && line.contains("Next step: "),
+            line.starts_with("flake history of dyno: not measured: ") && line.contains("Next step: "),
             "{line}"
         );
     }
@@ -960,10 +895,6 @@ mod tests {
         assert_eq!(r.not_measured[0].run, 106);
         assert!(r.not_measured[0].why.contains("log could not be read"), "{:?}", r.not_measured);
         assert!(!r.complete());
-        let text = r.text();
-        assert!(text.contains("NOT MEASURED: run 106"), "{text}");
-        assert!(text.contains("not evidence of no flakes"), "{text}");
-        assert_eq!(r.json()["complete"], false);
         let e = r.error_line();
         assert!(e.contains("run 106") && e.contains("Next step"), "{e}");
         assert_eq!(r.non_test_failures, 1, "the lint failure is outside the tests");
@@ -988,10 +919,9 @@ mod tests {
     fn a_precondition_that_hides_flakes_in_passing_jobs_makes_the_report_incomplete() {
         let mut f = scenario();
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "s3cr3t");
-        c.backoff_ms = 0;
         let msg = "Playwright flakes in passing jobs are not visible (no failOnFlakyTests)";
         let r = collect(&mut c, &request(vec![msg.into()]), &mut |_| {}).unwrap();
-        assert!(r.text().contains(&format!("NOT MEASURED: {msg}")));
+        assert!(r.gaps.contains(&msg.to_string()));
         assert!(!r.complete());
     }
 
@@ -1005,7 +935,6 @@ mod tests {
         let r = measure(&mut f);
         assert_eq!(r.runs, 0);
         assert!(!r.complete());
-        assert!(r.text().contains("NOT MEASURED: no finished run"), "{}", r.text());
     }
 
     #[test]
@@ -1018,11 +947,6 @@ mod tests {
         );
         let r = measure(&mut f);
         assert!(r.complete());
-        assert!(
-            r.text().contains("no flaky or failed test found in the measured runs"),
-            "{}",
-            r.text()
-        );
     }
 
     #[test]
@@ -1074,10 +998,9 @@ mod tests {
     fn until_a_date_or_a_commit_moves_the_window_for_the_tag_gate() {
         let mut f = scenario();
         let mut c = Client::new(&mut f, "https://gitea.invalid", "decryp7/paddock", "s3cr3t");
-        c.backoff_ms = 0;
         // Until the end of 2026-11-05 (UTC), three days: runs 106 (02:00 UTC on the 5th) and 107 (the 4th).
         let mut req = request(Vec::new());
-        req.until = Until::parse("2026-11-05").unwrap();
+        req.until = Until::Date("2026-11-05".into());
         req.days = 3;
         let r = collect(&mut c, &req, &mut |_| {}).unwrap();
         assert_eq!((r.since.as_str(), r.until.as_str()), ("2026-11-03", "2026-11-05"));
@@ -1093,15 +1016,80 @@ mod tests {
                 .unwrap_err()
                 .contains("no run of a commit starting with deadbeef")
         );
-        assert!(Until::parse("tomorrow").is_err());
-        assert_eq!(Until::parse("2026-11-05").unwrap(), Until::Date("2026-11-05".into()));
-        assert_eq!(Until::parse("67A633EF3").unwrap(), Until::Commit("67a633ef3".into()));
     }
 
+    /// Decision 198: a run whose jobs past `plan` were all skipped (Gitea marks it success) says nothing about a test, so it is not in the
+    /// denominator of any test's rate. Its job list is the only evidence, read for the runs that would otherwise not be read at all.
     #[test]
-    fn the_token_is_never_in_the_text_or_the_json() {
+    fn a_plan_only_run_says_nothing_about_a_test_and_is_not_counted() {
+        let before = measure(&mut scenario());
         let mut f = scenario();
+        let mut runs = f.take_runs();
+        runs.push(run(120, "dyno-release.yml", "success", "ppp", "2026-11-09T11:00:00+08:00"));
+        runs.push(run(121, "ci.yml", "success", "qqq", "2026-11-09T12:00:00+08:00"));
+        f.set_runs(runs);
+        // the app's own workflow: only the plan ran; the shared one: the app's jobs were skipped
+        f.json(
+            &jobs_url(120),
+            jobs(&[
+                (1201, "plan", "success"),
+                (1202, "test (macos)", "skipped"),
+                (1203, "bundle", "skipped"),
+            ]),
+        );
+        f.json(
+            &jobs_url(121),
+            jobs(&[(1211, "plan", "success"), (1212, "app dyno (ubuntu-latest)", "skipped")]),
+        );
         let r = measure(&mut f);
-        assert!(!r.text().contains("s3cr3t") && !r.json().to_string().contains("s3cr3t"));
+        assert_eq!(r.plan_only, 2, "{:?}", r.gaps);
+        assert_eq!(r.runs, before.runs, "the two plan-only runs are not runs of the app");
+        assert_eq!(row(&r, ONCE).runs, before.runs);
+        // a run whose plan job failed, or whose later jobs ran, is still a run
+        let mut g = scenario();
+        let mut runs = g.take_runs();
+        runs.push(run(122, "dyno-release.yml", "success", "rrr", "2026-11-09T11:00:00+08:00"));
+        g.set_runs(runs);
+        g.json(
+            &jobs_url(122),
+            jobs(&[(1221, "plan", "success"), (1222, "test (macos)", "success")]),
+        );
+        let r = measure(&mut g);
+        assert_eq!((r.plan_only, r.runs), (0, before.runs + 1));
+    }
+
+    /// Rule 85: the job lists read to find plan-only runs are bounded by a budget however long the window is, and the runs past it are named
+    /// as not checked (they stay in the count), never counted as checked.
+    #[test]
+    fn the_job_lists_read_for_plan_only_runs_stay_within_the_budget() {
+        let n = MAX_SUCCESS_JOB_LISTS + 40;
+        let mut f = Fake::default();
+        let ids: Vec<u64> = (0..n as u64).map(|i| 5000 - i).collect();
+        for (page, chunk) in ids.chunks(50).enumerate() {
+            let runs: Vec<Value> = chunk
+                .iter()
+                .map(|id| run(*id, "dyno-release.yml", "success", &format!("s{id}"), "2026-11-09T10:00:00+08:00"))
+                .collect();
+            f.json(
+                &format!("{API}/runs?limit=50&page={}", page + 1),
+                json!({"total_count": n, "workflow_runs": runs}),
+            );
+        }
+        for id in &ids {
+            f.json(
+                &jobs_url(*id),
+                jobs(&[(id * 10, "plan", "success"), (id * 10 + 1, "test (macos)", "success")]),
+            );
+        }
+        let r = measure(&mut f);
+        let lists = f.requested().iter().filter(|u| u.contains("/jobs?")).count();
+        assert_eq!(lists, MAX_SUCCESS_JOB_LISTS, "one job list per run up to the budget, none after");
+        assert_eq!(r.runs, n, "a run not checked stays in the count");
+        assert!(
+            r.gaps.iter().any(|g| g.contains("40 successful run(s) not checked for plan-only")),
+            "{:?}",
+            r.gaps
+        );
+        assert!(!r.complete());
     }
 }

@@ -8,6 +8,9 @@ rust-version.workspace = true
 publish = false
 description = "Self-contained Chromium renderer driver: discovery, supervised launch, a minimal DevTools-protocol client, readiness and challenge detection (no application types; meant to be copied between apps)"
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [dependencies]
 tempfile.workspace = true
 paddock-testkit = { path = "../../../../crates/paddock-testkit", optional = true }
@@ -29,9 +32,18 @@ paddock-proc = { path = "../../../../crates/paddock-proc" }
 test-support = ["dep:paddock-testkit"]
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+chromium-driver = { path = ".", features = ["test-support"] }
 # The real-browser tests wait for the browser until it is ready or ends, and set the test form of the answers (ADR 0071).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../../../crates/paddock-testkit-start" }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/fake.rs` starts the test binary again (`current_exe`) as a fake browser and passes the loader's `DYLD_*` variables: no
+# repository file.
+test-reads = []

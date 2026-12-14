@@ -1,0 +1,19 @@
+2026-12-07T03:09:26.5062706Z Job: bundle
+2026-12-07T03:28:08.2347691Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-07T03:30:19.0103388Z ##[error]Process completed with exit code 1.
+2026-12-07T03:30:19.1598272Z Success - Post ./.gitea/actions/job-isolation
+2026-12-07T03:30:19.1893645Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-07T03:30:19.2222171Z Success - Post ./.gitea/actions/cache-report
+2026-12-07T03:30:19.2433996Z Success - Post ./.gitea/actions/tauri-bundle
+2026-12-07T03:30:19.2700634Z Success - Post ./.gitea/actions/build-env
+2026-12-07T03:30:19.3039995Z Success - Post ./dev tool cache
+2026-12-07T03:30:19.3278187Z Success - Post ./.gitea/actions/node-caches
+2026-12-07T03:30:19.3552342Z Success - Post ./dev tool cache
+2026-12-07T03:30:19.3821701Z Success - Post ./.gitea/actions/setup-rust
+2026-12-07T03:30:19.4081392Z Success - Post ./.gitea/actions/build-folder
+2026-12-07T03:30:19.4292415Z Success - Post ./.gitea/actions/job-isolation
+2026-12-07T03:30:19.4560681Z Success - Post ./dev tool cache
+2026-12-07T03:30:19.4882201Z Success - Post ./.gitea/actions/build-jobs
+2026-12-07T03:30:19.7033335Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-07T03:30:19.7034612Z Cleaning up container for job bundle (ubuntu-latest)
+2026-12-07T03:30:21.8826304Z Job failed

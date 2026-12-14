@@ -1,15 +1,16 @@
-//! C139 (the exceptions to `paddock/e2e-ready-reads`, an `eslint-suppressions.json`, only shrink): the Rust host against its JavaScript port, on
-//! fixture trees (with and without git history) and on this working tree. The check's own test file: nothing in it is read as a spec.
+//! C139 (the exceptions to `paddock/e2e-ready-reads`, an `eslint-suppressions.json`, only shrink): the Rust host (the only one since 2026-12-11; its JavaScript
+//! port was deleted after `live_c139_findings_equal_the_js_port...` passed on the fixture trees and this tree), on fixture trees (with and without git history). The check's own test file: nothing in it is read as a spec.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use super::check::{has_node, node, repo_root, skip};
+use super::check::js_findings;
+use paddock_dev::check::finding::BaseFinding;
 use paddock_dev::check::{RunOptions, registry, run_checks};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
 
-/// The part of a report the JS host also writes.
+/// The part of a report the JS host also wrote.
 fn shared_part(v: &Value) -> Value {
-    json!({"app": v["app"], "checks": v["checks"], "findings": v["findings"], "waived": v["waived"], "errors": v["errors"], "warnings": v["warnings"]})
+    json!({"app": v["app"], "checks": v["checks"], "findings": js_findings(&v["findings"]), "waived": v["waived"], "errors": v["errors"], "warnings": v["warnings"]})
 }
 
 const R: &str = "paddock/e2e-ready-reads";
@@ -98,15 +99,6 @@ fn new_list_tree() -> tempfile::TempDir {
     d
 }
 
-const JS_RUN_C139: &str = r#"
-import { pathToFileURL } from 'node:url';
-import { join } from 'node:path';
-const { runChecks } = await import(pathToFileURL(join(process.cwd(), 'conformance/src/runner.mjs')).href);
-const options = process.env.RT5_BASE ? { baseRef: process.env.RT5_BASE } : {};
-const r = await runChecks({ root: process.env.RT5_ROOT, app: process.env.RT5_APP, only: ['C139'], options });
-process.stdout.write(JSON.stringify(r));
-"#;
-
 fn c139_options(root: &Path, app: &str, base: Option<&str>) -> RunOptions {
     RunOptions {
         only: Some(vec!["C139".into()]),
@@ -136,7 +128,11 @@ fn c139_reads_the_two_places_and_calls_a_malformed_list_check_broken() {
             ("apps/pitwall/app/eslint-suppressions.json", true, Some("check-broken")),
         ]
     );
-    assert_eq!(r.errors(), 0, "report-only until its first green CI run (ER-41)");
+    assert_eq!(
+        r.errors(),
+        2,
+        "blocking since ci.yml 8869 (ER-41): a list the check cannot read is an error"
+    );
 }
 
 #[test]
@@ -165,7 +161,13 @@ fn c139_a_raised_count_is_growth_and_a_lowered_one_is_not() {
     let r = run_checks(&c139_options(grown.path(), "fixture", Some("main")), &registry()).unwrap();
     assert_eq!(r.findings.len(), 1);
     assert!(
-        r.findings[0].unwaivable && r.findings[0].message.contains("the exception list grew: 1 entry is"),
+        r.findings[0].unwaivable && r.findings[0].base == Some(BaseFinding::Growth),
+        "{:?}",
+        r.findings[0]
+    );
+    // The wording the user reads: what grew and by how much.
+    assert!(
+        r.findings[0].message.contains("the exception list grew: 1 entry is"),
         "{:?}",
         r.findings[0].message
     );
@@ -186,35 +188,31 @@ fn c139_a_new_exception_list_is_growth_however_many_entries_it_has() {
     );
     assert_eq!(r.findings[0].file, "apps/pitwall/app/eslint-suppressions.json");
     assert!(
-        r.findings[0].unwaivable && r.findings[0].message.contains("grew: 5 entries are"),
-        "{}",
-        r.findings[0].message
+        r.findings[0].unwaivable && r.findings[0].base == Some(BaseFinding::Growth),
+        "{:?}",
+        r.findings[0]
     );
+    // The wording the user reads: what grew and by how much.
+    assert!(r.findings[0].message.contains("grew: 5 entries are"), "{}", r.findings[0].message);
 }
 
+/// The answers of the retired JavaScript port (`tests/fixtures/check/recorded/c139-*.json`), on the three fixture trees. They were recorded from
+/// this host after `live_c139_findings_equal_the_js_port_on_fixture_trees_and_on_this_tree` had passed on the same trees (2026-12-11, run
+/// before the port was deleted), so each file is what the JavaScript host answered.
 #[test]
-fn live_c139_findings_equal_the_js_port_on_fixture_trees_and_on_this_tree() {
-    if !has_node() {
-        return skip("node is not installed");
-    }
+fn c139_answers_equal_the_recorded_answers_of_the_retired_js_port() {
     let shapes = shapes_tree();
     let grown = growth_tree(1, 3);
     let fresh = new_list_tree();
-    let cases: Vec<(std::path::PathBuf, &str, Option<&str>)> = vec![
-        (shapes.path().to_path_buf(), "fixture", None),
-        (grown.path().to_path_buf(), "fixture", Some("main")),
-        (fresh.path().to_path_buf(), "fixture", Some("main")),
-        (repo_root(), "paddock", None),
+    let cases: Vec<(&str, std::path::PathBuf, Option<&str>)> = vec![
+        ("c139-shapes", shapes.path().to_path_buf(), None),
+        ("c139-grown", grown.path().to_path_buf(), Some("main")),
+        ("c139-fresh", fresh.path().to_path_buf(), Some("main")),
     ];
-    for (root, app, base) in cases {
-        let mut env = vec![("RT5_ROOT", root.display().to_string()), ("RT5_APP", app.to_string())];
-        if let Some(b) = base {
-            env.push(("RT5_BASE", b.to_string()));
-        }
-        let js: Value = serde_json::from_str(&node(JS_RUN_C139, &env)).unwrap();
-        let r = run_checks(&c139_options(&root, app, base), &registry()).unwrap();
-        let (got, want) = (shared_part(&r.json()), shared_part(&js));
-        assert_eq!(got["findings"], want["findings"], "C139 on {app} {base:?}");
-        assert_eq!(got, want, "C139 on {app} {base:?}");
+    for (case, root, base) in cases {
+        let r = run_checks(&c139_options(&root, "fixture", base), &registry()).unwrap();
+        let got = crate::recorded::scrub(shared_part(&r.json()));
+        let want = crate::recorded::expect(case, &got);
+        assert_eq!(got, want, "C139 {case}");
     }
 }

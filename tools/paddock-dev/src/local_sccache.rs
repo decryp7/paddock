@@ -3,8 +3,10 @@
 //! `RUSTC_WRAPPER` is set by this tool for the builds it starts (the push gates, `./dev gen check`, heavy's own build) and by
 //! `eval "$(./dev sccache env)"` for an agent's own cargo calls; never in the user's shell. One server on sccache's default port,
 //! started on demand, with sccache's local disk cache (`SCCACHE_DIR`, `SCCACHE_CACHE_SIZE` from the environment, which the
-//! machine's shell profile already sets). No service. The backend is one setting, `PADDOCK_SCCACHE_BACKEND`: `local` (the default)
-//! or `s3` (sccache's own S3 support, for a shared cache such as RustFS; [`S3`]). The server is started with a listed environment
+//! machine's shell profile already sets). No service. The backend is one setting, `PADDOCK_SCCACHE_BACKEND`: `auto` (the default: the
+//! local disk first with the shared RustFS store behind it, like CI's `s3` backend, when the credentials file is there and the store
+//! answers its health check; the local disk alone, with a notice or warning naming the cause, when not; [`choose`]), `local`
+//! (the disk only) or `s3` (sccache's own S3 support alone, for a shared cache such as RustFS; [`S3`]). The server is started with a listed environment
 //! ([`PASS`]) so no other remote-backend variable (`SCCACHE_REDIS*` and the like) ever reaches it, and a server already running on the
 //! port with another cache or folder is left alone and not used. S3 credentials are read from an env file outside the repository
 //! (or the caller's `AWS_*` variables), handed to the server only, never printed or logged: the output says `configured` or `missing`.
@@ -19,6 +21,13 @@
 use crate::ci_setup_rust::{SCCACHE_VERSION, pin_for, sha256_file};
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall, tail};
 use crate::tool_cache;
+use paddock_ci_config::settings::declared::{
+    PADDOCK_SCCACHE_S3_BUCKET, PADDOCK_SCCACHE_S3_ENDPOINT, PADDOCK_SCCACHE_S3_PREFIX, PADDOCK_SCCACHE_S3_REGION, PADDOCK_SCCACHE_S3_SSL,
+};
+use paddock_ci_config::settings::sccache::{CI_KEY_ENV, basedir_vars, ci_prefix, multilevel_settings, s3_endpoint, survival_vars};
+use paddock_ci_config::settings::{EnvMap, Layered, Settings};
+use paddock_ci_config::settings::{PADDOCK_SCCACHE, PADDOCK_SCCACHE_BACKEND, PADDOCK_SCCACHE_ENV_FILE, PADDOCK_SCCACHE_RELEASES};
+use paddock_env::MapVars;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -28,6 +37,25 @@ const PASS: [&str; 1] = ["SCCACHE_SERVER_PORT"];
 
 /// The cache size when the environment names none (the machine's profile sets 60G; the research note's start size is 30 GiB).
 pub const DEFAULT_SIZE: &str = "30G";
+
+/// The shared store's bucket when `PADDOCK_SCCACHE_S3_BUCKET` names none.
+pub const DEFAULT_S3_BUCKET: &str = match PADDOCK_SCCACHE_S3_BUCKET.default {
+    Some(v) => v,
+    None => panic!("PADDOCK_SCCACHE_S3_BUCKET declares no default"),
+};
+
+/// What `--show-adv-stats` prints as the cache location of a server started with the two-level chain (sccache 0.19.0, measured).
+pub const MULTILEVEL_LOCATION: &str = "Multi-level (2 levels)";
+
+/// The key prefix of this machine's S3 level: CI's own for the same OS and arch (`paddock-ci/<OS>-<arch>`,
+/// [`ci_prefix`], the one definition), so a local build can reuse what CI stored and CI what a local build
+/// stored. (CI's release and tag builds never read the store, so a local write can never reach a release.)
+pub fn default_prefix() -> String {
+    ci_prefix(crate::ci_setup_rust::host_runner_os(), std::env::consts::ARCH)
+}
+
+/// The prefix the local servers used before [`default_prefix`]: a server still running with it is ours and is restarted once.
+const LEGACY_PREFIX: &str = "paddock";
 
 /// The server's port: the caller's `SCCACHE_SERVER_PORT`, else sccache's default.
 pub fn server_port(env: &HashMap<String, String>) -> String {
@@ -98,7 +126,7 @@ fn off(reason: impl Into<String>, warn: bool) -> Outcome {
 /// A choice that turns the wrapper off before anything is touched: CI, `PADDOCK_SCCACHE=off`, a wrapper the caller set.
 pub fn declined(env: &HashMap<String, String>) -> Option<String> {
     let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
-    if env.get("PADDOCK_SCCACHE").is_some_and(|v| v == "off") {
+    if env.get(PADDOCK_SCCACHE.name).is_some_and(|v| v == "off") {
         Some("PADDOCK_SCCACHE=off".into())
     } else if set("CI") || set("GITHUB_ACTIONS") {
         Some("this is a CI run (CI keeps its own setup-rust)".into())
@@ -147,7 +175,7 @@ pub fn install_path(env: &HashMap<String, String>) -> Result<PathBuf, String> {
 
 /// The S3 settings of the shared cache (all but the credentials are plain settings, safe to print). Variables:
 /// `PADDOCK_SCCACHE_S3_BUCKET` (required), `PADDOCK_SCCACHE_S3_ENDPOINT` (`host:port`, required), `PADDOCK_SCCACHE_S3_REGION` (default
-/// `auto`), `PADDOCK_SCCACHE_S3_SSL` (`true` or `false`, default `false`), `PADDOCK_SCCACHE_S3_PREFIX` (default `paddock`).
+/// `auto`), `PADDOCK_SCCACHE_S3_SSL` (`true` or `false`, default `false`), `PADDOCK_SCCACHE_S3_PREFIX` (default CI's for this OS and arch, [`default_prefix`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct S3 {
     /// The bucket.
@@ -174,12 +202,23 @@ pub enum Backend {
     },
     /// An S3-compatible object store (RustFS, MinIO), through sccache's own S3 support.
     S3(S3),
+    /// The local disk first with the S3 store behind it (sccache's multi-level chain `disk,s3`), as CI's `s3` backend. The disk is
+    /// a sibling folder of the plain one ([`crate::ci_setup_rust::s3_tier_of`]), so what S3 backfills never reaches the plain folder.
+    Tiered {
+        /// `SCCACHE_DIR` of the first level.
+        dir: String,
+        /// `SCCACHE_CACHE_SIZE`.
+        size: String,
+        /// The second level.
+        s3: S3,
+    },
 }
 
 impl Backend {
-    /// The settings the server runs with and the builds see (never a credential).
+    /// The settings the server runs with (never a credential).
     pub fn vars(&self) -> Vec<(String, String)> {
         match self {
+            Backend::Tiered { dir, size, s3 } => multilevel_settings(dir, size, &s3.bucket, &s3.endpoint, s3.ssl, &s3.prefix),
             Backend::Local { dir, size } => vec![("SCCACHE_DIR".into(), dir.clone()), ("SCCACHE_CACHE_SIZE".into(), size.clone())],
             Backend::S3(s) => vec![
                 ("SCCACHE_BUCKET".into(), s.bucket.clone()),
@@ -191,9 +230,26 @@ impl Backend {
         }
     }
 
+    /// The settings a build sees: the same, except that a tiered server's builds get the local disk only (no chain, no bucket, no key),
+    /// so a server a later rustc starts itself serves from the disk instead of failing for lack of keys (as CI's `s3_build_settings`).
+    pub fn build_vars(&self) -> Vec<(String, String)> {
+        match self {
+            Backend::Tiered { dir, size, .. } => {
+                vec![("SCCACHE_DIR".into(), dir.clone()), ("SCCACHE_CACHE_SIZE".into(), size.clone())]
+            }
+            other => other.vars(),
+        }
+    }
+
     /// A line for a person: no credential in it.
     pub fn describe(&self) -> String {
         match self {
+            Backend::Tiered { dir, size, s3 } => {
+                format!(
+                    "local disk {dir} ({size}), then S3 {} bucket {} prefix {}",
+                    s3.endpoint, s3.bucket, s3.prefix
+                )
+            }
             Backend::Local { dir, size } => format!("local disk {dir} ({size})"),
             Backend::S3(s) => format!("S3 {} bucket {} prefix {}", s.endpoint, s.bucket, s.prefix),
         }
@@ -204,36 +260,156 @@ impl Backend {
     /// (`Local disk: "<dir>"`), and for S3 `s3, name: <bucket>, prefix: /<prefix>/`. A prefix of its own never matches another's, and
     /// the folder `/a/b` never matches `/a/b2` or `/x/a/b`. (sccache's stats do not print the S3 endpoint.)
     pub fn matches_stats(&self, stats: &str) -> bool {
+        if let Backend::Tiered { dir, s3, .. } = self {
+            // The location line alone names no setup (any chain says it): the disk folder and the second level are read from the level
+            // lines, so another folder, bucket or prefix is not reported as ours (ER-33).
+            return location(stats).as_deref() == Some(MULTILEVEL_LOCATION)
+                && level(stats, "L0 (disk)").as_deref() == Some(format!("Local disk: \"{dir}\"").as_str())
+                && level(stats, "L1 (s3)").as_deref()
+                    == Some(format!("s3, name: {}, prefix: /{}/", s3.bucket, s3.prefix.trim_matches('/')).as_str());
+        }
         let want = match self {
+            Backend::Tiered { .. } => unreachable!("answered above"),
             Backend::Local { dir, .. } => format!("Local disk: \"{dir}\""),
             Backend::S3(s) => format!("s3, name: {}, prefix: /{}/", s.bucket, s.prefix.trim_matches('/')),
         };
-        stats
-            .lines()
-            .any(|l| l.strip_prefix("Cache location").is_some_and(|rest| rest.trim() == want))
+        location(stats).as_deref() == Some(want.as_str())
     }
+}
+
+/// The `Cache location` line of `--show-adv-stats`.
+fn location(stats: &str) -> Option<String> {
+    stats
+        .lines()
+        .find_map(|l| l.strip_prefix("Cache location"))
+        .map(|r| r.trim().to_string())
+}
+
+/// The description line of one level of a multi-level server (`  L0 (disk)   Local disk: "<dir>"`), without its label. The descriptions
+/// follow the `Cache location` line; the per-level counter lines (`  L0 (disk) hits   0`) come before it and start with the same label,
+/// so only the lines after the location line are read (sccache 0.19.0, measured), and a line whose rest is not separated from the
+/// label by a gap is a counter, not a description.
+fn level(stats: &str, label: &str) -> Option<String> {
+    stats
+        .lines()
+        .skip_while(|l| !l.starts_with("Cache location"))
+        .skip(1)
+        .find_map(|l| l.trim_start().strip_prefix(label).filter(|r| r.starts_with("  ")))
+        .map(|r| r.trim().to_string())
+}
+
+/// Whether the stats are those of a server of ours that runs the chain on `plain_dir`'s sibling folder (what an `auto` run that fell back
+/// to the disk keeps while the store is down: its second level fails soft). Another disk folder, or a chain whose second level is not an
+/// S3 bucket, is not ours.
+fn chain_on(stats: &str, plain_dir: &str) -> bool {
+    location(stats).as_deref() == Some(MULTILEVEL_LOCATION)
+        && level(stats, "L0 (disk)").as_deref() == Some(format!("Local disk: \"{}\"", crate::ci_setup_rust::s3_tier_of(plain_dir)).as_str())
+        && level(stats, "L1 (s3)").is_some_and(|l| l.starts_with("s3, name: "))
 }
 
 /// The backend the environment asks for, or the cause and next step.
 pub fn backend(env: &HashMap<String, String>) -> Result<Backend, String> {
     let get = |k: &str| env.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
-    match get("PADDOCK_SCCACHE_BACKEND").unwrap_or("local") {
+    match get(PADDOCK_SCCACHE_BACKEND.name).unwrap_or("local") {
         "local" => Ok(Backend::Local {
             dir: cache_dir(env)?,
             size: cache_size(env),
         }),
         "s3" => {
-            let need = |k: &str| get(k).map(str::to_string).ok_or(format!("PADDOCK_SCCACHE_BACKEND=s3 needs {k}"));
+            let vars = EnvMap(env);
+            let st = Settings::new(&vars);
+            let need = |d: &paddock_ci_config::settings::Decl| st.get(d).ok_or(format!("PADDOCK_SCCACHE_BACKEND=s3 needs {}", d.name));
             Ok(Backend::S3(S3 {
-                bucket: need("PADDOCK_SCCACHE_S3_BUCKET")?,
-                endpoint: need("PADDOCK_SCCACHE_S3_ENDPOINT")?,
-                region: get("PADDOCK_SCCACHE_S3_REGION").unwrap_or("auto").to_string(),
-                ssl: get("PADDOCK_SCCACHE_S3_SSL") == Some("true"),
-                prefix: get("PADDOCK_SCCACHE_S3_PREFIX").unwrap_or("paddock").to_string(),
+                bucket: need(PADDOCK_SCCACHE_S3_BUCKET)?,
+                endpoint: need(PADDOCK_SCCACHE_S3_ENDPOINT)?,
+                region: st.get_or_default(PADDOCK_SCCACHE_S3_REGION).unwrap_or_default(),
+                ssl: st.is_on(PADDOCK_SCCACHE_S3_SSL),
+                prefix: st.get(PADDOCK_SCCACHE_S3_PREFIX).unwrap_or_else(default_prefix),
             }))
         }
-        other => Err(format!("PADDOCK_SCCACHE_BACKEND is `{other}`; it is local or s3")),
+        other => Err(format!("PADDOCK_SCCACHE_BACKEND is `{other}`; it is auto, local or s3")),
     }
+}
+
+/// Why the shared store is not used by an `auto` run, and how loudly: no credentials file is a choice (a notice); a file that is
+/// wrong or a store that does not answer is a warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fallback {
+    /// `::warning::` rather than `::notice::`.
+    pub warn: bool,
+    /// One sentence, never with a key in it.
+    pub why: String,
+}
+
+/// The health check of the store before a run uses it: CI's own ([`crate::ci_setup_rust::s3_health_call`]), so the two never differ. It
+/// is bounded in full (connect, DNS included, and total time) by curl's limits.
+pub fn s3_alive(s3: &S3, env: &HashMap<String, String>) -> Result<(), String> {
+    let url = crate::ci_setup_rust::s3_health_url(s3.ssl, &s3.endpoint);
+    let ran = crate::ci_setup_rust::s3_health_call(&url).run(env, &mut std::io::sink());
+    crate::ci_setup_rust::s3_health_verdict(&url, ran)
+}
+
+/// The backend this run uses. `auto` (the default) is the local disk first with the shared store behind it ([`Backend::Tiered`])
+/// when the credentials are there and `probe` says the store answers, else the local disk with the [`Fallback`] cause; `local` and
+/// `s3` are as asked ([`backend`]). The endpoint and bucket are `PADDOCK_SCCACHE_S3_ENDPOINT` and `PADDOCK_SCCACHE_S3_BUCKET` (the
+/// same names CI's variables carry), else [`DEFAULT_S3_BUCKET`] for the bucket. The endpoint has no default (ER-62): unset, the run is the
+/// local disk with a warning that names where to set it.
+pub fn choose(env: &HashMap<String, String>, probe: &dyn Fn(&S3) -> Result<(), String>) -> Result<(Backend, Option<Fallback>), String> {
+    let get = |k: &str| env.get(k).map(|v| v.trim()).filter(|v| !v.is_empty());
+    if get(PADDOCK_SCCACHE_BACKEND.name).is_some_and(|b| b != "auto") {
+        return backend(env).map(|b| (b, None));
+    }
+    let (dir, size) = (cache_dir(env)?, cache_size(env));
+    let local = |why: String, warn: bool| {
+        Ok((
+            Backend::Local {
+                dir: dir.clone(),
+                size: size.clone(),
+            },
+            Some(Fallback { warn, why }),
+        ))
+    };
+    match read_creds(env) {
+        Ok(c) if c.status() == "configured" => {}
+        Ok(_) => {
+            return local(
+                "no S3 credentials (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment or in ~/.config/paddock/sccache-s3.env); the shared cache is not set up on this machine".into(),
+                false,
+            );
+        }
+        Err(e) => return local(e, true),
+    }
+    // The environment first, then the credentials file, then the declared defaults.
+    let from_file = file_settings(env);
+    let file_vars = from_file.iter().fold(MapVars::new(), |v, (k, x)| v.with(k, x.as_str()));
+    let process = EnvMap(env);
+    let layered = Layered(&[&process, &file_vars]);
+    let setting = Settings::new(&layered);
+    // The one reading of the endpoint variable (`parse_endpoint`, ER-22): `http://host:port`, `https://host:port` or `host:port`.
+    let (tls, host_port) = match s3_endpoint(&setting) {
+        Ok(v) => v,
+        Err(e) => return local(e, true),
+    };
+    let s3 = S3 {
+        bucket: setting.get_or_default(PADDOCK_SCCACHE_S3_BUCKET).unwrap_or_default(),
+        endpoint: host_port,
+        region: "auto".into(),
+        ssl: tls,
+        prefix: Settings::new(&process)
+            .get(PADDOCK_SCCACHE_S3_PREFIX)
+            .unwrap_or_else(default_prefix),
+    };
+    if let Err(e) = probe(&s3) {
+        return local(e, true);
+    }
+    Ok((
+        Backend::Tiered {
+            dir: crate::ci_setup_rust::s3_tier_of(&dir),
+            size,
+            s3,
+        },
+        None,
+    ))
 }
 
 /// The S3 credentials: where they are read from, and whether they are there. A value never appears in this type's `Debug` output
@@ -241,6 +417,8 @@ pub fn backend(env: &HashMap<String, String>) -> Result<Backend, String> {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Creds {
     pairs: Vec<(String, String)>,
+    /// The key file was used while the caller's environment also held `AWS_*` variables, which are ignored for sccache.
+    env_ignored: bool,
 }
 
 impl std::fmt::Debug for Creds {
@@ -250,6 +428,11 @@ impl std::fmt::Debug for Creds {
 }
 
 impl Creds {
+    /// Whether the caller's own `AWS_*` variables were left out because the key file's keys were used (said once by [`prepare`]).
+    pub fn env_ignored(&self) -> bool {
+        self.env_ignored
+    }
+
     /// `configured` or `missing`: the only thing ever printed about them.
     pub fn status(&self) -> &'static str {
         if self.pairs.iter().any(|(k, v)| k == "AWS_ACCESS_KEY_ID" && !v.is_empty())
@@ -271,7 +454,7 @@ impl Creds {
 /// `~/.config/paddock/sccache-s3.env` (mode 600; two lines, `AWS_ACCESS_KEY_ID=...` and `AWS_SECRET_ACCESS_KEY=...`).
 pub fn env_file(env: &HashMap<String, String>) -> Result<PathBuf, String> {
     let get = |k: &str| env.get(k).filter(|v| !v.is_empty());
-    if let Some(f) = get("PADDOCK_SCCACHE_ENV_FILE") {
+    if let Some(f) = get(PADDOCK_SCCACHE_ENV_FILE.name) {
         return Ok(PathBuf::from(f));
     }
     let base = match (get("XDG_CONFIG_HOME"), get("HOME")) {
@@ -295,22 +478,49 @@ pub fn parse_env_file(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Reads the credentials: the caller's `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (for example exported from the macOS
-/// keychain by the user: `security find-generic-password -s paddock-sccache-s3 -w`), else the env file. A file that group or others
-/// can read is refused (it holds a secret).
+/// The store's own settings the credentials file may hold, besides the keys: the Gitea repository variables `./dev setup` copies there
+/// (ER-62). Neither is a secret (a test checks the declarations).
+pub const FILE_SETTINGS: [&str; 2] = [PADDOCK_SCCACHE_S3_ENDPOINT.name, PADDOCK_SCCACHE_S3_BUCKET.name];
+
+/// The store's own settings in the credentials file: the optional lines named by [`FILE_SETTINGS`]
+/// (not secret; any other line is left to [`parse_env_file`] or ignored). They rank after the environment and before the defaults.
+pub fn parse_env_settings(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let l = l.trim().strip_prefix("export ").unwrap_or(l.trim());
+            let (k, v) = l.split_once('=')?;
+            let (k, v) = (k.trim(), v.trim().trim_matches(['"', '\'']));
+            (FILE_SETTINGS.contains(&k) && !v.is_empty()).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// [`parse_env_settings`] of the credentials file; none when there is no file or it cannot be read (the credentials check says why).
+fn file_settings(env: &HashMap<String, String>) -> Vec<(String, String)> {
+    env_file(env)
+        .ok()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .map(|t| parse_env_settings(&t))
+        .unwrap_or_default()
+}
+
+/// Reads the credentials: the key file first (the machine's declared key: `~/.config/paddock/sccache-s3.env`; a file that group or others
+/// can read is refused, it holds a secret), and only when it holds none the caller's `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (for
+/// example exported from the macOS keychain: `security find-generic-password -s paddock-sccache-s3 -w`). A stray `AWS_*` in the
+/// caller's shell, another project's login, never outranks the file ([`Creds::env_ignored`]).
 pub fn read_creds(env: &HashMap<String, String>) -> Result<Creds, String> {
     let from_env: Vec<(String, String)> = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"]
         .iter()
         .filter_map(|k| env.get(*k).filter(|v| !v.is_empty()).map(|v| (k.to_string(), v.clone())))
         .collect();
-    let c = Creds { pairs: from_env };
-    if c.status() == "configured" {
-        return Ok(c);
-    }
+    let from_env = Creds {
+        pairs: from_env,
+        env_ignored: false,
+    };
     let file = env_file(env)?;
     let text = match std::fs::read_to_string(&file) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Creds { pairs: Vec::new() }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(from_env),
         Err(e) => return Err(format!("cannot read the credentials file {}: {e}", file.display())),
     };
     #[cfg(unix)]
@@ -325,9 +535,11 @@ pub fn read_creds(env: &HashMap<String, String>) -> Result<Creds, String> {
             ));
         }
     }
-    Ok(Creds {
+    let from_file = Creds {
         pairs: parse_env_file(&text),
-    })
+        env_ignored: !from_env.pairs.is_empty(),
+    };
+    Ok(if from_file.status() == "configured" { from_file } else { from_env })
 }
 
 /// The folder the server runs in, uses as its temporary folder and writes its error log in: `<tool cache>/sccache-run`, tool-owned and
@@ -354,6 +566,8 @@ struct Server<'a> {
     creds: Option<&'a Creds>,
     /// `SCCACHE_LOG`: the caller's, else `warn`.
     log_level: String,
+    /// [`basedir_vars`] for this checkout: the server reads them once, when it starts.
+    basedirs: Vec<(String, String)>,
 }
 
 impl Server<'_> {
@@ -373,20 +587,14 @@ impl Server<'_> {
             .env("SCCACHE_LOG", self.log_level.as_str())
             .timeout(Duration::from_secs(60));
         let creds = self.creds.map(Creds::pairs).unwrap_or_default();
-        server_env(c, &self.backend.vars(), true, matches!(self.backend, Backend::S3(_)), creds)
+        server_env(
+            c,
+            &[self.backend.vars(), self.basedirs.clone()].concat(),
+            true,
+            matches!(self.backend, Backend::S3(_) | Backend::Tiered { .. }),
+            creds,
+        )
     }
-}
-
-/// The two settings that keep the server we start the only one: it never exits on its own (a build that finds none would start one
-/// with the build's environment, and for S3 without the keys, and that one would replace ours and fail), and with S3 there is no
-/// instance-metadata lookup (with no keys it hangs for about 75 s before it fails). Builds get these too (`ready_vars`, setup-rust's
-/// `$GITHUB_ENV`), so a server a build starts anyway behaves the same way. Never a credential.
-pub(crate) fn survival_vars(s3: bool) -> Vec<(String, String)> {
-    let mut v = vec![("SCCACHE_IDLE_TIMEOUT".to_string(), "0".to_string())];
-    if s3 {
-        v.push(("AWS_EC2_METADATA_DISABLED".to_string(), "true".to_string()));
-    }
-    v
 }
 
 /// The one place a sccache server gets its environment (ER-22, rule 55: the agents' local server and CI's setup-rust both start
@@ -408,6 +616,67 @@ pub(crate) fn server_env(mut c: ToolCall, settings: &[(String, String)], survive
     c
 }
 
+/// The checkouts a local server should treat as one: exactly this repository's worktrees, the main checkout included
+/// (`git worktree list --porcelain` run in `cwd`, so wherever they live on disk), never a sibling folder that is another repository.
+/// One server serves every worktree and reads its base folders only when it starts, so [`prepare`] compares this list with the one
+/// the server started with and restarts it when a worktree came or went. Sorted: the same set is the same stamp. A folder that is
+/// gone (prunable) is left out; not a repository, or git failing, gives no bases.
+pub(crate) fn worktree_roots(cwd: &Path) -> Vec<String> {
+    let Ok(text) = crate::worktree::git::git_at(cwd).text(&["worktree", "list", "--porcelain"]) else {
+        return Vec::new();
+    };
+    let mut roots: Vec<String> = crate::worktree::git::parse_worktrees(&text)
+        .into_iter()
+        .filter(|w| !w.prunable)
+        .map(|w| w.path)
+        .collect();
+    roots.sort();
+    roots
+}
+
+/// The file that records what the server on our port was started with (in its own folder, beside its log).
+fn stamp_file(run: &Path) -> PathBuf {
+    run.join("start-stamp")
+}
+
+/// What the server reads once at its start and its stats cannot confirm: the base folders and the S3 key prefix.
+pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> String {
+    let bases = basedirs
+        .iter()
+        .find(|(k, _)| k == "SCCACHE_BASEDIRS")
+        .map_or("", |(_, v)| v.as_str());
+    let prefix = match backend {
+        Backend::Tiered { s3, .. } | Backend::S3(s3) => s3.prefix.as_str(),
+        Backend::Local { .. } => "",
+    };
+    format!("bases={bases}\nprefix={prefix}\n")
+}
+
+/// Whether a running server of ours is stopped and started again: it is ours (by its stats) and what it started with is not what
+/// this call wants (a recorded stamp that differs, or none: an older server, once).
+pub(crate) fn must_restart(ours: bool, recorded: Option<&str>, wanted: &str) -> bool {
+    ours && recorded != Some(wanted)
+}
+
+/// The same backend with another S3 key prefix (the prefix a recorded or an older server was started with); others unchanged.
+fn with_prefix(b: &Backend, prefix: &str) -> Backend {
+    match b {
+        Backend::Tiered { dir, size, s3 } => Backend::Tiered {
+            dir: dir.clone(),
+            size: size.clone(),
+            s3: S3 {
+                prefix: prefix.into(),
+                ..s3.clone()
+            },
+        },
+        Backend::S3(s3) => Backend::S3(S3 {
+            prefix: prefix.into(),
+            ..s3.clone()
+        }),
+        other => other.clone(),
+    }
+}
+
 /// The folder beside the sccache binary that holds the shim, so the shim can be called `sccache`.
 const SHIM_DIR: &str = "shim";
 
@@ -424,11 +693,42 @@ const SHIM_DIR: &str = "shim";
 /// lockfile).
 fn shim_text(bin: &Path) -> String {
     let real = bin.display().to_string().replace('\'', r"'\''");
+    let key_env: String = CI_KEY_ENV.iter().map(|(k, v)| format!("export {k}={v}; ")).collect();
     format!(
-        "#!/bin/sh\n\
+        "#!/bin/bash\n\
 # Written by `./dev sccache env` (tools/paddock-dev/src/local_sccache.rs, shim_text): sccache for everything but a Windows (MSVC) C compile.\n\
+# A rustc compile goes to sccache only when OUR server listens (never sccache's own auto-start, which would run with the caller's\n\
+# environment). With none up, the launcher recorded by `./dev sccache env` starts ours (one start at a time), and when it is still\n\
+# down the compile runs plain rustc, so a build never fails because of the cache. The start lock holds its starter's pid: a lock whose\n\
+# starter is gone is taken at once, a live starter keeps it whatever its age, and one without a pid goes after two minutes.\n\
+# Known limits (all small, none worth more machinery): `kill -0` fails also for a live process of another account, which reads as dead,\n\
+# right here because the folder is in the user's home and its starter is this user's; a pid that another process reused after its\n\
+# starter died keeps the lock until that process ends, and every compile meanwhile runs plain rustc, so the first compile that finds\n\
+# the lock over two minutes old says once, naming the pid; two takers of a dead lock (one can remove the lock the other just made)\n\
+# may start the launcher twice, which is harmless (\"Address in use\" is handled).\n\
 case \"$(basename -- \"$1\")\" in\n\
-  rustc | rustc.exe) exec '{real}' \"$@\" ;;\n\
+  rustc | rustc.exe)\n\
+    port=${{SCCACHE_SERVER_PORT:-4226}}\n\
+    up() {{ (exec 3<>/dev/tcp/127.0.0.1/\"$port\") 2>/dev/null; }}\n\
+    if ! up; then\n\
+      run=\"$(dirname -- \"$0\")/../../../../sccache-run\"\n\
+      dev=$(cat \"$run/launcher\" 2>/dev/null)\n\
+      lock=\"$run/start.lock\"\n\
+      if [ -f \"$lock/pid\" ]; then\n\
+        kill -0 \"$(cat \"$lock/pid\" 2>/dev/null)\" 2>/dev/null || {{ rm -f \"$lock/pid\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null; }}\n\
+      else\n\
+        find \"$lock\" -maxdepth 0 -mmin +2 -exec rmdir {{}} \\; 2>/dev/null\n\
+      fi\n\
+      if [ -x \"$dev\" ] && mkdir \"$lock\" 2>/dev/null; then\n\
+        echo \"$$\" >\"$lock/pid.$$\" && mv \"$lock/pid.$$\" \"$lock/pid\"\n\
+        \"$dev\" sccache env >/dev/null 2>&1 </dev/null\n\
+        rm -f \"$lock/pid\" \"$lock/pid.$$\" \"$lock/said\"; rmdir \"$lock\" 2>/dev/null\n\
+      elif [ -f \"$lock/pid\" ] && [ ! -e \"$lock/said\" ] && [ -n \"$(find \"$lock\" -maxdepth 0 -mmin +2 2>/dev/null)\" ]; then\n\
+        : >\"$lock/said\" && echo \"sccache shim: the cache server start lock has been held for over 2 minutes by pid $(cat \"$lock/pid\" 2>/dev/null); compiles run uncached until it ends\" >&2\n\
+      fi\n\
+    fi\n\
+    if up; then {key_env}exec '{real}' \"$@\"; fi\n\
+    exec \"$@\" ;;\n\
   clang-cl | clang-cl.exe | cl | cl.exe) exec \"$@\" ;;\n\
 esac\n\
 for a in \"$@\"; do\n\
@@ -465,15 +765,105 @@ fn write_shim(bin: &Path) -> std::io::Result<()> {
     if std::fs::read_to_string(&target).is_ok_and(|t| t == text) {
         return Ok(());
     }
-    std::fs::create_dir_all(target.parent().unwrap_or(Path::new(".")))?;
-    let tmp = target.with_extension(format!("tmp{}", std::process::id()));
-    std::fs::write(&tmp, &text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    Ok(paddock_env::write_atomic_created(&target, text.as_bytes(), &mut |tmp| {
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(f)
+    })?)
+}
+
+/// The program the shim runs, as `<launcher> sccache env`, to start our server when none listens: the primary checkout's `./dev` script
+/// (it picks the binary for its own hash by itself). Not this run's binary: that is a held hard link removed when the run ends. `None`
+/// when `from` is no repository or the script is not there.
+pub(crate) fn launcher_for(from: &Path) -> Option<PathBuf> {
+    let primary = crate::worktree::git::Repo::discover(from).ok()?.primary;
+    let dev = primary.join("dev");
+    dev.is_file().then_some(dev)
+}
+
+/// Records [`launcher_for`] in the run folder for the shim; returns whether one was written (nothing is written, and an older file stays,
+/// when there is none).
+pub(crate) fn record_launcher(run: &Path, from: &Path) -> bool {
+    launcher_for(from).is_some_and(|dev| std::fs::write(run.join("launcher"), dev.display().to_string()).is_ok())
+}
+
+/// What [`ensure_machine_config`] found or did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineConfig {
+    /// The file was made or updated (it is this tool's own).
+    Written,
+    /// The file already says this.
+    Current,
+    /// A file of somebody else's is there; it is not touched.
+    Foreign,
+}
+
+/// The first line of the file [`ensure_machine_config`] owns.
+const MACHINE_CONFIG_MARK: &str = "# Written by `./dev sccache env` (local_sccache::ensure_machine_config); remove the file to stop.";
+
+/// Puts `[build] rustc-wrapper = <shim>` into `<worktree root>/.cargo/config.toml`. Cargo reads the `.cargo/config.toml` of every folder
+/// above where it runs, so every cargo of every worktree, in any shell (an agent's fresh shell too, where `eval "$(./dev sccache env)"` is
+/// never run), uses the shim; the environment's `RUSTC_WRAPPER` still wins (cargo's rule, so CI's own is untouched, and CI's checkouts
+/// are not below this root). It is the machine's file, not the repository's: Windows cannot start an extensionless script as
+/// `build.rustc-wrapper`. A file that is not this tool's (no first-line mark) is left alone.
+///
+/// # Errors
+///
+/// The file or its folder cannot be written.
+pub fn ensure_machine_config(root: &Path, shim: &Path) -> std::io::Result<MachineConfig> {
+    let file = root.join(".cargo").join("config.toml");
+    let text = format!("{MACHINE_CONFIG_MARK}\n[build]\nrustc-wrapper = {:?}\n", shim.display().to_string());
+    match std::fs::read_to_string(&file) {
+        Ok(t) if t == text => return Ok(MachineConfig::Current),
+        Ok(t) if !t.starts_with(MACHINE_CONFIG_MARK) => return Ok(MachineConfig::Foreign),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
-    std::fs::rename(&tmp, &target)
+    std::fs::create_dir_all(root.join(".cargo"))?;
+    paddock_env::write_atomic_created(&file, text.as_bytes(), &mut |tmp| {
+        std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)
+    })?;
+    Ok(MachineConfig::Written)
+}
+
+/// Writes the machine file for a ready wrapper and says so (one line; a failure is a warning with its next step, never a stop).
+pub fn say_machine_config(env: &HashMap<String, String>, ready: &Ready) {
+    let Some(shim) = ready.vars.iter().find(|(k, _)| k == "RUSTC_WRAPPER").map(|(_, v)| PathBuf::from(v)) else {
+        return;
+    };
+    let Some(root) = machine_config_root(env) else {
+        eprintln!(
+            "::notice::local-sccache: no worktree root is set (git config paddock.worktreeRoot), so a bare cargo in a fresh shell is not wrapped; run `eval \"$(./dev sccache env)\"` in the shell that builds"
+        );
+        return;
+    };
+    match ensure_machine_config(&root, &shim) {
+        Ok(MachineConfig::Written) => eprintln!(
+            "local-sccache: every cargo below {} now uses the wrapper ({}/.cargo/config.toml); an explicit RUSTC_WRAPPER still wins",
+            root.display(),
+            root.display()
+        ),
+        Ok(MachineConfig::Current) => {}
+        Ok(MachineConfig::Foreign) => eprintln!(
+            "::warning::local-sccache: {}/.cargo/config.toml is not this tool's, so it is not changed. Next: add `[build] rustc-wrapper = \"{}\"` to it, or move it",
+            root.display(),
+            shim.display()
+        ),
+        Err(e) => eprintln!("::warning::local-sccache: cannot write {}/.cargo/config.toml: {e}", root.display()),
+    }
+}
+
+/// The worktree root the machine file goes to: `git config paddock.worktreeRoot` of the repository the caller is in, else
+/// `PADDOCK_WORKTREE_ROOT` ([`crate::worktree::ops::resolve_root`]); `None` when neither is set.
+pub fn machine_config_root(env: &HashMap<String, String>) -> Option<PathBuf> {
+    let get = |k: &str| env.get(k).cloned();
+    let repo = crate::worktree::git::Repo::discover(&std::env::current_dir().ok()?).ok()?;
+    crate::worktree::ops::resolve_root(&repo, None, &get).ok()
 }
 
 /// A gate's path (`Install::Never`) writes nothing (ER-45): a missing or stale shim is a reason with its next step.
@@ -490,11 +880,12 @@ fn check_shim(bin: &Path) -> Result<(), String> {
 
 /// The variables a build gets: the wrapper, the settings the server runs with and the two that keep a server a build starts itself
 /// from replacing ours or hanging (never a credential).
-fn ready_vars(bin: &Path, backend: &Backend) -> Vec<(String, String)> {
+fn ready_vars(bin: &Path, backend: &Backend, basedirs: &[(String, String)]) -> Vec<(String, String)> {
     let mut vars = vec![("RUSTC_WRAPPER".to_string(), rustc_wrapper_for(bin).display().to_string())];
-    vars.extend(backend.vars());
+    vars.extend(backend.build_vars());
+    vars.extend(basedirs.iter().cloned());
     vars.push(("SCCACHE_IGNORE_SERVER_IO_ERROR".into(), "1".into()));
-    vars.extend(survival_vars(matches!(backend, Backend::S3(_))));
+    vars.extend(survival_vars(matches!(backend, Backend::S3(_) | Backend::Tiered { .. })));
     vars
 }
 
@@ -614,7 +1005,7 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
     let pin = pin_for(os, arch).ok_or_else(|| format!("there is no pinned sccache {SCCACHE_VERSION} for {os} {arch}"))?;
     std::fs::create_dir_all(bin.parent().unwrap_or(Path::new("."))).map_err(|e| format!("cannot make the tool folder: {e}"))?;
     let base = env
-        .get("PADDOCK_SCCACHE_RELEASES")
+        .get(PADDOCK_SCCACHE_RELEASES.name)
         .cloned()
         .unwrap_or_else(|| "https://github.com/mozilla/sccache/releases/download".into());
     install_from(&bin, &base, pin.target, pin.ext, pin.sha256, env)?;
@@ -627,11 +1018,17 @@ fn ensure_binary(env: &HashMap<String, String>, install: Install) -> Result<Path
 /// Makes the wrapper ready: the pinned binary, one server on the default port for the chosen backend (started when none runs). Never
 /// fails a build: every problem is an [`Outcome::Off`] with its cause and next step.
 pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
+    prepare_in(env, install, std::env::current_dir().ok().as_deref())
+}
+
+/// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
+/// so no test reads the machine's real worktree list (ER-14, ER-46).
+fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
     if let Some(why) = declined(env) {
         return off(why, false);
     }
     let started = std::time::Instant::now();
-    let backend = match backend(env) {
+    let (backend, fallback) = match choose(env, &|s3| s3_alive(s3, env)) {
         Ok(b) => b,
         Err(e) => {
             return off(
@@ -640,9 +1037,23 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
             );
         }
     };
+    if let Some(f) = &fallback {
+        eprintln!(
+            "::{}::local-sccache: the shared S3 cache is not used: {}; this build uses the local disk cache only. Next: docs/dev-setup.md, \"Local sccache\"",
+            if f.warn { "warning" } else { "notice" },
+            f.why
+        );
+    }
     let creds = match &backend {
-        Backend::S3(_) => match read_creds(env) {
-            Ok(c) if c.status() == "configured" => Some(c),
+        Backend::S3(_) | Backend::Tiered { .. } => match read_creds(env) {
+            Ok(c) if c.status() == "configured" => {
+                if c.env_ignored() {
+                    eprintln!(
+                        "::notice::local-sccache: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in your environment are ignored for sccache; the key file's keys are used (docs/dev-setup.md, \"Local sccache\")"
+                    );
+                }
+                Some(c)
+            }
             Ok(_) => {
                 return off(
                     "the S3 credentials are missing (AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in the environment or in ~/.config/paddock/sccache-s3.env). Next: see docs/dev-setup.md, \"Local sccache\", or use PADDOCK_SCCACHE_BACKEND=local".to_string(),
@@ -674,12 +1085,13 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
             true,
         );
     }
-    if let Backend::Local { dir, .. } = &backend
+    if let Backend::Local { dir, .. } | Backend::Tiered { dir, .. } = &backend
         && let Err(e) = std::fs::create_dir_all(dir)
     {
         return off(format!("cannot make the cache folder {dir}: {e}. Next: fix SCCACHE_DIR"), true);
     }
     let log = error_log(&run);
+    let basedirs = basedir_vars(&cwd.map(worktree_roots).unwrap_or_default(), cfg!(windows));
     let server = Server {
         bin: &bin,
         run: &run,
@@ -690,6 +1102,7 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
             .filter(|l| !l.is_empty())
             .cloned()
             .unwrap_or_else(|| "warn".into()),
+        basedirs: basedirs.clone(),
     };
     let where_log = format!("The server's log: {}", log.display());
     let long_path = if run.as_os_str().len() > SHORT_RUN_PATH {
@@ -703,6 +1116,9 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
     // At most two starts: a server whose startup write check failed once stays read-only for its whole life (sccache 0.19.0
     // `RemoteStorage::check`), so it is stopped and started once more; still read-only, the wrapper is off.
     let mut restarted = false;
+    let mut upgraded = false;
+    let mut rebased = false;
+    let stamp = start_stamp(&backend, &basedirs);
     loop {
         let start_log = run.join(format!("start-{}.log", std::process::id()));
         // The server outlives this process and would hold a pipe open, so its starter writes to a file.
@@ -710,7 +1126,7 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
         // A server already listening is not started again: the start would only fail with "Address in use" and write that to the
         // running server's error log, the log every warning names (247 times in two days, docs/research/2026-11-19-sccache.md).
         // After a restart of our own server the port is started without asking.
-        let start = if !restarted && listening(env) {
+        let start = if !restarted && !upgraded && !rebased && listening(env) {
             Ok(crate::ci_tool::Ran {
                 success: true,
                 how: "already listening".into(),
@@ -729,6 +1145,10 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
                 })
         };
         let _ = std::fs::remove_file(&start_log);
+        if started_here {
+            // What this server started with, so a later call can tell when the worktree list or the prefix changed.
+            let _ = std::fs::write(stamp_file(&run), &stamp);
+        }
         let stats = server.call("--show-adv-stats").run(env, &mut std::io::sink());
         let (start, stats) = match (start, stats) {
             (Ok(s), Ok(t)) if s.success && t.success => (s, t),
@@ -751,7 +1171,45 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
             }
         };
         let _ = start;
-        if !backend.matches_stats(&stats.stdout) {
+        // A plain-disk server on this tool's own folder, while this run wants the chain: it was started when the store was down (an `auto`
+        // run that fell back), so it is replaced once, now that the store answers; left alone, every later build would be uncached
+        // for good (the server never exits on its own).
+        if !upgraded
+            && let Backend::Tiered { dir, .. } = &backend
+            && location(&stats.stdout) == Some(format!("Local disk: \"{}\"", dir.strip_suffix("-s3").unwrap_or(dir)))
+        {
+            upgraded = true;
+            eprintln!(
+                "::notice::local-sccache: the server on port {} runs the plain local disk (it was started while the shared store was down); stopping it and starting it with the store behind the disk",
+                server_port(env)
+            );
+            let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+            continue;
+        }
+        // The base folders and the key prefix are read once, at the server's start. A server of ours (by its stats, with the prefix it
+        // was started with or the one older servers used) that started with another list is stopped through its own client and
+        // started again; builds meanwhile keep going (`SCCACHE_IGNORE_SERVER_IO_ERROR`). Only `./dev sccache env`: a gate's path
+        // never restarts a server another build may be using.
+        if !rebased && !started_here && matches!(install, Install::OnDemand) {
+            let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
+            let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
+            let ours = backend.matches_stats(&stats.stdout)
+                || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats.stdout))
+                || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats.stdout);
+            if must_restart(ours, recorded.as_deref(), &stamp) {
+                rebased = true;
+                eprintln!(
+                    "::notice::local-sccache: the server on port {} was started with other base folders or another key prefix (a worktree came or went, or the prefix changed); stopping it and starting it with the current ones",
+                    server_port(env)
+                );
+                let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+                continue;
+            }
+        }
+        // An `auto` run that fell back to the disk (the store is down now) keeps a server of ours that already runs the chain: its
+        // second level fails soft (`l0`), and stopping it would throw away a working cache.
+        let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats.stdout, dir));
+        if !backend.matches_stats(&stats.stdout) && !keeps_chain {
             return off(
                 format!(
                     "the sccache server on port {} does not use this cache ({}); it is not touched. Next: stop it yourself (`sccache --stop-server`) or leave the wrapper off. {where_log}",
@@ -800,8 +1258,13 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
     if let Err(why) = shim {
         return off(why, true);
     }
+    if matches!(install, Install::OnDemand)
+        && let Some(cwd) = cwd
+    {
+        record_launcher(&run, cwd);
+    }
     Outcome::Ready(Ready {
-        vars: ready_vars(&bin, &backend),
+        vars: ready_vars(&bin, &backend, &basedirs),
         bin,
     })
 }
@@ -893,9 +1356,42 @@ pub fn shell_lines(ready: &Ready) -> Vec<String> {
         .collect()
 }
 
+/// The error code and message of an S3 error body (`<Code>AccessDenied</Code><Message>..</Message>`), for a log line: both are the
+/// server's words about the request, never the key.
+pub fn s3_error(body: &str) -> String {
+    let tag = |t: &str| {
+        body.split(&format!("<{t}>"))
+            .nth(1)
+            .and_then(|r| r.split(&format!("</{t}>")).next())
+            .map(str::to_string)
+    };
+    match (tag("Code"), tag("Message")) {
+        (Some(c), Some(m)) => format!(" ({c}: {})", m.chars().take(200).collect::<String>()),
+        (Some(c), None) => format!(" ({c})"),
+        _ => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_s3_error_body_gives_its_code_and_message_and_never_more() {
+        let body = "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code><Message>no</Message><Key>secret</Key></Error>";
+        assert_eq!(s3_error(body), " (AccessDenied: no)");
+        assert_eq!(s3_error("<Code>Slow</Code>"), " (Slow)");
+        assert_eq!(s3_error("not xml"), "");
+        let long = format!("<Code>C</Code><Message>{}</Message>", "m".repeat(300));
+        assert_eq!(s3_error(&long).len(), " (C: )".len() + 200);
+    }
+
     use super::*;
+
+    /// [`super::prepare`] from a folder that is no repository: no worktree of the machine is read (ER-14, ER-46).
+    fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
+        static HERE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let here = HERE.get_or_init(|| tempfile::tempdir().unwrap());
+        prepare_in(env, install, Some(here.path()))
+    }
 
     fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -952,7 +1448,14 @@ mod tests {
             ("PADDOCK_SCCACHE_S3_ENDPOINT", "h:1"),
         ]))
         .unwrap();
-        assert!(s3.matches_stats("Cache location                  s3, name: b1, prefix: /paddock/\n"));
+        assert!(s3.matches_stats(&format!(
+            "Cache location                  s3, name: b1, prefix: /{}/\n",
+            default_prefix()
+        )));
+        assert!(
+            !s3.matches_stats("Cache location                  s3, name: b1, prefix: /paddock/\n"),
+            "the older default is another prefix"
+        );
         assert!(!s3.matches_stats(local));
     }
 
@@ -989,11 +1492,12 @@ mod tests {
 
     fn child_of(arg: &str, backend: &Backend, parent: &HashMap<String, String>) -> Vec<(String, String)> {
         let server = Server {
-            bin: Path::new("/h/tools/sccache/0.19.0/sccache"),
+            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
             run: Path::new("/h/sccache-run"),
             backend,
             creds: None,
             log_level: "warn".into(),
+            basedirs: Vec::new(),
         };
         server
             .call(arg)
@@ -1068,7 +1572,7 @@ mod tests {
         );
         // A build that has to start a server itself gets the same two protections.
         for b in [&local, &s3] {
-            let vars = ready_vars(Path::new("/b/sccache"), b);
+            let vars = ready_vars(Path::new("/b/sccache"), b, &[]);
             assert!(vars.contains(&("SCCACHE_IDLE_TIMEOUT".into(), "0".into())), "{vars:?}");
             assert!(
                 vars.iter()
@@ -1076,7 +1580,7 @@ mod tests {
                 "never a key"
             );
         }
-        assert!(ready_vars(Path::new("/b/sccache"), &s3).contains(&("AWS_EC2_METADATA_DISABLED".into(), "true".into())));
+        assert!(ready_vars(Path::new("/b/sccache"), &s3, &[]).contains(&("AWS_EC2_METADATA_DISABLED".into(), "true".into())));
     }
 
     #[test]
@@ -1111,6 +1615,7 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let starts = |n: u32| dir.join(format!("starts-{n}"));
         let location = match foreign_location {
+            Some(l) if l.starts_with(MULTILEVEL_LOCATION) => format!("{CHAIN_COUNTERS}Cache location                  {l}"),
             Some(l) => format!("Cache location                  {l}"),
             None => "Cache location                  Local disk: \"{env:SCCACHE_DIR}\"".to_string(),
         };
@@ -1121,7 +1626,7 @@ mod tests {
         };
         let mut fake = StandIn::new(dir, "sccache")
             .records_args()
-            .stdout("sccache 0.19.0")
+            .stdout("sccache 0.20.1")
             .when_args(&["--stop-server"], Actions::new())
             .when(
                 &Case::new()
@@ -1348,7 +1853,7 @@ mod tests {
         let e = env(&[
             ("PADDOCK_SCCACHE_BACKEND", "s3"),
             ("PADDOCK_SCCACHE_S3_BUCKET", "sccache-paddock"),
-            ("PADDOCK_SCCACHE_S3_ENDPOINT", "172.16.1.220:15000"),
+            ("PADDOCK_SCCACHE_S3_ENDPOINT", "192.0.2.10:15000"),
         ]);
         let vars = backend(&e).unwrap().vars();
         assert!(vars.contains(&("SCCACHE_BUCKET".into(), "sccache-paddock".into())));
@@ -1364,11 +1869,21 @@ mod tests {
         let text = "# keys\nexport AWS_ACCESS_KEY_ID=\"AKIAEXAMPLE\"\nAWS_SECRET_ACCESS_KEY='s3cr3t'\nSCCACHE_REDIS=redis://x\n";
         let got = parse_env_file(text);
         assert_eq!(got.len(), 2, "no other line reaches the server: {got:?}");
-        let c = Creds { pairs: got };
+        let c = Creds {
+            pairs: got,
+            env_ignored: false,
+        };
         assert_eq!(c.status(), "configured");
         let shown = format!("{c:?}");
         assert!(!shown.contains("AKIAEXAMPLE") && !shown.contains("s3cr3t"), "{shown}");
-        assert_eq!(Creds { pairs: Vec::new() }.status(), "missing");
+        assert_eq!(
+            Creds {
+                pairs: Vec::new(),
+                env_ignored: false
+            }
+            .status(),
+            "missing"
+        );
     }
 
     #[cfg(unix)]
@@ -1456,7 +1971,7 @@ mod tests {
         let stage = home.path().join("stage").join(&name);
         std::fs::create_dir_all(&stage).unwrap();
         let packed = paddock_testkit::StandIn::new(&stage, "sccache")
-            .stdout("sccache 0.19.0")
+            .stdout("sccache 0.20.1")
             .files()
             .unwrap();
         paddock_testkit::exe::write_program(stage.join(&packed.program_name), packed.bundled()).unwrap();
@@ -1483,7 +1998,7 @@ mod tests {
         assert!(!bin.exists(), "nothing is put in place");
         install_from(&bin, &url, "t", "tar.gz", &sum, &e).unwrap();
         assert!(bin.is_file());
-        assert_eq!(version_of(&bin, &e).as_deref(), Some("0.19.0"));
+        assert_eq!(version_of(&bin, &e).as_deref(), Some(SCCACHE_VERSION));
     }
 
     /// ER-33 and ER-47: cc-rs wraps `clang-cl` in whatever `RUSTC_WRAPPER` names when its file name is `sccache`, and sccache 0.19 answers
@@ -1492,13 +2007,15 @@ mod tests {
     #[cfg(unix)]
     mod shim {
         use super::super::*;
-        use paddock_testkit::{Actions, Installed, StandIn};
+        use paddock_testkit::{Actions, Case, Installed, StandIn};
 
         struct Rig {
             _d: tempfile::TempDir,
             sccache: Installed,
             compilers: Vec<Installed>,
             path: String,
+            /// A server "running" on a port of its own, which the shim finds before it hands a rustc compile to sccache.
+            listener: std::net::TcpListener,
         }
 
         fn rig() -> Rig {
@@ -1508,6 +2025,7 @@ mod tests {
                 std::fs::create_dir(&p).unwrap();
                 p
             };
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             let sccache = StandIn::new(&dir("a"), "sccache")
                 .when_args(&["clang-cl"], Actions::new().stderr("Compiler not supported").exit(1))
                 .records_args()
@@ -1528,6 +2046,7 @@ mod tests {
                 sccache,
                 compilers,
                 path,
+                listener,
             }
         }
 
@@ -1540,6 +2059,7 @@ mod tests {
                 let ran = ToolCall::new(self.shim().to_string_lossy())
                     .args(args.iter().copied())
                     .env("PATH", format!("{}:/usr/bin:/bin", self.path))
+                    .env("SCCACHE_SERVER_PORT", self.listener.local_addr().unwrap().port().to_string())
                     .run(&HashMap::new(), &mut std::io::sink())
                     .unwrap();
                 ran.success
@@ -1578,6 +2098,273 @@ mod tests {
             assert_eq!(r.seen("cc"), 0, "native C ran past sccache");
         }
 
+        /// sccache hashes every `CARGO_*` variable of a compile into its key, and CI's jobs have `CARGO_INCREMENTAL=0` and
+        /// `CARGO_TERM_COLOR=always` (setup-rust, the workflows). The shim gives sccache those two for a rustc compile, whatever the
+        /// caller's environment, so a local key equals CI's; cargo's own environment, and so its output and incremental builds, is not
+        /// changed (measured 2026-11-26: with them 166 of 308 keys were CI's stored entries, without 0).
+        #[test]
+        fn a_rustc_compile_reaches_sccache_with_the_cargo_variables_ci_hashes() {
+            let d = tempfile::tempdir().unwrap();
+            let dir = d.path().join("a");
+            std::fs::create_dir(&dir).unwrap();
+            let sccache = StandIn::new(&dir, "sccache")
+                .records_env(&["CARGO_INCREMENTAL", "CARGO_TERM_COLOR"])
+                .install()
+                .unwrap();
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            write_shim(sccache.program()).unwrap();
+            let shim = rustc_wrapper_for(sccache.program());
+            let call = |args: &[&str], envs: &[(&str, &str)]| {
+                let mut c = ToolCall::new(shim.to_string_lossy()).args(args.iter().copied());
+                for (k, v) in envs {
+                    c = c.env(*k, *v);
+                }
+                let port = listener.local_addr().unwrap().port().to_string();
+                assert!(
+                    c.env("PATH", "/usr/bin:/bin")
+                        .env("SCCACHE_SERVER_PORT", port)
+                        .run(&HashMap::new(), &mut std::io::sink())
+                        .unwrap()
+                        .success
+                );
+            };
+            call(&["rustc", "--version"], &[]);
+            call(&["/x/rustc", "-vV"], &[("CARGO_INCREMENTAL", "1"), ("CARGO_TERM_COLOR", "never")]);
+            call(&["cc", "-c", "a.c"], &[]);
+            let seen = sccache.invocations().unwrap();
+            let var = |i: usize, k: &str| seen[i].env.iter().find(|(n, _)| n == k).and_then(|(_, v)| v.clone());
+            for i in [0, 1] {
+                assert_eq!(var(i, "CARGO_INCREMENTAL").as_deref(), Some("0"), "{seen:?}");
+                assert_eq!(var(i, "CARGO_TERM_COLOR").as_deref(), Some("always"), "{seen:?}");
+            }
+            assert_eq!(var(2, "CARGO_INCREMENTAL"), None, "a C compile keeps the caller's environment");
+        }
+
+        /// A rustc compile in a fresh shell (nothing but a PATH): with our server up it goes through sccache; with none up the shim asks
+        /// the recorded launcher to start ours (never sccache's own auto-start, which would run with the caller's environment) and,
+        /// still none, or no launcher, runs rustc itself, so a build never fails because of the cache.
+        struct Fresh {
+            _d: tempfile::TempDir,
+            sccache: Installed,
+            rustc: Installed,
+            dev: Installed,
+            shim: PathBuf,
+            run: PathBuf,
+        }
+
+        fn fresh() -> Fresh {
+            fresh_with_dev(|dev| dev)
+        }
+
+        /// [`fresh`] with the stand-in launcher shaped by `shape` (a test that needs it to hold or to answer in a special way).
+        fn fresh_with_dev(shape: impl FnOnce(StandIn) -> StandIn) -> Fresh {
+            let d = tempfile::tempdir().unwrap();
+            // The tool cache's layout: <home>/tools/sccache/<version>/{sccache,shim/sccache} and <home>/sccache-run.
+            let home = d.path().join("home");
+            let bin_dir = home.join("tools").join("sccache").join("0.20.1");
+            let run = home.join("sccache-run");
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            std::fs::create_dir_all(&run).unwrap();
+            let other = |n: &str| {
+                let p = d.path().join(n);
+                std::fs::create_dir(&p).unwrap();
+                p
+            };
+            let sccache = StandIn::new(&bin_dir, "sccache").records_args().install().unwrap();
+            let rustc = StandIn::new(&other("r"), "rustc").records_args().install().unwrap();
+            let dev = shape(StandIn::new(&other("d"), "paddock-dev").records_args()).install().unwrap();
+            write_shim(sccache.program()).unwrap();
+            let shim = rustc_wrapper_for(sccache.program());
+            Fresh {
+                _d: d,
+                sccache,
+                rustc,
+                dev,
+                shim,
+                run,
+            }
+        }
+
+        impl Fresh {
+            /// One `rustc` compile the way cargo calls the wrapper, in a shell with no variable but PATH and the port.
+            fn compile(&self, port: u16) -> bool {
+                self.compile_output(port).success
+            }
+
+            /// [`Fresh::compile`] with the whole result (the shim's own words are on its stderr).
+            fn compile_output(&self, port: u16) -> crate::ci_tool::Ran {
+                ToolCall::new(self.shim.to_string_lossy())
+                    .args([self.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
+                    .env("PATH", "/usr/bin:/bin")
+                    .env("SCCACHE_SERVER_PORT", port.to_string())
+                    .run(&HashMap::new(), &mut std::io::sink())
+                    .unwrap()
+            }
+        }
+
+        #[test]
+        fn a_compile_in_a_fresh_shell_goes_through_sccache_when_our_server_is_up() {
+            let f = fresh();
+            let up = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            assert!(f.compile(up.local_addr().unwrap().port()));
+            assert_eq!(f.sccache.calls().unwrap().len(), 1, "sccache got the compile");
+            assert_eq!(f.rustc.calls().unwrap().len(), 0, "rustc was not run past it");
+            assert_eq!(f.dev.calls().unwrap().len(), 0, "nothing to start");
+        }
+
+        #[test]
+        fn with_no_server_the_recorded_launcher_starts_ours_once_and_a_server_that_stays_down_means_plain_rustc() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let down = super::free_port(); // a port nothing listens on and nobody else is given
+            assert!(f.compile(down), "the build never fails because the cache is down");
+            assert_eq!(
+                f.dev.calls().unwrap(),
+                [["sccache", "env"]],
+                "our launcher, no auto-start of sccache's own"
+            );
+            assert_eq!(
+                f.sccache.calls().unwrap().len(),
+                0,
+                "never a bare sccache client with nobody listening"
+            );
+            assert_eq!(f.rustc.calls().unwrap().len(), 1, "plain rustc ran the compile");
+            assert!(!f.run.join("start.lock").exists(), "the start lock is released");
+        }
+
+        /// Live-loss repro (case 6, reviewed ADR NEW-owned-records rev. 2): the shim removes a `start.lock` older than two minutes
+        /// whatever holds it (`find -mmin +2 ... rmdir`). A start of the server that takes longer (the launcher installs the pinned
+        /// sccache on demand) loses its lock to the next compile, which starts the launcher a second time. The holder here is a real
+        /// shim run whose launcher stand-in is up and waits for a file; the age is injected by backdating the lock's mtime, so
+        /// nothing waits for two real minutes (ER-12). The consequence in the ADR is small (a second start fails on the port); this
+        /// test pins only that a live holder keeps its lock.
+        #[test]
+        fn a_start_that_is_still_running_keeps_its_lock_whatever_its_age() {
+            let d_release = tempfile::tempdir().unwrap();
+            let (started, release) = (d_release.path().join("started"), d_release.path().join("release"));
+            let f = fresh_with_dev(|dev| {
+                dev.when(
+                    &Case::new().file_missing(&started),
+                    Actions::new().writes(&started, "up").waits_for_file(&release.to_string_lossy()),
+                )
+            });
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let down = super::free_port();
+            // Compile 1 starts the launcher and holds `start.lock` while the launcher runs.
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a test runs the shim under test as a child it waits for by its handle"
+            )]
+            let mut first = std::process::Command::new(&f.shim)
+                .args([f.rustc.program().to_string_lossy().as_ref(), "--crate-name", "x"])
+                .env("PATH", "/usr/bin:/bin")
+                .env("SCCACHE_SERVER_PORT", down.to_string())
+                .spawn()
+                .unwrap();
+            paddock_testkit::wait_for("the first start to be running", || started.exists().then_some(()));
+            let lock = f.run.join("start.lock");
+            assert!(lock.is_dir(), "premise: the running start holds the lock");
+            // Three minutes pass (injected): the start is still running.
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            // Compile 2 arrives.
+            assert!(f.compile(down));
+            let starts = f.dev.calls().unwrap().len();
+            std::fs::write(&release, "go").unwrap();
+            assert!(first.wait().unwrap().success());
+            assert_eq!(
+                starts, 1,
+                "a second compile took the lock of a start that was still running and started the launcher again"
+            );
+        }
+
+        #[test]
+        fn with_no_server_and_no_launcher_the_compile_runs_plain_rustc() {
+            let f = fresh();
+            let down = super::free_port(); // a port nothing listens on and nobody else is given
+            assert!(f.compile(down));
+            assert_eq!(f.rustc.calls().unwrap().len(), 1);
+            assert_eq!(f.sccache.calls().unwrap().len(), 0);
+        }
+
+        #[test]
+        fn a_start_that_another_compile_holds_is_not_repeated() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            std::fs::create_dir(f.run.join("start.lock")).unwrap();
+            let down = super::free_port(); // a port nothing listens on and nobody else is given
+            assert!(f.compile(down));
+            assert_eq!(
+                f.dev.calls().unwrap().len(),
+                0,
+                "the holder starts it; this compile runs plain rustc"
+            );
+            assert_eq!(f.rustc.calls().unwrap().len(), 1);
+        }
+
+        /// A lock whose recorded starter is gone (killed mid-start) is taken at once, not after two minutes; the compile that finds it
+        /// starts the launcher. The pid is one no process can have (above the pid range of every supported OS).
+        #[test]
+        fn a_dead_starters_lock_is_taken() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            std::fs::write(lock.join("pid"), "4294967294\n").unwrap();
+            let down = super::free_port();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 1, "the dead starter's lock was not taken");
+            assert!(!lock.exists(), "the taker releases the lock");
+        }
+
+        /// A lock without a pid file (an old shim's, or a start between `mkdir` and the pid) still goes by age, as before: two minutes.
+        /// The age is injected by backdating the folder (ER-12).
+        #[test]
+        fn an_old_lock_without_a_pid_goes_after_two_minutes() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            let down = super::free_port();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 0, "a young lock without a pid is held");
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            assert!(f.compile(down));
+            assert_eq!(f.dev.calls().unwrap().len(), 1, "an old lock without a pid was not taken");
+        }
+
+        /// A live holder that keeps the lock for over two minutes (a long start, or a pid that another process reused after the
+        /// starter died) makes every compile run plain rustc: the shim says so once, naming the holder, so the missed cache is not
+        /// silent. The holder here is this test process; the age is injected by backdating the lock (ER-12).
+        #[test]
+        fn a_lock_held_over_two_minutes_by_a_live_process_is_said_once_with_its_pid() {
+            let f = fresh();
+            std::fs::write(f.run.join("launcher"), f.dev.program().to_string_lossy().as_bytes()).unwrap();
+            let lock = f.run.join("start.lock");
+            std::fs::create_dir(&lock).unwrap();
+            let me = std::process::id();
+            std::fs::write(lock.join("pid"), format!("{me}\n")).unwrap();
+            let down = super::free_port();
+            let young = f.compile_output(down);
+            assert!(
+                young.success && !young.stderr.contains("start lock"),
+                "a young lock is silent: {}",
+                young.stderr
+            );
+            let three_min_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(180);
+            std::fs::File::open(&lock).unwrap().set_modified(three_min_ago).unwrap();
+            let first = f.compile_output(down);
+            assert!(first.success, "the compile still runs, uncached");
+            assert!(
+                first.stderr.contains("start lock") && first.stderr.contains(&format!("pid {me}")),
+                "an old lock held by a live process says who holds it: {}",
+                first.stderr
+            );
+            assert!(!f.compile_output(down).stderr.contains("start lock"), "said once");
+            assert_eq!(f.dev.calls().unwrap().len(), 0, "the live holder keeps its lock");
+        }
+
         /// Positive control: the stand-in sccache itself fails for `clang-cl`, so the test above can see the failure it guards.
         #[test]
         fn naming_sccache_itself_fails_the_clang_cl_compile() {
@@ -1606,9 +2393,9 @@ mod tests {
 
     #[test]
     fn off_unix_the_wrapper_is_the_binary_itself_and_on_unix_a_shim_beside_it() {
-        let bin = Path::new("/t/sccache/0.19.0/sccache");
+        let bin = Path::new("/t/sccache/0.20.1/sccache");
         assert_eq!(shim_for(bin, false), bin);
-        assert_eq!(shim_for(bin, true), Path::new("/t/sccache/0.19.0/shim/sccache"));
+        assert_eq!(shim_for(bin, true), Path::new("/t/sccache/0.20.1/shim/sccache"));
     }
 
     #[test]
@@ -1619,7 +2406,7 @@ mod tests {
             why.contains("cc-rs") && why.contains("clang-cl") && why.contains("./dev sccache env"),
             "{why}"
         );
-        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.19.0/shim/sccache")])).unwrap();
+        let ours = declined(&env(&[("RUSTC_WRAPPER", "/t/sccache/0.20.1/shim/sccache")])).unwrap();
         assert!(!ours.contains("cc-rs"), "our own shim is not the cause: {ours}");
         // Positive control: another wrapper gets the short message.
         let other = declined(&env(&[("RUSTC_WRAPPER", "/opt/bin/other")])).unwrap();
@@ -1656,7 +2443,7 @@ mod tests {
     #[test]
     fn every_lockfile_of_the_repository_has_a_cc_inside_the_documented_range() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let listed = crate::plan_repo::git_text(&root, &["ls-files", "*Cargo.lock"]).expect("git lists the lockfiles");
+        let listed = crate::git::git_text(&root, &["ls-files", "*Cargo.lock"]).expect("git lists the lockfiles");
         let locks: Vec<&str> = listed.lines().collect();
         assert!(locks.len() > 5, "the lockfiles were not found: {locks:?}");
         for l in locks {
@@ -1667,5 +2454,658 @@ mod tests {
                 "{l} locks cc {out:?}, outside {CC_RANGE:?}: re-read local_sccache::shim_text against that cc-rs, then widen CC_RANGE"
             );
         }
+    }
+
+    /// A stand-in S3 health endpoint that answers exactly one connection with `status` (a blocking accept: nothing sleeps and nothing
+    /// polls). Returns its port and the thread, which the test joins after the one check it is for.
+    fn health_server(status: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let thread = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = c.read(&mut buf);
+            let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+        });
+        (port, thread)
+    }
+
+    /// An environment with a credentials file of invented keys (mode 600) and the store at `port`.
+    fn s3_env(home: &Path, port: u16) -> HashMap<String, String> {
+        let file = home.join("sccache-s3.env");
+        std::fs::write(&file, "AWS_ACCESS_KEY_ID=fake-id-1\nAWS_SECRET_ACCESS_KEY=fake-secret-1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        env(&[
+            ("PATH", "/usr/bin:/bin"),
+            ("PADDOCK_SCCACHE_ENV_FILE", file.to_str().unwrap()),
+            ("PADDOCK_SCCACHE_S3_ENDPOINT", format!("127.0.0.1:{port}").as_str()),
+            ("SCCACHE_DIR", home.join("cache").to_str().unwrap()),
+        ])
+    }
+
+    #[test]
+    fn the_health_check_wants_a_2xx_answer_and_not_just_a_connect() {
+        // curl on Windows cannot open a socket without SystemRoot (Winsock loads its providers from it): the child gets what the
+        // caller has (ER-47), so the test's caller has it, as production's does. Without it every connect failed at once, "exit 7
+        // after 0 ms", against a listener that was already bound (train 19 trial, run 8560).
+        let mut e = env(&[("PATH", "/usr/bin:/bin")]);
+        e.extend(
+            paddock_proc::KEPT_ENV
+                .iter()
+                .filter(|k| **k != "PATH")
+                .filter_map(|k| std::env::var(k).ok().map(|v| (k.to_string(), v))),
+        );
+        let probe = |port: u16| {
+            s3_alive(
+                &S3 {
+                    bucket: "b".into(),
+                    endpoint: format!("127.0.0.1:{port}"),
+                    region: "auto".into(),
+                    ssl: false,
+                    prefix: "p".into(),
+                },
+                &e,
+            )
+        };
+        let (up, served_up) = health_server("200 OK");
+        let (half, served_half) = health_server("503 Service Unavailable");
+        assert_eq!(probe(up), Ok(()));
+        let why = probe(half).unwrap_err();
+        assert!(why.contains("503"), "{why}");
+        assert!(probe(free_port()).is_err(), "nothing listens there");
+        served_up.join().unwrap();
+        served_half.join().unwrap();
+    }
+
+    /// The default (user decision 2026-11-21): the local disk first, RustFS behind it, when the file is there and the store answers.
+    #[test]
+    fn the_default_is_the_local_disk_with_the_shared_store_behind_it() {
+        let home = tempfile::tempdir().unwrap();
+        let e = s3_env(home.path(), 1);
+        let (b, why) = choose(&e, &|_| Ok(())).unwrap();
+        assert_eq!(why, None);
+        let Backend::Tiered { dir, s3, .. } = &b else {
+            panic!("expected the tiered backend, got {b:?}")
+        };
+        assert_eq!(
+            dir,
+            &format!("{}-s3", home.path().join("cache").display()),
+            "a sibling folder, never the plain one"
+        );
+        assert_eq!((s3.bucket.as_str(), s3.endpoint.as_str()), (DEFAULT_S3_BUCKET, "127.0.0.1:1"));
+        let server: HashMap<_, _> = b.vars().into_iter().collect();
+        assert_eq!(server["SCCACHE_MULTILEVEL_CHAIN"], "disk,s3");
+        assert_eq!(server["SCCACHE_MULTILEVEL_WRITE_ERROR_POLICY"], "l0");
+        // The builds see the disk only: no chain, no bucket, no key (a server a later rustc starts serves from the disk).
+        let build: Vec<String> = b.build_vars().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(build, ["SCCACHE_DIR", "SCCACHE_CACHE_SIZE"]);
+        let all = format!("{:?}{:?}", b.vars(), b.build_vars());
+        assert!(!all.contains("fake-"), "a key is never a setting: {all}");
+        // The explicit choices are as asked, and never ask the store.
+        for (name, want_local) in [("local", true), ("s3", false)] {
+            let mut e2 = e.clone();
+            e2.insert("PADDOCK_SCCACHE_BACKEND".into(), name.into());
+            e2.insert("PADDOCK_SCCACHE_S3_BUCKET".into(), "b".into());
+            let (b2, why2) = choose(&e2, &|_| panic!("the store is not asked for `{name}`")).unwrap();
+            assert_eq!((matches!(b2, Backend::Local { .. }), why2), (want_local, None));
+        }
+    }
+
+    #[test]
+    fn without_the_credentials_file_or_with_a_store_that_is_down_the_disk_is_used_and_the_cause_is_named() {
+        let home = tempfile::tempdir().unwrap();
+        // No file: a choice, said as a notice.
+        let none = env(&[
+            ("PADDOCK_SCCACHE_ENV_FILE", home.path().join("absent.env").to_str().unwrap()),
+            ("SCCACHE_DIR", "/c"),
+        ]);
+        let (b, f) = choose(&none, &|_| panic!("no credentials, so the store is not asked")).unwrap();
+        assert!(matches!(b, Backend::Local { .. }));
+        let f = f.unwrap();
+        assert!(!f.warn && f.why.contains("no S3 credentials"), "{f:?}");
+        // A file but a store that does not answer: a warning that carries the probe's cause.
+        let e = s3_env(home.path(), 1);
+        let (b, f) = choose(&e, &|_| Err("the S3 health check http://x answered `HTTP/1.1 503`, not 2xx".into())).unwrap();
+        assert!(matches!(b, Backend::Local { .. }));
+        let f = f.unwrap();
+        assert!(f.warn && f.why.contains("503"), "{f:?}");
+        assert!(!format!("{f:?}").contains("fake-"), "a key is never in a cause");
+        // A file others can read is refused with its next step, and the disk is used.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file = e["PADDOCK_SCCACHE_ENV_FILE"].clone();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let (b, f) = choose(&e, &|_| Ok(())).unwrap();
+            assert!(matches!(b, Backend::Local { .. }));
+            assert!(f.unwrap().why.contains("chmod 600"));
+        }
+    }
+
+    /// `eval "$(./dev sccache env)"` with and without the config file, against a stand-in store and a stand-in sccache.
+    #[cfg(unix)]
+    #[test]
+    fn sccache_env_uses_the_shared_store_when_the_file_is_there_and_the_disk_alone_when_not() {
+        let chain = format!(
+            "{MULTILEVEL_LOCATION}\n  L0 (disk)                     Local disk: \"{{env:SCCACHE_DIR}}\"\n  L1 (s3)                       s3, name: {{env:SCCACHE_BUCKET}}, prefix: /{{env:SCCACHE_S3_KEY_PREFIX}}/"
+        );
+        let (home, mut e, bin) = fake(0, Some(&chain));
+        let (port, served) = health_server("200 OK");
+        e.extend(s3_env(home.path(), port));
+        let Outcome::Ready(ready) = prepare(&e, Install::Never) else {
+            panic!("not ready")
+        };
+        let dir = |r: &Ready| r.vars.iter().find(|(k, _)| k == "SCCACHE_DIR").map(|(_, v)| v.clone()).unwrap();
+        assert!(dir(&ready).ends_with("cache-s3"), "{ready:?}");
+        let lines = shell_lines(&ready).join("\n");
+        assert!(
+            !lines.contains("fake-") && !lines.contains("AWS_ACCESS") && !lines.contains("AWS_SECRET"),
+            "the keys go to the server only: {lines}"
+        );
+        assert!(calls(&bin).contains(&"--start-server".to_string()));
+        served.join().unwrap();
+        // Without the file: the plain disk folder, no failure.
+        let (_h2, mut e2, _bin2) = fake(0, None);
+        e2.insert(
+            "PADDOCK_SCCACHE_ENV_FILE".into(),
+            _h2.path().join("absent.env").display().to_string(),
+        );
+        let Outcome::Ready(plain) = prepare(&e2, Install::Never) else {
+            panic!("not ready")
+        };
+        assert!(dir(&plain).ends_with("cache"), "{plain:?}");
+    }
+
+    /// The part of a two-level server's `--show-adv-stats` that comes before the cache location, as sccache 0.19.0 prints it
+    /// (measured on a running server, 2026-11-22): the per-level counter lines, which start with the same labels as the level
+    /// description lines further down. A fixture without them cannot tell a reader of the descriptions from a reader of the counters.
+    const CHAIN_COUNTERS: &str = "Unsupported compiler calls            0\nAverage cache write               0.038 s\nMulti-level cache levels              2\n  L0 (disk) hits                      0\n  L0 (disk) misses                  179\n  L0 (disk) hit rate               0.00 %\n  L0 (disk) writes                  179\n  L0 (disk) write failures            0\n  L0 (disk) backfills from            0\n  L0 (disk) backfills to              0\n  L0 (disk) avg cache write       0.000 s\n  L0 (disk) avg cache read hit    0.000 s\n  L1 (s3) hits                        0\n  L1 (s3) misses                    179\n  L1 (s3) hit rate                 0.00 %\n  L1 (s3) writes                    179\n  L1 (s3) write failures              0\n  L1 (s3) backfills from              0\n  L1 (s3) backfills to                0\n  L1 (s3) avg cache write         0.052 s\n  L1 (s3) avg cache read hit      0.000 s\n\nNon-cacheable reasons:\nincremental                          17\n\n";
+
+    /// The stats of a server started with the two-level chain, as sccache 0.19.0 prints them (measured): the counters, then the
+    /// location line, then one description line per level.
+    fn chain_stats(l0_dir: &str, bucket: &str, prefix: &str) -> String {
+        format!(
+            "{CHAIN_COUNTERS}Cache location                  Multi-level (2 levels)\n  L0 (disk)                     Local disk: \"{l0_dir}\"\n  L1 (s3)                       s3, name: {bucket}, prefix: /{prefix}/\nEffective cache mode            ReadWrite\n"
+        )
+    }
+
+    /// A multi-level server is ours only when its disk folder, bucket and prefix are ours (ER-33): the location line alone names no setup.
+    #[test]
+    fn a_two_level_server_is_ours_only_with_this_folder_bucket_and_prefix() {
+        let home = tempfile::tempdir().unwrap();
+        let e = s3_env(home.path(), 1);
+        let (b, _) = choose(&e, &|_| Ok(())).unwrap();
+        let Backend::Tiered { dir, s3, .. } = &b else {
+            panic!("tiered expected")
+        };
+        assert!(
+            b.matches_stats(&chain_stats(dir, &s3.bucket, &s3.prefix)),
+            "the control: all three are ours"
+        );
+        assert!(
+            !b.matches_stats(&chain_stats("/elsewhere", &s3.bucket, &s3.prefix)),
+            "another disk folder"
+        );
+        assert!(!b.matches_stats(&chain_stats(dir, "other-bucket", &s3.prefix)), "another bucket");
+        assert!(!b.matches_stats(&chain_stats(dir, &s3.bucket, "other")), "another prefix");
+        assert!(
+            !b.matches_stats(&format!("{CHAIN_COUNTERS}Cache location                  Multi-level (2 levels)\n")),
+            "the location line alone says nothing"
+        );
+        assert!(
+            !b.matches_stats(&format!("{CHAIN_COUNTERS}Cache location                  Multi-level (2 levels)\n  L0 (disk)                     Local disk: \"{dir}\"\n  L1 (redis)                    Redis: x\n")),
+            "another second level"
+        );
+    }
+
+    /// RustFS was down at the first `sccache env`, so a plain-disk server was started; once it is back the next call replaces that server
+    /// (it is this tool's own: its folder is the plain one this tool uses) instead of leaving every build uncached for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_disk_server_started_while_the_store_was_down_is_replaced_when_it_is_back() {
+        use paddock_testkit::{Actions, Case, StandIn};
+        let home = tempfile::tempdir().unwrap();
+        let mut e = s3_env(home.path(), free_port());
+        e.insert("PADDOCK_DEV_HOME".into(), home.path().to_str().unwrap().into());
+        e.insert("PATH".into(), "/usr/bin:/bin".into());
+        e.insert("SCCACHE_SERVER_PORT".into(), free_port().to_string());
+        let plain = home.path().join("cache").display().to_string();
+        let bin = install_path(&e).unwrap();
+        let dir = bin.parent().unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let stopped = dir.join("stopped");
+        let rw = |a: Actions| a.stdout("Effective cache mode            ReadWrite");
+        let installed = StandIn::new(dir, "sccache")
+            .records_args()
+            .stdout("sccache 0.20.1")
+            .when_args(&["--start-server"], Actions::new())
+            .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
+            .when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_missing(&stopped),
+                rw(Actions::new().stdout_with(&format!("Cache location                  Local disk: \"{plain}\""))),
+            )
+            .when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_exists(&stopped),
+                rw(Actions::new()
+                    .stdout_with(&format!("{CHAIN_COUNTERS}Cache location                  Multi-level (2 levels)"))
+                    .stdout_with("  L0 (disk)                     Local disk: \"{env:SCCACHE_DIR}\"")
+                    .stdout_with("  L1 (s3)                       s3, name: {env:SCCACHE_BUCKET}, prefix: /{env:SCCACHE_S3_KEY_PREFIX}/")),
+            )
+            .install()
+            .unwrap();
+        write_shim(installed.program()).unwrap();
+        let dir_of = |o: &Outcome| match o {
+            Outcome::Ready(r) => r.vars.iter().find(|(k, _)| k == "SCCACHE_DIR").map(|(_, v)| v.clone()).unwrap(),
+            other => panic!("not ready: {other:?}"),
+        };
+        // 1. The store is down: the plain disk, and a server on it.
+        assert_eq!(dir_of(&prepare(&e, Install::Never)), plain);
+        assert!(!calls(&installed).contains(&"--stop-server".to_string()));
+        // 2. The store is back: the plain server is stopped and started again with the chain.
+        let (port, served) = health_server("200 OK");
+        e.insert("PADDOCK_SCCACHE_S3_ENDPOINT".into(), format!("127.0.0.1:{port}"));
+        let up = prepare(&e, Install::Never);
+        assert_eq!(dir_of(&up), format!("{plain}-s3"), "now the chain's disk folder");
+        let c = calls(&installed);
+        assert_eq!(c.iter().filter(|a| *a == "--stop-server").count(), 1, "one stop: {c:?}");
+        assert_eq!(
+            &c[c.len() - 2..],
+            ["--stop-server", "--start-server"],
+            "stopped, then started with the chain: {c:?}"
+        );
+        served.join().unwrap();
+    }
+
+    /// The store's endpoint and bucket may come from the credentials file (optional `PADDOCK_SCCACHE_S3_ENDPOINT` and
+    /// `PADDOCK_SCCACHE_S3_BUCKET` lines), after the environment and before the defaults.
+    #[test]
+    fn the_credentials_file_may_name_the_store_and_the_environment_wins() {
+        let home = tempfile::tempdir().unwrap();
+        let mut e = s3_env(home.path(), 1);
+        e.remove("PADDOCK_SCCACHE_S3_ENDPOINT");
+        let file = e["PADDOCK_SCCACHE_ENV_FILE"].clone();
+        let keys = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            format!("{keys}PADDOCK_SCCACHE_S3_ENDPOINT=http://198.51.100.7:9000\nPADDOCK_SCCACHE_S3_BUCKET=from-file\nOTHER=ignored\n"),
+        )
+        .unwrap();
+        let store = |e: &HashMap<String, String>| match choose(e, &|_| Ok(())).unwrap().0 {
+            Backend::Tiered { s3, .. } => (s3.endpoint, s3.bucket),
+            other => panic!("expected the tiered backend, got {other:?}"),
+        };
+        assert_eq!(
+            store(&e),
+            ("198.51.100.7:9000".to_string(), "from-file".to_string()),
+            "the file names the store"
+        );
+        e.insert("PADDOCK_SCCACHE_S3_BUCKET".into(), "from-env".into());
+        assert_eq!(store(&e).1, "from-env", "the environment outranks the file");
+        // Neither the environment nor the file: the bucket has a default; the endpoint has none, so the run is the local disk and the
+        // warning names the variable and where to set it (ER-62).
+        std::fs::write(&file, keys).unwrap();
+        e.remove("PADDOCK_SCCACHE_S3_BUCKET");
+        let (backend, fallback) = choose(&e, &|_| Ok(())).unwrap();
+        assert!(matches!(backend, Backend::Local { .. }), "{backend:?}");
+        let f = fallback.expect("a fallback cause");
+        assert!(
+            f.warn && f.why.contains("PADDOCK_SCCACHE_S3_ENDPOINT is not set") && f.why.contains("sccache-s3.env"),
+            "{f:?}"
+        );
+        assert_eq!(DEFAULT_S3_BUCKET, "sccache-paddock");
+    }
+
+    /// The key file is the machine's declared key: a stray `AWS_*` in the caller's shell (another project's login) never outranks it, and
+    /// is said once; with no file the caller's variables are still used.
+    #[test]
+    fn the_key_files_keys_outrank_the_callers_aws_variables() {
+        let home = tempfile::tempdir().unwrap();
+        let mut e = s3_env(home.path(), 1);
+        e.insert("AWS_ACCESS_KEY_ID".into(), "stray-id".into());
+        e.insert("AWS_SECRET_ACCESS_KEY".into(), "stray-secret".into());
+        let c = read_creds(&e).unwrap();
+        assert_eq!(
+            c.pairs(),
+            [
+                ("AWS_ACCESS_KEY_ID".to_string(), "fake-id-1".to_string()),
+                ("AWS_SECRET_ACCESS_KEY".to_string(), "fake-secret-1".to_string())
+            ]
+        );
+        assert!(c.env_ignored(), "the stray variables are said to be ignored");
+        assert!(!format!("{c:?}").contains("stray"), "no value in Debug");
+        let mut none = e.clone();
+        none.insert(
+            "PADDOCK_SCCACHE_ENV_FILE".into(),
+            home.path().join("absent.env").display().to_string(),
+        );
+        let c = read_creds(&none).unwrap();
+        assert_eq!(
+            c.pairs()[0],
+            ("AWS_ACCESS_KEY_ID".to_string(), "stray-id".to_string()),
+            "no file: the caller's variables"
+        );
+        assert!(!c.env_ignored());
+    }
+
+    /// The keys reach the server's start call and nothing else.
+    #[test]
+    fn the_keys_reach_the_servers_environment_only() {
+        let home = tempfile::tempdir().unwrap();
+        let e = s3_env(home.path(), 1);
+        let (b, _) = choose(&e, &|_| Ok(())).unwrap();
+        let creds = read_creds(&e).unwrap();
+        let server = Server {
+            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
+            run: Path::new("/h/sccache-run"),
+            backend: &b,
+            creds: Some(&creds),
+            log_level: "warn".into(),
+            basedirs: Vec::new(),
+        };
+        let child = server.call("--start-server").child_env(&env(&[("PATH", "/usr/bin")]));
+        assert_eq!(last(&child, "AWS_ACCESS_KEY_ID").as_deref(), Some("fake-id-1"));
+        assert_eq!(last(&child, "SCCACHE_MULTILEVEL_CHAIN").as_deref(), Some("disk,s3"));
+        assert_eq!(last(&child, "AWS_EC2_METADATA_DISABLED").as_deref(), Some("true"));
+        assert!(!format!("{creds:?}").contains("fake-"), "Debug masks the keys");
+    }
+
+    #[test]
+    fn the_server_and_the_build_get_the_checkout_as_a_base_folder_and_keep_the_manifest_paths_verbatim() {
+        let roots = vec![
+            "/v/wt/a".to_string(),
+            "/v/wt/b/".to_string(),
+            "/v/wt/a".to_string(),
+            "rel/c".to_string(),
+            String::new(),
+        ];
+        let vars = basedir_vars(&roots, false);
+        assert_eq!(
+            vars,
+            [
+                ("SCCACHE_BASEDIRS".to_string(), "/v/wt/a:/v/wt/b".to_string()),
+                (
+                    "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS".to_string(),
+                    "CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH".to_string()
+                )
+            ],
+            "absolute, once each, no trailing slash, ':' on a unix host; a relative path would stop the server from starting"
+        );
+        // The build's variables and the server's own start carry both.
+        let local = backend(&env(&[("SCCACHE_DIR", "/c"), ("PADDOCK_SCCACHE_BACKEND", "local")])).unwrap();
+        let build = ready_vars(Path::new("/b/sccache"), &local, &vars);
+        assert!(
+            build.iter().any(|(k, v)| k == "SCCACHE_BASEDIRS" && v == "/v/wt/a:/v/wt/b"),
+            "{build:?}"
+        );
+        assert!(build.iter().any(|(k, _)| k == "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS"), "{build:?}");
+        let server = Server {
+            bin: Path::new("/b/sccache"),
+            run: Path::new("/h/run"),
+            backend: &local,
+            creds: None,
+            log_level: "warn".into(),
+            basedirs: vars,
+        };
+        let child = server.call("--start-server").child_env(&env(&[("PATH", "/usr/bin")]));
+        assert_eq!(last(&child, "SCCACHE_BASEDIRS").as_deref(), Some("/v/wt/a:/v/wt/b"));
+        assert_eq!(
+            last(&child, "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS").as_deref(),
+            Some("CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH")
+        );
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) {
+        let out = crate::worktree::git::git_at(dir).text(args).unwrap_or_else(|e| panic!("{e}"));
+        drop(out);
+    }
+
+    fn repo_with(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        for a in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.email", "t@example.invalid"],
+            &["config", "user.name", "t"],
+            &["commit", "-q", "--allow-empty", "-m", "c"],
+        ] {
+            git_in(dir, a);
+        }
+    }
+
+    /// The bases are this repository's worktrees and nothing else: the repo's main checkout, its added worktrees (anywhere on disk),
+    /// and never a sibling folder that is another repository (2026-11-26: 77 unrelated bases, none of the agents' worktrees).
+    #[test]
+    fn the_bases_are_exactly_this_repositorys_worktrees_never_unrelated_sibling_repositories() {
+        let t = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(t.path()).unwrap();
+        let main = root.join("repos").join("main");
+        let unrelated = root.join("repos").join("unrelated");
+        repo_with(&main);
+        repo_with(&unrelated);
+        for w in ["wt-a", "wt-b"] {
+            git_in(
+                &main,
+                &["worktree", "add", "-q", "-b", w, root.join("elsewhere").join(w).to_str().unwrap()],
+            );
+        }
+        // Asked from inside a subfolder of a worktree, the same list, in sorted order (a stable stamp).
+        let from = root.join("elsewhere").join("wt-b");
+        let roots = worktree_roots(&from);
+        let want = [
+            root.join("elsewhere").join("wt-a"),
+            root.join("elsewhere").join("wt-b"),
+            main.clone(),
+        ];
+        // git prints `C:/...` on Windows: compared as paths, not as text (run 9129).
+        assert_eq!(roots.len(), want.len(), "{roots:?}");
+        for (got, want) in roots.iter().zip(&want) {
+            assert!(paddock_testkit::path::same_path(got, want), "{got} is not {}", want.display());
+        }
+        assert!(!roots.iter().any(|r| r.contains("unrelated")), "{roots:?}");
+        // Not a repository: no bases (never a guess from the folder's neighbours).
+        let bare = root.join("plain");
+        std::fs::create_dir_all(&bare).unwrap();
+        assert_eq!(worktree_roots(&bare), Vec::<String>::new());
+    }
+
+    /// The list the server is restarted with is the repository `prepare` runs in, whatever its worktrees are called: a worktree named
+    /// `old-...` made the restart test red on the dev machine, whose real list it read (run of 2026-12-09).
+    #[cfg(unix)]
+    #[test]
+    fn the_restart_records_the_repositorys_worktrees_even_when_one_is_named_old() {
+        let (_h, mut e, bin) = fake(0, None);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
+        let t = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(t.path()).unwrap();
+        let main = root.join("main");
+        repo_with(&main);
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "old-shots", root.join("old-shots").to_str().unwrap()],
+        );
+        assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main)), Outcome::Ready(_)));
+        assert_eq!(
+            calls(&bin),
+            ["--stop-server", "--start-server"],
+            "stopped, then started with the current list"
+        );
+        let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
+        let line = recorded.lines().find(|l| l.starts_with("bases=")).unwrap();
+        assert!(
+            line.contains("old-shots") && line != "bases=/old",
+            "the repository's own list is recorded: {recorded}"
+        );
+        drop(listener);
+    }
+
+    #[test]
+    fn the_local_prefix_is_ci_s_for_the_same_os_and_arch() {
+        assert_eq!(
+            default_prefix(),
+            ci_prefix(crate::ci_setup_rust::host_runner_os(), std::env::consts::ARCH)
+        );
+        assert!(default_prefix().starts_with("paddock-ci/"), "{}", default_prefix());
+        let home = tempfile::tempdir().unwrap();
+        let e = s3_env(home.path(), 1);
+        let (b, _) = choose(&e, &|_| Ok(())).unwrap();
+        let Backend::Tiered { s3, .. } = &b else { panic!("tiered") };
+        assert_eq!(s3.prefix, default_prefix());
+        let mut e2 = e.clone();
+        e2.insert("PADDOCK_SCCACHE_BACKEND".into(), "s3".into());
+        e2.insert("PADDOCK_SCCACHE_S3_BUCKET".into(), "b".into());
+        e2.insert("PADDOCK_SCCACHE_S3_ENDPOINT".into(), "h:1".into());
+        let Backend::S3(s) = backend(&e2).unwrap() else { panic!("s3") };
+        assert_eq!(s.prefix, default_prefix(), "one definition for both ways to the same default");
+    }
+
+    #[test]
+    fn a_server_is_restarted_only_when_it_is_ours_and_what_it_started_with_changed() {
+        assert!(must_restart(true, Some("old"), "new"), "the list changed");
+        assert!(must_restart(true, None, "new"), "an older server that never recorded it: once");
+        assert!(!must_restart(true, Some("same"), "same"), "nothing changed");
+        assert!(!must_restart(false, Some("old"), "new"), "a foreign server is never touched");
+    }
+
+    /// The stamp is the bases and the key prefix: the two things the server reads once and `--show-adv-stats` cannot confirm fully.
+    #[test]
+    fn the_start_stamp_names_the_bases_and_the_prefix() {
+        let local = Backend::Local {
+            dir: "/c".into(),
+            size: "1G".into(),
+        };
+        let t = Backend::Tiered {
+            dir: "/c-s3".into(),
+            size: "1G".into(),
+            s3: S3 {
+                bucket: "b".into(),
+                endpoint: "h:1".into(),
+                region: "auto".into(),
+                ssl: false,
+                prefix: "p/x".into(),
+            },
+        };
+        let b1 = basedir_vars(&["/w/a".into(), "/w/b".into()], false);
+        let b2 = basedir_vars(&["/w/a".into(), "/w/b".into(), "/w/c".into()], false);
+        assert_ne!(start_stamp(&local, &b1), start_stamp(&local, &b2));
+        assert_ne!(start_stamp(&t, &b1), start_stamp(&t, &b1).replace("p/x", "p/y"));
+        assert!(start_stamp(&t, &b1).contains("p/x") && start_stamp(&t, &b1).contains("/w/a:/w/b"));
+        assert_eq!(start_stamp(&t, &b1), start_stamp(&t, &b1));
+    }
+
+    /// A server on our port, ours by its stats, that was started with another list of bases: `./dev sccache env` stops it through its
+    /// own client (`--stop-server`, never a kill) and starts it again with the current list, once; the next call leaves it alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_server_started_with_other_bases_is_restarted_once_through_its_own_client() {
+        let (_h, mut e, bin) = fake(0, None);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+        let run = run_folder(&e).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
+        assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
+        assert_eq!(
+            calls(&bin),
+            ["--stop-server", "--start-server"],
+            "stopped, then started with the current list"
+        );
+        let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
+        assert!(!recorded.contains("bases=/old"), "the new list is recorded: {recorded}");
+        assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
+        assert_eq!(calls(&bin), ["--stop-server", "--start-server"], "unchanged: no second restart");
+        // The positive control: a recorded list that equals the current one is what stops the restarts.
+        drop(listener);
+    }
+    /// Cargo reads `.cargo/config.toml` of every folder above the one it runs in, so a file beside the worktrees puts the wrapper into every
+    /// cargo of every worktree, in any shell (a bare `cargo` in an agent's fresh shell too), without a line in the repository (Windows
+    /// cannot start an extensionless script as `build.rustc-wrapper`). The environment's `RUSTC_WRAPPER` still wins (cargo's own rule).
+    #[test]
+    fn the_wrapper_is_set_for_every_cargo_below_the_worktree_root_and_a_foreign_file_is_never_overwritten() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("wt");
+        let shim = Path::new("/h/tools/sccache/0.20.1/shim/sccache");
+        assert_eq!(ensure_machine_config(&root, shim).unwrap(), MachineConfig::Written);
+        let file = root.join(".cargo").join("config.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let parsed: toml::Table = text.parse().unwrap();
+        assert_eq!(
+            parsed["build"]["rustc-wrapper"].as_str(),
+            Some("/h/tools/sccache/0.20.1/shim/sccache"),
+            "{text}"
+        );
+        assert_eq!(
+            ensure_machine_config(&root, shim).unwrap(),
+            MachineConfig::Current,
+            "the same file is left alone"
+        );
+        let moved = Path::new("/h2/shim/sccache");
+        assert_eq!(
+            ensure_machine_config(&root, moved).unwrap(),
+            MachineConfig::Written,
+            "ours is updated"
+        );
+        assert!(std::fs::read_to_string(&file).unwrap().contains("/h2/shim/sccache"));
+        std::fs::write(&file, "[build]\njobs = 3\n").unwrap();
+        assert_eq!(
+            ensure_machine_config(&root, shim).unwrap(),
+            MachineConfig::Foreign,
+            "somebody's own config stays"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[build]\njobs = 3\n");
+    }
+    /// The launcher the shim runs to start our server when it is down must outlive the run that recorded it. A run's own binary is a
+    /// held hard link that is removed when the run ends (2026-11-26: the recorded launcher was always stale, so a down server meant plain
+    /// rustc for good), so the launcher is the primary checkout's `./dev` script: it stays while the repository does, from any worktree.
+    #[test]
+    fn the_recorded_launcher_is_the_primary_checkouts_dev_script_and_outlives_the_recording_run() {
+        let t = tempfile::tempdir().unwrap();
+        let root = paddock_env::winpath::real(t.path()).unwrap();
+        let main = root.join("main");
+        repo_with(&main);
+        git_in(
+            &main,
+            &["worktree", "add", "-q", "-b", "w1", root.join("wt").join("w1").to_str().unwrap()],
+        );
+        let w1 = root.join("wt").join("w1");
+        assert_eq!(
+            launcher_for(&w1),
+            None,
+            "no ./dev script in the repository: nothing is recorded (never a path that is not there)"
+        );
+        std::fs::write(main.join("dev"), "#!/bin/sh\n").unwrap();
+        assert_eq!(
+            launcher_for(&w1),
+            Some(main.join("dev")),
+            "from a worktree, the primary checkout's script"
+        );
+        std::fs::create_dir_all(main.join("crates")).unwrap();
+        assert_eq!(
+            launcher_for(&main.join("crates")),
+            Some(main.join("dev")),
+            "from a folder inside the primary checkout"
+        );
+        // The recording run: writes the file; nothing it holds is the launcher, so it exists after the run's own files are gone.
+        let run = root.join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        assert!(record_launcher(&run, &w1));
+        let recorded = PathBuf::from(std::fs::read_to_string(run.join("launcher")).unwrap());
+        assert_eq!(recorded, main.join("dev"));
+        assert!(recorded.is_file(), "still there after the recording run exits");
+        assert!(
+            !record_launcher(&run, &root.join("plain")),
+            "not a repository: nothing recorded, the old file is left"
+        );
+        assert_eq!(
+            std::fs::read_to_string(run.join("launcher")).unwrap(),
+            main.join("dev").display().to_string()
+        );
     }
 }

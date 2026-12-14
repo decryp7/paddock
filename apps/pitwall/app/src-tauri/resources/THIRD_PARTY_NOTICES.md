@@ -92,7 +92,7 @@ Licence expressions (packages):
 - bytemuck 1.25.2 — Zlib OR Apache-2.0 OR MIT [MIT-208]
 - byteorder 1.5.0 — Unlicense OR MIT [MIT-18]
 - byteorder-lite 0.1.0 — Unlicense OR MIT [MIT-18]
-- bytes 1.12.1 — MIT [MIT-87]
+- bytes 1.12.2 — MIT [MIT-87]
 - cairo-rs 0.18.5 — MIT [MIT-31]
 - cairo-sys-rs 0.18.2 — MIT [MIT-31]
 - camino 1.2.6 — MIT OR Apache-2.0 [MIT-49]
@@ -110,7 +110,7 @@ Licence expressions (packages):
 - combine 4.6.9 — MIT [MIT-166]
 - concurrent-queue 2.5.0 — Apache-2.0 OR MIT [MIT-49]
 - const-oid 0.10.2 — Apache-2.0 OR MIT [MIT-219]
-- cookie 0.18.2 — MIT OR Apache-2.0 [MIT-78]
+- cookie 0.18.3 — MIT OR Apache-2.0 [MIT-78]
 - core-foundation 0.10.1 — MIT OR Apache-2.0 [MIT-64]
 - core-foundation 0.9.4 — MIT OR Apache-2.0 [MIT-64]
 - core-foundation-sys 0.8.7 — MIT OR Apache-2.0 [MIT-64]
@@ -160,7 +160,7 @@ Licence expressions (packages):
 - dtoa-short 0.3.5 — MPL-2.0 [MPL-2.0-1]
 - dunce 1.0.5 — CC0-1.0 OR MIT-0 OR Apache-2.0 [MIT-0-1]
 - dyn-clone 1.0.20 — MIT OR Apache-2.0 [MIT-49]
-- email-encoding 0.4.3 — MIT OR Apache-2.0 [MIT-62]
+- email-encoding 0.4.4 — MIT OR Apache-2.0 [MIT-62]
 - email_address 0.2.9 — MIT [MIT-155]
 - embed_plist 1.2.2 — MIT OR Apache-2.0 [MIT-163]
 - endi 1.1.1 — MIT [MIT-49]
@@ -183,7 +183,7 @@ Licence expressions (packages):
 - foreign-types 0.5.0 — MIT OR Apache-2.0 [MIT-192]
 - foreign-types-macros 0.2.4 — MIT OR Apache-2.0 [MIT-192]
 - foreign-types-shared 0.3.1 — MIT OR Apache-2.0 [MIT-192]
-- form_urlencoded 1.2.2 — MIT OR Apache-2.0 [MIT-53]
+- form_urlencoded 1.2.3 — MIT OR Apache-2.0 [MIT-53]
 - fs4 0.13.1 — MIT OR Apache-2.0 [MIT-2]
 - futures-channel 0.3.34 — MIT OR Apache-2.0 [MIT-174]
 - futures-core 0.3.34 — MIT OR Apache-2.0 [MIT-174]
@@ -271,7 +271,7 @@ Licence expressions (packages):
 - keyring 4.2.0 — MIT OR Apache-2.0 [MIT-177]
 - keyring-core 1.0.1 — MIT OR Apache-2.0 [MIT-177]
 - lazy_static 1.5.1 — MIT OR Apache-2.0 [MIT-49]
-- lettre 0.11.24 — MIT [MIT-154]
+- lettre 0.11.26 — MIT [MIT-154]
 - libappindicator 0.9.0 — Apache-2.0 OR MIT [MIT-199]
 - libappindicator-sys 0.9.0 — Apache-2.0 OR MIT [MIT-5]
 - libc 0.2.191 — MIT OR Apache-2.0 [MIT-194]
@@ -353,7 +353,7 @@ Licence expressions (packages):
 - phf_generator 0.13.1 — MIT [MIT-220]
 - phf_macros 0.13.1 — MIT [MIT-220]
 - phf_shared 0.13.1 — MIT [MIT-220]
-- pin-project-lite 0.2.17 — Apache-2.0 OR MIT [MIT-49]
+- pin-project-lite 0.2.19 — Apache-2.0 OR MIT [MIT-49]
 - piper 0.2.5 — MIT OR Apache-2.0 [MIT-49]
 - plist 1.10.3 — MIT [MIT-95]
 - png 0.18.1 — MIT OR Apache-2.0 [MIT-131]
@@ -410,13 +410,13 @@ Licence expressions (packages):
 - security-framework-sys 2.17.0 — MIT OR Apache-2.0 [MIT-57]
 - selectors 0.38.0 — MPL-2.0 [MPL-2.0-2]
 - semver 1.0.28 — MIT OR Apache-2.0 [MIT-49]
-- serde 1.0.229 — MIT OR Apache-2.0 [MIT-49]
+- serde 1.0.230 — MIT OR Apache-2.0 [MIT-49]
 - serde-untagged 0.1.9 — MIT OR Apache-2.0 [MIT-49]
-- serde_core 1.0.229 — MIT OR Apache-2.0 [MIT-49]
-- serde_derive 1.0.229 — MIT OR Apache-2.0 [MIT-49]
+- serde_core 1.0.230 — MIT OR Apache-2.0 [MIT-49]
+- serde_derive 1.0.230 — MIT OR Apache-2.0 [MIT-49]
 - serde_derive_internals 0.29.1 — MIT OR Apache-2.0 [MIT-49]
 - serde_ignored 0.1.14 — MIT OR Apache-2.0 [MIT-49]
-- serde_json 1.0.154 — MIT OR Apache-2.0 [MIT-49]
+- serde_json 1.0.157 — MIT OR Apache-2.0 [MIT-49]
 - serde_path_to_error 0.1.20 — MIT OR Apache-2.0 [MIT-49]
 - serde_repr 0.1.21 — MIT OR Apache-2.0 [MIT-49]
 - serde_spanned 1.1.2 — MIT OR Apache-2.0 [MIT-74]
@@ -517,7 +517,7 @@ Licence expressions (packages):
 - untrusted 0.9.0 — ISC [ISC-18]
 - ureq 3.5.0 — MIT OR Apache-2.0 [MIT-37]
 - ureq-proto 0.6.5 — MIT OR Apache-2.0 [MIT-182]
-- url 2.5.8 — MIT OR Apache-2.0 [MIT-122]
+- url 2.5.9 — MIT OR Apache-2.0 [MIT-122]
 - urlpattern 0.6.0 — MIT [MIT-223]
 - utf8-zero 0.8.1 — MIT OR Apache-2.0 [MIT-49]
 - utf8_iter 1.0.4 — Apache-2.0 OR MIT [MIT-125]
@@ -5437,12 +5437,12 @@ Used by (80):
   dtoa 1.0.11, dyn-clone 1.0.20, endi 1.1.1, erased-serde 0.4.10, event-listener 5.4.2,
   event-listener-strategy 0.5.4, fastrand 2.5.0, futures-lite 2.6.1, hermit-abi 0.5.3, itoa 1.0.18,
   lazy_static 1.5.1, linux-raw-sys 0.12.1, num_enum 0.7.6, num_enum_derive 0.7.6, once_cell 1.21.4,
-  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.17, piper 0.2.5, polling 3.11.0,
+  ordered-stream 0.2.0, parking 2.2.1, pin-project-lite 0.2.19, piper 0.2.5, polling 3.11.0,
   portable-atomic 1.15.0, portable-atomic-util 0.2.8, proc-macro-crate 1.3.1,
   proc-macro-crate 2.0.2, proc-macro-crate 3.5.0, proc-macro2 1.0.107, quote 1.0.47,
-  rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.229,
-  serde-untagged 0.1.9, serde_core 1.0.229, serde_derive 1.0.229, serde_derive_internals 0.29.1,
-  serde_ignored 0.1.14, serde_json 1.0.154, serde_path_to_error 0.1.20, serde_repr 0.1.21,
+  rustc-hash 2.1.3, rustix 1.1.6, rustversion 1.0.23, semver 1.0.28, serde 1.0.230,
+  serde-untagged 0.1.9, serde_core 1.0.230, serde_derive 1.0.230, serde_derive_internals 0.29.1,
+  serde_ignored 0.1.14, serde_json 1.0.157, serde_path_to_error 0.1.20, serde_repr 0.1.21,
   servo_arc 0.4.3, simd_cesu8 1.2.0, syn 1.0.109, syn 2.0.119, syn 3.0.9, thiserror 1.0.69,
   thiserror 2.0.21, thiserror-impl 1.0.69, thiserror-impl 2.0.21, typed-path 0.12.4, typeid 1.0.3,
   unicode-ident 1.0.27, utf8-zero 0.8.1, wasi 0.11.1+wasi-snapshot-preview1,
@@ -5553,7 +5553,7 @@ Used by (1):
 ### MIT-53
 
 Used by (1):
-  form_urlencoded 1.2.2
+  form_urlencoded 1.2.3
 
     Copyright (c) 2013-2016 The rust-url developers
 
@@ -5835,7 +5835,7 @@ Used by (1):
 ### MIT-62
 
 Used by (1):
-  email-encoding 0.4.3
+  email-encoding 0.4.4
 
     MIT License
 
@@ -6285,7 +6285,7 @@ Used by (1):
 ### MIT-78
 
 Used by (1):
-  cookie 0.18.2
+  cookie 0.18.3
 
     Copyright (c) 2017 Sergio Benitez
     Copyright (c) 2014 Alex Crichton
@@ -6539,7 +6539,7 @@ Used by (1):
 ### MIT-87
 
 Used by (1):
-  bytes 1.12.1
+  bytes 1.12.2
 
     Copyright (c) 2018 Carl Lerche
 
@@ -7587,7 +7587,7 @@ Used by (1):
 ### MIT-122
 
 Used by (3):
-  idna 1.1.0, percent-encoding 2.3.2, url 2.5.8
+  idna 1.1.0, percent-encoding 2.3.2, url 2.5.9
 
     Copyright (c) 2013-2025 The rust-url developers
 
@@ -8504,7 +8504,7 @@ Used by (1):
 ### MIT-154
 
 Used by (1):
-  lettre 0.11.24
+  lettre 0.11.26
 
     Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
     Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>

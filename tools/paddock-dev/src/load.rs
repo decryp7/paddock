@@ -1,7 +1,7 @@
 //! `dev load`: one line that says whether the coordinator may start more agents (ER-24, ER-36).
 //!
 //! Three verdicts, from four measurements: the 1- and 5-minute load against the thresholds (settings, scaled to the core count
-//! from the 14-core Mac they were chosen on), the free space of the d7 and d8 roots, and the CI queue (queued plus running runs,
+//! from the 14-core Mac they were chosen on), the free space of the configured disk roots, and the CI queue (queued plus running runs,
 //! read-only from the Gitea API; the token is read from `GITEA_TOKEN` and printed nowhere).
 //!
 //! - `stop`: the 5-minute load is at or above the hold threshold, or a disk is below the free-space floor. Start nothing; the
@@ -32,7 +32,7 @@ const MIN_FREE_GIB: u64 = 50;
 /// Default number of queued plus running runs at which no agent is started.
 const CI_HOLD: u64 = 4;
 const GIB: u64 = 1 << 30;
-const SERVER: &str = "https://dev.decryptology.net";
+const SERVER: &str = crate::ci_server::REAL;
 
 /// Arguments of `load`. Every threshold is a setting; without one the default is scaled to this machine's core count.
 #[derive(Args)]
@@ -57,7 +57,7 @@ pub struct LoadArgs {
     #[arg(long)]
     no_ci: bool,
     /// The repository.
-    #[arg(long, default_value = "decryp7/paddock")]
+    #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
     /// The Gitea server.
     #[arg(long, default_value = SERVER)]
@@ -412,7 +412,7 @@ pub fn settings_of(a: &LoadArgs, cores: usize) -> Result<Settings, CliError> {
     Ok(s)
 }
 
-/// The folders whose free space is checked: the `--disk` flags, else the derived dev-targets folder (never a disk named here, C125).
+/// The folders whose free space is checked: the `--disk` flags, else the derived dev-targets folder (never a disk named here, rule 40).
 pub fn disks_of(a: &LoadArgs, dev_targets: &dyn Fn() -> Result<std::path::PathBuf, CliError>) -> Result<Vec<String>, CliError> {
     if !a.disks.is_empty() {
         return Ok(a.disks.clone());
@@ -462,7 +462,7 @@ pub fn command(a: &LoadArgs) -> Result<Report, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wait::Http;
+    use crate::http::Http;
 
     /// Answers every URL with one body.
     struct One(Value);
@@ -481,7 +481,7 @@ mod tests {
             cores: 14,
             load: Ok((8.0, 9.0)),
             disks: vec![Disk {
-                path: "/d7".into(),
+                path: "/disk-a".into(),
                 free: Ok(500 * GIB),
             }],
             ci: CiQueue::Counts {
@@ -532,7 +532,7 @@ mod tests {
         i.disks[0].free = Ok(10 * GIB);
         let v = verdict(&i, &s());
         assert_eq!(v.kind, Kind::Stop);
-        assert!(v.reasons[0].contains("/d7"), "{v:?}");
+        assert!(v.reasons[0].contains("/disk-a"), "{v:?}");
     }
 
     #[test]
@@ -684,6 +684,7 @@ mod tests {
             head_branch: "main".into(),
             created_at: String::new(),
             run_attempt: 1,
+            title: String::new(),
         }
     }
 

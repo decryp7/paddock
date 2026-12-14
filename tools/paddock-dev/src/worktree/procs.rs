@@ -30,6 +30,25 @@ pub fn real_process_folders() -> Result<Vec<PathBuf>, String> {
     imp::process_folders()
 }
 
+/// Every path some process of this user has open (its current folder, executable, files and mapped libraries), or why that cannot be
+/// read: the stricter half of "not in use" that `disk clean` asks of an orphan folder it has no owner record for. Like
+/// [`process_folders`] it answers an empty list at once in this crate's own unit tests.
+pub fn open_paths() -> Result<Vec<PathBuf>, String> {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    {
+        Ok(Vec::new())
+    }
+    #[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
+    {
+        imp::open_paths()
+    }
+}
+
+/// The real scan of [`open_paths`], whatever the build.
+pub fn real_open_paths() -> Result<Vec<PathBuf>, String> {
+    imp::open_paths()
+}
+
 /// Some process has its current folder at or below `dir`.
 pub fn any_inside(folders: &[PathBuf], dir: &Path) -> bool {
     folders.iter().any(|f| f.starts_with(dir))
@@ -46,6 +65,23 @@ mod imp {
             .filter(|e| e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
             .filter_map(|e| std::fs::read_link(e.path().join("cwd")).ok())
             .collect())
+    }
+
+    pub fn open_paths() -> Result<Vec<PathBuf>, String> {
+        let entries = std::fs::read_dir("/proc").map_err(|e| format!("cannot read /proc: {e}"))?;
+        let mut out = Vec::new();
+        for e in entries.flatten() {
+            if !e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            for link in ["cwd", "exe"] {
+                out.extend(std::fs::read_link(e.path().join(link)).ok());
+            }
+            if let Ok(fds) = std::fs::read_dir(e.path().join("fd")) {
+                out.extend(fds.flatten().filter_map(|f| std::fs::read_link(f.path()).ok()));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -70,6 +106,21 @@ mod imp {
             .map(PathBuf::from)
             .collect())
     }
+
+    pub fn open_paths() -> Result<Vec<PathBuf>, String> {
+        let mut cmd = command("lsof");
+        cmd.args(["-w", "-n", "-P", "-Fn"]);
+        let out = run_bounded(cmd, Limits::new(Duration::from_secs(120)).max_output(1 << 28)).map_err(|e| e.to_string())?;
+        if out.stdout.is_empty() && !out.success() {
+            return Err(format!("lsof printed nothing: {}", out.stderr_text().trim()));
+        }
+        Ok(out
+            .stdout_text()
+            .lines()
+            .filter_map(|l| l.strip_prefix('n'))
+            .map(PathBuf::from)
+            .collect())
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -78,6 +129,10 @@ mod imp {
 
     pub fn process_folders() -> Result<Vec<PathBuf>, String> {
         Err("reading other processes' folders is not implemented on this OS".to_string())
+    }
+
+    pub fn open_paths() -> Result<Vec<PathBuf>, String> {
+        Err("reading other processes' open files is not implemented on this OS".to_string())
     }
 }
 

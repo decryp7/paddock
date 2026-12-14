@@ -129,6 +129,64 @@ fn drift_is_stale_with_the_regenerate_command_and_exit_5() {
     );
 }
 
+/// Seen three times (train 2026-11-25-a and before): a fresh worktree had no `node_modules`, no libduckdb or no `ui/dist`, and the row
+/// said only NOT MEASURED. An entry's `needs` names the prerequisites (docs/prerequisites.toml) that make the check runnable; a
+/// not-measured row names `./dev worktree ready --needs <ids>`.
+#[test]
+fn a_not_measured_check_names_the_ready_command_for_its_needs() {
+    let reg = Registry::parse(
+        r#"
+version = 1
+[[generator]]
+id = "notices"
+what = "notices"
+check = ["node", "notices.mjs", "--check"]
+regenerate = "node notices.mjs"
+paths = ["package-lock.json"]
+cost = "fast"
+requires = ["node_modules/@angular/core/package.json"]
+needs = ["node-modules"]
+[[generator]]
+id = "plain"
+what = "no needs"
+check = ["node", "plain.mjs"]
+regenerate = "node plain.mjs --write"
+paths = ["package-lock.json"]
+cost = "fast"
+requires = ["plain.mjs"]
+"#,
+    )
+    .unwrap();
+    let fake = Fake::default();
+    let r = check_with(
+        &reg,
+        Path::new("/r"),
+        &["package-lock.json".to_string()],
+        false,
+        &[],
+        &fake,
+        &|_| {},
+    )
+    .unwrap();
+    assert_eq!(r.exit, Exit::NotMeasured, "{}", r.text);
+    assert!(
+        r.text.contains("::error::gen notices: NOT MEASURED")
+            && r.text
+                .contains("Next step: run `./dev worktree ready --needs node-modules`, then `./dev gen check --only notices`"),
+        "{}",
+        r.text
+    );
+    let results = r.data["results"].as_array().unwrap();
+    assert_eq!(results[0]["needs"], json!(["node-modules"]));
+    // Control: an entry without `needs` keeps the general next step.
+    assert!(
+        r.text.contains("::error::gen plain: NOT MEASURED") && r.text.contains("make the check runnable"),
+        "{}",
+        r.text
+    );
+    assert_eq!(results[1]["needs"], json!([]));
+}
+
 #[test]
 fn a_missing_tool_a_timeout_and_a_file_not_on_this_tree_are_not_measured_never_a_pass() {
     let mut fake = Fake::default();
@@ -262,11 +320,12 @@ fn the_limit_follows_the_cost_class() {
     assert!(run::limit(Cost::Fast) < run::limit(Cost::Heavy));
 }
 
-/// `Real` with a fake `heavy` (the machine-wide slot) and a fake `cargo` (records what it was started with).
+/// `Real` with a fake `throttle` (the machine-wide slot) and a fake `cargo` (records what it was started with).
 #[cfg(unix)]
 mod real {
     use super::super::registry::Cost;
     use super::super::run::{Ran, Real, Runner, Spec, ran_from};
+    use crate::priority::Priority;
     use paddock_testkit::{Actions, Exec, StandIn};
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -294,7 +353,7 @@ mod real {
             ))
             .install()
             .unwrap();
-        StandIn::new(&bin, "fake-heavy").answers(heavy).install().unwrap();
+        StandIn::new(&bin, "fake-throttle").answers(heavy).install().unwrap();
         Fixture { dir, repo, builds }
     }
 
@@ -302,8 +361,8 @@ mod real {
         HashMap::from([
             ("PATH".to_string(), format!("{}:/usr/bin:/bin", f.dir.path().join("bin").display())),
             (
-                "PADDOCK_HEAVY".to_string(),
-                f.dir.path().join("bin/fake-heavy").display().to_string(),
+                "PADDOCK_THROTTLE".to_string(),
+                f.dir.path().join("bin/fake-throttle").display().to_string(),
             ),
             ("PADDOCK_DEV_TARGET_DIR".to_string(), f.builds.display().to_string()),
         ])
@@ -340,7 +399,11 @@ mod real {
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         assert!(f.dir.path().join("slot").is_file(), "the fake heavy ran first");
         let c = calls(&f);
-        let want = f.builds.join("gen-check/apps-dyno-app-src-tauri");
+        let want = real.target_dir("apps/dyno/app/src-tauri").unwrap();
+        assert!(
+            want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
+            "{want:?}"
+        );
         assert!(c.contains("jobs=2"), "{c}");
         // The folder goes in as cargo configuration after the subcommand, and never as the variable sccache would hash.
         assert!(
@@ -353,6 +416,81 @@ mod real {
             "kept and recorded"
         );
         assert!(!want.starts_with(&f.repo), "never inside the worktree");
+    }
+
+    /// Two worktrees must never share a build folder (cargo's mtime check let an older tree's build.rs poison it: train ai), and one
+    /// worktree always gets the same folder (so its builds stay warm).
+    #[test]
+    fn the_build_folder_is_per_worktree_and_stable_for_one_worktree() {
+        let f = fixture(pass_through());
+        let a = f.dir.path().join("wt/alpha");
+        let b = f.dir.path().join("wt/beta");
+        let c = f.dir.path().join("other/alpha");
+        for d in [&a, &b, &c] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let dir = |root: &std::path::Path| Real::with(root, env(&f), Vec::new()).target_dir("crates").unwrap();
+        assert_eq!(dir(&a), dir(&a), "the same worktree, the same folder");
+        assert_ne!(dir(&a), dir(&b), "two worktrees, two folders");
+        assert_ne!(dir(&a), dir(&c), "the same folder name in another place is another worktree");
+        assert!(dir(&a).starts_with(f.builds.join("gen-check")));
+    }
+
+    /// The worktree's folder carries an owner record that names the worktree: a drop removes the folder with it and `./dev disk clean`
+    /// finds it once the worktree is gone (ER-51; `docs/kept-folders.toml`, entry `gen-check`).
+    #[test]
+    fn the_worktrees_build_folder_has_an_owner_record_that_names_the_worktree() {
+        let f = fixture(pass_through());
+        let real = Real::with(&f.repo, env(&f), Vec::new());
+        let dir = real.target_dir("crates").unwrap();
+        let folder = dir.parent().unwrap();
+        let rec = crate::disk::record::read(folder)
+            .unwrap()
+            .expect("the folder of the worktree has an owner record");
+        assert_eq!(rec.kind, crate::disk::record::Kind::Build);
+        assert_eq!(rec.owner, "dev:gen-check");
+        assert_eq!(
+            rec.link,
+            crate::worktree::git::key(&f.repo),
+            "the record names the worktree it serves"
+        );
+        assert_eq!(
+            crate::kept_folders::folders_of(&f.builds, &f.repo),
+            vec![folder.to_path_buf()],
+            "a drop of that worktree finds it"
+        );
+    }
+
+    /// The fake takes `run [--high] gen -- <command>` and records what it was given before the command.
+    fn recording_slot(f: &Fixture) -> HashMap<String, String> {
+        let mut e = env(f);
+        let t = f.dir.path().join("bin/fake-throttle").display().to_string();
+        e.insert("PADDOCK_THROTTLE".into(), format!("{t} run gen --"));
+        e
+    }
+
+    fn spec() -> Spec<'static> {
+        Spec {
+            heavy: true,
+            workspace: "crates",
+        }
+    }
+
+    #[test]
+    fn train_work_asks_throttle_for_the_priority_lane_and_normal_work_does_not() {
+        for (priority, want) in [(Priority::Train, true), (Priority::Normal, false)] {
+            let f = fixture(
+                Actions::new()
+                    .appends_with("{dir}/../throttle-args", "{args}\n")
+                    .execs(&Exec::call_arguments().after("--")),
+            );
+            let real = Real::with(&f.repo, recording_slot(&f), Vec::new()).with_priority(priority);
+            let ran = real.run(&f.repo, &argv(), Duration::from_secs(20), &spec());
+            assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
+            let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
+            assert_eq!(given.starts_with("run --high "), want, "{priority:?}: {given}");
+            assert!(given.contains(" gen -- cargo metadata"), "{given}");
+        }
     }
 
     #[test]
@@ -373,7 +511,7 @@ mod real {
         assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
         assert!(!f.dir.path().join("slot").exists(), "a fast entry does not queue");
         let c = calls(&f);
-        assert!(c.contains("jobs=3") && c.contains("gen-check/root"), "{c}");
+        assert!(c.contains("jobs=3") && c.contains("gen-check/") && c.contains("/root"), "{c}");
         assert_eq!(Cost::Fast.name(), "fast");
     }
 
@@ -392,7 +530,7 @@ mod real {
         // On the run's output alone, not on a stand-in timed out by the clock: that test raced the stand-in's start against a 1 s
         // limit and failed on a loaded runner when the line came after it (run 8546, job 44050; a stand-in that waits 1.5 s before
         // the line reproduces it every time). paddock_proc's own tests show a run ended at its limit keeps what was written.
-        let held = timed_out("heavy: the lock is held by Bob (pid 12) for 3m, running: cargo test\n");
+        let held = timed_out("throttle: the lock is held by Bob (pid 12) for 3m, running: cargo test\n");
         match ran_from(&held, true) {
             Ran::SlotWait(who) => assert!(who.contains("Bob"), "{who}"),
             other => panic!("{other:?}"),
@@ -401,7 +539,7 @@ mod real {
         // command, are plain timeouts; so is a heavy that wrote nothing before the limit.
         assert_eq!(ran_from(&held, false), Ran::TimedOut);
         let took = timed_out(
-            "heavy: the lock is held by Bob (pid 12) for 3m, running: cargo test\nheavy: pre-push holds the lock (pid 9) at 10:00:00Z, waited 4s\n",
+            "throttle: the lock is held by Bob (pid 12) for 3m, running: cargo test\nthrottle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 4s\n",
         );
         assert_eq!(ran_from(&took, true), Ran::TimedOut);
         assert_eq!(ran_from(&timed_out(""), true), Ran::TimedOut);
@@ -411,7 +549,7 @@ mod real {
     fn a_heavy_that_ran_the_command_and_timed_out_later_is_a_plain_timeout() {
         let f = fixture(
             Actions::new()
-                .stderr("heavy: pre-push holds the lock (pid 9) at 10:00:00Z, waited 0s")
+                .stderr("throttle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 0s")
                 .sleeps(Duration::from_secs(30)),
         );
         let real = Real::with(&f.repo, env(&f), Vec::new());
@@ -425,6 +563,80 @@ mod real {
             },
         );
         assert_eq!(ran, Ran::TimedOut);
+    }
+
+    /// The hang guard is run time only (ER-12, ER-43): a heavy generator that queued for the slot longer than its guard and then ran
+    /// briefly passes. Seen on feat/charts-round-10: publish-dry-run waited 1850 s for the slot, ran 9 s and was NOT MEASURED, as the
+    /// guard was counted from the start of its wait. The guard goes to `throttle` as `--run-max`, which counts from the slot taken, and
+    /// the wait is bounded apart by `--queue-stall`.
+    #[test]
+    fn a_heavy_entry_that_queues_longer_than_its_guard_then_runs_briefly_passes() {
+        let f = fixture(
+            Actions::new()
+                .appends_with("{dir}/../throttle-args", "{args}\n")
+                .sleeps(Duration::from_secs(3))
+                .execs(&Exec::call_arguments().after("--")),
+        );
+        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
+        let ran = real.run(&f.repo, &argv(), Duration::from_secs(1), &spec());
+        assert!(matches!(ran, Ran::Exited { code: Some(0), .. }), "{ran:?}");
+        let given = std::fs::read_to_string(f.dir.path().join("throttle-args")).unwrap();
+        let stall = crate::throttle::QUEUE_STALL.as_secs();
+        assert!(
+            given.contains(&format!("run --queue-stall {stall} --run-max 1 gen --")),
+            "the guard goes to throttle as its run limit and the wait gets its own bound: {given}"
+        );
+    }
+
+    /// The other side: a heavy generator that runs longer than its guard is ended by `throttle`'s run limit (exit 80) and is a timeout,
+    /// never drift and never a pass.
+    #[test]
+    fn a_heavy_entry_that_runs_longer_than_its_guard_is_ended_and_is_a_timeout() {
+        let f = fixture(
+            Actions::new()
+                .stderr("throttle: gen holds the lock (pid 9) at 10:00:00Z, waited 0s")
+                .stderr("throttle: run limit: the command ran 1 s; ending it and everything it started")
+                .exit(80),
+        );
+        let real = Real::with(&f.repo, recording_slot(&f), Vec::new());
+        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+        // Positive control: the same status from a fast entry (no throttle in front of it) is the check's own exit.
+        let out = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(exit_status(80)),
+            stdout: Vec::new(),
+            stderr: b"throttle: run limit: the command ran 1 s; ending it and everything it started\n".to_vec(),
+            truncated: false,
+        };
+        assert!(matches!(ran_from(&out, false), Ran::Exited { code: Some(80), .. }));
+        assert_eq!(ran_from(&out, true), Ran::TimedOut);
+    }
+
+    /// A queue that made no progress ends throttle's wait (exit 79) before the command ran: not measured, naming who held the slot.
+    #[test]
+    fn a_stalled_queue_is_a_slot_wait_that_names_the_holder() {
+        let out = paddock_proc::Output {
+            outcome: paddock_proc::Outcome::Exited(exit_status(79)),
+            stdout: Vec::new(),
+            stderr: b"throttle: gen queue stalled: the queue made no progress for 1800 s (queued 1800.2 s, held by Bob (pid 12)), so the command never ran\n".to_vec(),
+            truncated: false,
+        };
+        match ran_from(&out, true) {
+            Ran::SlotWait(who) => assert!(who.contains("Bob"), "{who}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A wrapper that is not our `throttle` cannot tell its wait from its run, so the guard bounds it from its start (as before).
+    #[test]
+    fn a_foreign_slot_wrapper_is_still_bounded_from_its_start() {
+        let f = fixture(Actions::new().sleeps(Duration::from_secs(30)).execs(&Exec::call_arguments()));
+        let real = Real::with(&f.repo, env(&f), Vec::new());
+        assert_eq!(real.run(&f.repo, &argv(), Duration::from_secs(1), &spec()), Ran::TimedOut);
+    }
+
+    fn exit_status(code: i32) -> std::process::ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(code << 8)
     }
 
     #[test]
@@ -448,7 +660,8 @@ mod real {
         let d7 = f.dir.path().join("d7");
         std::fs::create_dir_all(&d7).unwrap();
         let real = Real::with(&f.repo, e.clone(), vec![f.dir.path().join("missing"), d7.clone()]);
-        assert_eq!(real.target_dir("crates").unwrap(), d7.join("gen-check/crates"));
+        let got = real.target_dir("crates").unwrap();
+        assert!(got.starts_with(d7.join("gen-check")) && got.ends_with("crates"), "{got:?}");
         // A root under $HOME is refused, whether configured or one of the default roots.
         let home = f.dir.path().join("home");
         std::fs::create_dir_all(home.join("builds")).unwrap();
@@ -492,7 +705,7 @@ mod real {
     fn heavy_refusing_the_slot_is_not_the_checks_verdict() {
         let f = fixture(
             Actions::new()
-                .stderr("heavy 0.1 (macos) exit 0x4b: the lock could not be taken. Next: x")
+                .stderr("throttle 0.1 (macos) exit 0x4b: the lock could not be taken. Next: x")
                 .exit(75),
         );
         let real = Real::with(&f.repo, env(&f), Vec::new());
@@ -506,7 +719,7 @@ mod real {
             },
         );
         assert!(
-            matches!(ran, Ran::Unavailable(ref w) if w.contains("heavy gave no slot")),
+            matches!(ran, Ran::Unavailable(ref w) if w.contains("throttle gave no slot")),
             "{ran:?}"
         );
     }
@@ -554,6 +767,7 @@ fn a_deleted_check_and_a_skipped_worker_are_exit_6_not_a_pass() {
         outcome: paddock_cli::Outcome::NotMeasured(paddock_cli::Reason::new("the check did not run (a worker ended early)")),
         took: std::time::Duration::ZERO,
         built: None,
+        needs: Vec::new(),
     };
     assert_eq!(super::exit_of(&[lost]), Exit::NotMeasured);
 }
@@ -683,4 +897,110 @@ fn a_check_that_still_compiles_after_its_build_is_flagged() {
             .any(|l| l.starts_with("::warning::gen wire: the check compiled after its build phase")),
         "{lines:?}"
     );
+}
+
+// ---- The golden entries: every golden test has declared inputs --------------------------------------------------------------------
+
+/// The files of `files` (repository-relative path, text) that hold a golden test: one that compares what the code answers with a
+/// recorded file (the testkit's golden check, a recorded expected folder) or that is a `*_golden` module. The markers are built here so
+/// this file does not hold them itself.
+fn golden_holders(files: &[(String, String)]) -> Vec<String> {
+    let markers = [
+        ["check_", "golden("].concat(),
+        ["golden", "_dir()"].concat(),
+        ["tests/golden/", "expected"].concat(),
+    ];
+    files
+        .iter()
+        .filter(|(path, text)| {
+            let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".rs");
+            stem.ends_with("_golden") || markers.iter().any(|m| text.contains(m.as_str()))
+        })
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+/// The golden holders `reg` leaves out: no `golden = true` entry names their path among its inputs.
+fn undeclared_goldens(reg: &Registry, holders: &[String]) -> Vec<String> {
+    holders
+        .iter()
+        .filter(|h| !reg.generators.iter().any(|g| g.golden && g.marks(h)))
+        .cloned()
+        .collect()
+}
+
+/// The sources of the tool read from the real tree: `src/**` and `tests/it/*`, as repository-relative paths.
+fn tool_sources() -> Vec<(String, String)> {
+    fn walk(dir: &std::path::Path, rel: &str, out: &mut Vec<(String, String)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let name = e.file_name().to_string_lossy().to_string();
+            let path = e.path();
+            if path.is_dir() {
+                walk(&path, &format!("{rel}/{name}"), out);
+            } else if name.ends_with(".rs") {
+                out.push((format!("{rel}/{name}"), std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut out = Vec::new();
+    walk(&base.join("src"), "tools/paddock-dev/src", &mut out);
+    walk(&base.join("tests/it"), "tools/paddock-dev/tests/it", &mut out);
+    out
+}
+
+/// A new golden cannot slip through: every file holding a golden test is marked by a `golden = true` entry of the registry, so the
+/// pre-push `goldens` row runs it when a change reaches its inputs (ER-21). Positive controls (ER-33): the detector sees a golden
+/// holder it is given, a holder no entry names is reported, and the real registry with its golden entries removed leaves the real
+/// holders undeclared.
+#[test]
+fn tree_every_file_with_a_golden_test_is_marked_by_a_golden_entry_of_the_registry() {
+    let reg = super::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")).unwrap_or_else(|e| panic!("{e:?}"));
+    let new_golden = [(
+        "tools/paddock-dev/tests/it/brand_new.rs".to_string(),
+        format!("fn t() {{ {}&p, &s, m) }}", ["check_", "golden("].concat()),
+    )];
+    let seen = golden_holders(&new_golden);
+    assert_eq!(seen, ["tools/paddock-dev/tests/it/brand_new.rs"], "the detector sees a golden test");
+    assert_eq!(undeclared_goldens(&reg, &seen), seen, "a golden no entry names is reported");
+    let sources = tool_sources();
+    let holders = golden_holders(&sources);
+    assert!(
+        holders.len() >= 5,
+        "the real tree holds the goldens this check is about: {holders:?}"
+    );
+    let no_goldens = Registry::parse(REG_WITHOUT_GOLDENS).unwrap();
+    assert_eq!(
+        undeclared_goldens(&no_goldens, &holders),
+        holders,
+        "with no golden entry every real holder is undeclared"
+    );
+    let missing = undeclared_goldens(&reg, &holders);
+    assert!(
+        missing.is_empty(),
+        "a golden test has no declared inputs: add its files to a `golden = true` entry of docs/generators.toml (check, build, regenerate, paths), then the push gate's `goldens` row runs it when a change reaches them: {missing:?}"
+    );
+}
+
+const REG_WITHOUT_GOLDENS: &str = r#"
+version = 1
+[[generator]]
+id = "icons"
+what = "icons"
+check = ["node", "icons/tools/install.mjs", "--check"]
+regenerate = "node icons/tools/install.mjs"
+paths = ["icons/**"]
+cost = "fast"
+"#;
+
+/// User decision 336, caller class "generators" (`gen check`'s changed paths): a clone whose `main` and `origin/main` are stale lists
+/// only what the topic changed, not what main took since. Red before the resolver: it listed `moved-by-main.toml` too.
+#[test]
+fn the_paths_changed_since_the_base_ignore_a_stale_main() {
+    let s = crate::base_ref::fixture::stale();
+    for base in ["origin/main", "main"] {
+        assert_eq!(changed_since(&s.clone, base).unwrap(), ["topic.txt"], "base {base}");
+    }
 }

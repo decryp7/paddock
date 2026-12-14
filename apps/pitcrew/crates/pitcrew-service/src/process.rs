@@ -4,6 +4,7 @@ use crate::error::Error;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Most output kept from a short-lived tool (e.g. `gitea-runner --version`).
@@ -48,6 +49,30 @@ fn drain(stream: Option<impl Read + Send + 'static>) -> Drain {
     })
 }
 
+/// The pids of the programs this service started and still waits for (`--version`, `generate-config`, `register`): its own looks
+/// at a runner binary. Held under one lock with the start of each, so a process listing taken under [`while_own_looks_held`] shows
+/// every look it sees as one of these. A look is told by its holder's handle, never by reading its command line, which Windows
+/// cannot give for a process that has only just started (Windows run 9635: "its command line could not be read" refused a launch).
+static OWN_LOOKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+fn own_looks() -> MutexGuard<'static, Vec<u32>> {
+    OWN_LOOKS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `f` with the pids of the service's own looks held still: none starts or ends while `f` runs.
+pub(crate) fn while_own_looks_held<R>(f: impl FnOnce(&[u32]) -> R) -> R {
+    f(&own_looks())
+}
+
+/// Takes a look's pid off the list when the look is over (every way out of [`run_until`]).
+struct OwnLook(u32);
+
+impl Drop for OwnLook {
+    fn drop(&mut self) {
+        own_looks().retain(|p| *p != self.0);
+    }
+}
+
 /// Runs `cmd` to completion, stopping it after `timeout`, together with every program it started (a login shell's
 /// `~/.zshrc`, `cmd /c`). Error messages name the program only, never its arguments (a registration token is an
 /// argument).
@@ -70,10 +95,17 @@ pub(crate) fn run_until(mut cmd: Command, secs: u64, mut give_up: impl FnMut(u32
         .unwrap_or_default();
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     tree::own_session(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| Error::Os {
-        what: "starting a program",
-        reason: format!("{program}: {e}"),
-    })?;
+    // Started and listed under one lock: a listing never sees this program before it is on the list.
+    let (mut child, _look) = {
+        let mut own = own_looks();
+        let child = cmd.spawn().map_err(|e| Error::Os {
+            what: "starting a program",
+            reason: format!("{program}: {e}"),
+        })?;
+        own.push(child.id());
+        let id = child.id();
+        (child, OwnLook(id))
+    };
     let tree = tree::Tree::of(&child);
     let out = drain(child.stdout.take());
     let err = drain(child.stderr.take());
@@ -103,13 +135,6 @@ pub(crate) fn run_until(mut cmd: Command, secs: u64, mut give_up: impl FnMut(u32
         stdout: text(out),
         stderr: text(err),
     })
-}
-
-/// `taskkill.exe` in the system folder, by full path (never whatever `taskkill` the `PATH` finds first).
-#[cfg(windows)]
-pub fn taskkill_exe() -> std::path::PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    std::path::PathBuf::from(root).join("System32").join("taskkill.exe")
 }
 
 /// A tool's process tree: its own session on Unix, a kill-on-close job object on Windows.
@@ -240,25 +265,12 @@ mod tree {
         Some(job)
     }
 
-    /// `taskkill /PID n /T /F`, run directly (not through `run_with_timeout`, which would recurse) and waited for a few
-    /// seconds at most.
+    /// Ends what is left of the tool's tree: the tool is a child this process holds unreaped, so its pid still names it,
+    /// and paddock-proc ends it and the processes below it by identity (never `taskkill /T`, which also takes strangers that
+    /// inherited a parent pid that was handed on; run 8674).
     #[cfg(windows)]
     fn taskkill_tree(pid: u32) {
-        use std::process::Stdio;
-        use std::time::{Duration, Instant};
-        let mut kill = super::quiet_command(&super::taskkill_exe());
-        kill.args(["/PID", &pid.to_string(), "/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Ok(mut k) = kill.spawn() {
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while matches!(k.try_wait(), Ok(None)) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            let _ = k.kill();
-            let _ = k.wait();
-        }
+        crate::launch::kill_child_tree(pid);
     }
 }
 
@@ -285,6 +297,23 @@ pub(crate) mod tests {
         assert_eq!(out.code, Some(0));
         assert!(out.stdout.contains("v5.2.0"), "{out:?}");
         assert!(out.stderr.contains("oops"), "{out:?}");
+    }
+
+    /// Regression (Windows run 9635): a look at the runner binary is told by the pid the service holds for it, so a process
+    /// listing never takes it for a runner whose command line cannot be read. Listed while it runs, off the list after.
+    #[test]
+    fn a_look_is_listed_while_it_runs_and_not_after() {
+        let hang = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
+        let mut listed = None;
+        let err = run_until(shell(hang), 0, |pid| {
+            listed = Some((pid, while_own_looks_held(|own| own.contains(&pid))));
+            true
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::TimedOut { .. }), "{err}");
+        let (pid, during) = listed.expect("the tool ran, so the give-up check ran");
+        assert!(during, "the look is listed while it runs");
+        assert!(!while_own_looks_held(|own| own.contains(&pid)), "and not after it ended");
     }
 
     #[test]
@@ -321,10 +350,10 @@ pub(crate) mod tests {
         assert!(members.len() >= complete, "the tool started its programs: {members:?}");
         let gone = eventually_gone(&members);
         if !gone {
-            // Only processes that are still the tool's own: a pid reused by an unrelated process is never touched.
-            for m in &members {
-                if running(*m) {
-                    kill_pid(m.pid);
+            // Only processes that are still the tool's own: a pid handed on to an unrelated process is never touched.
+            for &m in &members {
+                if m.confirmed_running() {
+                    paddock_proc::end(m);
                 }
             }
         }
@@ -334,62 +363,43 @@ pub(crate) mod tests {
     /// Ends a hung test, never a product interval.
     const HANG_GUARD: Duration = Duration::from_secs(60);
 
-    /// One process of the tool's tree, with what identifies it beyond its pid: the tool's process group on Unix, its
-    /// start time on Windows.
-    #[derive(Debug, Clone, Copy)]
-    struct Member {
-        pid: u32,
-        mark: u64,
+    /// The tool `pid` and the programs it started, by identity (paddock-proc follows parent links only from older to newer
+    /// processes, so a stranger holding a handed-on parent pid is never a member).
+    fn tree_members(pid: u32) -> Vec<paddock_proc::ProcessId> {
+        let Some(root) = paddock_proc::ProcessId::of(pid) else {
+            return vec![];
+        };
+        let mut members = vec![root];
+        members.extend(paddock_proc::descendants_of(root));
+        console_hosts_dropped(members)
     }
 
-    /// The tool `pid` and its programs: its process group on Unix, its descendants on Windows.
-    #[cfg(unix)]
-    fn tree_members(pid: u32) -> Vec<Member> {
-        let out = quiet_command(Path::new("pgrep")).args(["-g", &pid.to_string()]).output().unwrap();
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.trim().parse().ok())
-            .map(|p| Member {
-                pid: p,
-                mark: u64::from(pid),
-            })
-            .collect()
-    }
-
+    /// `cmd` gets a console host of its own, which is not one of the tool's programs (the name only filters what to count;
+    /// what is ended is chosen by identity).
     #[cfg(windows)]
-    // ADR 0033 WP-6 (test): a tree by parent pids without start times; use paddock_proc::descendants
-    fn tree_members(pid: u32) -> Vec<Member> {
+    fn console_hosts_dropped(members: Vec<paddock_proc::ProcessId>) -> Vec<paddock_proc::ProcessId> {
         use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
         let mut sys = System::new().expect("a System");
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-        let mut tree = vec![Pid::from_u32(pid)];
-        loop {
-            let before = tree.len();
-            for (p, proc_) in sys.processes() {
-                if !tree.contains(p) && proc_.parent().is_some_and(|pp| tree.contains(&pp)) {
-                    tree.push(*p);
-                }
-            }
-            if tree.len() == before {
-                break;
-            }
-        }
-        // `cmd` gets a console host of its own, which is not one of the tool's programs.
-        tree.into_iter()
-            .filter_map(|p| sys.process(p).map(|q| (p, q)))
-            .filter(|(_, q)| !q.name().to_string_lossy().eq_ignore_ascii_case("conhost.exe"))
-            .map(|(p, q)| Member {
-                pid: p.as_u32(),
-                mark: q.start_time(),
+        members
+            .into_iter()
+            .filter(|id| {
+                sys.process(Pid::from_u32(id.pid()))
+                    .is_none_or(|q| !q.name().to_string_lossy().eq_ignore_ascii_case("conhost.exe"))
             })
             .collect()
     }
 
-    /// Whether every one of `members` is gone (a zombie counts as gone), waiting on that condition up to the hang guard.
-    fn eventually_gone(members: &[Member]) -> bool {
+    #[cfg(unix)]
+    fn console_hosts_dropped(members: Vec<paddock_proc::ProcessId>) -> Vec<paddock_proc::ProcessId> {
+        members
+    }
+
+    /// Whether every one of `members` has ended (a zombie counts as ended), waiting on that condition up to the hang guard.
+    fn eventually_gone(members: &[paddock_proc::ProcessId]) -> bool {
         let guard = Instant::now() + HANG_GUARD;
         loop {
-            if members.iter().all(|m| !running(*m)) {
+            if members.iter().all(|m| m.has_ended()) {
                 return true;
             }
             if Instant::now() > guard {
@@ -397,50 +407,6 @@ pub(crate) mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-    }
-
-    /// Whether the member still runs and is still the tool's (same process group).
-    #[cfg(unix)]
-    fn running(m: Member) -> bool {
-        let out = quiet_command(Path::new("ps"))
-            .args(["-o", "stat=,pgid=", "-p", &m.pid.to_string()])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut fields = text.split_whitespace();
-        match (fields.next(), fields.next().and_then(|g| g.parse::<u64>().ok())) {
-            (Some(stat), Some(pgid)) => !stat.starts_with('Z') && pgid == m.mark,
-            _ => false,
-        }
-    }
-
-    /// Whether the member still runs and is still the same process (same start time).
-    #[cfg(windows)]
-    fn running(m: Member) -> bool {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut sys = System::new().expect("a System");
-        let pid = Pid::from_u32(m.pid);
-        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
-        sys.process(pid).is_some_and(|p| p.start_time() == m.mark)
-    }
-
-    #[cfg(unix)]
-    #[cfg_attr(
-        unix,
-        expect(
-            clippy::disallowed_methods,
-            reason = "ADR 0033 WP-6 (test): kills tree members found by parent pids; use paddock_proc"
-        )
-    )]
-    fn kill_pid(pid: u32) {
-        if let Ok(p) = i32::try_from(pid) {
-            let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), nix::sys::signal::Signal::SIGKILL);
-        }
-    }
-
-    #[cfg(windows)]
-    fn kill_pid(pid: u32) {
-        let _ = quiet_command(&taskkill_exe()).args(["/PID", &pid.to_string(), "/F"]).output();
     }
 
     #[test]

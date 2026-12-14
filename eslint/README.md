@@ -30,8 +30,8 @@ as Debrief's two accessibility rules), `dialogStores` (globs of the stores a dia
 | `paddock/template-no-inner-html` | security | no `[innerHTML]` / `[outerHTML]` binding |
 | angular-eslint (preset) | 33 | `prefer-inject`, `prefer-signals`, `prefer-signal-model`, `template/prefer-control-flow`, `template/prefer-class-binding` |
 
-Not lintable (kept as review rules or other checks): 34 (window bootstrap shape), 35 (lazy panels: conformance C29 measures the
-initial chunk), 36 (prefer `resource`), 38 (each lifecycle effect has a failing test), 39 (shared code in Paddock). The
+Not lintable (kept as review rules or other checks): 34 (window bootstrap shape), 35 (lazy panels: `paddock-conformance window-weight`
+measures the initial chunk), 36 (prefer `resource`), 38 (each lifecycle effect has a failing test), 39 (shared code in Paddock). The
 "unknown `var(--x)`" half of Debrief's `lint-styles` needs the app's token list and stays an app script. Rule 29 is a class
 based heuristic; reads through injected stores are not seen.
 
@@ -40,7 +40,7 @@ Tests: `npm test` (RuleTester valid and invalid cases per rule, and the preset r
 
 ## `e2ePinnedClock`: the spec folders
 
-`...e2ePinnedClock()` (a flat-config block for `e2e/**/*.ts` except `e2e/test.ts`) turns on the rule `paddock/e2e-pinned-clock`, which refuses what would give a spec an unpinned page: a value, default, namespace or subpath import or a re-export of `test` from `@playwright/test` or `@decryp7/paddock-e2e` (`import type` is allowed), a dynamic `import()` or `require()` of them (also by template literal or variable), `clock.install` without a literal `{ time }`, `.newContext()` on any receiver and `browser.newPage()`. A spec imports `test` and `expect` from the app's `e2e/test.ts`, which wraps `pinnedClockTest`, and makes a context of its own with `newPinnedContext`. It is a rule of its own, not `no-restricted-*` options, because flat-config rule options do not merge: an app's own `no-restricted-syntax` in the same files would replace them. Put `e2e/**/*.ts` in the app's `lintFilePatterns`; `test/wiring.test.cjs` checks that and that an app's other e2e rules still fire. What a linter cannot say (a reason on every opt-out, live-page steps, a wait over an empty set) is conformance C133.
+`...e2ePinnedClock()` (a flat-config block for `e2e/**/*.ts` except `e2e/test.ts`) turns on the rule `paddock/e2e-pinned-clock`, which refuses what would give a spec an unpinned page: a value, default, namespace or subpath import or a re-export of `test` from `@playwright/test` or `@decryp7/paddock-e2e` (`import type` is allowed), a dynamic `import()` or `require()` of them (also by template literal or variable), `clock.install` without a literal `{ time }`, `.newContext()` on any receiver and `browser.newPage()`. A spec imports `test` and `expect` from the app's `e2e/test.ts`, which wraps `pinnedClockTest`, and makes a context of its own with `newPinnedContext`. It is a rule of its own, not `no-restricted-*` options, because flat-config rule options do not merge: an app's own `no-restricted-syntax` in the same files would replace them. Put `e2e/**/*.ts` in the app's `lintFilePatterns`; `test/wiring.test.cjs` checks that and that an app's other e2e rules still fire. `paddock/e2e-no-control-or-meta` (an error; `controlOrMeta` option lowers it) refuses `ControlOrMeta` in any string or template of a spec: the key follows the machine the tests run on, the app follows the page, and WebKit on Linux is a Mac page (docs/lessons.md 2026-10-29 and 2026-11-26); use `pressMod` or `pageModKey` from `@decryp7/paddock-e2e`. What a linter cannot say (a reason on every opt-out, a wait over an empty set) is left to review (conformance C133 was dropped on 2026-11-25).
 
 ## `bulkCalls()`: one backend call for all items
 
@@ -52,3 +52,5 @@ time (`expectBackendCalls` of `@decryp7/paddock-ui/ipc/testing`, `paddock_proc::
 first green run on the real tree, which is recorded in src/bulk.cjs; read the findings with `PADDOCK_BULK_LINT=warn npx eslint src`
 (the ui: `projects`). `test/wiring.test.cjs` checks for every app and the ui that a planted loop gets the rule when it is on and not when
 it is off.
+
+`paddock/no-navigator-platform` (in the preset; report-only like `no-backend-call-in-loop`: `PADDOCK_BULK_LINT=warn`, the lint:report step) refuses a direct `navigator.platform` read (also `window.`/`globalThis.` and a destructured `platform`) outside `shell/platform/src/platform.ts` and `paddock-e2e/src/keyboard.ts`: "is this a Mac" has one definition, `currentPlatform` of `@decryp7/paddock-ui/shell/platform` in the app and `isMacNavigator`/`pageIsMac` in a spec (docs/lessons.md 2026-11-30).

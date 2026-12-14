@@ -19,7 +19,9 @@
 //! A [`Probe`] answers one question per poll; [`wait_for`] owns the clock, the interval, the limit and the log. Both the probe's
 //! inputs (files, processes, HTTP) and the [`Clock`] are traits, so the tests run with fakes and a fake clock and never sleep.
 
+use crate::curl_config;
 use crate::health::{Health, wait_held};
+use crate::http::Http;
 use clap::{ArgGroup, Args};
 use paddock_cli::{CliError, Report};
 use paddock_proc::{Presence, ProcessId};
@@ -135,10 +137,11 @@ pub enum Outcome {
 pub fn wait_for(probe: &mut dyn Probe, clock: &mut dyn Clock, max: Duration, interval: Duration, log: &mut dyn Write) -> Outcome {
     let _ = writeln!(
         log,
-        "wait: waiting for {} (max {}, every {})",
+        "wait: waiting for {} (max {} from now, every {}; waiter pid {})",
         probe.describe(),
         fmt_duration(max),
-        fmt_duration(interval)
+        fmt_duration(interval),
+        std::process::id()
     );
     let mut last: String;
     let mut errors = 0u32;
@@ -364,12 +367,47 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// `plock`'s activity log: `<root>/pitcrew-lock-activity.log`, the root as plock reads it from its environment.
-pub fn plock_log_path(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
-    let root = env("PLOCK_DIR")
-        .or_else(|| env("PLOCK_ROOT"))
-        .unwrap_or_else(|| "/private/tmp/claude-501".to_string());
-    PathBuf::from(root).join("pitcrew-lock-activity.log")
+/// The folder of plock's activity log before throttle resolved its own (the legacy default, used when no throttle can be asked).
+pub const LEGACY_PLOCK_DIR: &str = "/private/tmp/claude-501";
+
+/// `throttle`'s activity log: `<root>/pitcrew-lock-activity.log`, the root being the one throttle resolves itself (`throttle dir`:
+/// its variables, then its config file, then its per-user state folder; [`throttle_dir_from_tool`]), else the legacy folder when no
+/// throttle can be asked.
+pub fn plock_log_path(throttle_dir: Option<PathBuf>) -> PathBuf {
+    throttle_dir
+        .unwrap_or_else(|| PathBuf::from(LEGACY_PLOCK_DIR))
+        .join("pitcrew-lock-activity.log")
+}
+
+/// The lock folder throttle resolves for this environment, asked of the tool itself (`throttle dir`) so there is one definition of it
+/// (ER-22): the binary is found as the push gate finds it ([`crate::heavy_tool::throttle_command_for`]). `None` when no throttle
+/// can be found or it does not answer with an absolute folder (a bounded call: it never holds a wait up).
+pub fn throttle_dir_from_tool() -> Option<PathBuf> {
+    let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+    let here = std::env::current_dir().ok()?;
+    let root = crate::worktree::git::git_at(&here)
+        .text(&["rev-parse", "--show-toplevel"])
+        .map(|t| PathBuf::from(t.trim()))
+        .unwrap_or(here);
+    throttle_dir_of(&root, &env)
+}
+
+/// [`throttle_dir_from_tool`] for a given tree and environment (`PADDOCK_THROTTLE` names the tool in a test).
+fn throttle_dir_of(root: &Path, env: &std::collections::HashMap<String, String>) -> Option<PathBuf> {
+    let built = std::sync::OnceLock::new();
+    let prefix = crate::heavy_tool::throttle_command_for(
+        root,
+        env,
+        &|p| crate::pathfind::on_path(env, p),
+        &built,
+        crate::heavy_tool::BUILD_LIMIT,
+    )
+    .ok()?;
+    let mut cmd = paddock_proc::command(prefix.first()?);
+    cmd.arg("dir");
+    let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(20)).max_output(1 << 12)).ok()?;
+    let dir = PathBuf::from(out.stdout_text().lines().map(str::trim).rfind(|l| !l.is_empty())?);
+    out.success().then_some(dir).filter(|d| d.is_absolute())
 }
 
 /// The pattern for the line plock writes when `name` finishes: `<date> <time> <name> done rc=N, ...`.
@@ -421,41 +459,67 @@ impl Probe for PidProbe {
 
 // ---- --ci-run ----
 
-/// A GET that returns JSON. The token travels in a header and appears in no message.
-pub trait Http {
-    /// Fetches `url`; errors are texts without the token.
-    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String>;
-    /// Fetches `url` as text (a job log); errors are texts without the token.
-    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
-        let _ = (url, token);
-        Err("this reader fetches JSON only".into())
-    }
-    /// Sends `body` (or nothing) with `method` (`POST`, `PUT`, `PATCH`, `DELETE`) and returns the JSON answer (`null` for an
-    /// empty one); errors are texts without the token. Only writers (`./dev pr`) use it.
-    fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
-        let _ = (method, url, token, body);
-        Err("this reader cannot write".into())
-    }
-
-    /// Posts `body` as JSON to `url` (a `send_json` with `POST`); the answer may be empty (`Null`, Gitea's 204).
-    fn post_json(&mut self, url: &str, token: &str, body: &Value) -> Result<Value, String> {
-        self.send_json("POST", url, token, Some(body))
-    }
-}
-
 /// Waits for a Gitea Actions run to complete.
 pub struct CiRunProbe<'a> {
     http: &'a mut dyn Http,
     url: String,
     token: String,
     run: u64,
+    /// Looks that Gitea answered since the start of this wait (the token worked).
+    good_looks: u32,
+    /// Looks in a row that Gitea refused the token after `good_looks` > 0: held, not failed ([`REFUSED_HOLD_LOOKS`]).
+    refused_in_a_row: u32,
+    notes: Vec<String>,
+}
+
+/// How many looks in a row a 401 is held through once the same token has been answered in this wait: 40 looks is 10 minutes at
+/// the default 15 s. Cause: on 2026-11-27/28 five waiters (runs 9284, 9285, 9286, 9320, 9321) ended on a 401 for a token that had
+/// worked minutes earlier and that a fresh `curl` accepted, each after the five failed looks (about 2.5 minutes) the wait tolerates;
+/// the real length of such a refusal is not measured, so the hold is bounded and ends with an `::error::` that names the cause.
+pub const REFUSED_HOLD_LOOKS: u32 = 40;
+
+/// Whether a failed look is Gitea refusing the token (curl's `--fail-with-body` text: HTTP 401).
+fn is_refused(error: &str) -> bool {
+    error.contains("error: 401") || error.contains("invalid username, password or token")
 }
 
 impl<'a> CiRunProbe<'a> {
     /// `server` like `https://dev.decryptology.net`, `repo` like `decryp7/paddock`.
     pub fn new(http: &'a mut dyn Http, server: &str, repo: &str, run: u64, token: String) -> CiRunProbe<'a> {
         let url = format!("{}/api/v1/repos/{repo}/actions/runs/{run}", server.trim_end_matches('/'));
-        CiRunProbe { http, url, token, run }
+        CiRunProbe {
+            http,
+            url,
+            token,
+            run,
+            good_looks: 0,
+            refused_in_a_row: 0,
+            notes: Vec::new(),
+        }
+    }
+
+    /// A 401 after good looks: the token is not wrong (it worked), so the wait holds up to [`REFUSED_HOLD_LOOKS`] looks in a row,
+    /// says so once, and only then fails with the likely causes.
+    fn refused(&mut self, error: &str) -> Result<Poll, String> {
+        self.refused_in_a_row += 1;
+        if self.refused_in_a_row == 1 {
+            self.notes.push(format!(
+                "::warning::wait: Gitea answered 401 to a token that worked {} looks earlier in this wait; holding up to {REFUSED_HOLD_LOOKS} looks",
+                self.good_looks
+            ));
+        }
+        if self.refused_in_a_row <= REFUSED_HOLD_LOOKS {
+            return Ok(Poll::Pending(format!(
+                "run {}: Gitea refused the token ({} looks in a row); holding",
+                self.run, self.refused_in_a_row
+            )));
+        }
+        Err(format!(
+            "{error}: the token worked {} looks earlier in this wait, so it is probably not wrong: Gitea or its proxy refused a valid \
+             token for {REFUSED_HOLD_LOOKS}+ looks, or the token was revoked. Check with `curl -H \"Authorization: token $GITEA_TOKEN\" \
+             <server>/api/v1/user` (never print the token), then run the wait again",
+            self.good_looks
+        ))
     }
 }
 
@@ -464,7 +528,19 @@ impl Probe for CiRunProbe<'_> {
         format!("CI run {} to complete", self.run)
     }
     fn poll(&mut self) -> Result<Poll, String> {
-        let v = self.http.get_json(&self.url, &self.token)?;
+        let v = match self.http.get_json(&self.url, &self.token) {
+            Ok(v) => v,
+            Err(e) if is_refused(&e) && self.good_looks > 0 => return self.refused(&e),
+            Err(e) => return Err(e),
+        };
+        if self.refused_in_a_row > 0 {
+            self.notes.push(format!(
+                "Gitea answers the token again after {} refused looks",
+                self.refused_in_a_row
+            ));
+            self.refused_in_a_row = 0;
+        }
+        self.good_looks += 1;
         let status = v.get("status").and_then(Value::as_str).unwrap_or("unknown");
         let conclusion = v.get("conclusion").and_then(Value::as_str).unwrap_or("");
         let finished = matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") || !conclusion.is_empty();
@@ -479,6 +555,9 @@ impl Probe for CiRunProbe<'_> {
             Poll::Failed(text)
         })
     }
+    fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
     fn next_step(&self) -> String {
         format!(
             "open run {} in the browser to see which job is stuck; a queued run means no runner is free",
@@ -487,13 +566,38 @@ impl Probe for CiRunProbe<'_> {
     }
 }
 
-/// The real HTTP: `curl`, with the URL and the Authorization header on standard input (`-K -`) so the token is in no argument list.
-pub struct CurlHttp;
+/// The `Accept` value of an artifact download, the one request that follows redirects.
+const ACCEPT_ZIP: &str = "application/zip";
 
-impl CurlHttp {
+/// One curl call per request, no retry: `curl`, with the URL and the Authorization header on standard input (`-K -`) so the token is in no argument list.
+pub struct CurlOnce;
+
+impl CurlOnce {
     /// One GET through curl: the body, at most `max_bytes`, within `seconds`.
     fn get(url: &str, token: &str, accept: &str, max_bytes: u64, seconds: u32) -> Result<Vec<u8>, String> {
-        CurlHttp::request("GET", url, token, accept, None, max_bytes, seconds)
+        CurlOnce::request("GET", url, token, accept, None, max_bytes, seconds)
+    }
+
+    /// The curl config of one request, every value through [`crate::curl_config`]. An empty token is an anonymous request (the planner reads
+    /// public run lists without one).
+    pub(crate) fn config(method: &str, url: &str, token: &str, accept: &str, body: Option<&str>) -> String {
+        let mut out = curl_config::line("url", url);
+        if !token.is_empty() {
+            out.push_str(&curl_config::line("header", &format!("Authorization: token {token}")));
+        }
+        out.push_str(&curl_config::line("header", &format!("Accept: {accept}")));
+        // An artifact download answers 302 to a signed URL on the same server (Gitea 28.4): follow it, a few hops at most.
+        if accept == ACCEPT_ZIP {
+            out.push_str("location\nmax-redirs = 3\n");
+        }
+        if method != "GET" {
+            out.push_str(&curl_config::line("request", method));
+        }
+        if let Some(body) = body {
+            out.push_str(&curl_config::line("header", "Content-Type: application/json"));
+            out.push_str(&curl_config::line("data-binary", body));
+        }
+        out
     }
 
     /// One request through curl; a body is sent as JSON through the config on standard input (never an argument).
@@ -507,8 +611,11 @@ impl CurlHttp {
         seconds: u32,
     ) -> Result<Vec<u8>, String> {
         use std::process::Stdio;
-        if url.contains(['"', '\n', '\\']) || token.contains(['"', '\n', '\\']) {
-            return Err("the URL or the token has a character that cannot be sent".into());
+        // The one transport: a test never reaches the real CI server (ER-14), whichever reader or default chose it.
+        crate::ci_server::check_url(url)?;
+        // A line break would end the value and start a header of its own, so it is refused; every other character is escaped.
+        if url.contains(['\n', '\r']) || token.contains(['\n', '\r']) {
+            return Err("the URL or the token has a line break, which cannot be sent".into());
         }
         if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
             return Err(format!("{method:?} is not an HTTP method"));
@@ -533,25 +640,7 @@ impl CurlHttp {
             .spawn()
             .map_err(|e| format!("cannot start curl: {e}"))?;
         if let Some(mut stdin) = child.stdin.take() {
-            // An empty token is an anonymous request (the planner reads public run lists without one).
-            let auth = if token.is_empty() {
-                String::new()
-            } else {
-                format!("header = \"Authorization: token {token}\"\n")
-            };
-            let _ = write!(stdin, "url = \"{url}\"\n{auth}header = \"Accept: {accept}\"\n");
-            if method != "GET" {
-                let _ = writeln!(stdin, "request = \"{method}\"");
-            }
-            if let Some(body) = body {
-                // curl's config quoting: within double quotes only \\ and \" (and \t \n \r \v) are escapes.
-                let quoted = body
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r");
-                let _ = write!(stdin, "header = \"Content-Type: application/json\"\ndata-binary = \"{quoted}\"\n");
-            }
+            let _ = stdin.write_all(CurlOnce::config(method, url, token, accept, body).as_bytes());
         }
         let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
         if !out.status.success() {
@@ -572,25 +661,233 @@ impl CurlHttp {
     }
 }
 
-impl Http for CurlHttp {
+impl Http for CurlOnce {
     fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
-        let body = CurlHttp::get(url, token, "application/json", 16 << 20, 20)?;
+        let body = CurlOnce::get(url, token, "application/json", 16 << 20, 20)?;
         serde_json::from_slice(&body).map_err(|e| format!("the server's answer is not JSON: {e}"))
     }
 
     fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
         // A job log is a few MB; 64 MiB bounds a runaway one.
-        let body = CurlHttp::get(url, token, "text/plain", 64 << 20, 120)?;
+        let body = CurlOnce::get(url, token, "text/plain", 64 << 20, 120)?;
         Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        CurlOnce::get(url, token, ACCEPT_ZIP, max_bytes, 120)
+    }
+
+    fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
+        use std::process::Stdio;
+        if url.contains(['"', '\n', '\\']) || token.contains(['"', '\n', '\\']) {
+            return Err("the URL or the token has a character that cannot be sent".into());
+        }
+        // The same shape as `request`: the URL and the header on standard input, so the token is in no argument list.
+        let mut child = paddock_proc::command("curl")
+            .args([
+                "-q",
+                "-sS",
+                "--max-time",
+                "20",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code} %{redirect_url}",
+                "-K",
+                "-",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("cannot start curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let mut config = curl_config::line("url", url);
+            if !token.is_empty() {
+                config.push_str(&curl_config::line("header", &format!("Authorization: token {token}")));
+            }
+            let _ = stdin.write_all(config.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "curl exited with {}: {}",
+                out.status,
+                truncate(String::from_utf8_lossy(&out.stderr).trim(), 200)
+            ));
+        }
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (code, location) = text.split_once(' ').unwrap_or((text.as_str(), ""));
+        Ok((code.starts_with('3') && !location.is_empty()).then(|| location.to_string()))
     }
 
     fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
         let text = body.map(Value::to_string);
-        let answer = CurlHttp::request(method, url, token, "application/json", text.as_deref(), 16 << 20, 30)?;
+        let answer = CurlOnce::request(method, url, token, "application/json", text.as_deref(), 16 << 20, 30)?;
         if answer.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&answer).map_err(|e| format!("the server's answer is not JSON: {e}"))
+    }
+}
+
+/// Answers this process has had from the server (a body, or a 4xx other than 401): once there is one, a read that meets a 401 is
+/// held and retried by [`CurlHttp`] ([`Retrying`]); before it, a 401 is a wrong token and ends the call at once. A 5xx or a network
+/// failure is retried on the first call too.
+static GOOD_ANSWERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The most a read waits in total for a refusing server (backoff 2, 4, 8, 16, then 30 s). Cause: 2026-11-27/28, Gitea (it shares a
+/// host with the CI lanes) refused valid tokens for at least 2.5 minutes under load; the real length is not measured, so the hold is
+/// bounded and ends with an `::error::` naming the causes.
+pub const READ_HOLD: Duration = Duration::from_secs(300);
+
+/// The HTTP status curl's `--fail-with-body` text carries (`returned error: 401`), if any.
+pub(crate) fn http_status(error: &str) -> Option<u16> {
+    let rest = error.split("error: ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|s| (100..600).contains(s))
+}
+
+/// The exit status of a failed curl call, from the text [`CurlOnce`] makes (`curl exited with exit status: 7: ...`).
+fn curl_exit(error: &str) -> Option<u32> {
+    let rest = error.split("exit status: ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// A failure that says nothing about the token and is worth another try at once: any 5xx, or curl failing at the network
+/// (6 resolve, 7 connect, 28 timeout, 52 empty reply, 56 receive; the 2026-11-27 18:00 outage was connect timeouts).
+fn is_blip(error: &str) -> bool {
+    http_status(error).is_some_and(|s| s >= 500) || curl_exit(error).is_some_and(|c| matches!(c, 6 | 7 | 28 | 52 | 56))
+}
+
+/// The pause before retry `attempt` (0-based): 2, 4, 8, 16, then 30 s.
+fn backoff(attempt: u32) -> Duration {
+    Duration::from_secs([2, 4, 8, 16].get(attempt as usize).copied().unwrap_or(30))
+}
+
+/// Wraps an [`Http`]: READS (`get_json`, `get_text`) that meet a 5xx or a network failure, or a 401 after the process has had a good answer, are held and
+/// retried with backoff for at most [`READ_HOLD`], with one `::warning::`, one recovery line, and at the end one error naming the
+/// causes. Writes (`send_json`, `post_json`: a dispatch, a PUT, a DELETE) are passed on once, never retried: a retried dispatch could
+/// start two runs. A 401 before any good answer is a wrong token and is returned at once.
+pub struct Retrying<'g, H: Http> {
+    inner: H,
+    good: &'g std::sync::atomic::AtomicU32,
+    sleep: Box<dyn FnMut(Duration) + 'g>,
+    log: Box<dyn FnMut(&str) + 'g>,
+}
+
+impl<'g, H: Http> Retrying<'g, H> {
+    /// Over `inner`, counting good answers in `good`; `sleep` and `log` are the real ones outside the tests.
+    pub fn new(
+        inner: H,
+        good: &'g std::sync::atomic::AtomicU32,
+        sleep: Box<dyn FnMut(Duration) + 'g>,
+        log: Box<dyn FnMut(&str) + 'g>,
+    ) -> Retrying<'g, H> {
+        Retrying { inner, good, sleep, log }
+    }
+
+    fn read<T>(&mut self, mut once: impl FnMut(&mut H) -> Result<T, String>) -> Result<T, String> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let (mut waited, mut attempt, mut warned) = (Duration::ZERO, 0u32, false);
+        loop {
+            match once(&mut self.inner) {
+                Ok(v) => {
+                    if warned {
+                        (self.log)(&format!(
+                            "the server answers again after {attempt} retries and {}",
+                            fmt_duration(waited)
+                        ));
+                    }
+                    self.good.fetch_add(1, Relaxed);
+                    return Ok(v);
+                }
+                // A 401 is held only after a good answer (before one it is a wrong token); a blip is held on the first call too.
+                Err(e) if is_blip(&e) || (is_refused(&e) && self.good.load(Relaxed) > 0) => {
+                    let pause = backoff(attempt);
+                    if waited + pause > READ_HOLD {
+                        return Err(format!(
+                            "{e}: the read kept failing for {} \
+                             ({attempt} retries): Gitea or its proxy is overloaded or down, the network is down, or (for a 401 after earlier good answers) the token was revoked. Check with \
+                             `curl -H \"Authorization: token $GITEA_TOKEN\" <server>/api/v1/user` (never print the token), then run again",
+                            fmt_duration(waited)
+                        ));
+                    }
+                    if !warned {
+                        warned = true;
+                        (self.log)(&format!(
+                            "::warning::the server refused a read ({}); it answered earlier, so holding and retrying for up to {}",
+                            http_status(&e).map_or("no status".to_string(), |s| format!("HTTP {s}")),
+                            fmt_duration(READ_HOLD)
+                        ));
+                    }
+                    (self.sleep)(pause);
+                    waited += pause;
+                    attempt += 1;
+                }
+                Err(e) => {
+                    // An answer such as 404 shows the server and the token work.
+                    if http_status(&e).is_some_and(|s| (400..500).contains(&s) && s != 401) {
+                        self.good.fetch_add(1, Relaxed);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+impl<H: Http> Http for Retrying<'_, H> {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        self.read(|h| h.get_json(url, token))
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        self.read(|h| h.get_text(url, token))
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        self.read(|h| h.get_bytes(url, token, max_bytes))
+    }
+    fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
+        self.read(|h| h.get_redirect(url, token))
+    }
+    fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
+        // Never retried: the call may have reached the server (a dispatch could start two runs).
+        self.inner.send_json(method, url, token, body)
+    }
+}
+
+/// The real HTTP for every caller: [`CurlOnce`] under [`Retrying`], the good-answer count shared by the whole process.
+pub struct CurlHttp;
+
+impl CurlHttp {
+    fn retrying() -> Retrying<'static, CurlOnce> {
+        Retrying::new(
+            CurlOnce,
+            &GOOD_ANSWERS,
+            Box::new(std::thread::sleep),
+            Box::new(|line| {
+                let _ = writeln!(std::io::stderr(), "http: {line}");
+            }),
+        )
+    }
+}
+
+impl Http for CurlHttp {
+    fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+        CurlHttp::retrying().get_json(url, token)
+    }
+    fn get_text(&mut self, url: &str, token: &str) -> Result<String, String> {
+        CurlHttp::retrying().get_text(url, token)
+    }
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        CurlHttp::retrying().get_bytes(url, token, max_bytes)
+    }
+    fn get_redirect(&mut self, url: &str, token: &str) -> Result<Option<String>, String> {
+        CurlHttp::retrying().get_redirect(url, token)
+    }
+    fn send_json(&mut self, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
+        CurlOnce.send_json(method, url, token, body)
     }
 }
 
@@ -628,10 +925,10 @@ pub struct WaitArgs {
     #[arg(long, value_name = "PATH", requires = "plock")]
     plock_log: Option<PathBuf>,
     /// The Gitea server for --ci-run.
-    #[arg(long, default_value = "https://dev.decryptology.net", requires = "ci_run")]
+    #[arg(long, default_value = crate::ci_server::REAL, requires = "ci_run")]
     server: String,
     /// The repository for --ci-run.
-    #[arg(long, default_value = "decryp7/paddock", requires = "ci_run")]
+    #[arg(long, default_value = crate::ci_server::REPO, requires = "ci_run")]
     repo: String,
 }
 
@@ -639,6 +936,8 @@ pub struct WaitArgs {
 pub struct Env<'a> {
     /// Environment variables.
     pub var: &'a dyn Fn(&str) -> Option<String>,
+    /// The lock folder throttle resolves ([`throttle_dir_from_tool`]), asked only by a `--plock` wait that names no log.
+    pub throttle_dir: &'a dyn Fn() -> Option<PathBuf>,
     /// Files.
     pub files: &'a dyn Files,
     /// HTTP.
@@ -651,6 +950,8 @@ pub struct Env<'a> {
     pub look: &'a dyn Fn(u32) -> Presence,
     /// Where the one-waiter-per-target locks are (`None`: outside a repository, no lock is taken).
     pub locks: Option<crate::wait_lock::Locks<'a>>,
+    /// Where the one-wait-per-worktree lock is (`None`: outside a repository, no lock is taken).
+    pub worktree: Option<crate::wait_lock::WorktreeLocks<'a>>,
     /// The services a `--ci-run` wait holds for while they are down ([`crate::health`]); `None`: no health check.
     pub health: Option<Health<'a>>,
 }
@@ -659,18 +960,21 @@ pub struct Env<'a> {
 pub fn command(args: &WaitArgs) -> Result<Report, CliError> {
     let var = |k: &str| std::env::var(k).ok();
     let presence = |id: ProcessId| id.presence();
-    let mut http = CurlHttp;
+    // One look per poll: the probe holds through a refusal itself, in step with `--max` and its clock.
+    let mut http = CurlOnce;
     let mut reach = crate::health::CurlReach;
     let vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
     let services = wait_services(&args.server, &vars);
     let env = Env {
         var: &var,
+        throttle_dir: &throttle_dir_from_tool,
         files: &DiskFiles,
         http: &mut http,
         alive: Box::new(ProcessId::presence),
         process: &ProcessId::of,
         look: &paddock_proc::presence,
         locks: real_locks(&presence),
+        worktree: real_worktree_locks(&presence),
         health: args.ci_run.map(|_| Health::new(services, &mut reach)),
     };
     run_with(args, env, &mut SystemClock::new(), &mut std::io::stderr())
@@ -703,6 +1007,23 @@ fn real_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::
     })
 }
 
+/// The one-wait-per-worktree lock: keyed by the worktree root the wait runs in (`git rev-parse --show-toplevel`, canonical), kept in the
+/// same folder as the per-target locks. `None` outside a repository.
+fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Option<crate::wait_lock::WorktreeLocks<'a>> {
+    let cwd = std::env::current_dir().ok()?;
+    let repo = crate::worktree::git::Repo::discover(&cwd).ok()?;
+    let root = crate::worktree::git::git_at(&cwd).text(&["rev-parse", "--show-toplevel"]).ok()?;
+    Some(crate::wait_lock::WorktreeLocks {
+        dir: crate::wait_lock::dir_for(&repo.common_dir),
+        root: crate::worktree::git::canonical(Path::new(root.trim())),
+        me: ProcessId::of(std::process::id())?,
+        now_unix: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
+        presence,
+    })
+}
+
 fn usage(m: String) -> CliError {
     CliError::usage(m).with_hint("Run `./dev wait --help`.")
 }
@@ -728,7 +1049,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     let target = if let Some(n) = &args.plock {
         format!(
             "plock:{n}@{}",
-            absolute(&args.plock_log.clone().unwrap_or_else(|| plock_log_path(env.var)))
+            absolute(&args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)())))
         )
     } else if let Some(p) = args.pid {
         format!("pid:{p}")
@@ -739,6 +1060,39 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         format!("ci-run:{}/{}/{r}", args.server, args.repo)
     } else {
         String::new()
+    };
+    // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
+    let _worktree = match env
+        .worktree
+        .as_ref()
+        .map(|l| (l, crate::wait_lock::acquire_worktree(l, &target, max.as_secs())))
+    {
+        Some((l, Err(crate::wait_lock::WorktreeError::Held { holder, path }))) => {
+            let who = match &holder {
+                Some(h) => format!(
+                    "pid {} (started {}) waits for {} (--max {}, {} left)",
+                    h.id.pid(),
+                    jiff::Timestamp::from_second(i64::try_from(h.began_unix).unwrap_or(0))
+                        .map_or_else(|_| "unknown".into(), |t| t.to_string()),
+                    h.target,
+                    fmt_duration(Duration::from_secs(h.max_secs)),
+                    fmt_duration(Duration::from_secs(h.left_secs(l.now_unix)))
+                ),
+                None => "another waiter in this worktree has just started (its description is not readable yet)".to_string(),
+            };
+            let msg = format!("::error::wait: {who}; a second `./dev wait` from one worktree is refused (ER-32).");
+            // Not also written to the log: the error is printed once by the caller (one `::error::` line, not two).
+            return Err(CliError::failure(msg).with_hint(format!(
+                "Next: let it finish (it ends at its own --max), or stop it through the task that started it, then run `./dev wait` again; never start a second waiter. Lock file: {}.",
+                path.display()
+            )));
+        }
+        Some((_, Err(crate::wait_lock::WorktreeError::Io(e)))) => {
+            let _ = writeln!(log, "wait: no worktree lock ({e}); waiting without one");
+            None
+        }
+        Some((_, Ok(l))) => Some(l),
+        None => None,
     };
     let _lock = match env
         .locks
@@ -770,7 +1124,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     let kind;
     let outcome = if let Some(name) = &args.plock {
         kind = "plock";
-        let path = args.plock_log.clone().unwrap_or_else(|| plock_log_path(env.var));
+        let path = args.plock_log.clone().unwrap_or_else(|| plock_log_path((env.throttle_dir)()));
         let pattern = plock_done_pattern(name).map_err(usage)?;
         let mut probe = LineProbe::new(
             env.files,
@@ -853,7 +1207,13 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
             Err(CliError::failure(format!("{detail}.")).with_hint("Read the run's log for the failing step."))
         }
         Outcome::TimedOut { last, max } => {
-            let msg = format!("::error::wait: gave up after {} (--max); last seen: {last}.", fmt_duration(max));
+            // --max counts from this waiter's start, never from the start of what it waits for: the line names the waiter, so an
+            // older waiter's ending is not read as this one's (2026-11-24).
+            let msg = format!(
+                "::error::wait: gave up after {} (--max) of this wait (waiter pid {}); last seen: {last}.",
+                fmt_duration(max),
+                std::process::id()
+            );
             let _ = writeln!(log, "{msg} Next: {next}");
             Err(CliError::failure(msg).with_hint(format!("Next: {next}.")))
         }
@@ -870,6 +1230,35 @@ fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -
 
 #[cfg(test)]
 mod tests {
+    /// Run 9265's class: every value of the request config goes through the shared writer (`curl_config`), so a backslash or quote in the
+    /// URL, the token or the body reaches curl as written.
+    #[test]
+    fn the_request_config_is_written_by_the_shared_curl_writer() {
+        let c = CurlOnce::config(
+            "POST",
+            "https://h/a\\b?x=\"1\"",
+            "t\\k\"n",
+            "application/json",
+            Some("{\"a\":\"b\\c\"}\n"),
+        );
+        for (k, v) in [
+            ("url", "https://h/a\\b?x=\"1\""),
+            ("header", "Authorization: token t\\k\"n"),
+            ("header", "Accept: application/json"),
+            ("request", "POST"),
+            ("data-binary", "{\"a\":\"b\\c\"}\n"),
+        ] {
+            assert!(c.contains(&curl_config::line(k, v)), "{k}: {c}");
+        }
+        assert!(
+            !CurlOnce::config("GET", "u", "", "a", None).contains("Authorization"),
+            "an empty token is anonymous"
+        );
+        // An artifact download follows the server's redirect to its signed URL; a JSON request does not.
+        assert!(CurlOnce::config("GET", "u", "t", ACCEPT_ZIP, None).contains("location\nmax-redirs = 3\n"));
+        assert!(!c.contains("location"), "{c}");
+    }
+
     use super::*;
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -977,7 +1366,11 @@ mod tests {
             }
         );
         assert_eq!(clock.sleeps, [Duration::from_secs(2), Duration::from_secs(2)]);
-        assert!(log.starts_with("wait: waiting for a scripted thing (max 10m, every 2s)\n"), "{log}");
+        let first = format!(
+            "wait: waiting for a scripted thing (max 10m from now, every 2s; waiter pid {})\n",
+            std::process::id()
+        );
+        assert!(log.starts_with(&first), "{log}");
         assert!(log.contains("wait: done after 4s: it happened"), "{log}");
     }
 
@@ -1080,13 +1473,44 @@ mod tests {
     }
 
     #[test]
-    fn the_plock_log_follows_plocks_environment() {
-        let env = |k: &str| (k == "PLOCK_ROOT").then(|| "/r".to_string());
-        assert_eq!(plock_log_path(&env), Path::new("/r").join("pitcrew-lock-activity.log"));
-        let none = |_: &str| None;
+    fn the_plock_log_follows_the_folder_throttle_resolves() {
+        // The folder is throttle's own answer, never a variable ./dev reads (one definition, ER-22).
         assert_eq!(
-            plock_log_path(&none),
-            Path::new("/private/tmp/claude-501").join("pitcrew-lock-activity.log")
+            plock_log_path(Some(paddock_testkit::path::abs(["h"]))),
+            paddock_testkit::path::abs(["h"]).join("pitcrew-lock-activity.log")
+        );
+        assert_eq!(
+            plock_log_path(None),
+            Path::new(LEGACY_PLOCK_DIR).join("pitcrew-lock-activity.log"),
+            "no throttle to ask: the legacy folder"
+        );
+    }
+
+    /// `./dev wait --plock` asks the tool for the folder (`throttle dir`), so ./dev and throttle name one folder; a tool that fails or answers
+    /// with something that is no absolute folder gives none (the legacy folder), never a guess.
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_folder_is_what_the_throttle_tool_prints() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = |name: &str, body: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::collections::HashMap::from([("PADDOCK_THROTTLE".to_string(), p.display().to_string())])
+        };
+        // Only `throttle dir` is asked: any other first argument fails, so the call is exactly `<tool> dir`.
+        let ok = tool("ok", "[ \"$1\" = dir ] && echo /state/throttle");
+        assert_eq!(throttle_dir_of(dir.path(), &ok), Some(PathBuf::from("/state/throttle")));
+        assert_eq!(
+            throttle_dir_of(dir.path(), &tool("rel", "echo relative")),
+            None,
+            "not an absolute folder"
+        );
+        assert_eq!(
+            throttle_dir_of(dir.path(), &tool("bad", "echo /x; exit 3")),
+            None,
+            "a failing tool gives none"
         );
     }
 
@@ -1108,6 +1532,31 @@ mod tests {
             "{o:?}"
         );
         assert!(log.contains("has exited"), "{log}");
+    }
+
+    /// The v4 artifact download answers 302 to a signed URL (Gitea 28.4, trial run 9272): get_bytes follows it, and a JSON GET does not.
+    #[test]
+    fn get_bytes_follows_the_redirect_of_an_artifact_download() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut c, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let reply = if req.starts_with("GET /zip ") {
+                    format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/raw\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nPK!".to_string()
+                };
+                c.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let got = CurlHttp.get_bytes(&format!("http://127.0.0.1:{port}/zip"), "", 1024).unwrap();
+        assert_eq!(got, b"PK!");
+        server.join().unwrap();
     }
 
     #[test]
@@ -1160,6 +1609,185 @@ mod tests {
         );
     }
 
+    const REFUSED: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 401 {\"message\":\"invalid username, password or token\"}";
+
+    /// A 401 that follows good looks in the same wait is not a wrong token (it worked): the wait holds through it, says so once
+    /// and goes on when the server answers again (2026-11-27/28: five waiters ended on a 401 their own token had not earned).
+    #[test]
+    fn a_401_after_good_looks_is_held_through_and_named_once() {
+        let mut answers = vec![Ok(json!({"status": "in_progress"})); 3];
+        answers.extend(vec![Err(REFUSED.to_string()); 12]);
+        answers.push(Ok(json!({"status": "completed", "conclusion": "success"})));
+        let mut http = FakeHttp { answers, urls: vec![] };
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 3600, 15);
+        assert!(matches!(o, Outcome::Done { .. }), "{o:?}\n{log}");
+        assert_eq!(log.matches("::warning::wait: Gitea answered 401").count(), 1, "{log}");
+        assert!(log.contains("answers the token again"), "{log}");
+        assert!(!log.contains("look failed"), "a held 401 is not a failed look: {log}");
+    }
+
+    /// A 401 that never ends is still an end: one `::error::` that names the likely cause, not just "invalid token".
+    #[test]
+    fn a_401_that_outlasts_the_hold_ends_with_one_error_naming_the_cause() {
+        let mut answers = vec![Ok(json!({"status": "in_progress"})); 2];
+        answers.push(Err(REFUSED.to_string()));
+        let mut http = FakeHttp { answers, urls: vec![] };
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 36000, 15);
+        let Outcome::Broken { error, .. } = &o else {
+            panic!("{o:?}\n{log}")
+        };
+        assert!(error.contains("worked 2 looks earlier"), "{error}");
+        assert!(error.contains("/api/v1/user") && error.contains("revoked"), "{error}");
+        assert!(!error.contains("tok\""), "no token: {error}");
+        assert_eq!(log.matches("::warning::wait: Gitea answered 401").count(), 1, "{log}");
+    }
+
+    /// A 401 on the first look is a wrong token: no hold, the plain error (the existing five strikes).
+    #[test]
+    fn a_401_on_the_first_look_is_not_held() {
+        let mut http = FakeHttp {
+            answers: vec![Err(REFUSED.to_string())],
+            urls: vec![],
+        };
+        let mut probe = CiRunProbe::new(&mut http, "https://ci.example", "o/r", 77, "tok".into());
+        let (o, log, _) = go(&mut probe, 3600, 15);
+        assert!(matches!(o, Outcome::Broken { .. }), "{o:?}");
+        assert_eq!(http.urls.len(), MAX_CONSECUTIVE_ERRORS as usize, "{log}");
+    }
+
+    /// RetryScript answers for the shared retry layer: reads pop `gets` (the last repeats), writes are counted.
+    struct RetryScript {
+        gets: Vec<Result<Value, String>>,
+        get_calls: usize,
+        sends: usize,
+        send_answer: Result<Value, String>,
+    }
+    impl RetryScript {
+        fn new(gets: Vec<Result<Value, String>>) -> RetryScript {
+            RetryScript {
+                gets,
+                get_calls: 0,
+                sends: 0,
+                send_answer: Err("curl exited with exit status: 22: curl: (22) The requested URL returned error: 503".into()),
+            }
+        }
+    }
+    impl Http for RetryScript {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            self.get_calls += 1;
+            self.gets[self.get_calls.min(self.gets.len()) - 1].clone()
+        }
+        fn send_json(&mut self, _m: &str, _url: &str, _token: &str, _body: Option<&Value>) -> Result<Value, String> {
+            self.sends += 1;
+            self.send_answer.clone()
+        }
+    }
+
+    const UNAVAILABLE: &str = "curl exited with exit status: 22: curl: (22) The requested URL returned error: 503 upstream down";
+
+    /// Runs `f` over a [`Retrying`] with `good` answers already counted; returns the result, the pauses and the log lines.
+    fn through<T>(inner: &mut RetryScript, good: u32, f: impl FnOnce(&mut dyn Http) -> T) -> (T, Vec<Duration>, Vec<String>) {
+        let counter = std::sync::atomic::AtomicU32::new(good);
+        let (sleeps, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let out = {
+            let mut r = Retrying::new(
+                inner,
+                &counter,
+                Box::new(|d| sleeps.borrow_mut().push(d)),
+                Box::new(|l| lines.borrow_mut().push(l.to_string())),
+            );
+            f(&mut r)
+        };
+        (out, sleeps.into_inner(), lines.into_inner())
+    }
+
+    impl Http for &mut RetryScript {
+        fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+            (**self).get_json(url, token)
+        }
+        fn send_json(&mut self, m: &str, url: &str, token: &str, body: Option<&Value>) -> Result<Value, String> {
+            (**self).send_json(m, url, token, body)
+        }
+    }
+
+    #[test]
+    fn a_read_after_a_good_answer_rides_out_a_401_and_a_5xx_with_backoff() {
+        let mut http = RetryScript::new(vec![
+            Err(REFUSED.into()),
+            Err(UNAVAILABLE.into()),
+            Err(REFUSED.into()),
+            Ok(json!({"a": 1})),
+        ]);
+        let (r, sleeps, lines) = through(&mut http, 1, |h| h.get_json("u", "t"));
+        assert_eq!(r.unwrap(), json!({"a": 1}));
+        assert_eq!(sleeps, [2, 4, 8].map(Duration::from_secs));
+        assert_eq!(lines.iter().filter(|l| l.starts_with("::warning::")).count(), 1, "{lines:?}");
+        assert!(lines.last().unwrap().contains("answers again after 3 retries"), "{lines:?}");
+    }
+
+    #[test]
+    fn a_first_call_5xx_or_connect_failure_is_retried_but_a_first_call_401_is_not() {
+        const CONNECT: &str = "curl exited with exit status: 7: curl: (7) Failed to connect to host port 443";
+        for blip in [UNAVAILABLE, CONNECT] {
+            let mut http = RetryScript::new(vec![Err(blip.into()), Err(blip.into()), Ok(json!({"a": 1}))]);
+            let (r, sleeps, lines) = through(&mut http, 0, |h| h.get_json("u", "t"));
+            assert_eq!(r.unwrap(), json!({"a": 1}), "{blip}");
+            assert_eq!(sleeps, [2, 4].map(Duration::from_secs), "{blip}");
+            assert_eq!(lines.iter().filter(|l| l.starts_with("::warning::")).count(), 1, "{lines:?}");
+        }
+        let mut http = RetryScript::new(vec![Err(REFUSED.into())]);
+        let (r, sleeps, _) = through(&mut http, 0, |h| h.get_json("u", "t"));
+        assert!(
+            r.is_err() && sleeps.is_empty() && http.get_calls == 1,
+            "a first-call 401 is a wrong token"
+        );
+    }
+
+    #[test]
+    fn a_read_before_any_good_answer_is_a_wrong_token_and_is_not_retried() {
+        let mut http = RetryScript::new(vec![Err(REFUSED.into())]);
+        let (r, sleeps, lines) = through(&mut http, 0, |h| h.get_json("u", "t"));
+        assert!(r.unwrap_err().contains("401"));
+        assert!(sleeps.is_empty() && lines.is_empty(), "{sleeps:?} {lines:?}");
+        assert_eq!(http.get_calls, 1);
+    }
+
+    #[test]
+    fn a_read_that_keeps_failing_ends_within_the_hold_with_one_error_naming_the_causes() {
+        let mut http = RetryScript::new(vec![Err(UNAVAILABLE.into())]);
+        let (r, sleeps, lines) = through(&mut http, 1, |h| h.get_json("u", "tok-secret"));
+        let e = r.unwrap_err();
+        assert!(
+            e.contains("503") && e.contains("overloaded or down") && e.contains("revoked"),
+            "{e}"
+        );
+        assert!(!e.contains("tok-secret"));
+        assert!(sleeps.iter().sum::<Duration>() <= READ_HOLD && sleeps.iter().sum::<Duration>() > READ_HOLD - Duration::from_secs(31));
+        assert_eq!(lines.iter().filter(|l| l.starts_with("::warning::")).count(), 1, "{lines:?}");
+    }
+
+    #[test]
+    fn a_404_is_an_answer_and_is_not_retried() {
+        let mut http = RetryScript::new(vec![Err("curl: (22) The requested URL returned error: 404".into())]);
+        let (r, sleeps, _) = through(&mut http, 1, |h| h.get_json("u", "t"));
+        assert!(r.is_err() && sleeps.is_empty());
+        assert_eq!(http.get_calls, 1);
+    }
+
+    #[test]
+    fn a_write_is_never_retried_even_after_a_good_answer_and_a_503() {
+        let mut http = RetryScript::new(vec![Ok(json!(1))]);
+        let (r, sleeps, lines) = through(&mut http, 5, |h| h.post_json("https://x/dispatch", "t", &json!({})));
+        assert!(r.unwrap_err().contains("503"));
+        assert_eq!(http.sends, 1, "a retried dispatch could start two runs");
+        let (_, sleeps2, _) = through(&mut http, 5, |h| h.send_json("DELETE", "u", "t", None));
+        let (_, sleeps3, _) = through(&mut http, 5, |h| h.send_json("PUT", "u", "t", None));
+        assert_eq!(http.sends, 3);
+        assert!(sleeps.is_empty() && sleeps2.is_empty() && sleeps3.is_empty() && lines.is_empty());
+    }
+
     fn args(rest: &[&str]) -> WaitArgs {
         use clap::Parser;
         #[derive(Parser)]
@@ -1188,15 +1816,19 @@ mod tests {
         look: &dyn Fn(u32) -> Presence,
     ) -> (Result<Report, CliError>, String) {
         let var = move |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+        // The tool's answer, faked: the folder the test names as THROTTLE_DIR.
+        let tool = move || vars.iter().find(|(n, _)| *n == "THROTTLE_DIR").map(|(_, v)| PathBuf::from(v));
         let process = |pid: u32| (pid == 1).then(|| ProcessId::of(std::process::id()).unwrap());
         let env = Env {
             var: &var,
+            throttle_dir: &tool,
             files,
             http,
             alive: Box::new(|_| Presence::Running),
             process: &process,
             look,
             locks: None,
+            worktree: None,
             health: None,
         };
         let mut clock = FakeClock::default();
@@ -1212,12 +1844,14 @@ mod tests {
         let files = FakeFiles::default();
         let env = Env {
             var: &var,
+            throttle_dir: &|| None,
             files: &files,
             http,
             alive: Box::new(|_| Presence::Running),
             process: &process,
             look: &|_| Presence::Running,
             locks: None,
+            worktree: None,
             health: Some(Health::new(crate::health::tests::both(), reach)),
         };
         let mut clock = FakeClock::default();
@@ -1320,12 +1954,14 @@ mod tests {
             let files = FakeFiles::default();
             let env = Env {
                 var: &var,
+                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
                 process: &process,
                 look: &|_| Presence::Running,
                 locks: None,
+                worktree: None,
                 health: Some(Health::new(services, &mut reach)),
             };
             let mut log = Vec::new();
@@ -1374,6 +2010,19 @@ mod tests {
         let e = r.unwrap_err();
         assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
         assert!(e.hint.contains("--include-past"), "{}", e.hint);
+        // 2026-11-24: a `--max 2h` wait on a gate that had run 1 h 51 min was read as ending 8 minutes later. --max counts from this
+        // waiter's own start (the clock starts in `command`); the line says so and names the waiter, so a second waiter's or an older
+        // waiter's ending is not taken for this one's.
+        let me = std::process::id();
+        assert!(
+            e.message.contains("of this wait") && e.message.contains(&format!("waiter pid {me}")),
+            "{}",
+            e.message
+        );
+        assert!(
+            log.contains(&format!("waiter pid {me}")) && log.starts_with("wait: waiting for"),
+            "{log}"
+        );
         assert!(log.contains("::error::wait: gave up"), "{log}");
         assert_eq!(log.matches("::error::").count(), 1, "{log}");
     }
@@ -1425,7 +2074,7 @@ mod tests {
     }
 
     #[test]
-    fn plock_through_the_command_uses_the_log_of_the_environment() {
+    fn plock_through_the_command_uses_the_log_of_the_folder_throttle_resolves() {
         let files = FakeFiles::default();
         files.put(&Path::new("/p").join("pitcrew-lock-activity.log").to_string_lossy(), "");
         let mut http = FakeHttp {
@@ -1433,7 +2082,7 @@ mod tests {
             urls: vec![],
         };
         let a = args(&["--plock", "job1", "--max", "5s", "--interval", "1s"]);
-        let (r, log) = run(&a, &files, &mut http, &[("PLOCK_DIR", "/p")]);
+        let (r, log) = run(&a, &files, &mut http, &[("THROTTLE_DIR", "/p")]);
         assert!(r.is_err());
         // The log names the path as the OS spells it: `/p\pitcrew-lock-activity.log` on Windows.
         let expected = Path::new("/p").join("pitcrew-lock-activity.log");
@@ -1467,12 +2116,14 @@ mod tests {
             };
             let env = Env {
                 var: &var,
+                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
                 process: &process,
                 look: &|_| Presence::Running,
                 locks,
+                worktree: None,
                 health: None,
             };
             let mut log = Vec::new();
@@ -1532,6 +2183,7 @@ mod tests {
             };
             let env = Env {
                 var: &var,
+                throttle_dir: &|| None,
                 files: &files,
                 http: &mut http,
                 alive: Box::new(|_| Presence::Running),
@@ -1542,6 +2194,7 @@ mod tests {
                     me: ProcessId::new(5, StartTime::from_micros(9)),
                     presence: &running,
                 }),
+                worktree: None,
                 health: None,
             };
             run_with(&a, env, &mut FakeClock::default(), &mut Vec::new())
@@ -1560,5 +2213,109 @@ mod tests {
             "done",
             "another file (another worktree's) is another wait"
         );
+    }
+
+    /// Runs `argv` with only the worktree lock faked: `root` and `me` say which worktree and which waiter.
+    fn run_in_worktree(argv: &[&str], files: &FakeFiles, dir: &Path, root: &str, pid: u32) -> (Result<Report, CliError>, String) {
+        use crate::wait_lock::WorktreeLocks;
+        use paddock_proc::StartTime;
+        let a = args(argv);
+        let running = |_: ProcessId| Presence::Running;
+        let var = |_: &str| None;
+        let process = |_: u32| None;
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &var,
+            throttle_dir: &|| None,
+            files,
+            http: &mut http,
+            alive: Box::new(|_| Presence::Running),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: Some(WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
+                me: ProcessId::new(pid, StartTime::from_micros(9)),
+                now_unix: 1_100,
+                presence: &running,
+            }),
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, &mut FakeClock::default(), &mut log);
+        (r, String::from_utf8(log).unwrap())
+    }
+
+    #[test]
+    fn a_second_wait_in_one_worktree_is_refused_with_one_error_line_naming_the_first_and_another_worktree_is_not() {
+        use crate::wait_lock::{WorktreeLocks, acquire_worktree};
+        use paddock_proc::StartTime;
+        let dir = tempfile::tempdir().unwrap();
+        // Real absolute paths of this OS (a literal `/w/one` is not absolute on Windows).
+        let one = dir.path().join("one").display().to_string();
+        let two = dir.path().join("two").display().to_string();
+        let running = |_: ProcessId| Presence::Running;
+        let first = acquire_worktree(
+            &WorktreeLocks {
+                dir: dir.path().into(),
+                root: PathBuf::from(&one),
+                me: ProcessId::new(4242, StartTime::from_micros(7)),
+                now_unix: 1_000,
+                presence: &running,
+            },
+            "pid:99",
+            300,
+        )
+        .unwrap();
+        let files = FakeFiles::default();
+        files.put("/l", "ready\n");
+        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"];
+        let (r, log) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        let e = r.unwrap_err();
+        assert!(
+            e.message
+                .starts_with("::error::wait: pid 4242 (started 1970-01-01T00:16:40Z) waits for pid:99 (--max 5m, 3m20s left)"),
+            "{}",
+            e.message
+        );
+        assert!(
+            e.hint.contains("Next: let it finish") && e.hint.contains("stop it through the task that started it"),
+            "{}",
+            e.hint
+        );
+        assert_eq!(log.matches("::error::").count(), 0, "the caller prints the one error line: {log}");
+        let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
+        assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
+        drop(first);
+        let (again, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        assert_eq!(again.unwrap().data["result"], "done", "free again once the first ended");
+    }
+
+    #[test]
+    fn the_worktree_lock_is_released_when_a_wait_ends_at_max() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let files = FakeFiles::default();
+        files.put("/l", "nothing\n");
+        let argv = [
+            "--file",
+            "/l",
+            "--line",
+            "ready",
+            "--include-past",
+            "--max",
+            "3s",
+            "--interval",
+            "1s",
+        ];
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
+        assert!(r.is_err(), "the wait ends at --max");
+        files.put("/l", "ready\n");
+        let (r, _) = run_in_worktree(&argv, &files, dir.path(), &one, 6);
+        assert_eq!(r.unwrap().data["result"], "done", "the next wait in the worktree is not refused");
     }
 }

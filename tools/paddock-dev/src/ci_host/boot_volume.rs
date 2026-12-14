@@ -59,12 +59,13 @@ pub trait Probe {
     fn is_dir(&self, p: &str) -> bool;
     /// `cd <p> && pwd -P`: the physical path of a folder; `None` when it cannot be entered.
     fn physical(&self, p: &str) -> Option<String>;
-    /// The mount point `df -P <dir>` names (the text after its fifth field on the second line); `None` when it names none.
-    fn mount_of(&self, dir: &str) -> Option<String>;
+    /// The mount point `df -P <dir>` names (the text after its fifth field on the second line); `None` when it names none. A probe
+    /// that fails says how in `notes` (ER-27), as the shell's `probe` does.
+    fn mount_of(&self, dir: &str, notes: &mut Vec<String>) -> Option<String>;
     /// `diskutil info -plist <mount>`; `None` when it fails or is not there.
-    fn plist_of(&self, mount: &str) -> Option<String>;
+    fn plist_of(&self, mount: &str, notes: &mut Vec<String>) -> Option<String>;
     /// `getconf DARWIN_USER_TEMP_DIR`; `None` when it fails.
-    fn user_temp(&self) -> Option<String>;
+    fn user_temp(&self, notes: &mut Vec<String>) -> Option<String>;
 }
 
 /// The folder itself when it is one, else its nearest existing parent (`.` for a bare relative name, `/` at the top): a folder that is
@@ -117,11 +118,11 @@ pub fn volume_is_external(probe: &dyn Probe, folder: &str, notes: &mut Vec<Strin
         ));
         return false;
     };
-    let Some(mount) = probe.mount_of(&dir) else {
+    let Some(mount) = probe.mount_of(&dir, notes) else {
         notes.push(format!("boot-volume: cannot judge {dir}: df names no mount; treated as internal"));
         return false;
     };
-    probe.plist_of(&mount).is_some_and(|p| plist_says_external(&p))
+    probe.plist_of(&mount, notes).is_some_and(|p| plist_says_external(&p))
 }
 
 /// The folder to use for a program that is its own responsible process: `folder` (default `tmpdir`, else `/tmp`) when it is not on an
@@ -139,7 +140,7 @@ pub fn boot_volume_temp(probe: &dyn Probe, folder: Option<&str>, tmpdir: Option<
     if !volume_is_external(probe, &dir, &mut notes) {
         return (dir, notes);
     }
-    let user = probe.user_temp().unwrap_or_default();
+    let user = probe.user_temp(&mut notes).unwrap_or_default();
     let user = user.strip_suffix('/').unwrap_or(&user).to_string();
     if user.starts_with('/') && probe.is_dir(&user) && !volume_is_external(probe, &user, &mut notes) {
         notes.push(format!(
@@ -161,13 +162,18 @@ pub struct RealProbe<'a> {
 }
 
 impl RealProbe<'_> {
-    fn run(&self, program: &str, args: &[&str]) -> Option<String> {
+    /// The program's standard output when it succeeds; when it does not, the line that says how goes to `notes`
+    /// (`boot-volume: <program> <args> failed (signal 9): ...`, the shell's `probe` words, ER-27).
+    fn run(&self, program: &str, args: &[&str], notes: &mut Vec<String>) -> Option<String> {
         let ran = ToolCall::new(program)
             .args(args.iter().map(|a| a.to_string()))
             .timeout(LIMIT)
-            .run(self.env, &mut std::io::sink())
-            .ok()?;
-        ran.success.then_some(ran.stdout)
+            .run(self.env, &mut std::io::sink());
+        if let Some(why) = crate::ci_tool::probe_failure(&format!("boot-volume: {program} {}", args.join(" ")), &ran) {
+            notes.push(why);
+            return None;
+        }
+        ran.ok().map(|r| r.stdout)
     }
 }
 
@@ -180,23 +186,25 @@ impl Probe for RealProbe<'_> {
         paddock_env::winpath::real(Path::new(p)).ok().map(|c| c.display().to_string())
     }
 
-    fn mount_of(&self, dir: &str) -> Option<String> {
-        mount_from_df(&self.run("df", &["-P", dir])?)
+    fn mount_of(&self, dir: &str, notes: &mut Vec<String>) -> Option<String> {
+        mount_from_df(&self.run("df", &["-P", dir], notes)?)
     }
 
-    fn plist_of(&self, mount: &str) -> Option<String> {
-        self.run("diskutil", &["info", "-plist", mount])
+    fn plist_of(&self, mount: &str, notes: &mut Vec<String>) -> Option<String> {
+        self.run("diskutil", &["info", "-plist", mount], notes)
     }
 
-    fn user_temp(&self) -> Option<String> {
-        self.run("getconf", &["DARWIN_USER_TEMP_DIR"])
+    fn user_temp(&self, notes: &mut Vec<String>) -> Option<String> {
+        self.run("getconf", &["DARWIN_USER_TEMP_DIR"], notes)
             .map(|t| t.trim_end_matches('\n').to_string())
     }
 }
 
-/// Whether the volume of `folder` is external, asked of this machine (no notes; `job-tmpdir` says its own).
-pub fn external_on_this_machine(env: &HashMap<String, String>, folder: &str) -> bool {
-    volume_is_external(&RealProbe { env }, folder, &mut Vec::new())
+/// Whether the volume of `folder` is external, asked of this machine, and the lines for standard error (why it could not be judged,
+/// a probe that failed), as the shell's `volume_is_external` prints them for job-tmpdir.sh.
+pub fn external_on_this_machine(env: &HashMap<String, String>, folder: &str) -> (bool, Vec<String>) {
+    let mut notes = Vec::new();
+    (volume_is_external(&RealProbe { env }, folder, &mut notes), notes)
 }
 
 /// The command over the real machine.
@@ -256,17 +264,17 @@ mod tests {
         fn physical(&self, p: &str) -> Option<String> {
             self.dirs.contains(p).then(|| p.to_string())
         }
-        fn mount_of(&self, dir: &str) -> Option<String> {
+        fn mount_of(&self, dir: &str, _notes: &mut Vec<String>) -> Option<String> {
             self.mounts.get(dir).filter(|m| !m.is_empty()).cloned()
         }
-        fn plist_of(&self, mount: &str) -> Option<String> {
+        fn plist_of(&self, mount: &str, _notes: &mut Vec<String>) -> Option<String> {
             if self.plist_fails {
                 return None;
             }
             let flag = if self.external.contains(mount) { "<false/>" } else { "<true/>" };
             Some(format!("<dict>\n\t<key>Internal</key>\n\t{flag}\n</dict>"))
         }
-        fn user_temp(&self) -> Option<String> {
+        fn user_temp(&self, _notes: &mut Vec<String>) -> Option<String> {
             self.getconf.clone()
         }
     }

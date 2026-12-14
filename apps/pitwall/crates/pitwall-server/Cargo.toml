@@ -10,6 +10,7 @@ authors = ["decryp7"]
 publish = false
 
 [lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "pitwall_server"
 path = "src/lib.rs"
 
@@ -42,6 +43,8 @@ paddock-proc = { path = "../../../../crates/paddock-proc" }
 # The family's log (ER-27, ER-22): one dated CLEF file per process in the app's log folder, redaction, panic hook, crash marker.
 paddock-log = { path = "../../../../crates/paddock-log" }
 paddock-env = { path = "../../../../crates/paddock-env" }
+# The per-item result of a bulk command (ADR 0108 G4): `delete_models` answers one `ItemResult` per id.
+paddock-commands = { path = "../../../../crates/paddock-commands" }
 # The admin key's owner-only file (ADR 0057 WP-4): the one shared secret-file mechanism, never the OS credential store.
 paddock-secrets = { path = "../../../../crates/paddock-secrets" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path"] }
@@ -76,12 +79,24 @@ windows = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
 # The self dev-dependency that turns `test-support` on for this package's tests and builds the fake engine for them.
 pitwall-server = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
+# The cache database tests count commits and statements (ADR 0108 D: a budget per bulk call); the counters need these two.
+rusqlite = { version = "0.41", features = ["hooks", "trace"] }
 # A held loopback port for "nothing answers there" (C39): the speech engine's dead-port test.
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "process", "fs", "io-util", "sync", "signal"] }
 
 [lints]
 workspace = true
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `tests/it/privacy.rs` reads this crate's own `src`.
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
+# paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes). None is
+# a repository file outside the globs.
+test-reads = []

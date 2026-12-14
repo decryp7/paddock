@@ -1,4 +1,4 @@
-//! `dev worktree` and `dev check primary` end to end with the real binary against throw-away repositories (ER-14): a bare
+//! `dev worktree` end to end with the real binary against throw-away repositories (ER-14): a bare
 //! `origin`, a primary clone on `main`, and worktrees under one temporary folder. No test touches a real repository.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // Unix only: the tests start `sleep` and bash, and the in-use probe of `clean` reads other processes' folders, which is
@@ -7,10 +7,12 @@
 
 mod concurrent;
 mod disk;
+mod expiry;
+mod landed;
 mod list_clean;
 mod ops;
 mod oracle;
-mod primary;
+mod ready;
 
 use paddock_testkit::{Actions, Case, Exec, StandIn, TestCommand};
 use serde_json::Value;
@@ -116,7 +118,9 @@ impl Fixture {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PADDOCK_WORKTREE_ROOT", &self.wt)
             .env_remove("PADDOCK_AGENT_ID")
-            .env_remove("PADDOCK_AGENT_TYPE");
+            .env_remove("PADDOCK_AGENT_TYPE")
+            // No session is detected from the process that runs the tests (it may run under an agent): a test names its own.
+            .env("PADDOCK_SESSION_PID", "none");
         c
     }
 

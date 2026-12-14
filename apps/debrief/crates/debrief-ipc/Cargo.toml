@@ -9,6 +9,9 @@ publish = false
 description = "Debrief's one IPC (ADR 0017): length-prefixed postcard frames on a private Unix socket / owner-only named pipe, a symmetric peer with credits and cancel, the launcher with sandbox and elevation, the child loop and the supervisor (restart with backoff and restore, quarantine, no orphans)"
 
 # A fake child process (crash, hang, wrong token, another process, garbage, ...) used only by the tests. Never bundled.
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [[bin]]
 name = "debrief-ipc-fake-child"
 path = "src/bin/fake_child.rs"
@@ -41,6 +44,7 @@ windows = { workspace = true, features = ["Win32_System_JobObjects", "Win32_Secu
 
 [dev-dependencies]
 proptest.workspace = true
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
 debrief-ipc = { path = ".", features = ["test-support"] }
 # Condition waits in the tests (`wait_until`, a 40 s hang guard): never a sleep that guesses an order (ADR 0041, 0071).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
@@ -48,3 +52,9 @@ paddock-testkit-start = { path = "../../../../crates/paddock-testkit-start" }
 # The paused clock: a test of a wait that runs for virtual minutes (link.rs).
 tokio = { workspace = true, features = ["test-util"] }
 
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/bin/fake_child.rs` starts itself again (`current_exe`) and `src/endpoint.rs` takes socket folders from `XDG_RUNTIME_DIR` and
+# the temp folder: no repository file.
+test-reads = []

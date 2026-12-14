@@ -2,10 +2,12 @@
 # npm graphs plus the frontendDist and config-path edges), then only those run: the shared UI package and its entry points,
 # the reference apps, the Rust crates, the conformance, tools and ESLint packages, and one matrix leg per affected app
 # (apps/<app>/paddock.ci.json, through .gitea/actions/app-gates). The base of the diff: the last green push run of main for a
-# push to main, the `base` input of a manual run; tags and manual runs without a base run everything. No pull_request trigger:
-# pull requests are the branch ledger (`./dev pr`, docs/plans/merge-queue.md) and opening one starts no run (the contract test
-# no_workflow_runs_on_a_pull_request); branches and trains run by dispatch.
-# nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter).
+# push to main, the `base` input of a manual run, the `landing_base` input of a train's landing run (main's last complete commit); tags
+# and manual runs without a base run everything. No pull_request trigger (the contract test no_workflow_runs_on_a_pull_request);
+# branches and trains run by dispatch.
+# nightly.yml runs everything, Chromium and WebKit, every night (the safety net for a wrong filter). The reference apps' browser
+# jobs (e2e, e2e-webkit) and the apps' WebKit legs run only there, on a v* tag and on a manual run with `webkit`: never on a branch,
+# a train or a push to main (user, 2026-11-24).
 # Publishing is not here: a v* tag runs publish.yml (gates, then the cargo and npm registries and the Gitea release); this
 # workflow ends with the publish dry run, so a tag never meets a packaging problem first.
 #
@@ -13,6 +15,8 @@
 # installed), as in Debrief and Pitwall.
 
 name: ci
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   push:
@@ -20,16 +24,28 @@ on:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
       base:
         description: "Diff from this commit (empty: run everything)"
         required: false
         default: ""
+      landing_base:
+        description: "A train's landing run: diff from this commit, main's last complete green one (./dev ci dispatch and the queue fill it in for a full train dispatch; ADR 0117 WP-8). Unlike base it is not a member run: every test of what the diff reaches runs, and a push to main reuses the run. Empty: no diff, everything"
+        required: false
+        default: ""
       webkit:
-        description: "Also run the WebKit tests (the WebKit job, and an app's WebKit lines)"
+        description: "Also run the reference apps' browser jobs (Chromium and WebKit) and the apps' WebKit lines, as the nightly does"
+        type: boolean
+        default: false
+      os_full:
+        description: "Test every package on every OS (hostTests unscoped: the nightly's and the release gates' scope); empty: the OS-specific code on each OS, the rest on Linux (OS-scoped tests)"
         type: boolean
         default: false
       sccache_backend:
-        description: "The compile cache of this run's Rust jobs: local, s3 (the local disk first, RustFS behind it) or empty (the repository variable PADDOCK_CI_SCCACHE_BACKEND, local when unset). For a trial of the shared cache without changing the variable for every run."
+        description: "The compile cache of this run's Rust jobs: local (the disk only), s3 (the local disk first, RustFS behind it) or empty (the default, s3). A one-run override for measurements, for example a run with local to compare hit rates."
         required: false
         default: ""
       since_run:
@@ -51,6 +67,10 @@ on:
         description: "A release workflow's gates (a rule 54 dispatch counts as a release): ./dev never downloads its tool, whatever the ref"
         type: boolean
         default: false
+      os_full:
+        description: "Test every package on every OS (hostTests unscoped): the nightly's scope"
+        type: boolean
+        default: false
     secrets:
       BUILD_INPUTS_TOKEN:
         required: false
@@ -61,10 +81,16 @@ permissions:
   actions: read
 
 # The conformance checks Paddock runs on itself are the `conformance` field of conformance/paddock.ci.json (ADR 0038 §1): one list,
-# run by the conformance job and the train-gates job as `./dev ci run conformance paddock`, and read by `./dev check --pre-push`.
+# run by the conformance job as `./dev ci run conformance paddock`, and read by `./dev check --pre-push`.
 env:
   # The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
   PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+  # The ref this run is on: ./dev reads the stage of the approval checks from it (a train or trial ref is the member gate, else landing).
+  PADDOCK_APPROVAL_STAGE_FROM_REF: ${{ github.ref }}
+  # The CI tier of ./dev's prebuilt download (ADR 0126, decision 3): the package of binaries that train runs built,
+  # asked after the main store misses. Set on every ref but main and tags (dev-tool.yml and a push to main never read it); a job with
+  # PADDOCK_DEV_DOWNLOAD=0 (a release) never downloads at all. No other workflow names it.
+  PADDOCK_DEV_CI_PACKAGES: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && 'https://dev.decryptology.net/api/packages/paddock-build-ci/generic' || '' }}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -88,26 +114,40 @@ jobs:
       paddock_dev: ${{ steps.plan.outputs.paddock_dev }}
       apps: ${{ steps.plan.outputs.apps }}
       any_app: ${{ steps.plan.outputs.any_app }}
-      base: ${{ steps.plan.outputs.base }}
       # A rerun of a run's failures (the since_run input): the jobs that rerun (empty otherwise; each job's `if` reads an empty
       # list as its own name, so a normal run gates on the projects alone). The crate and paddock-dev legs: in a rerun of their
       # failures the failed ones, each with the nextest filter of its failed tests (empty: the whole leg); otherwise every OS.
       rerun_jobs: ${{ steps.plan.outputs.rerun_jobs }}
       crate_legs: ${{ steps.plan.outputs.crate_legs }}
       paddock_dev_legs: ${{ steps.plan.outputs.paddock_dev_legs }}
+      # A member run (a dispatch with a base): the nextest filterset of the packages of that workspace the change reaches (empty: every
+      # test, and always so on main, a tag and a manual run with no base: the final head's full run). The Linux crate tests run
+      # whole (the nightly and a tag also under coverage in `crates`).
+      # Whether the WebKit tests and the reference apps' browser jobs run: the e2e and e2e-webkit jobs and the scope this run declares
+      # (ADR 0113) read the one value of the planner.
+      webkit: ${{ steps.plan.outputs.webkit }}
+      crates_filter: ${{ steps.plan.outputs.crates_filter }}
+      paddock_dev_filter: ${{ steps.plan.outputs.paddock_dev_filter }}
+      # The repository graph's narrowed projects (ADR 0117 §5; the one planner since user decision 178, tools/paddock-dev/src/plan_graph.rs):
+      # each one's kept phases and affected test files, passed to every job that runs `./dev ci run` as PADDOCK_PLAN_SELECTION; `partial`
+      # is true when any project runs a smoke set or affected tests only (the run is then never complete). A project run in full is not named.
+      selection: ${{ steps.plan.outputs.selection }}
+      partial: ${{ steps.plan.outputs.partial }}
     env:
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       # The whole history: the base (a merge base, the last green commit of main) can be any older commit.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 0
       # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
       # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
+      # Its dev-tool-cache use is this job's first, so it is ci.yml's one producer of the ./dev runner store and the Actions cache.
       - uses: ./.gitea/actions/runner-wait
         with:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          producer: "true"
 
       # ADR 0060: C100 cannot be the only guard of its own wiring (a change that deletes the line deletes the check too), so a plain
       # grep on every event checks that the conformance job and the nightly still run it.
@@ -117,96 +157,413 @@ jobs:
             grep -Eq '^[[:space:]]*run: \./dev gates check( --warn)?$' "$f" || { echo "::error file=$f::C100 is not wired: no line runs ./dev gates check. Fix: restore the line (ADR 0060 section 4)."; exit 1; }
           done
 
+      # ER-49, test a commit once: a push to main of a commit that a complete run of this workflow already tested (the train's
+      # dispatch, when main fast-forwards to its head) ends here, with that run named in the summary. The run counts when it is green,
+      # or red only through FLAKY tests of crates and apps its plan did not reach (green with fix items, ADR 0117 WP-4: the landing
+      # queue recorded them). A tag needs a run without them: its one retry (ER-49) is a manual workflow_dispatch of this workflow on
+      # that commit, which this step never skips (it runs for a push to main only). Anything unreadable runs the commit (./dev ci
+      # reuse fails open).
+      - name: Reuse a full green run of this commit
+        id: reuse
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        run: ./dev ci reuse --workflow ci.yml
+
+      # ADR 0116: the packages each runner class can skip, from the test-result store (the one step of the plan job that holds the
+      # test cache's key, C141). Empty while docs/test-cache.toml has no two clean shadow runs recorded. Fails open: no file, no reuse.
+      - name: Test cache plan
+        id: cache_plan
+        if: ${{ steps.reuse.outputs.reuse != 'true' }}
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
+          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        run: ./dev ci test-cache plan --shared --out "$RUNNER_TEMP/test-cache-plan.json"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (plan)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_plan.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (plan); its tests ran, so the run is not blocked (user decision 287)"
+
       - name: Affected projects
         id: plan
         env:
           PLAN_TOKEN: ${{ github.token }}
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
           PLAN_BASE: ${{ github.event.inputs.base }}
+          # A train's landing run plans the diff from this commit and stays a full run (plan_ci::choose_base, ADR 0117 WP-8).
+          PLAN_LANDING_BASE: ${{ github.event.inputs.landing_base }}
           PLAN_APP: ${{ inputs.app }}
+          # OS-scoped tests (hostTests): every package on every OS only in the nightly, a tag's or an app's release gates and a manual ask
+          # (tools/paddock-dev/src/plan_ci.rs full_os); every other run tests OS-specific code on each OS and the rest on Linux.
+          PLAN_FULL_OS: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true') && 'true' || '' }}
+          PLAN_RELEASE: ${{ inputs.release == true && 'true' || '' }}
           PLAN_WEBKIT: ${{ (inputs.webkit == true || inputs.webkit == 'true') && '1' || '' }}
           # The rerun reads the earlier run's jobs and logs through the API (tools/paddock-dev/src/plan_since.rs).
           PLAN_SINCE_RUN: ${{ github.event.inputs.since_run }}
-          # The crate and paddock-dev legs when the plan names none of its own (every run but a rerun of their failures).
-          PLAN_OS_LEGS: '[{"os":"ubuntu-latest"},{"os":"windows-latest"},{"os":"macos-latest"}]'
-          # The scope of this run (tests everything its plan can reach, not a diff from a base or a rerun of failures): a push to
-          # main, an app's own gates, a manual run with no base. The line `plan verdict: complete=` at the end of the step is what
-          # `./dev ci verdict` reads (plan_since::COMPLETE_LINE); this one is only the scope.
+          # The scope of a rerun planner's reading of this run (plan_since::MODE_LINE). It is not the verdict: `./dev plan --ci` prints
+          # the line `plan scope: {json}` (ADR 0113), what the run does against what a push to main does, and `./dev ci verdict`
+          # compares them. No line of this workflow decides "complete".
           PLAN_MODE_FULL: ${{ github.event_name == 'push' || inputs.app != '' || (github.event_name == 'workflow_dispatch' && github.event.inputs.base == '' && github.event.inputs.since_run == '') }}
+          # A reused run (the step above): the planner switches every job off and declares that it ran nothing; the reused run decides
+          # the commit.
+          PLAN_REUSE: ${{ steps.reuse.outputs.reuse }}
+          # The test-result cache's plan (ADR 0116): read when the file is there.
+          PLAN_TEST_CACHE_FILE: ${{ runner.temp }}/test-cache-plan.json
+          # The selection record (ADR 0117 D13 amendment): the plan writes it here and the next step uploads it as this run's artifact.
+          PLAN_RECORD_FILE: ${{ runner.temp }}/plan-record/record.json
+          EVENT: ${{ github.event_name }}
         run: |
-          echo "plan mode: full=$PLAN_MODE_FULL"
           ./dev plan --ci
-          grep -q '^crate_legs=' "$GITHUB_OUTPUT" || echo "crate_legs=$PLAN_OS_LEGS" >> "$GITHUB_OUTPUT"
-          grep -q '^paddock_dev_legs=' "$GITHUB_OUTPUT" || echo "paddock_dev_legs=$PLAN_OS_LEGS" >> "$GITHUB_OUTPUT"
-          # After the plan decided: complete only for a full run that is not a rerun of failures (plan_since::COMPLETE_LINE).
-          complete=false
-          if [ -z "$PLAN_SINCE_RUN" ] && [ "$PLAN_MODE_FULL" = true ]; then complete=true; fi
-          echo "plan verdict: complete=$complete"
+          # A smoke or affected-only selection (the graph planner's `partial`) is never a full run; the mode line says so (P2-4).
+          if grep -q '^partial=true$' "$GITHUB_OUTPUT"; then PLAN_MODE_FULL=false; fi
+          echo "plan mode: full=$PLAN_MODE_FULL"
 
-  # C102 (ADR 0072): every listen site of the Rust sources is in docs/ipc-endpoints.toml with an ending test or a reason, and the
-  # ratchet of connection endings is well formed. Always runs (./dev builds paddock-dev from source here, about a minute; the scan itself takes about 3 s): a listener added anywhere must not
-  # land unregistered, whatever the plan thinks it reaches.
-  ipc-endpoints:
-    name: endpoint register (C102)
+      # The escape monitor's record of this plan (ADR 0117 §8, D13 amended 2026-11-27): an artifact of this run, so this workflow writes
+      # nothing to the repository (`permissions: contents: read`). The nightly reads it through the Actions API, which lists only v4
+      # artifacts (Gitea 28: routers/api/v1/repo/action.go), so this is the Gitea fork of the v4 action (docs/research/2026-11-ci-artifacts-v4.md). `retention-days` is escape::RETENTION_DAYS (a paddock-dev test ties them). A missing file is a warning: the commit is
+      # then `not measured` at night, never clean.
+      - name: Save the selection record
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        with:
+          name: plan-record
+          path: ${{ runner.temp }}/plan-record/record.json
+          retention-days: 14
+          if-no-files-found: warn
+
+      # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
+      # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
+      # row). Report-only (warnings, exit 0) until its first green run on the real tree is recorded in
+      # tools/paddock-dev/src/ci_job_model.rs (`BLOCKING`). Review by 2027-02-27. No `continue-on-error` (rule 113):
+      # the tool itself exits 0 on findings while report-only, and 6 when it cannot build the model, which must not read as green.
+      - name: Job model check
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: ./dev ci job-model check
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: plan (affected projects)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+
+  # The developer and CI tool (ADR 0022): its own Cargo workspace and lockfile, tested on every OS it runs on. Linux runs in the
+  # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
+  # Started first (user, 2026-11-25): the longest Linux job is the first job after `plan` in this file, so it takes the first free
+  # Linux lane. Gitea hands a runner the waiting job with the oldest `updated` time, then the lowest id (models/actions/task.go,
+  # CreateTaskForRunner: Asc("updated", "id")); every job that needs only `plan` turns waiting in the same transaction, and the ids
+  # follow the order of the jobs in this file, so the file order is the start order. A `needs` would make it wait instead.
+  # It waited 5.5 to 12.8 min behind short jobs when it came last (speed audit, 2026-11-25).
+  # The Linux tests run as 3 parallel jobs of nextest's own hash partition (`matrix.part_label`: `, 2/3`; the plan's
+  # `plan_ci::partition_nextest_legs`; user decision 107a, 2026-11-27); Windows and macOS stay one leg each. The once-only steps
+  # (lockfile, format, Clippy, Deny) run on partition 1 alone (`matrix.part_extra`).
+  # A partition's log holds part of the package's tests, so the test-cache record (a whole package's pass) runs on unsplit legs only.
+  paddock-dev:
+    name: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})
     needs: [plan]
-    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["ipc-endpoints"]'), 'ipc-endpoints') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    if: ${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["paddock-dev"]'), 'paddock-dev') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
+        include: ${{ fromJSON(needs.plan.outputs.paddock_dev_legs) }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
+    defaults:
+      run:
+        working-directory: tools/paddock-dev
+        shell: bash
     env:
+      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      CARGO_TERM_COLOR: always
     steps:
-      - uses: actions/checkout@v4
+      # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
+      # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os == 'Linux'
         with:
           persist-credentials: false
+          fetch-depth: 0
 
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: runner.os != 'Linux'
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs/benchmarks
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: .
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      - uses: ./.gitea/actions/build-jobs
+
+      # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
+      - uses: ./.gitea/actions/job-isolation
+
+      - uses: ./.gitea/actions/kept-clone
+        if: runner.os != 'Linux'
+        with:
+          name: paddock-checkout-${{ runner.os }}
+          profile: lean
+
+      - uses: ./.gitea/actions/build-folder
+        with:
+          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+          name: paddock-${{ github.job }}
+
       - uses: ./.gitea/actions/setup-rust
         with:
+          components: clippy,rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      - name: Every listen site is registered
-        run: ./dev check ipc-endpoints
+      - uses: ./.gitea/actions/host-tools
+
+      # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
+      # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
+      - name: Lockfile is current
+        if: ${{ !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: |
+          cargo metadata --locked --format-version 1 > /dev/null || {
+            echo "::error::tools/paddock-dev/Cargo.lock is stale, run cargo update -w in tools/paddock-dev and commit it"; exit 1; }
+
+      - name: Format
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: cargo fmt --check
+
+      - name: Clippy
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The inputs and generator tests read the cargo metadata of tools/throttle offline: its packages must be in
+      # the job's cargo home, not only paddock-dev's (heavy's paddock-env dependency was missing on 2026-11-13, run 8050).
+      - name: Fetch the other tools' dependencies
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools
+        run: |
+          for t in throttle; do
+            (cd "$t" && cargo fetch --locked) || {
+              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
+          done
+
+      - name: Tests
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        env:
+          FILTER: ${{ matrix.filter }}
+          # OS-scoped tests (tools/paddock-dev/paddock.ci.json `hostTests`, ./dev plan --ci): the modules this host leg tests, with a member
+          # run's reached packages. Linux tests everything.
+          TEST_FILTER: ${{ matrix.test_filter }}
+          TEST_SKIP: ${{ matrix.test_skip }}
+          # The packages whose pass of the same key the test cache reuses (ADR 0116): see the crates job's step.
+          TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
+          # The Linux partition (`, 2/3`, empty on the other legs): nextest's hash partition of the whole package's tests.
+          PART_LABEL: ${{ matrix.part_label }}
+          PADDOCK_TEST_COST_REPORT: ${{ runner.temp }}/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl
+          # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
+          RERUN: ${{ github.event.inputs.since_run }}
+        run: |
+          # The plan's selection has no test of this workspace (its gates still run above): nothing to test, said, never a filter that selects none.
+          if [ -z "$FILTER" ] && [ "$TEST_SKIP" = true ]; then echo "::notice::this run's selection holds no test of paddock-dev: nothing to test here"; exit 0; fi
+          if [ -n "$FILTER" ] && [ -n "$RERUN" ]; then
+            cargo nextest list --locked -E "$FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
+          fi
+          filter=()
+          if [ -n "$FILTER" ]; then echo "::notice::nextest runs only the selected tests (a rerun's failed tests, or the plan's smoke set or affected targets): $FILTER"; filter=(-E "$FILTER" --no-tests=warn)
+          elif [ -n "$TEST_FILTER" ]; then echo "::notice::nextest filter (hostTests, and the packages this change reaches in a member run): $TEST_FILTER"; filter=(-E "$TEST_FILTER" --no-tests=fail); fi
+          if [ -n "$TEST_CACHE_EXCLUDE" ] && [ -z "$FILTER" ]; then
+            echo "::notice::test-cache: nextest leaves out the packages with a reusable pass of the same key (and filter): $TEST_CACHE_EXCLUDE"
+            if [ -n "$TEST_FILTER" ]; then filter=(-E "($TEST_FILTER) & ($TEST_CACHE_EXCLUDE)" --no-tests=warn); else filter=(-E "$TEST_CACHE_EXCLUDE" --no-tests=warn); fi
+          fi
+          # A partition runs its share of the tests the filters select; a rerun of named failed tests (FILTER) runs those whole.
+          part=()
+          if [ -n "$PART_LABEL" ] && [ -z "$FILTER" ]; then part=(--partition "hash:${PART_LABEL#, }"); echo "::notice::nextest partition ${PART_LABEL#, } (hash of the test)"; fi
+          set -o pipefail
+          cargo nextest run --profile ci --locked --no-fail-fast ${part[@]+"${part[@]}"} ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-paddock-dev.log"
+
+      # ADR 0116, report-only (ER-41): the test-result record of paddock-dev's package (see the crates leg's step). Unlike the crates
+      # job, paddock-dev's Linux leg runs its tests plainly (no coverage run), so it is cacheable on every runner. A leg that runs only a
+      # filtered part of the package (hostTests modules on Windows and macOS, a member run's filter) records under its `test_filter`: the
+      # key holds the filter, so that pass counts only for a later leg with the same filter (user decision 97). `record` stores only
+      # packages whose tests all passed on the first try in a whole log (test_cache::records_from_log).
+      - name: Record test results (test cache)
+        id: cache_record
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_label == '' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          LEG_FILTER: ${{ matrix.test_filter }}
+          # The job's display name (the `name:` of this job) and the run's attempt: the reader trusts a record by its own job's result.
+          PADDOCK_JOB_NAME: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})
+          PADDOCK_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
+          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        run: |
+          [ -s "$RUNNER_TEMP/nextest-paddock-dev.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache record --workspace tools/paddock-dev --shared --filter "$LEG_FILTER" --log "$RUNNER_TEMP/nextest-paddock-dev.log"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (record)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_record.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (record); its tests ran, so the run is not blocked (user decision 287)"
+
+      # ADR 0121, report-only (ER-41): the cost-class charges the tests recorded; a ::warning:: and a job-summary row per test outside its class.
+      - name: Test cost report
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}
+        run: ./dev ci test-cost --wall-asserts --report "$RUNNER_TEMP/test-cost-${{ github.run_id }}-${{ github.run_attempt }}.jsonl"
+
+      # Licences, advisories, sources (tools/paddock-dev/deny.toml, the crates' rules); the image has cargo-deny.
+      - name: Deny
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter && matrix.part_extra != 'false' }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+        run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+
+      # The kept build folder stays within its cap (this job's own folder only, after the builds).
+      - uses: ./.gitea/actions/prune-build-folder
+        if: always() && runner.os != 'Linux'
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-  ui:
+      # The slot goes back last: the prune and the sccache server's stop act on this slot's folders and port.
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: paddock-dev (${{ matrix.os }}${{ matrix.part_label }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  # ADR 0116, report-only (ER-41): what the test-result cache would reuse for each runner class of the crates workspace. A job of its own
+  # that nothing needs, so it adds nothing to the critical path (it waits for the plan like the other jobs and no job waits for it). Nothing is skipped (the
+  # switch in docs/test-cache.toml is off until two clean shadow train runs are recorded); a store that cannot be reached is a notice.
+  # Reads nothing in a tag run, a release or the nightly (`./dev ci test-cache` refuses itself).
+  test-cache-shadow:
     needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["ui"]'), 'ui') }}
-    name: ui (tokens, contrast, components, entry points, publish dry run)
+    # A rerun of failed jobs and a reused run end it (rerun_jobs is empty then for the jobs it does not name).
+    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["test-cache-shadow"]'), 'test-cache-shadow') }}
+    name: test cache (shadow report)
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag or release run builds the tool from source.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Before the first ./dev call of the job (the tool through the Actions cache, with the read token).
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        uses: ./.gitea/actions/dev-tool-cache
+      - name: Test cache lookup (the plan job's own)
+        id: cache_lookup
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          # The test cache's own RustFS key (C141: only `./dev ci test-cache` steps name it). Without the secrets the step is a notice.
+          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
+          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        # The plan job's own lookup (every class, both workspaces, every leg filter), so these numbers are the plan's (ER-33: the per-class
+        # `lookup` asked only the whole-package filter and showed 0 for the host legs of macOS and Windows).
+        run: ./dev ci test-cache plan --shared
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (lookup)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_lookup.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (lookup); its tests ran, so the run is not blocked (user decision 287)"
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: test cache (shadow report)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  ui:
+    needs: [plan]
+    # Also the ESLint preset's tests and the family icons' checks, as steps of their own projects (one job instead of three, user
+    # 2026-11-24). Each check step runs when the planner marks its own project, and the setup steps when it marks any of the three; the
+    # job itself asks only rerun_jobs, so each check is gated by its own project alone (C100 reads a job condition into every line).
+    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["ui"]'), 'ui') }}
+    name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
+      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
       # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      # scripts/npm-audit.test.mjs measures its allow list's growth against this (ER-46), as conformance does: the dispatch's
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # tools/paddock-dev/tests/it/audit_npm.rs measures the npm audit allow list's growth against this (ER-46), as conformance does: the dispatch's
       # `base`, else origin/main; a base it cannot read fails the test as not measured (run 8327: a shallow checkout had none).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # The base of the allow list growth test (PADDOCK_BASE_REF) and its merge base.
           fetch-depth: 0
 
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
+      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/node-caches
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
 
       # One npm workspace for the repo (ADR 0014 §1): the root lock installs every package.
       - name: Install
+        if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
         working-directory: .
         run: npm ci
 
@@ -214,67 +571,107 @@ jobs:
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Contrast and CVD checks
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui tokens
 
       # The Paddock ESLint preset (rules 27 to 39 and the angular-eslint template and accessibility rules) over every ui project.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Lint
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui lint
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Component specs
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui specs
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Script tests
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui scripts
 
       # Every entry point (root, /shell/*, /workbench/*) is built by ng-packagr; the dry run below checks each is exported.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Build the library (all entry points)
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui build
 
       # The shell's message catalog and the pseudo-locale files match the build (plan S15: `npm run i18n` to refresh).
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Translation files up to date
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui i18n
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Build @decryp7/paddock-e2e
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui build-e2e
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Build the shell demo
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui shell-demo
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Build the workbench demo
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui workbench-demo
 
       # Lists every npm package, entry point and crate with what a tag would publish; publishes nothing.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         name: Publish dry run
+        if: needs.plan.outputs.ui == 'true'
         run: ./dev ci run ui publish-dry-run
+
+      # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        name: ESLint preset (rules 27 to 39)
+        if: needs.plan.outputs.eslint == 'true'
+        run: ./dev ci run eslint tests
+
+      # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that
+      # every installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        name: Icon tests
+        if: needs.plan.outputs.icons == 'true'
+        run: ./dev ci run icons tests
+
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        name: Installed icon copies match the build
+        if: needs.plan.outputs.icons == 'true'
+        run: ./dev ci run icons installed
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   # The reference apps in the browser (gallery and shell demo; axe, keyboard, CSP, 320 px), in two shards that run at the
   # same time: the specs run one at a time within a shard (playwright.config.ts), so splitting the files halves the wait.
-  # The apps compile from source (tsconfig paths), so a shard needs no library build.
+  # The apps compile from source (tsconfig paths), so a shard needs no library build. Only when the planner wants the browser jobs
+  # (`webkit`: the nightly, a v* tag before publish.yml, a manual ask), never on a branch, a train or a push to main (user, 2026-11-24).
   e2e:
     name: reference apps (shard ${{ matrix.shard }}/2)
     needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
+    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e"]'), 'e2e') }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
@@ -283,21 +680,26 @@ jobs:
       matrix:
         shard: [1, 2]
     env:
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag or release run builds the tool from source.
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
+      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
       # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
+      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       # Playwright's browsers and Chrome for Testing are baked into the image (ci-image/): nothing is downloaded per job.
       - uses: ./.gitea/actions/node-caches
@@ -321,64 +723,93 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-  # WebKit is the engine of WKWebView, which the macOS apps render in: the three ui Playwright projects run in it on the Mac host runner
-  # (Playwright's own WebKit build), for pushes to main, v* tags and nightly.yml only. Branch runs stay Chromium-only (rule 3).
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: reference apps (shard ${{ matrix.shard }}/2)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  # WebKit is the engine of WKWebView, which the macOS apps render in: the three ui Playwright projects run in Playwright's own WebKit
+  # build, for v* tags, nightly.yml and a manual ask only (the planner's `webkit`, as the e2e job). On Linux, in the CI image that bakes
+  # WebKit in: the CI Mac is a LaunchDaemon with no window server (ADR 0120, user decision 2026-11-25), where Playwright's WebKit cannot
+  # register with WindowServer (Playwright #43066). macOS WebKit (the WKWebView build) is then a local run on a Mac with a login session;
+  # no macOS WebKit in CI is accepted for now (user, 2026-11-25).
   e2e-webkit:
-    name: reference apps in WebKit (macOS)
+    name: reference apps in WebKit (Linux)
     needs: [plan]
-    if: ${{ needs.plan.outputs.ui == 'true' && (inputs.webkit == true || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e-webkit')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e-webkit"]'), 'e2e-webkit') }}
-    runs-on: macos-latest
+    if: ${{ needs.plan.outputs.ui == 'true' && (needs.plan.outputs.webkit == 'true' || contains(fromJSON(needs.plan.outputs.rerun_jobs || '[]'), 'e2e-webkit')) && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["e2e-webkit"]'), 'e2e-webkit') }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # CI names its ports (@decryp7/paddock-e2e refuses a default there), apart from the e2e shards' 4300-4312 and nightly.yml's 4330-4332; the job's
+      # two test steps share them (declared once).
+      PADDOCK_WEBKIT: "1"
+      PW_PORT: "4340"
+      SHELL_DEMO_PORT: "4341"
+      WORKBENCH_DEMO_PORT: "4342"
     defaults:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
-      - uses: ./.gitea/actions/build-jobs
+      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
+      - env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+        uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      # A slot of the host (job isolation): its own Angular cache and ports, so two runs of this job can share the Mac.
-      - uses: ./.gitea/actions/job-isolation
-
+      # Playwright's browsers, WebKit with its Linux dependencies included, are baked into the image (ci-image/): nothing is downloaded.
       - uses: ./.gitea/actions/node-caches
+        with:
+          name: e2e-webkit
 
       - name: Install
         working-directory: .
         run: npm ci
 
-      # A host runner has no image: the browser is installed once per Playwright version into a kept host folder (outside the
-      # checkout and the runner user's own caches, rule 7) and only when that folder is missing.
-      - name: WebKit
-        run: |
-          PW_VERSION=$(node -p "require('playwright-core/package.json').version")
-          BROWSERS="${RUNNER_TOOL_CACHE:-$HOME/.cache}/paddock-playwright/$PW_VERSION"
-          echo "PLAYWRIGHT_BROWSERS_PATH=$BROWSERS" >> "$GITHUB_ENV"
-          if [ ! -f "$BROWSERS/.installed-webkit" ]; then
-            PLAYWRIGHT_BROWSERS_PATH="$BROWSERS" npx playwright install webkit
-            touch "$BROWSERS/.installed-webkit"
-          fi
-
       - name: Reference app checks in WebKit
-        env:
-          PADDOCK_WEBKIT: "1"
         run: |
-          # The job slot's own block of three ports (conformance/ci/ports.txt `webkit`: 4320-4322 for s1).
-          port=$(bash ../conformance/ci/kit.sh isolation port webkit)
-          export PW_PORT=$port SHELL_DEMO_PORT=$((port + 1)) WORKBENCH_DEMO_PORT=$((port + 2))
           npx playwright test --project=gallery-webkit --project=shell-demo-webkit --project=workbench-demo-webkit
-          npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
 
-      - uses: ./.gitea/actions/job-isolation
+      # Its own step: a red first suite must not hide the kit's own WebKit self-test (it ran after the first command under `bash -e`).
+      - name: Test kit self-test in WebKit
+        if: ${{ !cancelled() }}
+        run: npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=webkit
+
+      # The traces of failed tests (retain-on-failure, paddockTrace) and each failure's error context: nightly 9103's chart spec failed with
+      # only its timeout in the log and nothing kept to show why.
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: failure()
+        with:
+          name: e2e-webkit-results
+          path: ui/.angular/playwright-results
+          if-no-files-found: ignore
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          mode: release
+          job-name: reference apps in WebKit (Linux)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # @decryp7/paddock-conformance (conformance/, plan X9): every check has a good and a bad fixture, the release scripts are
   # tested (latest.json byte-equal to the apps' copy), the shared macOS verify runs against a shimmed bundle. One dependency, `yaml`
@@ -391,14 +822,17 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The ref the baselines' and allow lists' growth is measured against (ER-21; ADR 0098 amendment): the dispatch's `base` (the
       # queue passes the commit of main the train is built on), else origin/main. This workflow has no pull_request trigger. One reader:
-      # check::baseline::target_ref (tools/paddock-dev/tests/it/growth_target.rs pins this line and the train-gates one).
+      # check::baseline::target_ref.
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # C100 reads the register's history (the Gates-date trailers) and the base revision.
@@ -409,6 +843,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - name: Install (yaml for C111, from the root package-lock.json)
         working-directory: .
@@ -431,40 +867,13 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-  # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
-  # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
-  gitleaks:
-    name: gitleaks (secret scan)
-    needs: [plan]
-    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["gitleaks"]'), 'gitleaks') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      - uses: actions/checkout@v4
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
         with:
-          persist-credentials: false
-          # The history scan reads origin/main..HEAD.
-          fetch-depth: 0
-      - uses: ./.gitea/actions/gitleaks
-
-  # Conformance C99 (ADR 0057 §3, rule 72): no shipped process uses the macOS Keychain. Its own job, planned on its inputs
-  # (every Cargo.toml and Cargo.lock under apps/ and crates/, the scanned sources, capabilities, paddock.ci.json, the check's
-  # code; tools/paddock-dev/src/plan.rs C99_INPUT), because it needs cargo and the registry (`cargo fetch`, `cargo tree` for both Apple
-  # triples) and the conformance job above does not. Every release path runs the same action, scoped to its app.
-  c99:
-    name: C99 (no Keychain in a macOS build)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.c99 == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["c99"]'), 'c99') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: ./.gitea/actions/keychain
+          job-name: conformance (checks, release scripts)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # The shared CI actions' scripts and the dev and host tools (plan X10, X47): every script runs in a scratch folder with a
   # PATH of shims, so no launchd, systemd, Docker or installed app is touched. New-app templates are covered by scripts/.
@@ -476,26 +885,31 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag or release run builds the tool from source.
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
+      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag run builds the tool from source; a `release: true` run on a branch (rule 54) downloads it (decision 383).
       # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      # scripts/npm-audit.test.mjs measures its allow list's growth against this (ER-46), as conformance does: the dispatch's
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # tools/paddock-dev/tests/it/audit_npm.rs measures the npm audit allow list's growth against this (ER-46), as conformance does: the dispatch's
       # `base`, else origin/main; a base it cannot read fails the test as not measured (run 8327: a shallow checkout had none).
       PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           # The base of the allow list growth test (PADDOCK_BASE_REF) and its merge base.
           fetch-depth: 0
 
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
+      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -507,31 +921,24 @@ jobs:
         name: new-app templates
         run: ./dev ci run tools scripts
 
-      # The VM start check's evidence parsers and judges (scripts/vm-smoke): a fake guest, no VM.
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: VM start check
-        run: ./dev ci run tools vm-smoke
-
       # The agent hooks' tests (.claude/hooks/*.test.sh, with the rule-55 parity test of places.rs against lib/paddockpaths.py).
-      # Report-only (ER-41): registered as `step:tools/hooks` in docs/gates.toml (review_by, first green run id); `./dev gates check`
-      # fails when the date passes or when this step blocks. A change under .claude/hooks/, places.rs or docs/known-copies.toml marks this job.
+      # Blocking since its first green run on the real tree, ci.yml run 9030 (b3ad2dd2d, 2026-11-25; ER-41).
+      # A change under .claude/hooks/, places.rs or docs/known-copies.toml marks this job.
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Hooks tests (report-only)
-        continue-on-error: true
+        name: Hooks tests
         run: ./dev ci run tools hooks
 
       # ER-40: a committed SVG is generated from its .drawio and never hand-edited. The check re-exports every diagram with the pinned
       # draw.io (ci-image/Dockerfile: DRAWIO_VERSION) and fails on a difference that is not the host's fonts (scripts/svg-drift.mjs).
-      # A diagram or SVG change marks this job through the declared inputs of the planner (tools/paddock-dev/src/plan.rs, DOC_INPUTS).
+      # A diagram or SVG change marks this job through the graph's declared inputs (docs/repo-graph.toml, the `doc-images` input).
       - name: draw.io for the SVG drift check
         run: |
           # The image from v3 on has it (system packages belong to the image, not to a job). Until then: the same pinned package, checked
           # by SHA-256 (the Dockerfile's ARGs are the one source) and unpacked beside the job, not installed; its libraries are the image's.
           if command -v drawio >/dev/null 2>&1; then exit 0; fi
-          v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile | head -n 1)
-          sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile | head -n 1)
+          v=$(sed -n 's/^ARG DRAWIO_VERSION=//p' ci-image/Dockerfile); v=${v%%$'\n'*}
+          sum=$(sed -n 's/^ARG DRAWIO_SHA256_AMD64=//p' ci-image/Dockerfile); sum=${sum%%$'\n'*}
           echo "::notice::the CI image has no draw.io yet (it comes with the next image rebuild, ci-image/README.md); unpacking the pinned $v"
           bash ci-image/fetch-verified.sh "https://github.com/jgraph/drawio-desktop/releases/download/v${v}/drawio-amd64-${v}.deb" "$sum" "$RUNNER_TEMP/drawio.deb" \
             || { echo "::error::could not fetch the pinned draw.io $v (see the line above). Fix: re-run, or check the release still exists and the SHA-256 in ci-image/Dockerfile."; exit 1; }
@@ -547,302 +954,13 @@ jobs:
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-  # The Windows test VM tooling (scripts/vm-lock.sh, vm-win.sh, vm-win/) is a macOS tool: its lock and guard-rail tests have seven cases that
-  # need sysctl, BSD stat, the keychain and Fusion's lease file, which the Linux `ui` job skips ("not measured on this OS", ER-33). They run
-  # here, on the Mac host, against fakes only (no VM, no Fusion). Gated on the `tools` output, which every scripts/ change turns on.
-  tools-macos:
-    name: VM tooling tests (macOS)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["tools-macos"]'), 'tools-macos') }}
-    runs-on: macos-latest
-    env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (the tests build and run ./dev).
-      - uses: ./.gitea/actions/build-jobs
-
-      - uses: ./.gitea/actions/job-isolation
-
-      - name: VM lock and Windows test VM guard rails
-        run: node --test scripts/vm-lock.test.mjs scripts/vm-win.test.mjs scripts/member-gate.test.mjs
-
-      - uses: ./.gitea/actions/job-isolation
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          mode: release
-
-  # `wiki` (tools/wiki, the LLM-wiki lint, log and page tool): its own Cargo workspace; Linux only (it reads text and runs git).
-  # Its tests include a lint of this repository's docs/wiki, so the pilot wiki is checked whenever the tool changes.
-  wiki:
-    name: wiki tool
-    needs: [plan]
-    if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["wiki"]'), 'wiki') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    defaults:
-      run:
-        working-directory: tools/wiki
-        shell: bash
-    env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag or release run builds the tool from source.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      CARGO_TERM_COLOR: always
-    steps:
-      # The whole history: the lint reads the rules on origin/main and on the open rule branches (origin/docs/*).
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      # The engineering rules, one more rules source for the copied-text check. Optional: when the runner's token cannot read
-      # that repository the step fails softly and the lint skips the missing file.
-      - uses: actions/checkout@v4
-        continue-on-error: true
-        with:
-          persist-credentials: false
-          repository: decryp7/engineering-rules
-          path: engineering-rules
-
-      # A Linux container: one job per host and no kept folders or ports, so no job-isolation slot is taken (the action does
-      # nothing there, ADR 0025).
-      - uses: ./.gitea/actions/build-jobs
-
-      # No build-folder action: the job is Linux-container only, so the build folder is tools/wiki/target in the container (git-ignored).
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          components: clippy,rustfmt
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-      # The engineering rules are optional input of the lint; say loudly when they are missing instead of skipping quietly.
-      - name: Engineering rules present
-        working-directory: .
-        run: |
-          if [ -f engineering-rules/RULES.md ]; then
-            echo "- wiki lint: engineering-rules checked out, so its RULES.md is a rules source" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          else
-            echo "::warning::wiki lint: engineering-rules is not checked out (the runner's token cannot read decryp7/engineering-rules?), so the copied-rule check skips the ER text. Give the job a token that can read it."
-            echo "- wiki lint: engineering-rules NOT checked out; the ER text was not a rules source" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          fi
-
-      - name: Lockfile is current
-        run: |
-          cargo metadata --locked --format-version 1 > /dev/null || {
-            echo "::error::tools/wiki/Cargo.lock is stale, run cargo update -w in tools/wiki and commit it"; exit 1; }
-
-      - name: Format
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo fmt --check
-
-      - name: Clippy
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo nextest run --profile ci --locked --no-fail-fast
-
-      - name: Deny
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo deny check
-
-      # The tool lints the wiki the way a person runs it (stale pages only warn).
-      - name: Lint the wiki
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        env:
-          # The run log in the workspace, not the container's home, so a failed run's log survives the job (uploaded below).
-          WIKI_LOG_DIR: ${{ github.workspace }}/wiki-logs
-        run: |
-          # The summary line is written whether the lint passes or fails; the step then ends with the lint's own exit code.
-          set +e
-          cargo run --locked -- --repo ../.. lint --er ../../engineering-rules/RULES.md 2>&1 | tee wiki-lint.out
-          rc=${PIPESTATUS[0]}
-          echo "- wiki lint (exit $rc): $(tail -1 wiki-lint.out)" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          exit "$rc"
-
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
-        if: failure()
-        with:
-          name: wiki-logs
-          path: wiki-logs
-          if-no-files-found: ignore
-
-      # The tools build with a plain Rust toolchain: no GTK -sys crate may reach them through the shared crates (the workspace
-      # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of wiki and heavy needed GTK headers). The
-      # check reads the dependency graph for the Linux target, so it holds on an image that happens to have GTK installed.
-      - name: No GTK in the tools' Linux build
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: .
-        run: |
-          # bash -e -o pipefail: every command that may legitimately fail is handled by hand. grep exits 1 when it finds nothing,
-          # which is the success case here.
-          rc=0
-          for tool in wiki heavy; do
-            tree=$(cd "tools/$tool" && cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none) || {
-              echo "::error::cargo tree failed for tools/$tool (see the lines above). Run it in tools/$tool with the same arguments."
-              rc=1; continue; }
-            # ER-33: the probe must be able to see the thing. Both tools link paddock-proc, where the hack's GTK crates arrived.
-            echo "$tree" | grep -q '^paddock-proc ' || {
-              echo "::error::check broken: the dependency graph of tools/$tool has no paddock-proc, so a GTK crate there would not be seen."
-              rc=1; continue; }
-            hits=$(echo "$tree" | grep -E '^(gtk|gdk|gio|glib|gobject|pango|cairo|atk|gdk-pixbuf|soup|webkit2gtk|javascriptcore-rs)[a-z0-9-]*-(sys|sys-rs) ' | sort -u || true)
-            if [ -n "$hits" ]; then
-              echo "::error::tools/$tool depends on GTK -sys crates on x86_64 Linux: $(echo "$hits" | tr '\n' ' '). Add them to crates/.config/hakari.toml traversal-excludes, run cargo hakari generate and refresh the lockfiles."
-              rc=1
-            else
-              echo "tools/$tool: no GTK -sys crate in the x86_64 Linux graph"
-            fi
-          done
-          exit "$rc"
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-  # The heavy tool (tools/heavy): the machine-wide heavy-step lock. Its own Cargo workspace; a Linux container, so no build-folder action
-  # (the build folder is tools/heavy/target in the container, git-ignored).
-  heavy:
-    name: heavy tool
-    needs: [plan]
-    if: ${{ needs.plan.outputs.tools == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["heavy"]'), 'heavy') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    defaults:
-      run:
-        working-directory: tools/heavy
-        shell: bash
-    env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag or release run builds the tool from source.
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      CARGO_TERM_COLOR: always
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: ./.gitea/actions/build-jobs
-
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          components: clippy,rustfmt
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-      - name: Lockfile is current
-        run: |
-          cargo metadata --locked --format-version 1 > /dev/null || {
-            echo "::error::tools/heavy/Cargo.lock is stale, run cargo update -w in tools/heavy and commit it"; exit 1; }
-
-      - name: Format
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo fmt --check
-
-      - name: Clippy
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo nextest run --profile ci --locked --no-fail-fast
-
-      - name: Deny
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        run: cargo deny check
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-  # The family icons (icons/): the pipeline's tests (seam scan, coverage, tray shapes, .icns frames, docs copies) and the check that every
-  # installed copy in the apps and the docs equals the build. Without the second step a hand edit of an app's icons goes unnoticed.
-  icons:
-    name: icons (tests, installed copies)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.icons == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["icons"]'), 'icons') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag or release run builds the tool from source.
-      # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-      - uses: ./.gitea/actions/node-caches
-
-      - name: Install
-        run: npm ci
-
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Icon tests
-        run: ./dev ci run icons tests
-
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        name: Installed icon copies match the build
-        run: ./dev ci run icons installed
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
-
-  # @decryp7/paddock-eslint (eslint/, plan X11): RuleTester cases per rule and the preset run through ESLint on temp files.
-  eslint-preset:
-    name: eslint preset (rules 27 to 39)
-    needs: [plan]
-    if: ${{ needs.plan.outputs.eslint == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["eslint-preset"]'), 'eslint-preset') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # `./dev ci run` runs the job's commands from its project's paddock.ci.json (ADR 0038 §1): a tag or release run builds the tool from source.
-      # The read credential is set on the ./dev steps only.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler (C119).
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-
-      - uses: ./.gitea/actions/node-caches
-        with:
-          angular-dir: ''
-
-      - name: Install
-        working-directory: .
-        run: npm ci
-
-      - env:
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-        run: ./dev ci run eslint tests
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
+          job-name: tools and shared scripts
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   crates:
     name: crates (fmt, workspace hack, unused deps, coverage, deny)
@@ -852,26 +970,37 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag or release run builds the tool from source.
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag run builds the tool from source (a rule-54 run downloads it, decision 383).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # The job runs as root in the container, where Chromium refuses to start with its sandbox (the real-browser test of
       # paddock-chromium); the driver drops the sandbox only for root AND with this opt-in.
       PADDOCK_BROWSER_NO_SANDBOX: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
       - run: ./dev ci run crates fmt
 
       # cargo-hakari and cargo-machete come with the image (ci-image/).
       # One feature set per dependency (docs/dev-setup.md): the workspace-hack crate is current and every member uses it.
       - name: Workspace hack up to date
         run: ./dev ci run crates hakari
+
+      # A dependency added to a shared crate must not change the workspace hack, the features of a watched crate (serde_json:
+      # docs/shared-crate-features.toml) or a lockfile without that change in the same commit. Report-only until its first green run
+      # on the real tree (ER-41): warnings, exit 0; the record is at `MODE` in tools/paddock-dev/src/locks_guard.rs.
+      - name: Shared-crate dependency guard
+        run: ./dev locks guard
 
       # Unused dependencies. A false report goes into `ignored` of [workspace.metadata.cargo-machete] (Cargo.toml) or of the
       # crate's own [package.metadata.cargo-machete], with the reason; the workspace-hack crate is depended on for features.
@@ -889,11 +1018,15 @@ jobs:
       # region of the macro's generated wrapper to that line, which no test can all reach.
       # This is also Linux's all-features test run (the crate leg skips its own on Linux): the real-browser tests of
       # paddock-chromium must find the image's Chrome for Testing instead of skipping.
+      # Coverage runs only in the nightly (`os_full`), a release's gates and a tag (user decision 2026-11-26, ADR 0116 D4 amended): a train, a
+      # branch and a push to main run plain nextest in the `crate` job's Linux leg, so those tests are cacheable. The same three
+      # conditions are `plan_ci::coverage_run`; conformance/test/coverage-placement.test.mjs keeps them equal.
       - name: Coverage (>= 90 % lines; 99 % security target report-only)
+        if: ${{ (inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/')) }}
         env:
           PADDOCK_REQUIRE_TEST_BROWSER: "1"
         run: ./dev ci run crates coverage
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure()
         with:
           name: crates-lcov
@@ -905,15 +1038,29 @@ jobs:
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' }}
         working-directory: crates
         run: bash ../conformance/ci/kit.sh host guardian-as-user
-      - run: ./dev ci run crates deny
+      # Runs after a failed test step too (a FLAKY test of the coverage run): a test-only failure is graded, so the checks after it
+      # must have run (run 9001 skipped deny; tests/it/tree.rs checks every TEST_STEPS job keeps this guard).
+      - name: Dependency policy (cargo deny)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        run: ./dev ci run crates deny
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: crates (fmt, workspace hack, unused deps, coverage, deny)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
   # Every crate on Linux, Windows and macOS (platform-only bugs exist: lessons): clippy and tests with every feature, so the
   # `tauri` adapters are built too, the feature-off runs and the doc tests, as a few workspace-wide steps. On Linux the
-  # all-features test run is the coverage job's (crates), so this leg runs only what that job does not.
+  # all-features test run is the coverage job's (crates) only in the nightly, a release and a tag; otherwise this leg runs it plainly.
   crate:
-    name: crate (${{ matrix.os }})
+    # The Linux tests run as parallel jobs of whole packages when coverage does not run (`matrix.part_label`: `, 2/3`; the plan's
+    # `plan_ci::partition_linux_legs`); every other leg has an empty label.
+    name: crate (${{ matrix.os }}${{ matrix.part_label }})
     needs: [plan]
     if: ${{ needs.plan.outputs.crates == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["crate"]'), 'crate') }}
     strategy:
@@ -931,7 +1078,7 @@ jobs:
         shell: bash
     env:
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
@@ -940,12 +1087,12 @@ jobs:
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
       # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
         if: runner.os == 'Linux'
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os != 'Linux'
         with:
           persist-credentials: false
@@ -956,6 +1103,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # Host-mode Windows runner: Git's bash on PATH (`shell: bash` needs it).
@@ -1011,6 +1159,8 @@ jobs:
           components: clippy
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - name: Toolchain present
         run: |
@@ -1023,10 +1173,11 @@ jobs:
 
       # Whole-workspace steps: one build per feature set instead of one per crate (each `-p X --all-features` resolved its own
       # features and rebuilt the shared dependencies). Every step runs even after another failed; nextest and clippy name
-      # the crate of every failure. scripts/publish.test.mjs and conformance C37 fail when a workspace member is left out.
+      # the crate of every failure. `./dev packages publish` (the crate-coverage query) and conformance C37 fail when a workspace member is left out.
       # A leg with a filter (a rerun of failed tests) runs only the test steps below: its other steps passed in the earlier run.
+      # Once per OS: the partitions of the Linux tests (`matrix.part_extra` is "false" on all but the first) do not repeat it.
       - name: Clippy (workspace, every feature)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -1043,9 +1194,10 @@ jobs:
       # Every crate's tests with every feature, so the `tauri` adapters are built and tested too (the dialogs and panels on the
       # mock runtime, paddock-chromium against its fake browser and against Chrome for Testing: CHROMIUM_TEST_PATH, never an
       # installed browser, rule 7; a missing browser fails instead of skipping). On Linux the coverage job (crates) runs
-      # exactly this run under llvm-cov, so this leg does not run it twice.
+      # exactly this run under llvm-cov in the nightly, a release and a tag, so this leg does not run it twice there; every other run
+      # (a train, a branch, a push to main) runs it here, plainly and cacheable.
       - name: Tests (workspace, every feature)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os != 'Linux' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         env:
           PADDOCK_REQUIRE_TEST_BROWSER: "1"
@@ -1053,12 +1205,78 @@ jobs:
           # network service went away is only in there).
           PADDOCK_TEST_BROWSER_LOG: ${{ runner.os == 'Windows' && format('{0}/chrome-logs', runner.temp) || '' }}
           FILTER: ${{ matrix.filter }}
+          # OS-scoped tests (paddock.ci.json `hostTests`, ./dev plan --ci): the packages and the filterset this host leg tests. The filterset
+          # also holds a member run's reached packages, so one value carries both.
+          TEST_PACKAGES: ${{ matrix.test_packages }}
+          TEST_FILTER: ${{ matrix.test_filter }}
+          TEST_SKIP: ${{ matrix.test_skip }}
+          # The packages whose pass of the same key the test cache reuses (ADR 0116, `./dev plan --ci`): a filterset that leaves them out;
+          # empty while the switch is off. A leg with a filter of its own (hostTests) ANDs it with that filter: its pass was recorded under the same filter.
+          TEST_CACHE_EXCLUDE: ${{ matrix.test_cache_exclude }}
+          # A failed-only round (since_run): each failed test of FILTER must still select a test (./dev ci rerun-check), never a warning.
+          RERUN: ${{ github.event.inputs.since_run }}
         run: |
-          filter=()
-          if [ -n "$FILTER" ]; then echo "::notice::nextest reruns only the failed tests: $FILTER"; filter=(-E "$FILTER" --no-tests=warn); fi
-          cargo nextest run --workspace --all-features --profile ci ${filter[@]+"${filter[@]}"}
+          # A member run that reaches none of the host packages has nothing to test on this host (the plan says so, never an empty list).
+          if [ -z "$FILTER" ] && [ "$TEST_SKIP" = true ]; then echo "::notice::this member run reaches no package with OS-specific code: nothing to test on this runner (hostTests)"; exit 0; fi
+          filter=(); sel=(--workspace)
+          if [ -n "$FILTER" ] && [ -n "$RERUN" ]; then
+            cargo nextest list "${sel[@]}" --all-features -E "$FILTER" --message-format json > "$RUNNER_TEMP/rerun-listed.json" || { echo "::error::rerun-check: cargo nextest list failed. Next: read the build error above"; exit 1; }
+            "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci rerun-check --filter "$FILTER" --listed "$RUNNER_TEMP/rerun-listed.json" || exit 1
+          fi
+          if [ -n "$FILTER" ]; then echo "::notice::nextest runs only the selected tests (a rerun's failed tests, or the plan's smoke set or affected targets): $FILTER"; filter=(-E "$FILTER" --no-tests=warn)
+          else
+            if [ -n "$TEST_PACKAGES" ]; then echo "::notice::nextest tests only the packages with OS-specific code on this runner (hostTests): $TEST_PACKAGES"; sel=(); for p in $TEST_PACKAGES; do sel+=(-p "$p"); done; fi
+            if [ -n "$TEST_FILTER" ]; then echo "::notice::nextest filter (hostTests, and the packages this change reaches in a member run): $TEST_FILTER"; filter=(-E "$TEST_FILTER" --no-tests=fail); fi
+          fi
+          # The output is kept for the test-cache record step below (ADR 0116, report-only); pipefail keeps nextest's exit code.
+          set -o pipefail
+          if [ -n "$TEST_CACHE_EXCLUDE" ] && [ -z "$FILTER" ]; then
+            echo "::notice::test-cache: nextest leaves out the packages with a reusable pass of the same key (and filter): $TEST_CACHE_EXCLUDE"
+            if [ -n "$TEST_FILTER" ]; then filter=(-E "($TEST_FILTER) & ($TEST_CACHE_EXCLUDE)" --no-tests=warn); else filter=(-E "$TEST_CACHE_EXCLUDE" --no-tests=warn); fi
+          fi
+          cargo nextest run "${sel[@]}" --all-features --profile ci ${filter[@]+"${filter[@]}"} 2>&1 | tee "$RUNNER_TEMP/nextest-crates.log"
 
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      # ADR 0116 amendment (ER-33): the positive control of the record step below. One put, get, list and delete of a scratch object in the
+      # shared store, from this runner, on every OS and every ref (it writes only its own scratch key and removes it). A store that cannot
+      # answer here prints its cause and ends this step with the typed `held=false` outcome (exit 0, user decision 287); the record step then holds every record
+      # back, and this line says why: the leg's test cache is "not measured". Run 9265's Windows leg recorded nothing and printed no cause.
+      - name: Test cache store check
+        id: cache_check
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        env:
+          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
+          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        run: |
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache selfcheck --shared
+
+      # ADR 0116, report-only (ER-41): stores the pass of every package this run proved (whole, first try, no flake) in the shared test-result
+      # store, keyed by the leg's `test_filter` (a host leg's pass counts only for a later leg with the same filter; user decision 97). Only a main or train run writes (`./dev ci test-cache record` refuses any other ref and any rerun itself). Never fails the job.
+      - name: Record test results (test cache)
+        id: cache_record
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (runner.os != 'Linux' || !(inputs.os_full == true || inputs.os_full == 'true' || github.event.inputs.os_full == 'true' || inputs.release == true || startsWith(github.ref, 'refs/tags/'))) && !matrix.filter && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/train/')) }}
+        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        env:
+          PLAN_TOKEN: ${{ github.token }}
+          LEG_FILTER: ${{ matrix.test_filter }}
+          # The job's display name (the `name:` of this job) and the run's attempt: the reader trusts a record by its own job's result.
+          PADDOCK_JOB_NAME: crate (${{ matrix.os }}${{ matrix.part_label }})
+          PADDOCK_RUN_ATTEMPT: ${{ github.run_attempt }}
+          PADDOCK_TEST_CACHE_KEY_ID: ${{ secrets.PADDOCK_TEST_CACHE_KEY_ID }}
+          PADDOCK_TEST_CACHE_SECRET: ${{ secrets.PADDOCK_TEST_CACHE_SECRET }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        run: |
+          [ -s "$RUNNER_TEMP/nextest-crates.log" ] || { echo "::notice::test-cache: no nextest output to record"; exit 0; }
+          "${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci test-cache record --workspace crates --shared --filter "$LEG_FILTER" --log "$RUNNER_TEMP/nextest-crates.log"
+
+      # User decision 287: a test-cache step that cannot hold the cache ends exit 0 and writes `held=false`; this step shows it on the run (the
+      # verdict lists the job, tools/paddock-dev/src/ci_runs/green.rs `cache_not_held`) and never fails it: the tests ran.
+      - name: Test cache not held (store check or record)
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && (steps.cache_check.outputs.held == 'false' || steps.cache_record.outputs.held == 'false') }}
+        run: echo "::notice::test cache not held on this job (store check or record); its tests ran, so the run is not blocked (user decision 287)"
+
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure() && runner.os == 'Windows'
         with:
           name: chrome-logs-${{ runner.os }}
@@ -1070,7 +1288,7 @@ jobs:
       # selected crate depends on with a feature on gets its own run: paddock-shell turns on paddock-diag's, paddock-download's
       # and paddock-updater's `tauri`, and paddock-updater turns on paddock-download's default `http`.
       - name: Tests with the optional features off
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
         run: |
           cargo nextest run -p paddock-shell -p paddock-secrets -p paddock-siblings --profile ci
@@ -1080,12 +1298,6 @@ jobs:
           # its default build, without them, is the one Pacenotes uses.
           cargo nextest run -p paddock-repo-graph --profile ci
 
-      # nextest (and so the coverage job) does not run doc tests.
-      - name: Doc tests (workspace, every feature)
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
-        run: cargo test --workspace --all-features --doc
-
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
@@ -1094,154 +1306,13 @@ jobs:
         with:
           mode: release
 
-  # Conventional Commits and no AI attribution (rules 4, 8) for every commit of a change, whichever project it touches.
-  # Only the commits a change adds are linted (./dev plan commit_lint_range): a push `before..sha`, a manual run from the
-  # plan's base. On a push to main that is `--first-parent`: only the commits main
-  # itself gets (the landing merge, a direct commit), not the ones a merge brought in. A branch's commits are linted by the
-  # integrator before landing (`commit-lint --range origin/main..<branch>`, docs/rules.md rule 50(g)); C23 in the conformance
-  # run is the backstop for a branch that landed without that. Tags and an app's tag gates skip it (ER-15).
-  commits:
-    name: commit messages
-    needs: [plan]
-    if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["commits"]'), 'commits') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    steps:
-      # Full history so the range from the base can be read.
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Lint the commit messages
-        env:
-          EVENT: ${{ github.event_name }}
-          REF: ${{ github.ref }}
-          BEFORE: ${{ github.event.before }}
-          SHA: ${{ github.sha }}
-          BASE_REF: ${{ github.base_ref }}
-          PLAN_BASE: ${{ needs.plan.outputs.base }}
-          INPUT_APP: ${{ inputs.app }}
-          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-        run: |
-          range="$(./dev plan --commit-range)"
-          flags="$(./dev plan --commit-flags)"
-          echo "commit-lint range: $flags $range"
-          if [ "$range" = "skip" ]; then exit 0; fi
-          # shellcheck disable=SC2086 # the flags are zero or one fixed option
-          node conformance/bin/paddock-conformance.mjs commit-lint $flags --range "$range"
-
-  # Dependency audits judged against main (docs/ci-schedules.md "Dependency audits"): an advisory that appeared outside the change
-  # (RUSTSEC-2026-0543 run 8214, GHSA-fc5q-39xc-vjpf run 8225) is a warning here, decided on main by the nightly `audit` job; only an
-  # advisory this change adds fails. `./dev audit compare` audits the merge base's lockfiles with the same tools (no list is kept, ER-46).
-  # Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1 (ER-41: set after its first green run, recorded in
-  # docs/ci-schedules.md); the plain audit steps of the jobs below stay blocking until then.
-  audit:
-    name: audit (advisories this change adds)
-    needs: [plan]
-    if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["audit"]'), 'audit') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      # The merge base's reference: the dispatch's `base` (the commit of main a train is built on), else origin/main (as the conformance job).
-      PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
-      PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
-    steps:
-      # The whole history: the merge base can be any older commit.
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: ./.gitea/actions/setup-rust
-        with:
-          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
-      - name: Audit against the merge base
-        run: |
-          enforce=()
-          if [ "${PADDOCK_AUDIT_ENFORCE:-}" = "1" ]; then enforce=(--enforce); fi
-          ./dev audit compare --base "$PADDOCK_BASE_REF" ${enforce[@]+"${enforce[@]}"}
-      - uses: ./.gitea/actions/sccache-stats
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
         if: always()
-
-  # The merge queue's local gates (docs/plans/merge-queue.md). The queue's tick runs no code of any pull request, so what a train
-  # needs checked on the merged tree runs here, in a job without the queue's token, as part of the train's dispatch run (a base
-  # is set; a normal push or a full run has these gates in the jobs above). A failure is an ordinary CI failure, triaged like any
-  # other. It catches what only a later gate saw on a merged train: a gate register gap, a conformance finding, a workspace-hack
-  # drift, a stale lockfile, a dependency cycle in the publish dry run, a stale generated file. The commit lint is the `commits` job.
-  train-gates:
-    name: train gates (gate register, conformance, workspace hack, cargo metadata, publish dry run, generated files)
-    needs: [plan]
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.base != '' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["train-gates"]'), 'train-gates') }}
-    runs-on: ubuntu-latest
-    container:
-      image: dev.decryptology.net/decryp7/paddock-ci:v3
-    env:
-      # No secret at all in this job (the queue's contract): ./dev is built from the checkout, never downloaded, so it needs no
-      # download credential either (conformance/test/ci-action-env.test.mjs exempts a job whose download is "0").
-      PADDOCK_DEV_DOWNLOAD: "0"
-      # The dispatch's `base`: the commit of main the queue built the train on (ADR 0098), so the train's own entries are the train's, not the
-      # growth of the member under test. Pinned by tools/paddock-dev/tests/it/growth_target.rs.
-      PADDOCK_BASE_REF: ${{ inputs.base }}
-    steps:
-      - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-          fetch-depth: 0
-      - uses: ./.gitea/actions/setup-rust
-
-      - name: Gate register (C100)
-        run: ./dev gates check
-
-      # Installed before the conformance line (C111 loads the yaml package, conformance/package.json) and the publish dry run,
-      # which builds the npm packages itself (no --skip-build: there is no ui/dist here).
-      - name: Install npm packages
-        run: npm ci
-      - name: Paddock conformance (the list of the conformance job)
-        run: ./dev ci run conformance paddock
-
-      - name: Workspace hack up to date
-        working-directory: crates
-        run: cargo hakari generate --diff
-
-      - name: Lockfiles are current (cargo metadata of every workspace)
-        run: |
-          # The golden fixture of paddock-dev is a repository inside the repository, not a workspace of ours.
-          for lock in $(git ls-files '*Cargo.lock' | grep -v '^tools/paddock-dev/tests/golden/fixture/'); do
-            dir=$(dirname "$lock")
-            (cd "$dir" && cargo metadata --locked --format-version 1 > /dev/null) || {
-              echo "::error::$lock is stale or the workspace does not resolve (a dependency cycle or a merge of two lockfiles). Next step: cargo update -w in $dir and commit it"; exit 1; }
-          done
-
-
-      - name: Publish dry run (a dependency cycle only the merged tree has)
-        run: node scripts/publish.mjs --offline
-
-      # The generator checks the merged train makes due (docs/generators.toml, ER-40): the queue's own merge check runs with
-      # generators off because the tick runs no code of any pull request, so they run here, without its credentials. They read
-      # the built UI packages, the pinned libduckdb (the Debrief store crates) and cargo-about (the notices); a missing one is
-      # NOT MEASURED (exit 6), never a pass.
-      - name: libduckdb (for the generator checks)
-        working-directory: apps/debrief
-        run: bash scripts/ci/libduckdb-env.sh
-      - name: Build the UI packages (for the generator checks)
-        run: npm run build -w ui && npm run build:e2e -w ui
-      - name: cargo-about (for the notices checks)
-        run: cargo install cargo-about --version 0.9.2 --locked --features cli
-      - name: Generated files of the train are current (./dev gen check)
-        env:
-          TRAIN_BASE: ${{ github.event.inputs.base }}
-          # Generator builds go outside the checkout and the home folder (tools/paddock-dev generators/run.rs), as in nightly.yml.
-          PADDOCK_DEV_TARGET_DIR: /var/tmp/paddock-gen-builds
-        run: ./dev gen check --base "$TRAIN_BASE"
-
-      - uses: ./.gitea/actions/sccache-stats
-        if: always()
+          job-name: crate (${{ matrix.os }}${{ matrix.part_label }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
 
   # One leg per affected app and operating system (ADR 0014 §6): the app's CI contract (apps/<app>/paddock.ci.json) through
   # the shared app-gates action, only the halves the change reaches (rust, ui). Linux (the paddock-ci image) carries the
@@ -1263,20 +1334,23 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.plan.outputs.apps) }}
     env:
+      # The graph's selection of this job's project (ADR 0117 §5): `./dev ci run` skips a phase it does not keep and gives a test
+      # runner only the affected files (tools/paddock-dev/src/ci_run/select.rs). Empty: every phase, every file.
+      PADDOCK_PLAN_SELECTION: ${{ needs.plan.outputs.selection }}
       # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       CARGO_TERM_COLOR: always
     steps:
       # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
       # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
         if: runner.os == 'Linux'
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os != 'Linux'
         with:
           persist-credentials: false
@@ -1287,6 +1361,7 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       # Host-mode Windows runner: Git's bash on PATH (`shell: bash` needs it).
@@ -1321,6 +1396,8 @@ jobs:
           components: clippy rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - uses: ./.gitea/actions/host-tools
         if: runner.os != 'Linux'
@@ -1380,6 +1457,8 @@ jobs:
           checks: ${{ matrix.checks }}
           rust-checks: ${{ matrix.rust_checks }}
           host-rust-checks: ${{ matrix.host_rust_checks }}
+          host-packages: ${{ matrix.host_packages }}
+          host-filter: ${{ matrix.host_filter }}
           ui-checks: ${{ matrix.ui_checks }}
           rust: ${{ matrix.rust }}
           ui: ${{ matrix.ui }}
@@ -1388,12 +1467,13 @@ jobs:
           notices: ${{ matrix.notices }}
           filter: ${{ matrix.filter }}
           tests-only: ${{ matrix.tests_only }}
+          graph-filter: ${{ matrix.graph_filter }}
           display: ${{ matrix.display }}
           e2e-checks: ${{ matrix.e2e_checks }}
           e2e-shard: ${{ matrix.e2e_shard }}
 
-      # The failure report of the app's browser tests (paddock.ci.json `e2eArtifacts`, a folder from the repo root); Gitea has the v3 artifact actions.
-      - uses: actions/upload-artifact@ff15f0306b3f739f7b6fd43fb5d26cd321bd4de5 # v3
+      # The failure report of the app's browser tests (paddock.ci.json `e2eArtifacts`, a folder from the repo root); Gitea lists only v4 artifacts, so these are the Gitea fork of the v4 action.
+      - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         if: failure() && matrix.e2e_artifacts != ''
         with:
           name: ${{ matrix.app }}-${{ matrix.e2e_leg || 'ui' }}-results-${{ strategy.job-index }}
@@ -1422,40 +1502,61 @@ jobs:
         with:
           mode: release
 
-  # The developer and CI tool (ADR 0022): its own Cargo workspace and lockfile, tested on every OS it runs on. Linux runs in the
-  # paddock-ci image (git, Node for the golden test's live oracle, nextest); Windows and macOS run on the host.
-  paddock-dev:
-    name: paddock-dev (${{ matrix.os }})
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  # Secret scan (.gitea/actions/gitleaks): the tree and the commits this branch adds on top of origin/main. It runs on every change,
+  # whatever the plan reaches, because a secret is a leak wherever it is; .gitleaks.toml lists the known fixtures, one entry each.
+  gitleaks:
+    name: gitleaks (secret scan)
     needs: [plan]
-    if: ${{ needs.plan.outputs.paddock_dev == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["paddock-dev"]'), 'paddock-dev') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Every OS; a rerun of a run's failures (since_run) only the failed legs, each with the filter of its failed tests.
-        include: ${{ fromJSON(needs.plan.outputs.paddock_dev_legs) }}
-    runs-on: ${{ matrix.os }}
-    container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
-    defaults:
-      run:
-        working-directory: tools/paddock-dev
-        shell: bash
-    env:
-      # A run for a tag builds the tool from source (ADR 0022: release and tag jobs bypass every cache); other runs may download it.
-      PADDOCK_DEV_DOWNLOAD: ${{ (inputs.release == true || startsWith(github.ref, 'refs/tags/')) && '0' || '' }}
-      # Read credential for ./dev's prebuilt download (ADR 0022 R0b), only in the jobs that run ./dev (job-isolation).
-      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      CARGO_TERM_COLOR: always
+    if: ${{ contains(fromJSON(needs.plan.outputs.rerun_jobs || '["gitleaks"]'), 'gitleaks') }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      # Linux: the whole tree in the container. Hosts: only the bootstrap folders (the actions, their scripts, paddock-dev's inputs)
-      # as a partial clone; the kept-clone step below brings the slot's own clone to this commit (conformance/ci/checkout-profiles.txt).
-      - uses: actions/checkout@v4
-        if: runner.os == 'Linux'
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # The history scan reads origin/main..HEAD.
           fetch-depth: 0
+      - uses: ./.gitea/actions/gitleaks
 
-      - uses: actions/checkout@v4
-        if: runner.os != 'Linux'
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
+        if: always()
+        with:
+          job-name: gitleaks (secret scan)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}
+
+  # The Windows `./dev` built early (ADR 0126, decision 1): this job has no `needs`, so it starts with the plan job
+  # and builds the tool for this tree's hash while the plan runs (72 to 81 s); the Windows legs, which start after the plan, find the
+  # binary in the host's shared tool folder or wait for it at the host build lock (one build, as between the two legs today). No job
+  # `needs` it, it never fails the run (`continue-on-error`, and its script ends 0 with a warning), and a queued or slow one costs the
+  # legs nothing: they build as before. Its first steps are the legs' own, in the same order, and its script runs the step the legs'
+  # `build-jobs` action runs (`kit.sh build-jobs`), so it computes the same hash in the same folder (tools/paddock-dev/tests/it/
+  # dev_prebuild_job.rs holds both). The `build-jobs` action itself is not used: its failure would fail the job, and a step with
+  # `continue-on-error` makes every action it uses report-only in the gate register (C100). The job model reads the job-level
+  # `continue-on-error` as "optional": it needs neither the plan nor its `rerun_jobs`, and no scope line expects it.
+  # Placed second to last, before `quick` (tests/it/tree.rs fixes the first jobs after the plan and the last one): a job with no `needs`
+  # is waiting from the start whatever its place, so the file order does not delay it.
+  # Not on a tag or a release run (they build the tool from source) and not on a push to main (dev-tool.yml publishes for main).
+  dev-tool-prebuild:
+    name: dev-tool-prebuild (windows-latest)
+    if: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') && inputs.release != true }}
+    continue-on-error: true
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -1465,96 +1566,204 @@ jobs:
             scripts
             tools
             crates
+            docs/benchmarks
           filter: blob:none
 
       - name: Git bash on PATH (Windows)
-        if: runner.os == 'Windows'
         shell: cmd
         working-directory: .
         run: |
           if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
           echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      - name: Build ./dev for this tree's hash (never fails the job)
+        env:
+          # The read token of the prebuilt download, in the one step that runs ./dev; never a tag or a release run (the job's `if`), and
+          # the tag rule of every place that holds the token says so anyway (conformance/test/ci-actions.test.mjs).
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: |
+          # Finds, downloads or builds ./dev for this tree's hash with the step the legs' `build-jobs` action runs (`kit.sh build-jobs`:
+          # `./dev ci build-jobs`, so the launcher builds the tool in the CI home's shared tools folder under the host build lock), and
+          # says in one line what happened. It never fails the job: any problem is one ::warning:: with the cause and the next step and
+          # exit 0, because the legs build the tool themselves and then show the real compiler error. It never builds twice.
+          # (Inline, not a script file: the repository's tooling is Rust, conformance C173; a test runs this text with stand-ins.)
+          set +e
+          t0=$(date +%s)
+          blog=$(mktemp)
+          elog=$(mktemp)
+          trap 'rm -f "$blog" "$elog"' EXIT
+          fail() { # fail <hash or -> <cause> <next step>
+            echo "::warning::dev-tool-prebuild: $2 Next step: $3"
+            echo "dev-tool-prebuild: failed: $2"
+            [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: failed for \`$1\`: $2" >>"$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+          bash conformance/ci/kit.sh build-jobs 1 2>"$blog"
+          rc=$?
+          cat "$blog" >&2
+          [ "$rc" -eq 0 ] || fail - "building ./dev ended with exit $rc ($(grep -v '^[[:space:]]*$' "$blog" | tail -n 2 | tr '\n' ' ' | cut -c1-300))." "read the log above for the compiler error; the legs build the tool themselves and fail with the same error."
+          t1=$(date +%s)
+          echo "dev-tool-prebuild: the build step took $((t1 - t0)) s"
+          # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
+          # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
+          source="host folder"
+          line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
+          [ -z "$line" ] || source="downloaded"
+          built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
+          [ -z "$built" ] || { source="built"; line=$built; }
+          if [ -n "$line" ]; then
+            hash=$(printf '%s' "$line" | sed -n 's/.*paddock-dev \([0-9a-f]\{40\}\).*/\1/p')
+          else
+            out=$(./dev --wrapper-hash 2>"$elog")
+            rc=$?
+            hash=$(printf '%s\n' "$out" | sed -n 1p)
+            [ "$rc" -eq 0 ] && [ -n "$hash" ] || fail - "./dev --wrapper-hash ended with exit $rc and no hash ($(head -c 200 "$elog" | tr '\n' ' '))." "run ./dev --wrapper-hash in this checkout and read its error."
+            echo "dev-tool-prebuild: ./dev --wrapper-hash took $(($(date +%s) - t1)) s"
+          fi
+          echo "dev-tool-prebuild: ready $hash from $source ($(($(date +%s) - t0)) s in this step)"
+          [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- dev-tool-prebuild: ready for \`$hash\` from $source." >>"$GITHUB_STEP_SUMMARY"
+
+      # The CI tier (ADR 0126, decision 2): a train run uploads the tool it now holds, when neither store has it, so a
+      # Windows host whose tool folder lacks the hash downloads it instead of building. The write token of a bot that can write only
+      # paddock-build-ci is in this step's env alone (conformance C141 holds that). The script never fails: every refusal is a warning
+      # and an outcome line, so the step needs no `continue-on-error`.
+      - name: Publish the tool to the CI tier (train runs only; never fails the job)
+        if: ${{ startsWith(github.ref, 'refs/heads/train/') }}
+        env:
+          CI_PUBLISH_TOKEN: ${{ secrets.DEV_TOOL_CI_PUBLISH_TOKEN }}
+          # `./dev --print-binary` finds the tool the step above left; the tag rule of every step that runs ./dev (never on a tag anyway).
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: bash conformance/ci/dev-tool-publish.sh --ci-tier "$(./dev --print-binary)"
+
+  # The short Linux checks in one job (user, 2026-11-25): each took under 2 minutes as a job of its own (C99 0.7-0.9, the heavy tool
+  # 0.6-1.2, audit 0.9; runs 8226 and 9021), mostly container start, checkout and setup, and each held a Linux lane. The secret scan
+  # stays a job of its own that no plan output can switch off (scripts/gitleaks-config.test.mjs).
+  # Each check is a step that runs when its own job ran before, and a failed check does not skip the next (`!cancelled()`). Last in
+  # the file, so it starts after the long jobs (see paddock-dev's comment).
+  #  - Conformance C99 (ADR 0057 §3, rule 72): no shipped process uses the macOS Keychain. Planned on its own inputs (every Cargo.toml
+  #    and Cargo.lock under apps/ and crates/, the scanned sources, capabilities, paddock.ci.json, the check's code;
+  #    docs/repo-graph.toml, the `c99-reads` input), because it needs cargo and the registry (`cargo fetch`, `cargo tree` for both Apple
+  #    triples) and the conformance job does not. Every release path runs the same action, scoped to its app.
+  #  - Dependency audits judged against main (docs/ci-schedules.md "Dependency audits"): an advisory that appeared outside the change
+  #    (RUSTSEC-2026-0543 run 8214, GHSA-fc5q-39xc-vjpf run 8225) is a warning here, decided on main by the nightly `audit` job; only
+  #    an advisory this change adds fails. `./dev audit compare` audits the merge base's lockfiles with the same tools (no list is kept,
+  #    ER-46). Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1 (ER-41: set after its first green run, recorded in
+  #    docs/ci-schedules.md); the plain audit steps of the other jobs stay blocking until then. It runs on every event, as its job did.
+  #  - The heavy tool (tools/throttle): the machine-wide heavy-step lock. Its own Cargo workspace, when the plan marks `tools`; a Linux
+  #    container, so no build-folder action (the build folder is tools/throttle/target in the container, git-ignored).
+  quick:
+    name: quick checks (C99, audit, heavy tool)
+    needs: [plan]
+    if: ${{ !cancelled() && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["quick"]'), 'quick') }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    defaults:
+      run:
+        shell: bash
+    env:
+      # setup-rust runs ./dev (docs/plans/ci-in-rust.md): the read credential, and a tag run builds the tool from source (a rule-54 run downloads it, decision 383).
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # The merge base's reference: the dispatch's `base` (the commit of main a train is built on), else origin/main (as the conformance job).
+      PADDOCK_BASE_REF: ${{ inputs.base || 'origin/main' }}
+      PADDOCK_AUDIT_ENFORCE: ${{ vars.PADDOCK_AUDIT_ENFORCE }}
+      CARGO_TERM_COLOR: always
+    steps:
+      # The whole history: the audit's merge base can be any older commit.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # Set up first and unconditionally, so a failed check never leaves the steps after it without their toolchain.
       - uses: ./.gitea/actions/build-jobs
-
-      # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
-      - uses: ./.gitea/actions/job-isolation
-
-      - uses: ./.gitea/actions/kept-clone
-        if: runner.os != 'Linux'
-        with:
-          name: paddock-checkout-${{ runner.os }}
-          profile: lean
-
-      - uses: ./.gitea/actions/build-folder
-        with:
-          workspace: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-          name: paddock-${{ github.job }}
 
       - uses: ./.gitea/actions/setup-rust
         with:
           components: clippy,rustfmt
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
-      - uses: ./.gitea/actions/host-tools
+      # The keychain action clears RUSTC_WRAPPER for its own cargo calls (no compile cache), as in its own job.
+      - uses: ./.gitea/actions/keychain
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.c99 == 'true' }}
 
-      # The tool's lockfile must follow the lockfiles of the crates/ it uses by path (they change dependencies in their own PRs).
-      # A leg with a filter (a rerun of failed tests) runs only the tests: its other steps passed in the earlier run.
-      - name: Lockfile is current
-        if: ${{ !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+      - name: Audit against the merge base
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
+        run: |
+          enforce=()
+          if [ "${PADDOCK_AUDIT_ENFORCE:-}" = "1" ]; then enforce=(--enforce); fi
+          ./dev audit compare --base "$PADDOCK_BASE_REF" ${enforce[@]+"${enforce[@]}"}
+
+      - name: heavy tool, lockfile is current
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/throttle
         run: |
           cargo metadata --locked --format-version 1 > /dev/null || {
-            echo "::error::tools/paddock-dev/Cargo.lock is stale, run cargo update -w in tools/paddock-dev and commit it"; exit 1; }
+            echo "::error::tools/throttle/Cargo.lock is stale, run cargo update -w in tools/throttle and commit it"; exit 1; }
 
-      - name: Format
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+      - name: heavy tool, format
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/throttle
         run: cargo fmt --check
 
-      - name: Clippy
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
+      - name: heavy tool, clippy
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/throttle
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The inputs and generator tests read the cargo metadata of tools/heavy and tools/wiki offline: their packages must be in
-      # the job's cargo home, not only paddock-dev's (heavy's paddock-env dependency was missing on 2026-11-13, run 8050).
-      - name: Fetch the other tools' dependencies
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools
+      - name: heavy tool, tests
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/throttle
+        run: cargo nextest run --profile ci --locked --no-fail-fast
+
+      - name: heavy tool, deny
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: tools/throttle
+        run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
+
+      # The tool builds with a plain Rust toolchain: no GTK -sys crate may reach it through the shared crates (the workspace
+      # hack once pulled gtk-sys into paddock-proc on x86_64 Linux, so `cargo install` of heavy needed GTK headers). The
+      # check reads the dependency graph for the Linux target, so it holds on an image that happens to have GTK installed.
+      - name: heavy tool, no GTK in its Linux build
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && needs.plan.outputs.tools == 'true' }}
+        working-directory: .
         run: |
-          for t in heavy wiki; do
-            (cd "$t" && cargo fetch --locked) || {
-              echo "::error::cargo fetch --locked failed in tools/$t, so the offline metadata tests cannot read it. Next step: run it on the runner to see why"; exit 1; }
+          # bash -e -o pipefail: every command that may legitimately fail is handled by hand. grep exits 1 when it finds nothing,
+          # which is the success case here.
+          rc=0
+          for tool in throttle; do
+            tree=$(cd "tools/$tool" && cargo tree --locked --target x86_64-unknown-linux-gnu -e normal,build --prefix none) || {
+              echo "::error::cargo tree failed for tools/$tool (see the lines above). Run it in tools/$tool with the same arguments."
+              rc=1; continue; }
+            # ER-33: the probe must be able to see the thing. The tool links paddock-proc, where the hack's GTK crates arrived.
+            # A here-string, not a pipe into `grep -q` (which stops at its first match and, under `pipefail`, can turn the writer's SIGPIPE into a
+            # failure); on a miss the first lines of the graph are printed, so a broken probe says what it saw (ER-27).
+            grep '^paddock-proc ' <<<"$tree" >/dev/null || {
+              sed -n '1,5p' <<<"$tree" >&2
+              echo "::error::check broken: the dependency graph of tools/$tool has no paddock-proc, so a GTK crate there would not be seen."
+              rc=1; continue; }
+            hits=$(echo "$tree" | grep -E '^(gtk|gdk|gio|glib|gobject|pango|cairo|atk|gdk-pixbuf|soup|webkit2gtk|javascriptcore-rs)[a-z0-9-]*-(sys|sys-rs) ' | sort -u || true)
+            if [ -n "$hits" ]; then
+              echo "::error::tools/$tool depends on GTK -sys crates on x86_64 Linux: $(echo "$hits" | tr '\n' ' '). Add them to crates/.config/hakari.toml traversal-excludes, run cargo hakari generate and refresh the lockfiles."
+              rc=1
+            else
+              echo "tools/$tool: no GTK -sys crate in the x86_64 Linux graph"
+            fi
           done
-
-      - name: Tests
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        env:
-          FILTER: ${{ matrix.filter }}
-        run: |
-          filter=()
-          if [ -n "$FILTER" ]; then echo "::notice::nextest reruns only the failed tests: $FILTER"; filter=(-E "$FILTER" --no-tests=warn); fi
-          cargo nextest run --profile ci --locked --no-fail-fast ${filter[@]+"${filter[@]}"}
-
-      # Licences, advisories, sources (tools/paddock-dev/deny.toml, the crates' rules); the image has cargo-deny.
-      - name: Deny
-        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && runner.os == 'Linux' && !matrix.filter }}
-        working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
-        run: cargo deny check
-
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
-      - uses: ./.gitea/actions/prune-build-folder
-        if: always() && runner.os != 'Linux'
+          exit "$rc"
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
 
-      # The slot goes back last: the prune and the sccache server's stop act on this slot's folders and port.
-      - uses: ./.gitea/actions/job-isolation
+      # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).
+      - uses: ./.gitea/actions/job-record
         if: always()
         with:
-          mode: release
+          job-name: quick checks (C99, audit, heavy tool)
+          status: ${{ cancelled() && 'cancelled' || job.status }}
+          steps: ${{ toJSON(steps) }}

@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
 # The Tauri adapter (`paddock_window::tauri`); the core above it never depends on Tauri.
 tauri = ["dep:tauri", "paddock-commands/tauri", "paddock-dialogs/tauri", "dep:windows"]
@@ -17,6 +20,8 @@ tray = ["tauri", "tauri/tray-icon"]
 wry = ["tauri", "tauri/wry", "dep:webview2-com"]
 
 [dependencies]
+# The shared atomic file replace (a temporary name of its own per write).
+paddock-env = { workspace = true }
 paddock-commands = { workspace = true }
 # The clock of the exit limits (`paddock_jobs::time`), so tests run them out without waiting.
 paddock-jobs = { workspace = true }
@@ -34,13 +39,14 @@ windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "
 webview2-com = { version = "0.39", optional = true }
 
 [dev-dependencies]
+paddock-jobs = { workspace = true, features = ["test-support"] }
 # The never-panics test of the parsers (conformance check C36).
 paddock-testkit = { workspace = true }
 # The adapter is tested on Tauri's mock runtime: no window, tray icon or single-instance lock reaches the desktop.
 tauri = { workspace = true, features = ["test"] }
 # Builds monitors for the popover and bounds on the mock runtime.
 tauri-runtime = "2.12"
-paddock-commands = { workspace = true, features = ["tauri"] }
+paddock-commands = { workspace = true, features = ["test-support", "tauri"] }
 # Dialogs opened in these tests are not parented natively (the mock runtime cannot on Linux).
 paddock-dialogs = { workspace = true, features = ["mock-runtime"] }
 tempfile = "3"
@@ -52,3 +58,11 @@ ts-rs = "11.1"
 name = "native_menu"
 harness = false
 required-features = ["tray"]
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/generated.rs` compares the generated TypeScript with the files of the shell entry point; the other reads are this crate's own `src`.
+test-reads = [
+    "ui/projects/paddock-ui/shell/generated/*",
+]

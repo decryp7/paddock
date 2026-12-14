@@ -1,0 +1,18 @@
+Starting 2 tests across 1 binary
+        PASS [   0.050s] (1/2) pitcrew-service::endings ends_cleanly
+        FAIL [   0.050s] (2/2) pitcrew-service::endings supervision_restarts
+  stdout ───
+
+    running 1 test
+    test supervision_restarts ... FAILED
+
+  stderr ───
+
+    thread 'supervision_restarts' panicked at tests/endings.rs:9:5:
+    the guardian did not act
+
+────────────
+     Summary [   0.100s] 2 tests run: 1 passed, 1 failed, 0 skipped
+        FAIL [   0.050s] (2/2) pitcrew-service::endings supervision_restarts
+error: test run failed
+Job failed

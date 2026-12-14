@@ -433,6 +433,17 @@ test('checkout profiles: the bootstrap covers the inputs of paddock-dev, which j
   for (const need of ['.gitea', 'conformance', 'tools']) assert.ok(boot.includes(need), `${need}: the actions, their scripts and ./dev`);
 });
 
+// Runs 9530 to 9533 (Windows, macOS): the build-jobs step runs in the bootstrap checkout, before the kept clone exists, and reads
+// docs/ci-fleet.toml there. Cone mode checks out the files directly in every parent folder of a listed folder, so some bootstrap
+// folder must sit below docs/ (the layout file is not in any other bootstrap folder).
+test('checkout profiles: the bootstrap checkout holds docs/ci-fleet.toml, which the build-jobs step reads before the kept clone exists', () => {
+  const boot = declared().filter((d) => d.kind === 'bootstrap').map((d) => d.parts[0]);
+  const file = 'docs/ci-fleet.toml';
+  const dir = file.slice(0, file.lastIndexOf('/'));
+  const held = boot.some((b) => b === dir || b.startsWith(`${dir}/`) || file.startsWith(`${b}/`));
+  assert.ok(held, `${file} is read by \`./dev ci build-jobs\` in the bootstrap checkout: list a small folder below docs/ as \`bootstrap\` (cone mode then brings the files of docs/ itself)`);
+});
+
 // Run 7816 (macOS): cargo loads every path dependency's manifest, dev-dependencies included (paddock-testkit), to build paddock-dev.
 test('checkout profiles: the bootstrap holds every path dependency, dev-dependencies too, of paddock-dev, transitively', () => {
   const boot = declared().filter((d) => d.kind === 'bootstrap').map((d) => d.parts[0]);
@@ -497,9 +508,9 @@ test('checkout profiles: ci.yml\'s host jobs use the kept clone with a declared 
     assert.match(clone.text, /name: paddock-checkout-\$\{\{ runner\.os \}\}\n/, `${id}: the same kept clone for every job of the slot`);
     const profile = /profile: (\S+)/.exec(clone.text)?.[1];
     assert.ok(profiles.has(profile) || profile === 'full', `${id}: profile ${profile} is declared in checkout-profiles.txt`);
-    const plain = steps.find((st) => /uses: actions\/checkout@v4/.test(st.text) && /if: runner\.os == 'Linux'/.test(st.text));
+    const plain = steps.find((st) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(st.text) && /if: runner\.os == 'Linux'/.test(st.text));
     assert.ok(plain, `${id}: Linux keeps the plain checkout`);
-    const co = steps.find((st) => /uses: actions\/checkout@v4/.test(st.text) && /if: runner\.os != 'Linux'/.test(st.text));
+    const co = steps.find((st) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(st.text) && /if: runner\.os != 'Linux'/.test(st.text));
     assert.ok(co, `${id}: the hosts check out sparse`);
     const sparse = /sparse-checkout: \|\n((?:\s{12}\S[^\n]*\n)+)/.exec(co.text + '\n');
     assert.ok(sparse, `${id}: a sparse-checkout list`);
@@ -592,10 +603,10 @@ test('the profile cross-check flags a bundle profile that leaves out a path the 
 function assertBundleJob(text) {
   const job = jobBlock(text, 'bundle');
   const steps = parseSteps(job);
-  assert.match(job, /PADDOCK_DEV_DOWNLOAD: "0"/, 'a release job builds the tool from source (ADR 0022)');
+  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022), and so does every macOS or Windows leg; a rule-54 run of the Linux leg does not (decision 383)');
   assert.ok(!/actions\/stable-workspace/.test(job), 'the kept clone replaces stable-workspace');
   assert.ok(!/path: \.paddock|repository: decryp7\/paddock|\.paddock\//.test(job), 'no second checkout of the tree under .paddock: the kit is this commit');
-  const checkouts = steps.filter((s) => /uses: actions\/checkout@v4/.test(s.text));
+  const checkouts = steps.filter((s) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(s.text));
   assert.equal(checkouts.length, 2, 'a plain checkout for Linux and a sparse one for the hosts, nothing else');
   const plain = checkouts.find((s) => /if: runner\.os == 'Linux'/.test(s.text));
   assert.ok(plain && !/sparse-checkout/.test(plain.text), 'Linux keeps the plain checkout');
@@ -619,10 +630,6 @@ function assertBundleJob(text) {
   // The work folder is only the bootstrap on Windows: every read of the tree goes through PADDOCK_WORKSPACE.
   const bare = job.split('\n').filter((l) => /github\.workspace/.test(l) && !/PADDOCK_WORKSPACE \|\| github\.workspace/.test(l) && !/^\s*#/.test(l));
   assert.deepEqual(bare, [], 'github.workspace without PADDOCK_WORKSPACE would read the bootstrap tree on Windows');
-  for (const name of ['The tag names the app\'s version']) {
-    const s = steps.find((st) => st.text.includes(name));
-    assert.match(s.text, /working-directory: \$\{\{ env\.PADDOCK_WORKSPACE \|\| github\.workspace \}\}/, `${name}: reads the app's files from the kept clone`);
-  }
   const notes = steps.find((st) => st.text.includes("The first release's CHANGELOG section is ready"));
   assert.match(notes.text, /runner\.os == 'Linux'/, "the CHANGELOG check lists the server's tags with the checkout's credentials, which the kept clone never keeps: Linux only (the release job checks again)");
 }
@@ -634,12 +641,12 @@ test('app-release.yml: the bundle job checks out sparse and partial on the hosts
 test('the bundle job check rejects a full actions/checkout of the hosts, a .paddock checkout, stable-workspace and a missing profile', () => {
   const good = read(RELEASE);
   const mutations = {
-    'a full checkout on the hosts': good.replace(/      - uses: actions\/checkout@v4\n        if: runner\.os != 'Linux'\n        with:\n(?:          .*\n|            .*\n)+?(?=\n)/, "      - uses: actions/checkout@v4\n        if: runner.os != 'Linux'\n"),
+    'a full checkout on the hosts': good.replace(/      - uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?\n        if: runner\.os != 'Linux'\n        with:\n(?:          .*\n|            .*\n)+?(?=\n)/, "      - uses: actions/checkout@v4\n        if: runner.os != 'Linux'\n"),
     'the .paddock checkout back': good.replace('      - uses: ./.gitea/actions/build-jobs', "      - uses: actions/checkout@v4\n        with:\n          repository: decryp7/paddock\n          path: .paddock\n\n      - uses: ./.gitea/actions/build-jobs"),
     'stable-workspace instead of the clone': good.replace('./.gitea/actions/kept-clone', './.gitea/actions/stable-workspace'),
     'the lean profile': good.replace('profile: bundle', 'profile: lean'),
     'no profile name': good.replace('profile: bundle', 'profile: full'),
-    'a download allowed': good.replace(/PADDOCK_DEV_DOWNLOAD: "0"/, 'PADDOCK_DEV_DOWNLOAD: ""'),
+    'a download allowed on a tag': good.replace(/PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith[^\n]*/, 'PADDOCK_DEV_DOWNLOAD: ""'),
   };
   for (const [what, text] of Object.entries(mutations)) {
     assert.notEqual(text, good, `the mutation "${what}" changed the workflow`);

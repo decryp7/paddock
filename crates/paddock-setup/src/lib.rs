@@ -28,8 +28,13 @@ pub mod guard;
 pub mod handoff;
 pub mod localpath;
 pub mod log;
+pub mod principals;
 pub mod runvalues;
 pub mod samefolder;
+#[cfg(any(test, feature = "test-seams"))]
+pub mod seam_trust;
+#[cfg(any(test, feature = "test-seams"))]
+pub mod seams;
 pub mod selftest;
 pub mod staging;
 pub mod stop;
@@ -65,6 +70,9 @@ pub const PROGRAM_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Whether this build can stop other sessions' programs (`paddock_proc::installed` was in the tree, see build.rs).
 pub const STOP_ALL_PRESENT: bool = cfg!(has_proc_installed);
+/// Whether the test seams are compiled in (cargo feature `test-seams`, user decision 313): never in a shipped build, which the release gate checks
+/// through `self-test` (`seams=absent`).
+pub const TEST_SEAMS_PRESENT: bool = cfg!(feature = "test-seams");
 
 /// What this build was compiled with.
 pub const BAKED: Baked = Baked {

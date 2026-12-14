@@ -13,7 +13,7 @@
 //! - `serve-open <pipe name>` (Windows): a pipe that every account may open (`D:P(A;;GA;;;WD)`), served until killed, each client
 //!   dropped at once. For the cross-account VM step: the client then reaches its server-account check instead of being refused by the
 //!   pipe's access list (ER-33).
-//! - `observe <file>` (feature `testing`): connects, reads the raw stream of its connection to the end and writes what it
+//! - `observe <file>` (feature `test-support`): connects, reads the raw stream of its connection to the end and writes what it
 //!   read to `<file>.bin` and how it ended (`eof`, `reset` or `timeout`) to `<file>.end` (the launcher's ending test)
 //! - `out-of-files` (Unix): a host and a raw client in this process; the host accepts the client with the last free file
 //!   descriptor, so its handshake cannot take the copies it needs. Prints `host: <its error>` and `client: <the first frame
@@ -193,7 +193,7 @@ fn main() {
             );
             std::process::exit(if r.is_err() { 0 } else { 1 });
         }
-        #[cfg(feature = "testing")]
+        #[cfg(feature = "test-support")]
         "observe" => {
             use paddock_ipc::testing::endings::raw::{READ_GUARD, RawEndKind, read_to_end};
             let b = child::read_bootstrap(std::io::stdin().lock()).unwrap();
@@ -372,7 +372,12 @@ fn link_out_of_files(discovery: &str) {
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
     drop(fillers);
-    println!("refused: {:?}", server.refused());
+    // The refusal is recorded by the accept thread, which on macOS can run after the client already saw its end (the kernel
+    // drops it inside the failed accept; CI run 9150): wait for the record, bounded by a hang guard.
+    let refused = server
+        .wait_refused(std::time::Duration::from_secs(60), |r| !r.is_empty())
+        .unwrap_or_else(|last| last);
+    println!("refused: {refused:?}");
 }
 
 /// The `out-of-files-idle` mode: see the file header.

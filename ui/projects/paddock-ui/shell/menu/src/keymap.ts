@@ -13,7 +13,8 @@ import {
   signal,
 } from '@angular/core';
 import { CommandService, ContributionRegistry, normalizeKey, pressedKeys } from '@decryp7/paddock-ui/shell';
-import { currentPlatform, eventPressed, isTextEntry, textFieldKeeps, type KeyInput, type KeyPlatform } from './keys';
+import { currentPlatform, type KeyPlatform } from '@decryp7/paddock-ui/shell/platform';
+import { eventPressed, isTextEntry, textFieldKeeps, type KeyInput } from './keys';
 import {
   conflictsOf,
   declaredKeys,

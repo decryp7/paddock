@@ -5,7 +5,9 @@
 //! test waits for what the supervisor has *seen* (a job's processes in its usage, not only the "task started" line),
 //! and every wait is on a condition. A real-time job length or a fixed number of fake-clock steps that must fit into
 //! one real job made these tests fail or time out on a loaded runner (CI run 6628).
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::disallowed_methods, missing_docs)]
+#![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+
+mod common;
 
 use paddock_testkit::TestCommand;
 use pitcrew_core::health::RunnerStatus;
@@ -28,6 +30,8 @@ use std::time::{Duration, Instant};
 const EXE: &str = std::env::consts::EXE_SUFFIX;
 
 fn fake_runner() -> PathBuf {
+    // Before the look for a built example: a warm run must judge the test's name as a cold one does (the build cost class).
+    paddock_testkit::build_cost::charge("pitcrew-service's fake_runner example (cargo build)");
     static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     BUILT
         .get_or_init(|| {
@@ -87,6 +91,8 @@ impl Harness {
     fn build(test: &str, fake: &str, registered: bool, runner_toml: &str, state_json: Option<&str>) -> Harness {
         pitcrew_service::launch::set_stop_helper(PathBuf::from(env!("CARGO_BIN_EXE_pitcrew-service")));
         let root = runner_temp_root().join(format!("pitcrew-it-{test}-{}", std::process::id()));
+        // Before anything is removed or made: this folder is invented, never the installed Pitcrew's.
+        common::assert_invented(&root, &root.join("data"));
         let _ = std::fs::remove_dir_all(&root);
         let data = root.join("data");
         let runner_dir = root.join("runner");
@@ -151,43 +157,18 @@ impl Harness {
         Timestamp(self.clock.load(Ordering::SeqCst))
     }
 
-    /// Ends every process the test started: anything running from or inside the harness folder, and their descendants.
+    /// Ends every process the test started: anything whose program, working folder or command line is in the harness
+    /// folder, with its descendants. Each is ended by identity through paddock-proc: identities are read before the
+    /// attributes, parent links are followed only from older to newer processes, and each end checks the creation time
+    /// through a handle. Never a bare pid from an earlier look: on run 8674 this cleanup ended other jobs' processes (a
+    /// nextest, a cargo and test processes on the same Windows host) whose pids were handed on after the look, through
+    /// `taskkill /F` (sysinfo's `Process::kill` on Windows).
     fn kill_leftover_processes(&self) {
-        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
-        let mut sys = System::new().expect("a System");
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing()
-                .with_exe(sysinfo::UpdateKind::Always)
-                .with_cwd(sysinfo::UpdateKind::Always),
-        );
-        let root = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
-        let mut doomed: std::collections::HashSet<Pid> = sys
-            .processes()
-            .iter()
-            .filter(|(_, p)| {
-                let inside = |q: Option<&std::path::Path>| q.is_some_and(|q| q.starts_with(&self.root) || q.starts_with(&root));
-                let cmd = p.cmd().iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ");
-                inside(p.exe()) || inside(p.cwd()) || cmd.contains(&*self.root.to_string_lossy())
-            })
-            .map(|(pid, _)| *pid)
-            .collect();
-        loop {
-            let before = doomed.len();
-            for (pid, p) in sys.processes() {
-                if p.parent().is_some_and(|pp| doomed.contains(&pp)) {
-                    doomed.insert(*pid);
-                }
-            }
-            if doomed.len() == before {
-                break;
-            }
-        }
-        let me = Pid::from_u32(std::process::id());
-        for pid in doomed.into_iter().filter(|p| *p != me) {
-            if let Some(p) = sys.process(pid) {
-                p.kill();
+        let canonical = self.root.canonicalize().unwrap_or_else(|_| self.root.clone());
+        let me = std::process::id();
+        for id in paddock_proc::processes_inside(&[self.root.clone(), canonical]) {
+            if id.pid() != me {
+                paddock_proc::kill_tree(id);
             }
         }
     }
@@ -229,9 +210,18 @@ impl Harness {
     fn until_job_processes_seen(&mut self) {
         // The line itself, not only a job: a look at the processes can find the job before its line is read (CI job
         // 21879), and the job is named only by the line.
+        // The runner starts on the first try: Pitcrew's own `--version` look at the binary (started beside the first launch) is
+        // never "a runner from this folder already running outside Pitcrew", which refused the launch and waited the 10 s
+        // backoff (Windows run 8765: 21 of 60 runs took 10.4-10.7 s instead of 0.6-1.0 s).
+        let mut refused = None;
         self.until_real("the job's line is read", |h| {
-            h.status().current_job.is_some_and(|j| j.info.repository.is_some())
+            let s = h.status();
+            if refused.is_none() {
+                refused = s.problem.clone().filter(|p| p.contains("already runs outside Pitcrew"));
+            }
+            s.current_job.is_some_and(|j| j.info.repository.is_some())
         });
+        assert_eq!(refused, None, "the first launch was refused");
         let started = self.status().current_job.unwrap().started_at;
         let ahead = started.0.saturating_sub(pitcrew_service::cleanup::now().0);
         assert!(
@@ -387,7 +377,7 @@ fn count(h: &[HistoryEvent], f: impl Fn(&HistoryKind) -> bool) -> usize {
 }
 
 #[test]
-fn a_runner_that_exits_is_restarted_after_the_backoff() {
+fn build_a_runner_that_exits_is_restarted_after_the_backoff() {
     let mut h = Harness::new("crashy", "mode=exit\ncode=3\n", true);
     h.until("first exit", Duration::from_millis(100), |h| {
         let hist = h.history();
@@ -415,7 +405,7 @@ fn a_runner_that_exits_is_restarted_after_the_backoff() {
 }
 
 #[test]
-fn runners_start_with_the_login_path_and_their_own_env() {
+fn build_runners_start_with_the_login_path_and_their_own_env() {
     let mut h = Harness::with_runner_toml("envy", "mode=ok\n", true, "[runners.env]\nCI_FLAG = \"yes\"\n");
     let dump = h.runner_dir.join("env.txt");
     // Wait for the line that is asserted, not just for the file: the runner may still be writing it.
@@ -437,7 +427,7 @@ fn runners_start_with_the_login_path_and_their_own_env() {
 }
 
 #[test]
-fn a_stalled_runner_is_stopped_gracefully_and_restarted() {
+fn build_a_stalled_runner_is_stopped_gracefully_and_restarted() {
     let mut h = Harness::new("stally", "mode=stall\n", true);
     h.until("stall", Duration::from_millis(200), |h| {
         count(&h.history(), |k| matches!(k, HistoryKind::Stalled { .. })) == 1
@@ -459,7 +449,7 @@ fn a_stalled_runner_is_stopped_gracefully_and_restarted() {
 }
 
 #[test]
-fn stop_waits_for_the_running_job() {
+fn build_stop_waits_for_the_running_job() {
     // The job runs until the test releases it, however slow the machine is.
     let mut h = Harness::new("busy", "mode=job\njob_secs=hold\n", true);
     h.until_job_processes_seen();
@@ -487,7 +477,7 @@ fn stop_waits_for_the_running_job() {
 }
 
 #[test]
-fn usage_follows_the_runner_and_the_processes_it_started() {
+fn build_usage_follows_the_runner_and_the_processes_it_started() {
     let mut h = Harness::new("meter", "mode=job\njob_secs=hold\n", true);
     // The runner alone is one process; on Windows its console host (`conhost.exe`) makes two.
     let base = if cfg!(windows) { 2 } else { 1 };
@@ -529,7 +519,7 @@ fn usage_follows_the_runner_and_the_processes_it_started() {
 }
 
 #[test]
-fn an_unregistered_runner_is_registered_from_the_app() {
+fn build_an_unregistered_runner_is_registered_from_the_app() {
     let mut h = Harness::new("fresh", "mode=ok\n", false);
     h.pump(Duration::from_secs(1));
     assert_eq!(h.status().status, RunnerStatus::NotRegistered);
@@ -559,7 +549,7 @@ fn an_unregistered_runner_is_registered_from_the_app() {
 }
 
 #[test]
-fn registering_a_folder_that_is_registered_already_adopts_it() {
+fn build_registering_a_folder_that_is_registered_already_adopts_it() {
     // The wizard's "existing runner folder" sends AddRunner, then Register: the registered folder is used as it is.
     let mut h = Harness::new("adopt", "mode=ok\n", true);
     h.pump(Duration::from_secs(1));
@@ -581,7 +571,7 @@ fn registering_a_folder_that_is_registered_already_adopts_it() {
 }
 
 #[test]
-fn settings_and_bad_requests_are_validated() {
+fn build_settings_and_bad_requests_are_validated() {
     let mut h = Harness::new("cfg", "mode=ok\n", true);
     let Response::Settings { mut config, .. } = h.ask(Request::GetSettings) else {
         panic!()
@@ -608,7 +598,7 @@ fn settings_and_bad_requests_are_validated() {
 }
 
 #[test]
-fn a_manual_cleanup_reports_what_it_did() {
+fn build_a_manual_cleanup_reports_what_it_did() {
     let mut h = Harness::new("tidy", "mode=ok\n", true);
     std::fs::create_dir_all(h.runner_dir.join("work/old-job")).unwrap();
     std::fs::write(h.runner_dir.join("work/old-job/blob"), vec![0u8; 4096]).unwrap();
@@ -628,7 +618,7 @@ fn a_manual_cleanup_reports_what_it_did() {
 }
 
 #[test]
-fn a_replaced_service_program_restarts_the_service_only_when_no_job_runs() {
+fn build_a_replaced_service_program_restarts_the_service_only_when_no_job_runs() {
     // The job's process starts after its "task started" line, as on a loaded machine (CI run 6628 failed here).
     let mut h = Harness::new("selfup", "mode=job\njob_secs=hold\nspawn_delay_ms=500\n", true);
     h.until_job_processes_seen();
@@ -664,7 +654,7 @@ use pitcrew_core::runner_settings::RunnerSettings;
 /// Whether a process still runs (a zombie nobody reaped does not count).
 #[cfg(unix)]
 fn alive(pid: u32) -> bool {
-    let out = std::process::Command::new("ps")
+    let out = TestCommand::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
         .output()
         .unwrap();
@@ -709,7 +699,7 @@ impl Harness {
 
 #[cfg(unix)]
 #[test]
-fn a_leftover_is_listed_and_stopped_after_the_keep_time_when_the_runner_is_idle() {
+fn build_a_leftover_is_listed_and_stopped_after_the_keep_time_when_the_runner_is_idle() {
     let mut h = Harness::new("lefty", "mode=leftover\njob_secs=hold\nleftovers=sleep:600\n", true);
     h.until_leftovers(1);
     let list = h.processes();
@@ -772,7 +762,7 @@ fn a_leftover_is_listed_and_stopped_after_the_keep_time_when_the_runner_is_idle(
 
 #[cfg(unix)]
 #[test]
-fn rules_set_the_keep_time_per_process_and_never_means_never() {
+fn build_rules_set_the_keep_time_per_process_and_never_means_never() {
     let rules = "[runners.processes]\nkeep = { amount = 1, unit = \"minutes\" }\n[[runners.processes.rules]]\npattern = \"tail\"\nkeep = \"never\"\n";
     let mut h = Harness::with_runner_toml("rulesy", "mode=leftover\njob_secs=hold\nleftovers=sleep:600,tail\n", true, rules);
     h.until_leftovers(2);
@@ -836,7 +826,7 @@ fn rules_set_the_keep_time_per_process_and_never_means_never() {
 
 #[cfg(unix)]
 #[test]
-fn keep_longer_postpones_the_stop_and_cleanup_can_be_turned_off() {
+fn build_keep_longer_postpones_the_stop_and_cleanup_can_be_turned_off() {
     let mut h = Harness::new("keeper", "mode=leftover\njob_secs=hold\nleftovers=sleep:600\n", true);
     h.until_leftovers(1);
     let row = h.processes().entries.into_iter().find(|e| e.leftover.is_some()).unwrap();
@@ -918,7 +908,7 @@ fn end_leftover(pid: u32, started_at: Option<Timestamp>) {
 
 #[cfg(unix)]
 #[test]
-fn nothing_is_stopped_while_a_job_runs() {
+fn build_nothing_is_stopped_while_a_job_runs() {
     // A keep time of one minute: the busy stretch below needs a few clock steps, not eighty process-table reads.
     let keep = "[runners.processes]\nkeep = { amount = 1, unit = \"minutes\" }\n";
     let mut h = Harness::with_runner_toml("busyleft", "mode=leftover\njob_secs=hold\nleftovers=sleep:600\n", true, keep);
@@ -945,10 +935,10 @@ fn nothing_is_stopped_while_a_job_runs() {
 
 #[cfg(unix)]
 #[test]
-fn a_stop_outside_the_runners_tree_is_refused() {
+fn build_a_stop_outside_the_runners_tree_is_refused() {
     let mut h = Harness::new("fence", "mode=leftover\njob_secs=hold\nleftovers=sleep:600\n", true);
     h.until_leftovers(1);
-    let stranger = std::process::Command::new("sleep").arg("120").spawn();
+    let stranger = TestCommand::new("sleep").arg("120").spawn();
     let mut stranger = stranger.unwrap();
     let refuse = |h: &mut Harness, pid: u32, allow: bool| match h.ask(Request::StopProcess {
         runner: h.name.clone(),
@@ -1003,7 +993,7 @@ fn get_config(h: &mut Harness) -> (String, String) {
 }
 
 #[test]
-fn a_saved_configuration_restarts_the_runner_after_its_job_and_the_labels_are_verified() {
+fn build_a_saved_configuration_restarts_the_runner_after_its_job_and_the_labels_are_verified() {
     let mut h = Harness::new("cfgsave", "mode=job\njob_secs=hold\n", true);
     let original = "# my runner\nlog:\n  level: info # keep this\nrunner:\n  capacity: 1\n";
     write_config(&h, original);
@@ -1137,7 +1127,7 @@ fn a_saved_configuration_restarts_the_runner_after_its_job_and_the_labels_are_ve
 }
 
 #[test]
-fn a_label_mismatch_after_the_restart_is_reported_and_a_stopped_runner_just_saves() {
+fn build_a_label_mismatch_after_the_restart_is_reported_and_a_stopped_runner_just_saves() {
     let mut h = Harness::new("cfgmis", "mode=ok\ndeclare=other\n", true);
     h.until("running", Duration::from_millis(200), |h| h.status().status == RunnerStatus::Idle);
     let (_, fp) = get_config(&mut h);
@@ -1209,7 +1199,7 @@ fn set_defaults(h: &mut Harness, f: impl FnOnce(&mut pitcrew_core::config::Defau
 }
 
 #[test]
-fn a_nearly_full_disk_drains_the_runner_and_it_resumes_when_space_recovers() {
+fn build_a_nearly_full_disk_drains_the_runner_and_it_resumes_when_space_recovers() {
     let mut h = Harness::new("diskguard", "mode=idle\n", true);
     h.until("running", Duration::from_millis(200), |h| h.status().running_since.is_some());
     assert!(h.status().hold.is_none());
@@ -1239,7 +1229,7 @@ fn a_nearly_full_disk_drains_the_runner_and_it_resumes_when_space_recovers() {
 }
 
 #[test]
-fn a_pause_the_user_made_is_not_lifted_by_a_hold_that_ends() {
+fn build_a_pause_the_user_made_is_not_lifted_by_a_hold_that_ends() {
     let mut h = Harness::new("userpause", "mode=idle\n", true);
     h.until("running", Duration::from_millis(200), |h| h.status().running_since.is_some());
     set_defaults(&mut h, |d| {
@@ -1280,7 +1270,7 @@ fn a_pause_the_user_made_is_not_lifted_by_a_hold_that_ends() {
 }
 
 #[test]
-fn an_update_that_keeps_failing_is_reported_as_a_loop_with_its_cause() {
+fn build_an_update_that_keeps_failing_is_reported_as_a_loop_with_its_cause() {
     let now = pitcrew_service::cleanup::now().0;
     let failed = |i: u64| {
         format!(
@@ -1304,7 +1294,7 @@ fn an_update_that_keeps_failing_is_reported_as_a_loop_with_its_cause() {
 }
 
 #[test]
-fn the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
+fn build_the_actions_cache_of_a_runner_is_reported_previewed_and_trimmed() {
     use pitcrew_core::hygiene::CacheLimits;
     let mut h = Harness::new("cacher", "mode=idle\n", true);
     let cache = h.root.join("cachedir");

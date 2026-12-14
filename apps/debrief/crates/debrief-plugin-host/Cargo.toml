@@ -9,6 +9,9 @@ publish = false
 description = "Out-of-process plugins for Debrief (ADR 0017), host side: plugin processes as ordinary engine plugins, supervised, sandboxed by their manifest's permissions, with an elevated process for operations that need administrator rights"
 
 # A plugin process that misbehaves on demand, for the supervision tests. Never bundled.
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [[bin]]
 name = "debrief-plugin-host-fake"
 path = "src/bin/fake_plugin.rs"
@@ -34,4 +37,13 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 [dev-dependencies]
 # Condition waits in the tests (ADR 0041, 0071).
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
+# Pids the fakes record, read as records (rule 53).
+paddock-testkit-start = { path = "../../../../crates/paddock-testkit-start" }
 tempfile.workspace = true
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/builtins.rs` finds the plugins binary beside the program (`current_exe`) and `src/bin/fake_plugin.rs` reads its own name and
+# files beside it: build output, no repository file.
+test-reads = []

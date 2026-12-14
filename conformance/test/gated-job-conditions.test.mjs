@@ -9,7 +9,6 @@ import { PADDOCK } from './helpers.mjs';
 const GATED = [
   ['canary.yml', 'app'],
   ['debrief-fuzz.yml', 'fuzz'],
-  ['service-smoke.yml', 'macos-vm'],
   ['dev-tool.yml', 'publish'],
   ['dev-tool.yml', 'publish-macos'],
 ];

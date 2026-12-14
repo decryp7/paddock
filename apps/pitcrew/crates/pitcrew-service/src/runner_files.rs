@@ -6,7 +6,6 @@ use crate::error::Error;
 use pitcrew_core::runner_config::{backup_name, backups_to_prune, is_backup, MAX_BACKUPS};
 use pitcrew_core::runner_schema::MAX_CONFIG_TEXT;
 use pitcrew_core::time::Timestamp;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Error + '_ {
@@ -75,19 +74,16 @@ pub fn save(path: &Path, text: &str, now: Timestamp) -> Result<Saved, Error> {
         None
     };
     // Write next to the target and rename, so a crash leaves the old file or the new one, never half.
-    let tmp = dir.join(format!(".{name}.pitcrew-tmp"));
-    {
-        let mut f = std::fs::File::create(&tmp).map_err(io(&tmp))?;
-        f.write_all(text.as_bytes()).map_err(io(&tmp))?;
-        f.sync_all().map_err(io(&tmp))?;
-    }
-    if let Ok(meta) = std::fs::metadata(&real) {
-        let _ = std::fs::set_permissions(&tmp, meta.permissions());
-    }
-    if let Err(e) = std::fs::rename(&tmp, &real) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io(&real)(e));
-    }
+    // The shared atomic replace; the temporary file takes the permissions of the file it replaces.
+    let permissions = std::fs::metadata(&real).ok().map(|m| m.permissions());
+    paddock_env::write_atomic_created(&real, text.as_bytes(), &mut |tmp| {
+        let f = std::fs::OpenOptions::new().write(true).create_new(true).open(tmp)?;
+        if let Some(p) = &permissions {
+            let _ = f.set_permissions(p.clone());
+        }
+        Ok(f)
+    })
+    .map_err(|e| io(&real)(e.into()))?;
     for old in backups_to_prune(&name, &siblings(&real), MAX_BACKUPS) {
         let _ = std::fs::remove_file(dir.join(old));
     }
@@ -98,20 +94,13 @@ pub fn save(path: &Path, text: &str, now: Timestamp) -> Result<Saved, Error> {
 mod tests {
     use super::*;
 
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "a test builds its scratch path from the OS temp folder and removes it"
-    )]
-    fn dir(test: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("pitcrew-it-files-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn dir() -> paddock_testkit::CanonicalTempDir {
+        paddock_testkit::canonical_tempdir()
     }
 
     #[test]
     fn a_missing_file_reads_as_empty_and_a_huge_one_is_refused() {
-        let d = dir("read");
+        let d = dir();
         let f = d.join("config.yaml");
         assert_eq!(read(&f).unwrap(), "");
         std::fs::write(&f, "a: 1\n").unwrap();
@@ -120,12 +109,11 @@ mod tests {
         let err = read(&f).unwrap_err().to_string();
         assert!(err.contains("larger than") && err.contains("your own editor"), "{err}");
         assert!(read(&d).is_err(), "a folder is not a file");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn saving_backs_up_the_old_file_and_keeps_only_the_newest_backups() {
-        let d = dir("save");
+        let d = dir();
         let f = d.join("config.yaml");
         // The first save has nothing to back up.
         let first = save(&f, "one\n", Timestamp(1_792_683_000_000)).unwrap();
@@ -149,14 +137,13 @@ mod tests {
         assert!(!std::fs::read_dir(&d)
             .unwrap()
             .any(|e| e.unwrap().file_name().to_string_lossy().contains("pitcrew-tmp")));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[cfg(unix)]
     #[test]
     fn permissions_and_symbolic_links_are_respected() {
         use std::os::unix::fs::PermissionsExt;
-        let d = dir("link");
+        let d = dir();
         let real = d.join("real.yaml");
         std::fs::write(&real, "a: 1\n").unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
@@ -172,16 +159,14 @@ mod tests {
         assert!(std::fs::read_dir(&d)
             .unwrap()
             .any(|e| e.unwrap().file_name().to_string_lossy().starts_with("real.yaml.bak-")));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn a_folder_that_cannot_be_written_is_an_error_with_the_path() {
-        let d = dir("fail");
+        let d = dir();
         let blocker = d.join("file");
         std::fs::write(&blocker, "x").unwrap();
         let err = save(&blocker.join("config.yaml"), "a: 1\n", Timestamp(1)).unwrap_err().to_string();
         assert!(err.contains("file"), "{err}");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

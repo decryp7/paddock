@@ -1,6 +1,5 @@
 import { expect, test } from './test';
-import AxeBuilder from '@axe-core/playwright';
-import { expectOverlayAlignedWith, Page } from '@decryp7/paddock-e2e';
+import { expectOverlayAlignedWith, Page, axeViolations } from '@decryp7/paddock-e2e';
 import { PD_ICON_DOTS } from '../projects/paddock-ui/icons/src/paths';
 
 const DOTS = Object.fromEntries(Object.entries(PD_ICON_DOTS).map(([k, v]) => [k, (v ?? []).map((d) => [d[0], d[1]])]));
@@ -17,8 +16,7 @@ async function open(page: Page, theme: string, accent: string, density = 'standa
 for (const theme of THEMES) {
   test(`axe finds no violations (${theme})`, async ({ page }) => {
     await open(page, theme, 'debrief');
-    const results = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag22aa']).analyze();
-    expect(results.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`)).toEqual([]);
+    expect(await axeViolations(page)).toEqual([]);
   });
 }
 
@@ -201,6 +199,9 @@ test.describe('UI basics review fixes (regressions)', () => {
   for (const sel of ['[data-testid="path-240"]', '.gal-path--narrow', '[data-testid="path-win-240"]']) {
     test(`path text has one ellipsis with no gap, the extension whole and nothing clipped, ${sel} (P1-7, screenshot review P2-3)`, async ({ page }) => {
       await open(page, 'dark', 'debrief');
+      // The value is fitted once the box has been measured (a ResizeObserver) and shows whole until then. Each sample is longer than its
+      // box, so wait for the fitted text (it holds the ellipsis): a one-shot read before the first measurement saw the whole path (nightly 9555).
+      await expect(page.locator(`${sel} pd-path-text .pd-shown`)).toContainText('…');
       const r = await page.locator(`${sel} pd-path-text`).evaluate((host) => {
         const text = host.querySelector('.pd-text') as HTMLElement;
         const shown = host.querySelector('.pd-shown') as HTMLElement;

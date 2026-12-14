@@ -14,8 +14,8 @@
 //! It never applies to `--files`, an explicit `--base`, `--only` or `--dry-run` runs.
 
 use super::PrePushArgs;
-use super::outcome::GitRepo;
-use crate::plan_repo::git_text;
+use crate::git::git_text;
+use crate::subject::GitRepo;
 use paddock_cli::outcome::Sha;
 use paddock_cli::{CheckId, Evidence as Proof, Exit, Outcome, Report, ToolVersion, UnixSeconds};
 use serde_json::{Value, json};
@@ -76,11 +76,21 @@ pub trait Lookups {
     fn ls_remote(&self, remote: &str) -> Option<String>;
     /// The id of the complete green run of [`CI_WORKFLOW`] on the sha, or why there is none.
     fn ci_green(&self, sha: &str) -> Result<u64, String>;
+    /// Whether the sha may land on main (ER-49): `ci landing-held`'s answer ([`super::landing_held::landing_of`]). No default: a
+    /// lookup that cannot say must say `NotHeld`, never be assumed to pass (ER-33).
+    fn landing(&self, sha: &str) -> super::train_split::Landing;
 }
 
 /// Whether this run may use evidence at all: the hook's push of commits, with no override of what is measured.
 pub fn applicable(args: &PrePushArgs, pushed: &[String]) -> bool {
-    args.refs_from_stdin && args.files.is_empty() && args.base.is_none() && args.only.is_empty() && !args.dry_run && !pushed.is_empty()
+    args.refs_from_stdin
+        && args.files.is_empty()
+        && args.base.is_none()
+        && args.only.is_empty()
+        && args.set == super::train_split::RowSet::All
+        && !args.dry_run
+        && !args.all_apps
+        && !pushed.is_empty()
 }
 
 fn record_path(state: &Path, sha: &str) -> std::path::PathBuf {
@@ -93,7 +103,7 @@ fn tree_of(root: &Path, sha: &str) -> Option<String> {
 
 /// The tool's fixed row set as one string, stored in every record and compared when one is read.
 fn row_set() -> String {
-    super::gates::ROW_SET.join(",") + ","
+    crate::gate_rows::row_set().join(",") + ","
 }
 
 /// How many records a base chain may follow: a record measured from a branch's old commit counts through that commit's own record.
@@ -185,7 +195,14 @@ pub fn write_record(root: &Path, state: &Path, sha: &str, base: &str, gates: &[S
 /// Whether a finished run may leave a record: it ran every gate (no `--only`, `--files`, dry run or override), for one commit, and
 /// everything passed or was skipped by the plan.
 pub fn recordable(args: &PrePushArgs, accepted: usize, extra: usize, exit: Exit) -> bool {
-    args.files.is_empty() && args.base.is_none() && args.only.is_empty() && !args.dry_run && accepted == 0 && extra == 0 && exit == Exit::Ok
+    args.files.is_empty()
+        && args.base.is_none()
+        && args.only.is_empty()
+        && args.set == super::train_split::RowSet::All
+        && !args.dry_run
+        && accepted == 0
+        && extra == 0
+        && exit == Exit::Ok
 }
 
 /// The evidence for every pushed sha (each needs its own), and the trail of what was looked at, for the log (ER-27).

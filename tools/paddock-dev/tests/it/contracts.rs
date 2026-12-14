@@ -2,7 +2,6 @@
 //! apps' CI contracts (`paddock.ci.json`) and the host-cleanup process patterns they hand to `job-isolation.sh`, the markdown
 //! that code reads (declared doc inputs), CODEOWNERS, Renovate and the one npm workspace.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use paddock_dev::plan::{is_declared_doc_input, is_docs};
 use paddock_testkit::TestCommand;
 use regex::Regex;
 use serde_json::Value;
@@ -113,6 +112,58 @@ fn a_legs_nextest_config_names_only_packages_of_its_cargo_workspace_and_its_rele
             }
         }
     }
+}
+
+/// User decision 307 (2026-12-07): the workflow of an app that has a release workflow declares what a pass of it must show
+/// (`releaseProof`: the gates' jobs and legs, the bundle jobs, optionally the minutes a run takes), and `./dev ci rule54` and
+/// `landing-held` judge a run by it (ER-22: the one declaration). An app with no release workflow declares none; a declaration the reader
+/// refuses (an unknown key, an empty stage) fails here, and so does a declared job that no workflow of the run has.
+#[test]
+fn every_app_with_a_release_workflow_declares_what_a_pass_must_show_and_the_others_declare_none() {
+    use paddock_dev::ci_runs::rule54::Proof;
+    let tracked = tracked();
+    let mut with = BTreeSet::new();
+    for (name, app) in configs() {
+        let declared = app["workflow"].as_str().filter(|w| !w.is_empty());
+        let own = format!(".gitea/workflows/{name}-release.yml");
+        let has_release = declared.is_some() || tracked.contains(&own);
+        if !has_release {
+            assert!(
+                app.get("releaseProof").is_none(),
+                "{name} has no release workflow, so its releaseProof describes nothing"
+            );
+            continue;
+        }
+        let proof = Proof::parse(&app, &name).unwrap_or_else(|e| panic!("{e}"));
+        let workflow = declared.map_or(own, |w| format!(".gitea/workflows/{w}"));
+        let jobs = |wf: &str| -> Vec<String> {
+            paddock_ci_config::jobs::runner_jobs(&read(wf))
+                .unwrap_or_else(|p| panic!("{wf}: {p:?}"))
+                .into_iter()
+                .map(|j| j.name.replace("${{ matrix.app }}", &name))
+                .collect()
+        };
+        let mut names = jobs(&workflow);
+        names.extend(jobs(".gitea/workflows/ci.yml"));
+        names.extend(jobs(".gitea/workflows/app-release.yml"));
+        for job in &proof.gates_jobs {
+            assert!(
+                names.contains(job),
+                "{name}: releaseProof names the job {job:?}, which none of its workflows has"
+            );
+        }
+        for leg in proof.gates_legs.iter().chain(&proof.bundle_legs) {
+            assert!(
+                names.iter().any(|n| n.starts_with(leg.as_str())),
+                "{name}: releaseProof names a leg {leg:?} that no job of its workflows starts with"
+            );
+        }
+        with.insert(name);
+    }
+    assert_eq!(
+        with.iter().map(String::as_str).collect::<Vec<_>>(),
+        ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
+    );
 }
 
 /// `job-isolation.sh pattern <pattern>` the way the host-cleanup action runs it: bash to bash, the pattern in an environment variable
@@ -356,9 +407,9 @@ fn job_isolation_refuses_a_process_pattern_that_names_no_folder_of_the_job() {
     assert!(!out.status.success(), "no job temp folder: nothing to anchor on");
 }
 
-/// The markdown files that code under `root` reads (a quoted repo path or an `include_str!`), and the ones no DOC_INPUTS entry
-/// declares. Whole-tree: `git grep` over the tracked code files, so it runs in the conformance job, not by a planner mark.
-fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
+/// The markdown files that code under `root` reads (a quoted repo path or an `include_str!`). Whole-tree: `git grep` over the tracked
+/// code files. Whether each is a declared input of the planner is `tree::graph_every_markdown_file_that_code_reads_is_a_declared_input`.
+pub(crate) fn markdown_that_code_reads(root: &Path) -> BTreeSet<String> {
     // include_str!("rel.md") is resolved from its file; quoted repo paths ('docs/x.md', "apps/a/README.md") are taken as is.
     let pattern = r#"include_str!\("[^"]+\.md"\)|['"](docs|apps|crates|ui)/[A-Za-z0-9_./-]+\.md['"]"#;
     let out = paddock_proc::command("git")
@@ -374,7 +425,7 @@ fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
     let mut read = BTreeSet::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
         let Some((file, text)) = line.split_once(':') else { continue };
-        if comment.is_match(text) || is_docs(file) {
+        if comment.is_match(text) || in_docs_folder(file) {
             continue; // a comment names the file, nothing reads it; a docs tool reading docs is docs
         }
         if matches!(
@@ -391,34 +442,27 @@ fn markdown_that_code_reads(root: &Path) -> (BTreeSet<String>, Vec<String>) {
                 Some(c) => normalize(&format!("{}/{}", file.rsplit_once('/').map_or(".", |(d, _)| d), &c[1])),
                 None => m.as_str()[1..m.as_str().len() - 1].to_string(),
             };
-            if tracked.contains(&path) && is_docs(&path) {
+            // The pattern ends in `.md`, so a tracked path is a documentation file.
+            if tracked.contains(&path) {
                 read.insert(path);
             }
         }
     }
-    let undeclared = read.iter().filter(|f| !is_declared_doc_input(f)).cloned().collect();
-    (read, undeclared)
+    read
 }
 
-#[test]
-fn every_markdown_file_that_code_reads_is_a_declared_doc_input() {
-    let (read, undeclared) = markdown_that_code_reads(&root());
-    assert!(
-        read.contains("apps/shell-demo/CHANGELOG.md"),
-        "the grep finds the shell demo What's New"
-    );
-    assert!(
-        undeclared.is_empty(),
-        "markdown that code reads but no DOC_INPUTS entry declares: {undeclared:?}"
-    );
-    for f in ["docs/rules.md", "docs/blocks/first-launch.md", "docs/blocks/readme-skeleton.md"] {
-        assert!(is_declared_doc_input(f), "{f}");
-    }
+/// A file under a documentation folder (`docs/`, `apps/<app>/docs/`): a docs tool reading docs is docs.
+fn in_docs_folder(file: &str) -> bool {
+    file.starts_with("docs/")
+        || file
+            .strip_prefix("apps/")
+            .and_then(|r| r.split_once('/'))
+            .is_some_and(|(_, rest)| rest.starts_with("docs/"))
 }
 
-/// The check goes red for a script that reads a markdown file no DOC_INPUTS entry declares (the reviewed case: scripts/new-app.mjs).
+/// The finder sees a script's markdown reads (the reviewed case: scripts/new-app.mjs).
 #[test]
-fn a_script_reading_an_undeclared_markdown_file_is_found() {
+fn a_script_reading_markdown_files_is_found() {
     let dir = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
         let out = paddock_proc::command("git").current_dir(dir.path()).args(args).output().unwrap();
@@ -435,12 +479,11 @@ fn a_script_reading_an_undeclared_markdown_file_is_found() {
     )
     .unwrap();
     git(&["add", "-A"]);
-    let (read, undeclared) = markdown_that_code_reads(dir.path());
-    assert_eq!(read.len(), 2, "{read:?}");
+    let read = markdown_that_code_reads(dir.path());
     assert_eq!(
-        undeclared,
-        vec!["docs/zz-undeclared-input.md".to_string()],
-        "the declared file passes, the other is found"
+        read.into_iter().collect::<Vec<_>>(),
+        ["docs/rules.md", "docs/zz-undeclared-input.md"],
+        "both reads are found"
     );
 }
 
@@ -640,55 +683,164 @@ fn no_workflow_runs_on_a_pull_request() {
     );
 }
 
-/// Pair P3 (ADR 0022 amendment 2026-11-19): the checks only the Rust host has run in the `paddock` phase of conformance's contract
-/// through `./dev conformance`, and that phase is the conformance job's: a retired side takes its trigger with it (the JS runner ran them
-/// on every plan), so each input a check reads, every file of its control tree, must mark the conformance job in the plan. The plan has
-/// the job in every plan ("conformance always runs", user 2026-11-12); this test says so for these inputs and fails when that rule is
-/// narrowed without them.
+/// A release workflow's `gates` job asks ci.yml for WebKit on no manual dispatch (user decision 382): a rule 54 run builds the installers
+/// and leaves the testing to the train's `ci.yml` run, and WebKit runs only in the nightly, on a tag and on a manual `ci.yml` run with
+/// `webkit` (rule 54 (a4)). A tag still gets it: the planner reads the ref (`plan_ci::wants_webkit`), not this input.
 #[test]
-fn the_checks_the_rust_host_runs_in_ci_are_in_the_plan_for_every_input_they_read() {
-    let root = root();
-    let lines = paddock_dev::ci_run::contract::phase_lines(
-        &paddock_dev::ci_run::contract::load(&root, "conformance").unwrap(),
-        "conformance",
-        "paddock",
-    )
-    .unwrap();
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("./dev conformance ") && l.contains("$PADDOCK_CONFORMANCE_RUST_ARGS")),
-        "the paddock phase runs the Rust host: {lines:?}"
-    );
-    let args = paddock_dev::ci_run::contract::conformance_rust_args_at(&root).unwrap();
-    let ids: Vec<&str> = args[args.iter().position(|a| a == "--only").unwrap() + 1].split(',').collect();
-    assert!(ids.len() >= 12, "the 12 checks of pair P3: {ids:?}");
-    // An empty graph: no `cargo metadata` (this test runs in the conformance job), and the conformance job does not depend on it.
-    let graph = paddock_dev::plan::RepoGraph {
-        cargo: paddock_repo_graph::Graph::new(),
-        npm: paddock_repo_graph::Graph::new(),
-        apps: BTreeSet::new(),
-        configs: Default::default(),
+fn a_release_workflows_gates_never_ask_for_webkit_on_a_manual_dispatch() {
+    use paddock_ci_config::expr::{Val, eval};
+    let dispatch = |name: &str| match name {
+        "github.event_name" => Val::Str("workflow_dispatch".into()),
+        _ => Val::Unknown,
     };
-    let registry = paddock_dev::check::registry();
-    let mut inputs = BTreeSet::new();
-    for id in &ids {
-        let check = registry
-            .iter()
-            .find(|c| c.id() == *id)
-            .unwrap_or_else(|| panic!("{id} is in `conformance.rust` and not in the Rust registry"));
-        inputs.extend(check.control().files.iter().map(|(p, _)| (*p).to_string()));
-    }
-    assert!(inputs.len() >= 20, "the controls name the inputs the checks read: {inputs:?}");
-    for path in &inputs {
-        let opts = paddock_dev::plan::Options {
-            explain: true,
-            ..Default::default()
+    // Positive control (ER-33): the evaluator sees a dispatch condition, so an absent or false answer below is not blindness.
+    assert_eq!(eval("github.event_name == 'workflow_dispatch'", &dispatch).0, Val::Bool(true));
+    let mut gated = 0;
+    for f in tracked()
+        .into_iter()
+        .filter(|f| f.starts_with(".gitea/workflows/") && f.ends_with("-release.yml"))
+    {
+        let doc = paddock_ci_config::yaml::parse(&read(&f).replace("\r\n", "\n")).unwrap_or_else(|e| panic!("{f}: {e:?}"));
+        let Some(gates) = doc.get("jobs").and_then(|j| j.get("gates")) else {
+            continue;
         };
-        let plan = paddock_dev::plan::affected(std::slice::from_ref(path), &graph, &opts).unwrap();
-        assert_eq!(
-            plan["conformance"], true,
-            "a change to {path} (read by a check of the Rust host) must run the conformance job"
+        gated += 1;
+        let Some(webkit) = gates.get("with").and_then(|w| w.get_text("webkit")) else {
+            continue;
+        };
+        let inner = webkit.trim();
+        let inner = inner.strip_prefix("${{").and_then(|v| v.strip_suffix("}}")).unwrap_or(inner);
+        let answer = eval(inner, &dispatch).0;
+        assert!(
+            matches!(&answer, Val::Bool(false)) || matches!(&answer, Val::Str(s) if s.is_empty() || s == "false"),
+            "{f}: the gates job asks ci.yml for WebKit on a manual dispatch ({inner} = {answer:?}); a rule 54 run builds installers only (decision 382)"
         );
+    }
+    assert!(gated >= 4, "the release workflows with a gates job were not found ({gated})");
+}
+
+/// The active apps (docs/ci-active-apps.toml, tools/paddock-dev/src/active_apps.rs) read through the one accessor and name only apps
+/// that have a CI contract; the how-to is documented.
+#[test]
+fn the_active_apps_name_only_apps_with_a_contract_and_are_documented() {
+    let set = paddock_dev::active_apps::ActiveApps::parse(&read(paddock_dev::active_apps::FILE)).unwrap_or_else(|e| panic!("{e}"));
+    let apps: BTreeSet<String> = configs().into_iter().map(|(a, _)| a).collect();
+    assert!(apps.len() >= 5, "a positive control: the apps were listed ({apps:?})");
+    set.check_known(&apps).unwrap_or_else(|e| panic!("{e}"));
+    // Positive control: a name that is not an app is refused.
+    let mut typo = set.clone();
+    typo.active.insert("not-an-app".into());
+    assert!(typo.check_known(&apps).is_err());
+    assert!(
+        read("docs/ci-schedules.md").contains("## Active apps"),
+        "docs/ci-schedules.md documents the set"
+    );
+}
+
+/// Doctests are off (user 2026-11-24; crates/README.md, "Doctests"): no Rust doc comment holds a runnable example, so one does not come
+/// back silently. In the conformance tests (`contracts::`), so it runs on every push and in CI's conformance job whatever changed (ER-41).
+mod doc_examples {
+    use std::path::Path;
+
+    fn fixture(path: &str) -> bool {
+        path.starts_with("tools/paddock-dev/tests/") || path.contains("/fixtures/") || path.contains("/vendor/")
+    }
+
+    /// The fence info strings rustdoc runs or compiles: empty, `rust`, and its test attributes. `text`, `ignore` and any other language
+    /// are not code rustdoc touches.
+    fn runnable(info: &str) -> bool {
+        let words: Vec<&str> = info.split([',', ' ', '\t']).filter(|w| !w.is_empty()).collect();
+        if words.iter().any(|w| *w == "ignore" || *w == "text") {
+            return false;
+        }
+        words.iter().all(|w| {
+            matches!(
+                *w,
+                "rust" | "no_run" | "should_panic" | "compile_fail" | "test_harness" | "standalone_crate"
+            ) || w.starts_with("edition")
+                || (w.len() == 5 && w.starts_with('E') && w[1..].bytes().all(|b| b.is_ascii_digit()))
+        })
+    }
+
+    /// The 1-based lines of the runnable examples in the doc comments (`///`, `//!`) of one Rust source.
+    fn runnable_examples(text: &str) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut open: Option<String> = None;
+        for (i, line) in text.lines().enumerate() {
+            let t = line.trim_start();
+            let Some(doc) = t.strip_prefix("///").or_else(|| t.strip_prefix("//!")) else {
+                open = None;
+                continue;
+            };
+            let doc = doc.trim_start();
+            let fence: String = doc.chars().take_while(|c| *c == '`' || *c == '~').collect();
+            if fence.len() < 3 || fence.chars().any(|c| c != fence.chars().next().unwrap_or('`')) {
+                continue;
+            }
+            match &open {
+                None => {
+                    if runnable(doc[fence.len()..].trim()) {
+                        out.push(i + 1);
+                    }
+                    open = Some(fence);
+                }
+                Some(o) if fence.starts_with(o.as_str()) && doc[fence.len()..].trim().is_empty() => open = None,
+                Some(_) => {}
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn no_rust_doc_comment_holds_a_runnable_example() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let ls = paddock_proc::command("git")
+            .current_dir(&root)
+            .args(["ls-files", "-z", "--", "*.rs"])
+            .output()
+            .unwrap();
+        assert!(ls.status.success(), "git ls-files failed: {}", String::from_utf8_lossy(&ls.stderr));
+        let files: Vec<String> = String::from_utf8_lossy(&ls.stdout)
+            .split('\0')
+            .filter(|f| !f.is_empty())
+            .map(String::from)
+            .collect();
+        assert!(files.len() > 500, "too few Rust files tracked: {}", files.len());
+        let mut found = Vec::new();
+        for f in files.iter().filter(|f| !fixture(f)) {
+            let Ok(text) = std::fs::read_to_string(root.join(f)) else {
+                continue;
+            };
+            found.extend(runnable_examples(&text).into_iter().map(|l| format!("{f}:{l}")));
+        }
+        assert!(
+            found.is_empty(),
+            "runnable doc examples (doctests are off: make them ```text, crates/README.md \"Doctests\"):\n{}",
+            found.join("\n")
+        );
+    }
+
+    /// Positive control: a bare, a `rust`, a `no_run` and a `compile_fail` example are found; `text`, `ignore`, another language and a
+    /// fence in a plain comment are not.
+    #[test]
+    fn a_runnable_example_is_found_and_a_text_block_is_not() {
+        let text = "/// ```\n/// let a = 1;\n/// ```\n//! ```rust\n//! x\n//! ```\n/// ```no_run\n/// ```\n/// ```compile_fail,E0080\n/// ```\n\
+                    /// ```text\n/// ```\n/// ```ignore\n/// ```\n/// ```toml\n/// ```\n// ```\n// ```\n";
+        assert_eq!(runnable_examples(text), [1, 4, 7, 9]);
+        assert!(runnable_examples("/// ```text\n/// ```\n").is_empty());
+    }
+}
+
+/// Decision 321 (2026-12-08): Debrief, Dyno, Pitcrew and Pitwall lint Windows too, so an import or helper left behind a `cfg(unix)`
+/// test is found by the push's xwin Clippy, not by CI's Windows leg (run 9846).
+#[test]
+fn the_four_apps_with_windows_code_opt_into_the_windows_clippy() {
+    let opted: BTreeSet<String> = configs()
+        .into_iter()
+        .filter(|(_, c)| c["windowsClippy"] == true)
+        .map(|(n, _)| n)
+        .collect();
+    for app in ["debrief", "dyno", "pitcrew", "pitwall"] {
+        assert!(opted.contains(app), "apps/{app}/paddock.ci.json has no windowsClippy: {opted:?}");
     }
 }

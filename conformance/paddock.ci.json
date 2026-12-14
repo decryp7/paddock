@@ -1,37 +1,20 @@
 {
-  "$comment": "The CI contract of the conformance package and of Paddock's own conformance run (ADR 0038 §1). `conformance` is the one copy of the checks Paddock runs on itself (plan X9): ci.yml's conformance job, the merge queue's train-gates job (`./dev ci run conformance paddock`) and `./dev check --pre-push` all read it. `conformance.rust` lists the checks that only the Rust host has (pair P3, ADR 0022 amendment 2026-11-19: C39, C53, C119-C125, C129-C131 have no JavaScript module); the second `paddock` line runs them as `./dev conformance` with `./dev ci conformance-args --host rust`'s arguments, (first green run of that line on the real tree: pending, ER-41; record the run id here when it is green) and tools/paddock-dev's contracts test holds the list equal to the Rust registry minus the JavaScript one. `conformance.only` is generated (ER-40): every check module in conformance/src/checks less the ones `conformance.skip` names, each with the reason it does not run here; after adding a check module or changing `skip`, run `node conformance/bin/paddock-check-lists.mjs` (it also rewrites conformance/src/checks/index.mjs; `./dev gen check` runs its --check). C23 checks commit messages and doc blocks; Paddock's AGENTS.md is the source of the blocks. C24 needs every committed image reviewed (the REVIEWED.md list beside the images). C37 needs one test binary per crate and every crate tested here and on the workspace hack (paddock.conformance.json). C14 (hermetic wrapper), C29 (window weight) and C30 (wall clock) report warnings; C36 (parser hardening) is strict here (a new parser needs its never-panics test); C15 has a dated waiver (paddock.waivers.toml). C71 (tests do not settle on real time) compares its baseline with the merge base's with origin/main, so the job's checkout has the full history (a one-commit clone has no merge base and C71 would only warn that it did not measure).",
+  "$comment": "The CI contract of the conformance package and of Paddock's own conformance run (ADR 0038 §1). `conformance` is the one copy of the checks Paddock runs on itself (plan X9): ci.yml's conformance job (`./dev ci run conformance paddock`) and `./dev check --pre-push` both read it. `conformance.rust` lists the checks that only the Rust host has (pair P3, ADR 0022 amendment 2026-11-19: C39, C53, C120, C123, C131, C141, C145, C154 and C155 have no JavaScript module); the second `paddock` line runs them as `./dev conformance` with `./dev ci conformance-args --host rust`'s arguments, (first green run of that line on the real tree: pending, ER-41; record the run id here when it is green) and tools/paddock-dev's contracts test holds the list equal to the Rust registry minus the JavaScript one. `conformance.only` is generated (ER-40): every check module in conformance/src/checks less the ones `conformance.skip` names, each with the reason it does not run here; after adding a check module or changing `skip`, run `node conformance/bin/paddock-check-lists.mjs` (it also rewrites conformance/src/checks/index.mjs; `./dev gen check` runs its --check). C23 checks commit messages and doc blocks; Paddock's AGENTS.md is the source of the blocks. C24 needs every committed image reviewed (the REVIEWED.md list beside the images). C37 needs one test binary per crate and every crate tested here and on the workspace hack (paddock.conformance.json). C30 (wall clock) reports warnings; C36 (parser hardening) is strict here (a new parser needs its never-panics test); C15 has a dated waiver (paddock.waivers.toml). C71 (tests do not settle on real time) compares its baseline with the merge base's with origin/main, so the job's checkout has the full history (a one-commit clone has no merge base and C71 would only warn that it did not measure).",
   "conformance": {
     "app": "paddock",
     "root": ".",
     "skip": {
-      "C03": "see docs/gates.toml [[not_gated]] C03",
-      "C04": "see docs/gates.toml [[not_gated]] C04",
       "C07": "see docs/gates.toml [[not_gated]] C07",
       "C08": "see docs/gates.toml [[not_gated]] C08",
       "C13": "see docs/gates.toml [[not_gated]] C13",
-      "C28": "see docs/gates.toml [[not_gated]] C28",
-      "C32": "see docs/gates.toml [[not_gated]] C32",
-      "C33": "see docs/gates.toml [[not_gated]] C33",
       "C50": "see docs/gates.toml [[not_gated]] C50",
-      "C51": "see docs/gates.toml [[not_gated]] C51",
-      "C61": "see docs/gates.toml [[not_gated]] C61",
-      "C62": "see docs/gates.toml [[not_gated]] C62",
-      "C78": "see docs/gates.toml [[not_gated]] C78",
       "C85": "see docs/gates.toml [[not_gated]] C85",
       "C91": "see docs/gates.toml [[not_gated]] C91",
       "C99": "runs as its own job (ci.yml c99, the keychain action) and on every release path (ADR 0057)"
     },
     "only": [
-      "C06",
-      "C14",
-      "C15",
-      "C16",
       "C23",
-      "C24",
-      "C29",
       "C30",
-      "C31",
-      "C34",
       "C35",
       "C36",
       "C37",
@@ -40,51 +23,74 @@
       "C48",
       "C54",
       "C56",
-      "C57",
       "C59",
       "C71",
-      "C79",
       "C98",
       "C104",
       "C110",
       "C111",
-      "C112",
       "C113",
       "C114",
       "C115",
       "C116",
       "C117",
-      "C118",
-      "C126",
-      "C127",
       "C128",
-      "C133",
       "C135",
       "C136",
       "C137",
       "C138",
-      "C139",
       "C140",
       "C143",
-      "C144"
+      "C156",
+      "C167",
+      "C169",
+      "C171",
+      "C172"
     ],
     "strict": [
       "C36"
     ],
     "rust": [
+      "C06",
+      "C15",
+      "C16",
+      "C24",
+      "C31",
+      "C34",
       "C39",
       "C53",
-      "C119",
+      "C57",
+      "C79",
+      "C112",
       "C120",
-      "C121",
-      "C122",
       "C123",
-      "C124",
-      "C125",
-      "C129",
-      "C130",
       "C131",
-      "C141"
+      "C139",
+      "C141",
+      "C145",
+      "C154",
+      "C155",
+      "C173",
+      "C174",
+      "C175",
+      "C176",
+      "C177",
+      "C178",
+      "C179",
+      "C180",
+      "C181",
+      "C182",
+      "C183",
+      "C184",
+      "C186",
+      "C187",
+      "C188",
+      "C189",
+      "C190",
+      "C191",
+      "C192",
+      "C194",
+      "C195"
     ]
   },
   "tests": [
@@ -95,6 +101,22 @@
   ],
   "paddock": [
     "node conformance/bin/paddock-conformance.mjs $PADDOCK_CONFORMANCE_ARGS",
-    "./dev conformance $PADDOCK_CONFORMANCE_RUST_ARGS"
-  ]
+    "./dev conformance $PADDOCK_CONFORMANCE_RUST_ARGS",
+    "./dev check test-features"
+  ],
+  "graph": {
+    "tests": {
+      "node-test": [
+        "test/**/*.test.mjs"
+      ],
+      "helpers": [
+        "test/**"
+      ]
+    },
+    "reads": {
+      "conformance/bin/paddock-check-lists.mjs": [
+        "conformance/src/checks/*.mjs"
+      ]
+    }
+  }
 }

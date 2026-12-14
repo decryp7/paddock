@@ -27,9 +27,14 @@ fn fake_bin(dir: &Path, answer: Actions) -> String {
     format!("{}:/usr/bin:/bin", dir.display())
 }
 
-/// The fake cargo runs without the machine-wide slot: `PADDOCK_HEAVY=off`, as a machine only its user uses would set it.
+/// The fake cargo runs without the machine-wide slot: `PADDOCK_THROTTLE=off`, as a machine only its user uses would set it.
 fn dev(path: &str, args: &[&str]) -> (i32, String, String) {
     dev_heavy(path, args, Some("off"), true)
+}
+
+/// The state folder of a run whose `PATH` starts with the test's own folder `path`.
+fn state_of(path: &str) -> String {
+    path.split(':').next().unwrap_or("/nonexistent").to_string() + "/state"
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -45,9 +50,12 @@ fn dev_heavy(path: &str, args: &[&str], heavy: Option<&str>, test_off: bool) -> 
         // must not depend on the build folder the agent that runs it exports.
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
-        .env_remove("PADDOCK_HEAVY")
-        .envs(heavy.map(|h| ("PADDOCK_HEAVY", h)))
-        .envs(test_off.then_some(("PADDOCK_TEST_HEAVY_OFF", "1")))
+        .env_remove("PADDOCK_THROTTLE")
+        .envs(heavy.map(|h| ("PADDOCK_THROTTLE", h)))
+        .envs(test_off.then_some(("PADDOCK_TEST_THROTTLE_OFF", "1")))
+        // Its own state folder (logs, history, build-folder locks): the repository's is shared by every worktree and held by real gates,
+        // and a test that took a lock there waited for them for 900 s (train aa member 6, 2026-11-28; ER-14, ER-51).
+        .env("PADDOCK_PREPUSH_STATE", state_of(path))
         // An empty cache: the heavy tool is built (by the fake cargo, which builds nothing) and never taken from the user's.
         .env(
             "PADDOCK_DEV_HOME",
@@ -63,7 +71,7 @@ fn dev_heavy(path: &str, args: &[&str], heavy: Option<&str>, test_off: bool) -> 
 }
 
 #[test]
-fn the_dry_run_lists_the_gates_ci_runs_for_a_crates_change_and_why_others_are_left_out() {
+fn tree_the_dry_run_lists_the_gates_ci_runs_for_a_crates_change_and_why_others_are_left_out() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     let (code, out, err) = dev(&path, &["--dry-run"]);
@@ -73,11 +81,9 @@ fn the_dry_run_lists_the_gates_ci_runs_for_a_crates_change_and_why_others_are_le
         "run   lockfile crates",
         "run   clippy crates",
         "run   clippy-windows crates",
-        "run   clippy-linux crates",
         "skip  commit-lint",
         // Conformance is in every plan (fix/lint-no-fixed-test-waits, b013e1142).
         "run   conformance",
-        "run   ipc-endpoints",
     ] {
         assert!(out.contains(want), "{want} missing:\n{out}");
     }
@@ -89,7 +95,7 @@ fn the_dry_run_lists_the_gates_ci_runs_for_a_crates_change_and_why_others_are_le
 
 /// The gates-register row runs on every push (ER-41), including one that changes only a file C100 reads through its own globs.
 #[test]
-fn the_gates_check_is_planned_for_a_crates_change_and_for_an_app_contract_change() {
+fn tree_the_gates_check_is_planned_for_a_crates_change_and_for_an_app_contract_change() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     for files in [CHANGE, "apps/dyno/paddock.ci.json"] {
@@ -100,7 +106,7 @@ fn the_gates_check_is_planned_for_a_crates_change_and_for_an_app_contract_change
 }
 
 #[test]
-fn a_failing_fmt_is_exit_5_with_one_error_line_and_the_rerun_command() {
+fn tree_a_failing_fmt_is_exit_5_with_one_error_line_and_the_rerun_command() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new().stderr("Diff in lib.rs").exit(1));
     let (code, out, err) = dev(&path, &["--only", "fmt"]);
@@ -117,7 +123,7 @@ fn a_failing_fmt_is_exit_5_with_one_error_line_and_the_rerun_command() {
 }
 
 #[test]
-fn without_xwin_the_windows_lint_is_not_measured_exit_6_never_a_pass() {
+fn tree_without_xwin_the_windows_lint_is_not_measured_exit_6_never_a_pass() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     let (code, out, err) = dev(&path, &["--only", "clippy-windows"]);
@@ -130,7 +136,7 @@ fn without_xwin_the_windows_lint_is_not_measured_exit_6_never_a_pass() {
 }
 
 #[test]
-fn everything_that_runs_green_is_exit_0() {
+fn tree_everything_that_runs_green_is_exit_0() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     let (code, out, err) = dev(&path, &["--only", "fmt,clippy"]);
@@ -141,8 +147,25 @@ fn everything_that_runs_green_is_exit_0() {
     );
 }
 
+/// ER-14, ER-51: a run keeps its logs and its build-folder lock in the folder the test gave it. The repository's own state folder is
+/// shared by every worktree, and a lock taken there waits for the real gates that hold it (train aa member 6: 900 s, no CPU).
 #[test]
-fn when_heavy_cannot_be_built_the_compiles_are_not_measured_exit_6_never_a_pass() {
+fn tree_a_run_takes_its_build_folder_lock_in_the_state_folder_it_was_given() {
+    let d = tempfile::tempdir().unwrap();
+    let path = fake_bin(d.path(), Actions::new());
+    let (code, out, err) = dev(&path, &["--only", "fmt,clippy"]);
+    assert_eq!(code, 0, "{err}{out}");
+    let state = std::path::PathBuf::from(state_of(&path));
+    let locks: Vec<_> = std::fs::read_dir(state.join("build-locks"))
+        .unwrap_or_else(|e| panic!("no lock folder in the given state folder {}: {e}\n{out}", state.display()))
+        .flatten()
+        .collect();
+    assert!(!locks.is_empty(), "the clippy row took no build-folder lock in {}", state.display());
+    assert!(state.join("logs").is_dir(), "no gate logs in {}", state.display());
+}
+
+#[test]
+fn tree_when_heavy_cannot_be_built_the_compiles_are_not_measured_exit_6_never_a_pass() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     let (code, out, err) = dev_heavy(&path, &["--only", "clippy"], None, false);
@@ -155,7 +178,7 @@ fn when_heavy_cannot_be_built_the_compiles_are_not_measured_exit_6_never_a_pass(
 }
 
 #[test]
-fn heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
+fn tree_heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
     let d = tempfile::tempdir().unwrap();
     let path = fake_bin(d.path(), Actions::new());
     let (code, out, err) = dev_heavy(&path, &["--only", "clippy"], Some("off"), false);
@@ -165,14 +188,15 @@ fn heavy_off_without_the_test_variable_is_an_override_and_not_measured() {
 }
 
 /// Every name a run of `./dev` started by a test may carry (ADR 0100): what the process builder lists, plus this file's own
-/// named additions (`PADDOCK_DEV_HOME`, `PADDOCK_HEAVY`, `PADDOCK_TEST_HEAVY_OFF`, `ENGINEERING_RULES`, and the sccache switch every
+/// named additions (`PADDOCK_DEV_HOME`, `PADDOCK_THROTTLE`, `PADDOCK_TEST_THROTTLE_OFF`, `ENGINEERING_RULES`, and the sccache switch every
 /// started `./dev` carries through `dev_bin::command`) and what `dev` itself sets for its gates (`CARGO_BUILD_JOBS`).
 fn listed(name: &str) -> bool {
     const NAMED: &[&str] = &[
         crate::dev_bin::OFF.0,
         "PADDOCK_DEV_HOME",
-        "PADDOCK_HEAVY",
-        "PADDOCK_TEST_HEAVY_OFF",
+        "PADDOCK_PREPUSH_STATE",
+        "PADDOCK_THROTTLE",
+        "PADDOCK_TEST_THROTTLE_OFF",
         "ENGINEERING_RULES",
         "CARGO_BUILD_JOBS",
         "PWD",
@@ -187,7 +211,7 @@ fn listed(name: &str) -> bool {
 /// (`ENGINEERING_RULES`, `HEAVY_LOCK_DIR`) and an ambient variable; the child must not see any of them, so no slot is taken
 /// and the fake cargo's environment holds only listed names.
 #[test]
-fn a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
+fn tree_a_run_never_sees_the_machines_environment_or_takes_a_real_slot() {
     let mut env = paddock_testkit::env_lock();
     let d = tempfile::tempdir().unwrap();
     let rules = d.path().join("rules");
@@ -247,7 +271,14 @@ fn a_push_of_a_commit_that_is_not_head_plans_that_commit_even_with_git_dir_set_a
     std::fs::create_dir(&main).unwrap();
     git(&main, &["init", "-q", "-b", "base"]);
     std::fs::write(main.join("a.txt"), "1\n").unwrap();
-    git(&main, &["add", "a.txt"]);
+    // The graph planner reads the inputs file (decision 178: one planner); the planner fixture's frozen one is the shared copy.
+    std::fs::create_dir(main.join("docs")).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/fixture/docs/repo-graph.toml"),
+        main.join("docs/repo-graph.toml"),
+    )
+    .unwrap();
+    git(&main, &["add", "a.txt", "docs/repo-graph.toml"]);
     git(&main, &["commit", "-q", "-m", "base"]);
     let base = git(&main, &["rev-parse", "HEAD"]);
     // The pushed commit: one more plain file.

@@ -2,7 +2,7 @@
 // The flat-config preset: `module.exports = defineConfig(...require('@decryp7/paddock-eslint').preset({ prefix: 'pc' }))`.
 // Needs eslint, @eslint/js, typescript-eslint and angular-eslint (peer dependencies) in the app.
 const plugin = require('./plugin.cjs');
-const { bulkCalls } = require('./bulk.cjs');
+const { bulkCalls, bulkFromEnv } = require('./bulk.cjs');
 
 /** A peer dependency, resolved from the app being linted first (so a preset linked from a sibling folder works), then from here. */
 function peer(name) {
@@ -66,6 +66,14 @@ function preset(options) {
         ...forms,
         ...(options.rules ?? {}),
       },
+    },
+    {
+      // ER-21: one definition of "is this a Mac" (`currentPlatform`, `isMacNavigator`); these two files are its only readers of `navigator.platform`.
+      // Report-only (ER-41): the severity comes from PADDOCK_BULK_LINT (see src/bulk.cjs and bin/lint-report.cjs); rule file: src/rules/no-navigator-platform.cjs.
+      files: ['**/*.ts'],
+      ignores: ['**/paddock-ui/shell/platform/src/platform.ts', '**/paddock-e2e/src/keyboard.ts'],
+      plugins: { paddock: plugin },
+      rules: { 'paddock/no-navigator-platform': bulkFromEnv() },
     },
     {
       // Rule 31: a store is changed only through its own methods, so `patchState` is imported in `*.store.ts` files, the

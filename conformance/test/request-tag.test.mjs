@@ -13,30 +13,26 @@ const SHA = 'a'.repeat(40);
 const files = (o) => (p) => o[p] ?? null;
 const conf = (v) => JSON.stringify({ version: v });
 
-// heavy-vX.Y.Z publishes the tool (heavy-release.yml): its version source is tools/heavy/Cargo.toml, not an app folder.
-test('a heavy-v tag is checked against the version of tools/heavy/Cargo.toml', () => {
-  const cargo = 'tools/heavy/Cargo.toml';
-  const toml = (v) => `[package]\nname = "paddock-heavy"\nversion = "${v}"\n`;
-  assert.equal(checkVersion('heavy', 'heavy-v0.2.0', files({ [cargo]: toml('0.2.0') })), '0.2.0');
-  assert.throws(() => checkVersion('heavy', 'heavy-v0.2.0', files({ [cargo]: toml('0.1.0') })), /says 0\.2\.0, tools\/heavy\/Cargo\.toml says 0\.1\.0/);
-  assert.throws(() => checkVersion('heavy', 'heavy-v0.2.0', files({})), /tools\/heavy\/Cargo\.toml is missing/);
-  assert.equal(gateWorkflow('heavy', files({})), 'ci.yml');
+// throttle-vX.Y.Z publishes the tool (throttle-release.yml): its version source is tools/throttle/Cargo.toml, not an app folder.
+test('a throttle-v tag is checked against the version of tools/throttle/Cargo.toml', () => {
+  const cargo = 'tools/throttle/Cargo.toml';
+  const toml = (v) => `[package]\nname = "throttle"\nversion = "${v}"\n`;
+  assert.equal(checkVersion('throttle', 'throttle-v0.2.0', files({ [cargo]: toml('0.2.0') })), '0.2.0');
+  assert.throws(() => checkVersion('throttle', 'throttle-v0.2.0', files({ [cargo]: toml('0.1.0') })), /says 0\.2\.0, tools\/throttle\/Cargo\.toml says 0\.1\.0/);
+  assert.throws(() => checkVersion('throttle', 'throttle-v0.2.0', files({})), /tools\/throttle\/Cargo\.toml is missing/);
+  assert.equal(gateWorkflow('throttle', files({})), 'ci.yml');
   // The release workflow, read through the workflow accessor (not by text): it runs on that tag only, builds the four targets, attaches
-  // SHA256SUMS through the release script, keeps its notes out of the assets and publishes the crate last.
-  const wf = loadWorkflow('heavy-release.yml');
-  assert.deepEqual(wf.on?.push?.tags ?? wf.true?.push?.tags, ['heavy-v*']);
+  // SHA256SUMS through the release script, keeps its notes out of the assets (the core crate goes out with the other crates, publish.yml).
+  const wf = loadWorkflow('throttle-release.yml');
+  assert.deepEqual(wf.on?.push?.tags ?? wf.true?.push?.tags, ['throttle-v*']);
   const targets = ['build-linux', 'build-host'].flatMap((id) => (wf.jobs[id].strategy.matrix.include ?? []).map((m) => m.target)).sort();
   assert.deepEqual(targets, ['aarch64-apple-darwin', 'aarch64-unknown-linux-gnu', 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu']);
   const run = (id) => (wf.jobs[id].steps ?? []).map((s) => s.run ?? '').join('\n');
-  assert.match(run('release'), /sha256sum heavy-\* > SHA256SUMS/);
+  assert.match(run('release'), /sha256sum throttle-\* > SHA256SUMS/);
   assert.match(run('release'), /conformance\/release\/publish\.mjs .*--dir release\b/);
   assert.doesNotMatch(run('release'), /release\/NOTES\.md/, 'the notes are not an uploaded asset');
   assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host']);
-  const crate = wf.jobs.crate;
-  assert.deepEqual(crate.needs, ['release']);
-  assert.equal(crate['continue-on-error'], true);
-  assert.match(run('crate'), /cargo publish --locked --registry decryp7 \|\| \{ echo "::error::/);
-  assert.match(run('crate'), /crate not published/);
+  assert.equal(wf.jobs.crate, undefined, 'the crate paddock-throttle is published by a v* tag, not by this workflow');
   // Every build job checks the compiler against the pin right before it builds: the step before `cargo build` is `./dev ci rust-pin`.
   for (const id of ['build-linux', 'build-host']) {
     const steps = wf.jobs[id].steps;
@@ -165,6 +161,16 @@ test('all checks pass on a good request', async () => {
   assert.match(summary('dyno-v1.1.0', SHA, r), /All checks passed/);
 });
 
+test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the run must have planned it); a package tag asks for none', async () => {
+  const asked = [];
+  const ask = async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }));
+  assert.ok((await runChecks(world({ verdict: ask }))).every((x) => x.ok));
+  assert.deepEqual(asked, [['dyno.yml', 'dyno']]);
+  // Positive control: the reader's refusal of a run that left the app inactive fails the check with its words.
+  const refused = await runChecks(world({ verdict: async () => res(5, { verdict: 'red', detail: 'run 5 is green but not dyno\'s: dyno was inactive in it' }) }));
+  assert.match(refused.find((x) => !x.ok)?.detail ?? '', /dyno was inactive/);
+});
+
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {
   const on = (b) => world({ git: (a) => (a[0] === 'branch' ? b : a[0] === 'log' ? 'feat: x' : '') });
   for (const b of ['  origin/feature/x\n', '  origin/fix/y\n  origin/mainline\n', '  origin/release\n']) {
@@ -239,7 +245,7 @@ test('P1-1: the check job names actions: read (unnamed scopes are None on Gitea 
 
 test('P1-2: both jobs run only from main, the checker comes from main in its own folder, the tagged tree is never checked out', () => {
   for (const j of [check, push]) assert.match(j, /^    if: github\.ref == 'refs\/heads\/main'$/m);
-  assert.match(check, /uses: actions\/checkout@v4\n        with:\n          ref: main\n          path: trusted\n/);
+  assert.match(check, /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?\n        with:\n          ref: main\n          path: trusted\n/);
   assert.equal((code.match(/actions\/checkout/g) ?? []).length, 1, 'one checkout, of main');
   assert.doesNotMatch(code, /ref: \$\{\{\s*inputs\.sha/);
   assert.doesNotMatch(push, /actions\/checkout/);

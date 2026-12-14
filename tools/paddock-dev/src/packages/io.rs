@@ -1,0 +1,293 @@
+//! The file and process half of `./dev packages publish`: the npm packages and entry points on disk, the builds, the listings and the
+//! uploads. Every program starts through [`Procs`], so a test can see the arguments and the environment of each without running cargo
+//! or npm, and every output that could carry a credential passes through [`mask`].
+
+use super::rules::{CrateInfo, NPM_REGISTRY, NpmPackage, REGISTRY_NAME, mask};
+use paddock_env::Vars;
+use paddock_secrets::Secret;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+/// What a started program leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Done {
+    /// Its exit code (`-1` when a signal ended it).
+    pub code: i32,
+    /// Standard output and standard error, in that order.
+    pub text: String,
+}
+
+/// How the publisher starts programs.
+pub trait Procs {
+    /// Runs and waits; the output goes to ours (a build the log should show).
+    fn run(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<(), String>;
+    /// Runs and captures the output; a non-zero exit is an `Err` carrying the program's text.
+    fn capture(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<String, String>;
+    /// Runs with `env` added, and returns the exit code and the text whatever the code is.
+    fn run_env(&mut self, program: &str, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<Done, String>;
+}
+
+/// The real programs, started through `paddock_proc`.
+pub struct RealProcs;
+
+impl Procs for RealProcs {
+    fn run(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<(), String> {
+        let status = paddock_proc::command(program)
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .map_err(|e| format!("cannot start {program}: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("{program} {} failed ({status})", args.join(" ")))
+        }
+    }
+    fn capture(&mut self, program: &str, args: &[&str], cwd: &Path) -> Result<String, String> {
+        crate::test_cost::charge_argv("packages::RealProcs", program, args)?;
+        let out = paddock_proc::command(program)
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .map_err(|e| format!("cannot start {program}: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            Err(format!(
+                "{program} {} failed ({}): {}",
+                args.join(" "),
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+    fn run_env(&mut self, program: &str, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<Done, String> {
+        let mut cmd = paddock_proc::command(program);
+        cmd.args(args).current_dir(cwd);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().map_err(|e| format!("cannot start {program}: {e}"))?;
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        Ok(Done {
+            code: out.status.code().unwrap_or(-1),
+            text,
+        })
+    }
+}
+
+/// Secondary entry points of an ng-packagr library: every folder below `lib_root` with an `ng-package.json`, as `shell/startup`, sorted
+/// (`node_modules` and dot folders are not entered).
+pub fn entry_points(lib_root: &Path) -> Result<Vec<String>, String> {
+    fn walk(dir: &Path, root: &Path, found: &mut Vec<String>) -> Result<(), String> {
+        for e in std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+            let e = e.map_err(|e| e.to_string())?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !e.file_type().map_err(|e| e.to_string())?.is_dir() || name == "node_modules" || name.starts_with('.') {
+                continue;
+            }
+            let sub = e.path();
+            if sub.join("ng-package.json").exists() {
+                let rel = sub.strip_prefix(root).unwrap_or(&sub);
+                found.push(
+                    rel.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+            }
+            walk(&sub, root, found)?;
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(lib_root, lib_root, &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+/// The npm packages in `projects_dir` (every `@decryp7/*` package.json that is not private), built into `dist_dir/<folder>`.
+pub fn npm_packages(projects_dir: &Path, dist_dir: &Path) -> Result<Vec<NpmPackage>, String> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(projects_dir).map_err(|e| format!("cannot read {}: {e}", projects_dir.display()))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let manifest = e.path().join("package.json");
+        if !e.file_type().map_err(|e| e.to_string())?.is_dir() || !manifest.exists() {
+            continue;
+        }
+        let text = std::fs::read_to_string(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+        let pkg: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", manifest.display()))?;
+        let Some(name) = pkg["name"].as_str().filter(|n| n.starts_with("@decryp7/")) else {
+            continue;
+        };
+        if pkg["private"].as_bool().unwrap_or(false) || (!pkg["private"].is_null() && pkg["private"] != false) {
+            continue;
+        }
+        out.push(NpmPackage {
+            name: name.to_string(),
+            version: pkg["version"].as_str().unwrap_or("").to_string(),
+            scaffold: pkg["paddock"]["scaffold"] == true,
+            dist: dist_dir.join(e.file_name()).to_string_lossy().into_owned(),
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// Builds the npm packages (unless `skip_build`) and puts the licences and the README into the built `paddock-ui`.
+pub fn prepare_npm(procs: &mut dyn Procs, root: &Path, skip_build: bool) -> Result<PathBuf, String> {
+    let ui = root.join("ui");
+    if !skip_build {
+        procs.run("npm", &["run", "build"], &ui)?;
+        procs.run("npm", &["run", "build:e2e"], &ui)?;
+    }
+    let dist = ui.join("dist/paddock-ui");
+    if !dist.join("package.json").exists() {
+        return Err("ui/dist/paddock-ui is not built (run without --skip-build)".into());
+    }
+    for f in ["LICENSE-MIT", "LICENSE-APACHE"] {
+        std::fs::copy(root.join(f), dist.join(f)).map_err(|e| format!("cannot copy {f}: {e}"))?;
+    }
+    std::fs::copy(ui.join("README.md"), dist.join("README.md")).map_err(|e| format!("cannot copy README.md: {e}"))?;
+    Ok(dist)
+}
+
+/// Prints what a crate's package would hold.
+pub fn list_crate(procs: &mut dyn Procs, c: &CrateInfo, crates_dir: &Path, out: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let text = procs.capture(
+        "cargo",
+        &["package", "-p", &c.name, "--list", "--allow-dirty", "--registry", REGISTRY_NAME],
+        crates_dir,
+    )?;
+    let files: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+    let after = if c.deps.is_empty() {
+        String::new()
+    } else {
+        format!("; after {}", c.deps.join(", "))
+    };
+    out(&format!("\ncrate {} {} ({} files{after})", c.name, c.version, files.len()));
+    for f in files {
+        out(&format!("  {f}"));
+    }
+    Ok(())
+}
+
+/// Prints what an npm package would hold.
+pub fn list_npm(procs: &mut dyn Procs, root: &Path, p: &NpmPackage, out: &mut dyn FnMut(&str)) -> Result<(), String> {
+    if !Path::new(&p.dist).join("package.json").exists() {
+        let rel = Path::new(&p.dist).strip_prefix(root).unwrap_or(Path::new(&p.dist));
+        return Err(format!("{} is not built: {} is missing", p.name, rel.display()));
+    }
+    let text = procs.capture(
+        "npm",
+        &["pack", &p.dist, "--dry-run", "--json", "--ignore-scripts"],
+        &root.join("ui"),
+    )?;
+    let info: Value = serde_json::from_str(&text).map_err(|e| format!("npm pack gave no JSON: {e}"))?;
+    let info = &info[0];
+    out(&format!(
+        "\nnpm {} {} ({} files, {} bytes packed)",
+        p.name, p.version, info["entryCount"], info["size"]
+    ));
+    for f in info["files"].as_array().into_iter().flatten() {
+        out(&format!("  {}", f["path"].as_str().unwrap_or("")));
+    }
+    Ok(())
+}
+
+/// Publishes one crate with `cargo hakari publish` (which drops the dependency on the workspace-hack crate for the upload and puts it
+/// back; that edits a manifest, so `--locked` cannot be passed: the run checks the lock file before anything is published).
+pub fn publish_crate(
+    procs: &mut dyn Procs,
+    c: &CrateInfo,
+    token: &Secret,
+    crates_dir: &Path,
+    out: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    let done = procs.run_env(
+        "cargo",
+        &["hakari", "publish", "-p", &c.name, "--", "--registry", REGISTRY_NAME],
+        crates_dir,
+        &[("CARGO_REGISTRIES_DECRYP7_TOKEN", token.expose())],
+    )?;
+    out(&mask(&done.text, &[token]));
+    if done.code != 0 {
+        return Err(format!("cargo publish {} failed (exit {})", c.name, done.code));
+    }
+    out(&format!("published crate {} {}", c.name, c.version));
+    Ok(())
+}
+
+/// The npm config file of one run, removed when it is dropped (also after a failure).
+struct Scratch {
+    file: PathBuf,
+}
+
+impl Scratch {
+    /// A new file name under `base` (an explicit folder of the run: `ui/dist`, git-ignored), one per run; nothing is created yet.
+    fn new(base: &Path) -> Result<Scratch, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        std::fs::create_dir_all(base).map_err(|e| format!("cannot make {}: {e}", base.display()))?;
+        Ok(Scratch {
+            file: base.join(format!(".paddock-npmrc-{}-{nanos}", std::process::id())),
+        })
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// Publishes one npm package with a throw-away config file (mode 0600, under `ui_dir/dist`) that carries the credential.
+pub fn publish_npm(procs: &mut dyn Procs, p: &NpmPackage, vars: &dyn Vars, ui_dir: &Path, out: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let get = |k: &str| vars.get(k).and_then(|v| Secret::new(v.to_string_lossy().into_owned()).ok());
+    let (basic, token) = (get("PACKAGE_AUTH"), get("PACKAGE_TOKEN"));
+    if basic.is_none() && token.is_none() {
+        return Err("PACKAGE_AUTH (basic) or PACKAGE_TOKEN is not set: it needs the write:package scope".into());
+    }
+    let scratch = Scratch::new(&ui_dir.join("dist"))?;
+    let npmrc = scratch.file.clone();
+    let host = NPM_REGISTRY.trim_start_matches("https://");
+    let auth = match (&basic, &token) {
+        (Some(b), _) => format!("_auth={}", b.expose()),
+        (None, Some(t)) => format!("_authToken={}", t.expose()),
+        (None, None) => String::new(),
+    };
+    write_private(&npmrc, &format!("@decryp7:registry={NPM_REGISTRY}\n//{host}:{auth}\n"))?;
+    let npmrc_s = npmrc.to_string_lossy().into_owned();
+    let done = procs.run_env(
+        "npm",
+        &["publish", &p.dist, "--userconfig", &npmrc_s, "--registry", NPM_REGISTRY],
+        ui_dir,
+        &[],
+    )?;
+    let secrets: Vec<&Secret> = basic.iter().chain(token.iter()).collect();
+    out(&mask(&done.text, &secrets));
+    if done.code != 0 {
+        return Err(format!("npm publish {} failed (exit {})", p.name, done.code));
+    }
+    out(&format!("published {}@{}", p.name, p.version));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    std::fs::write(path, text).map_err(|e| e.to_string())
+}

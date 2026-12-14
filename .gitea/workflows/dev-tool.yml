@@ -17,6 +17,8 @@ on:
       - dev
       - tools/paddock-dev/**
       - crates/Cargo.toml
+      - crates/paddock-approvals/**
+      - crates/paddock-ci-config/**
       - crates/paddock-cli/**
       - crates/paddock-download/**
       - crates/paddock-env/**
@@ -26,13 +28,15 @@ on:
       - crates/paddock-proc/**
       - crates/paddock-git/**
       - crates/paddock-repo-graph/**
+      - crates/paddock-secrets/**
       - crates/paddock-slots/**
+      - crates/paddock-throttle/**
       - crates/paddock-workspace-hack/**
       - .cargo/config.toml
       - conformance/ci/dev-tool-publish.sh
       - .gitea/workflows/dev-tool.yml
   schedule:
-    - cron: '33 21 * * *' # 05:33 UTC+8, Windows leg
+    - cron: '3 22 * * *' # 06:03 UTC+8, Windows leg (30 minutes after the nightly's 05:30 start, as before; user decision 360)
   workflow_dispatch:
     inputs:
       macos:
@@ -63,7 +67,7 @@ jobs:
     outputs:
       run: ${{ steps.decide.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
       # needs (./dev ci runner-wait); the queued run is what scheduled runs yield to. Other events: nothing.
       - uses: ./.gitea/actions/runner-wait
@@ -97,7 +101,7 @@ jobs:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Git bash on PATH (Windows)
         if: runner.os == 'Windows'
@@ -115,6 +119,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - name: Build and publish the tool for this runner
         env:
@@ -140,7 +146,7 @@ jobs:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: ./.gitea/actions/build-jobs
 
@@ -151,6 +157,8 @@ jobs:
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
 
       - name: Build and publish the tool for this runner
         env:

@@ -5,6 +5,8 @@
 # `bash conformance/ci/kit.sh <step> ...` and nothing else.
 #
 #   kit.sh which                     prints dev or shell (the reason goes to stderr)
+#   kit.sh release-path              prints true on a release or tag run, else false (the trigger goes to stderr): the compile
+#                                    cache never reads the shared S3 store on one
 #   kit.sh isolation <args>          `./dev ci isolation <args>` (or job-isolation.sh <args>)
 #   kit.sh build-jobs [<split>]      `./dev ci build-jobs [<split>]` (or build-jobs.sh [<split>])
 #   kit.sh build-env                 `./dev ci build-env` (or node build-env.mjs): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE
@@ -22,7 +24,7 @@
 #   check-bundle.sh run it; the Rust copy is job-tmpdir's rule in process. WP-5, docs/plans/ci-in-rust.md.)
 #
 # The shell is used for: PADDOCK_CI_KIT=shell (the fallback switch: one variable away, plan section 7), a tag run, a run that never
-# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: release and rule 54 jobs), a checkout without tools/paddock-dev (another repository
+# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: a tag's jobs and the publish jobs), a checkout without tools/paddock-dev (another repository
 # using the actions) and a machine without rustc (./dev hashes and builds itself with it). Every call prints one `kit:` line on
 # standard error naming the choice and why (ER-27). The scripts stay until WP-11 deletes them with this shim; both implementations are
 # held equal by tools/paddock-dev/tests/it/build_jobs.rs, tools/paddock-dev/tests/it/host_steps.rs and
@@ -39,7 +41,7 @@
 #
 # build-jobs: the tool's own first build needs a core limit before CARGO_BUILD_JOBS exists; it gets the default of 4 (the share of
 # a runner on the shared Mac; on Linux measured in docs/benchmarks.md, "Kit shim default"), and `./dev ci build-jobs` then writes
-# the job's real value.
+# the job's real value. The shell script reads the layout from the file (build-jobs.sh, fleet_read), so it needs none of it.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -82,25 +84,42 @@ if [ "${1:-}" = portable ]; then
   esac
 fi
 
-# kit_choice: prints "<dev|shell> <reason>".
-kit_choice() {
-  if [ "${PADDOCK_CI_KIT:-}" = shell ]; then echo "shell PADDOCK_CI_KIT=shell"; return; fi
-  case "${GITHUB_REF:-}" in refs/tags/*) echo "shell a tag run"; return ;; esac
+# release_reason: the one definition of "this is a release or tag run" (it prints the reason and succeeds; prints nothing and fails
+# otherwise). The kit choice below and the compile cache's S3 guard (`kit.sh release-path`, setup-rust) both ask it, so the two never
+# disagree. PADDOCK_DEV_DOWNLOAD=0 counts here because the release WORKFLOWS set it, on a tag only (and in the publish jobs, which run only
+# for a tag or its rehearsal); setup-rust's own export of it for a job with no read token comes later and is not asked. A rule-54 run is
+# not a release (decision 383): it is a branch run of the release workflows, sets no 0, and takes the prebuilt tool and the shared cache.
+release_reason() {
+  case "${GITHUB_REF:-}" in refs/tags/*) echo "a tag run"; return 0 ;; esac
   # The tag rehearsal takes the tag's path (is-tag-run.mjs; a rehearsal on a real tag never gets here: the build step refuses it first).
-  if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "shell a tag rehearsal"; return; fi
-  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "shell PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run)"; return; fi
+  if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "a tag rehearsal"; return 0; fi
+  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0; fi
+  return 1
+}
+
+# tool_missing: prints why `./dev` cannot run in this checkout and succeeds, or prints nothing and fails when it can. The kit choice below
+# is the only asker now (the shell build-jobs route reads the layout from the file and starts no tool).
+tool_missing() {
   # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
   # sparse checkout without tools/, has none.
   top=$(git rev-parse --show-toplevel 2>/dev/null || true)
-  if [ -z "$top" ] || [ ! -f "$top/tools/paddock-dev/Cargo.toml" ]; then echo "shell no tools/paddock-dev in this checkout"; return; fi
-  if [ ! -f "$root/dev" ]; then echo "shell no ./dev wrapper beside this script"; return; fi
-  if ! command -v rustc >/dev/null 2>&1; then echo "shell no rustc on PATH"; return; fi
+  if [ -z "$top" ] || [ ! -f "$top/tools/paddock-dev/Cargo.toml" ]; then echo "no tools/paddock-dev in this checkout"; return 0; fi
+  if [ ! -f "$root/dev" ]; then echo "no ./dev wrapper beside this script"; return 0; fi
+  if ! command -v rustc >/dev/null 2>&1; then echo "no rustc on PATH"; return 0; fi
   # A rustup shim passes `command -v` and still cannot run when the pinned toolchain is missing: the steps that must always work
   # (host-cleanup, prune, release) then use the shell kit instead of exiting 2 and hiding it behind `|| true`.
   if [ "${PADDOCK_TOOLCHAIN_FAILED:-}" = 1 ] || ! (cd "$top/tools/paddock-dev" && rustc -vV >/dev/null 2>&1); then
-    echo "shell rustc does not run in this checkout (the pinned toolchain is not installed)"
-    return
+    echo "rustc does not run in this checkout (the pinned toolchain is not installed)"
+    return 0
   fi
+  return 1
+}
+
+# kit_choice: prints "<dev|shell> <reason>".
+kit_choice() {
+  if [ "${PADDOCK_CI_KIT:-}" = shell ]; then echo "shell PADDOCK_CI_KIT=shell"; return; fi
+  if why=$(release_reason); then echo "shell $why"; return; fi
+  if why=$(tool_missing); then echo "shell $why"; return; fi
   echo "dev ./dev ci steps are available"
 }
 
@@ -129,7 +148,7 @@ dev_env() {
 }
 
 # tools_home: in a CI job on a host runner, PADDOCK_DEV_HOME and PADDOCK_DEV_TARGET_DIR under the CI home's tools folder (unless the caller
-# chose them), found without the tool.
+# chose them), found without the tool, for this step and, through GITHUB_ENV, every later step of the job.
 tools_home() {
   # Only a CI job has a CI home: a person's machine keeps the tool where ./dev puts it (a RUNNER_OS in a shell profile must not move it).
   [ "${GITHUB_ACTIONS:-}" = true ] || return 0
@@ -139,6 +158,14 @@ tools_home() {
   PADDOCK_DEV_HOME="$tools/paddock-dev"
   PADDOCK_DEV_TARGET_DIR="$tools/paddock-dev-target"
   export PADDOCK_DEV_HOME PADDOCK_DEV_TARGET_DIR
+  # The job's later steps get the same folder (the first kit step writes it; later ones find it set and return above), so a plain
+  # `./dev` in a workflow step runs the binary kept there by its hash instead of building it again in the checkout (run 9054: the
+  # Windows paddock-dev job built the same hash twice, 153 s and 137 s). Windows gets C:/ paths, which bash and Rust both read.
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    h="$PADDOCK_DEV_HOME" t="$PADDOCK_DEV_TARGET_DIR"
+    if command -v cygpath >/dev/null 2>&1; then h="$(cygpath -m "$h")" t="$(cygpath -m "$t")"; fi
+    printf 'PADDOCK_DEV_HOME=%s\nPADDOCK_DEV_TARGET_DIR=%s\n' "$h" "$t" >> "$GITHUB_ENV" || true
+  fi
 }
 
 dev_isolation() {
@@ -247,6 +274,10 @@ kit_host() {
 
 case "${1:-}" in
   which) echo "$kit" ;;
+  release-path)
+    # true or false on standard output (the S3 guard of setup-rust's compile-cache step reads it), the trigger on standard error.
+    if why=$(release_reason); then echo "kit: release path: $why" >&2; echo true; else echo false; fi
+    ;;
   host)
     shift
     kit_host "$@"
@@ -264,6 +295,8 @@ case "${1:-}" in
       first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
+    # The script reads docs/ci-fleet.toml itself (build-jobs.sh, fleet_read) and starts no tool: the Mac and Windows release legs have none built,
+    # and asking `./dev ci fleet` built it from source in this step (run 10233: +60 s, +160 s).
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)
@@ -271,7 +304,7 @@ case "${1:-}" in
     exec node "$here/build-env.mjs"
     ;;
   *)
-    echo "usage: kit.sh which | isolation <args> | build-jobs [<split>] | build-env | host <step> <args> | portable <what> <path>" >&2
+    echo "usage: kit.sh which | release-path | isolation <args> | build-jobs [<split>] | build-env | host <step> <args> | portable <what> <path>" >&2
     exit 2
     ;;
 esac

@@ -47,13 +47,15 @@ jobs:
         working-directory: .
     steps:
       # A scheduled run ends early while a train is in CI (ADR 0093 amendment 2026-11-12); the action needs the checkout.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'schedule'
       - id: train
         if: github.event_name == 'schedule'
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief-mutants.yml
+          # Ends while Debrief is not in docs/ci-active-apps.toml's `active` (user, 2026-11-25); active again needs no edit here.
+          app: debrief
           max-gap-hours: "192"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
@@ -65,6 +67,14 @@ jobs:
           path: .nightly-green
           key: debrief-mutants-weekly-green-${{ github.sha }}
           lookup-only: true
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.green.outcome != 'skipped'
+        with:
+          name: mutants-green
+          key: debrief-mutants-weekly-green-${{ github.sha }}
+          hit: ${{ steps.green.outputs.cache-hit }}
+          matched: ${{ steps.green.outputs.cache-matched-key }}
+          saved: n/a
 
       - name: Decide
         id: plan
@@ -97,14 +107,15 @@ jobs:
       # `./dev` building itself first included. RUSTUP_TOOLCHAIN outranks the file and is set for every step of the job.
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in ci_build_jobs.rs: Linux 6 jobs on 30 cores).
+      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
       - uses: ./.gitea/actions/build-jobs
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache2
         with:
           path: |
             ~/.cargo/registry
@@ -112,6 +123,14 @@ jobs:
             ~/.cargo/bin/cargo-mutants
           key: mutants-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
           restore-keys: mutants-${{ runner.os }}-
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache2.outcome != 'skipped'
+        with:
+          name: mutants-tools
+          key: mutants-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
+          hit: ${{ steps.cache2.outputs.cache-hit }}
+          matched: ${{ steps.cache2.outputs.cache-matched-key }}
+          saved: pending
 
       - name: Install cargo-mutants
         run: command -v cargo-mutants || cargo install cargo-mutants --locked
@@ -137,7 +156,7 @@ jobs:
 
       - name: Upload results
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: mutants-out
           path: apps/debrief/mutants.out/
@@ -156,12 +175,28 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green
           echo "${{ github.sha }}" > .nightly-green/sha
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache3
         with:
           path: .nightly-green
           key: debrief-mutants-weekly-green-${{ github.sha }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache3.outcome != 'skipped'
+        with:
+          name: mutants-green
+          key: debrief-mutants-weekly-green-${{ github.sha }}
+          save-outcome: ${{ steps.cache3.outcome }}

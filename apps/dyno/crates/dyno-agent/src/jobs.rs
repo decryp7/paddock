@@ -86,8 +86,8 @@ impl JobCentre {
         let spec = validated(spec)?;
         let ctx = {
             let mut book = lock(&self.book);
-            // A rebuild of the match index that is running covers a second request only while it is still in its loop; one that has
-            // decided to end does not, and a new job starts beside it (Dyno ADR 0034).
+            // A rebuild of the match index that is running covers a second request only while it is still in its loop and not
+            // cancelled; one that has decided to end, or whose job was cancelled, does not, and a new job starts beside it (Dyno ADR 0034).
             let covered = !matches!(spec, JobSpec::RebuildIntel)
                 || !book.active.iter().any(|(_, s)| *s == spec)
                 || shared.intel.coalesce_into_running();

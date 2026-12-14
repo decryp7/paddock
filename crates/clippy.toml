@@ -3,6 +3,22 @@
 # paddock_proc::command; `attached_command` for a child that shares this console or relaunches the app), which also counts starts for budget tests
 # (paddock_env::starts). `temp_dir` stays allowed (the shared crates are where the temp helpers live), and paddock-secrets is the one door to the OS credential store, so keyring::Entry stays allowed.
 disallowed-methods = [
+    # ADR 0124 (user 2026-11-26, D1 = C): the link server's lists are snapshots that can trail what a client
+    # saw (CI run 9150), so tests wait for them; the positive control is paddock-ipc's `edges::the_snapshot_reads_are_what_the_clippy_ban_catches`.
+    # allow-invalid: a crate that does not depend on paddock-ipc cannot resolve the paths.
+    { path = "paddock_ipc::link::server::LinkServer::refused", allow-invalid = true, reason = "a snapshot that can trail what the client saw: wait with LinkServer::wait_refused (ADR 0124), or justify the site with #[expect]" },
+    { path = "paddock_ipc::link::server::LinkServer::peers", allow-invalid = true, reason = "a snapshot that can trail what the client saw: wait with LinkServer::wait_peers (ADR 0124), or justify the site with #[expect]" },
+    # User decision 98 (2026-11-27; CI runs 6603, 7448 and 9168): a parent pid is only a number and on Windows outlives its process, so the raw
+    # listing can hold the orphans of an earlier holder of the pid. ProcessSource::children keeps the children by identity (the tree walk's
+    # rule); only its own default body calls the raw one. Positive control: paddock-proc's `usage::tests::a_raw_listing_is_what_the_clippy_ban_catches`.
+    # allow-invalid: a crate that does not depend on paddock-proc cannot resolve the path.
+    { path = "paddock_proc::usage::ProcessSource::listed_children", allow-invalid = true, reason = "the raw listing can hold strangers under a reused parent pid: use ProcessSource::children, which keeps the children by identity (ADR 0033), or justify the site with #[expect]" },
+    # User decision (2026-11-27; CI runs 6603, 7448, 9168 and 9201): a process's run state is read at one instant, so a test that reads it
+    # right after an event races the OS. Tests wait for the state (paddock_testkit_start::wait_state, wait_exited) or read it once after
+    # the event that would change it (state_after, still_running_after); a production read or a justified site carries #[expect].
+    # Positive control: paddock-proc's `statewait::read` (its #[expect] is unfulfilled when the ban is gone).
+    # allow-invalid: a crate that does not depend on paddock-proc cannot resolve the path.
+    { path = "paddock_proc::runstate::run_state", allow-invalid = true, reason = "a state read at one instant races the OS: wait with paddock_testkit_start::wait_state / wait_exited, or read once after the event with state_after / still_running_after; a production read or a justified site carries #[expect]" },
     # Bulk-API redesign G3: every start is made by the one constructor, so a budget test's count (paddock_env::starts) sees it.
     { path = "std::process::Command::new", reason = "build it with paddock_env::command::command (paddock_proc::command), or attached_command for a child that shares this console: no console window on Windows, and counted for budget tests (paddock_env::starts)" },
     { path = "tokio::process::Command::new", allow-invalid = true, reason = "build a std Command with paddock_env::command::command and convert it (tokio::process::Command::from): counted for budget tests" },
@@ -16,6 +32,7 @@ disallowed-methods = [
     # it through paddock_testkit::EnvLock (the one site that may), or a justified site carries #[expect(..., reason = "...")].
     { path = "std::env::set_var", reason = "the environment is process-wide: change it through paddock_testkit::EnvLock (ADR 0100), or justify the site with #[expect]" },
     { path = "std::env::remove_var", reason = "the environment is process-wide: change it through paddock_testkit::EnvLock (ADR 0100), or justify the site with #[expect]" },
+    { path = "std::env::set_current_dir", reason = "the working folder is process-wide: start the child in the folder (`current_dir`) instead; a test that moved its process left every later child of a plain test run in a deleted folder (rule 89)" },
     # ADR 0021 amendment 2026-11-11 (D-P2): a canonical path keeps Windows' verbatim `\\?\` prefix and later meets git, cargo, text or a plain path. Go through paddock_env::winpath, which holds the one #[expect].
     { path = "std::fs::canonicalize", reason = "use paddock_env::winpath::real_for_tools (programs), real (display, Rust file APIs) or real_verbatim (Win32 long paths, compared only with verbatim paths); ADR 0021 amendment 2026-11-11" },
     { path = "std::path::Path::canonicalize", reason = "use paddock_env::winpath::real_for_tools (programs), real (display, Rust file APIs) or real_verbatim (Win32 long paths, compared only with verbatim paths); ADR 0021 amendment 2026-11-11" },
@@ -28,6 +45,10 @@ disallowed-methods = [
     { path = "nix::sys::signal::killpg", allow-invalid = true, reason = "signals a process group by a bare pid: use paddock_proc::kill_tree with a ProcessId (ADR 0033)" },
     { path = "sysinfo::Process::kill", allow-invalid = true, reason = "ends a process found by pid: use paddock_proc::end with a ProcessId (ADR 0033)" },
     { path = "sysinfo::Process::kill_with", allow-invalid = true, reason = "ends a process found by pid: use paddock_proc::end / ask with a ProcessId (ADR 0033)" },
+    # ADR 0033 (CI run 8694): a parent pid is only a number; on Windows it outlives its process, so the orphans of an earlier
+    # holder of a pid name its new holder as their parent. List rows through paddock_proc::Listed::of and ask parent_of or
+    # descendants, which follow a link only from an older process to a newer one.
+    { path = "sysinfo::Process::parent", allow-invalid = true, reason = "a bare parent pid: build a table (paddock_proc::Listed::of, table_of_listing) and ask paddock_proc::parent_of or descendants (ADR 0033)" },
     # A pre_exec hook forces fork+exec instead of posix_spawn; every fork carries copies of the process's inheritable
     # descriptors (a lock, an exec-status pipe) until it execs, which refused restarts and hung spawns. Do the work after
     # the spawn through the held child (paddock_proc::Supervised::lower_priority) or in the child's own code.

@@ -62,6 +62,38 @@ pub enum Decision {
     TimedOut,
 }
 
+/// What the rules that end a wait read, taken in one hold of the gate's lock.
+struct WaitFacts {
+    /// The user's choice, if one has arrived.
+    choice: Option<ApprovalChoice>,
+    /// The turn was stopped.
+    cancelled: bool,
+    /// The turn's `approval_wait` has run out on the injected clock.
+    timed_out: bool,
+}
+
+/// How a wait ends, or `None` to keep waiting. One decision over every rule (ADR NEW-guard-order, D2: user, 2026-12-03, in chat):
+/// **Stop wins**. A choice that meets Stop (even an Always allow that arrives late) is not taken: the tool does not run and the
+/// caller stores no Always allow. A choice that meets the time limit is taken: the user answered. Pure; the caller applies the
+/// side effects.
+fn decide_wait(facts: WaitFacts) -> Option<Decision> {
+    let WaitFacts {
+        choice,
+        cancelled,
+        timed_out,
+    } = facts;
+    match (cancelled, choice, timed_out) {
+        (true, None, true) => Some(Decision::Cancelled),
+        (true, None, false) => Some(Decision::Cancelled),
+        (true, Some(_), true) => Some(Decision::Cancelled),
+        (true, Some(_), false) => Some(Decision::Cancelled),
+        (false, Some(c), true) => Some(Decision::Chosen(c)),
+        (false, Some(c), false) => Some(Decision::Chosen(c)),
+        (false, None, true) => Some(Decision::TimedOut),
+        (false, None, false) => None,
+    }
+}
+
 /// Why [`Gate::decide`] did not take a choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refused {
@@ -146,14 +178,15 @@ impl Gate {
         }
         let deadline = s.deadline;
         let outcome = loop {
-            if let Some(choice) = s.decision.take() {
-                break Decision::Chosen(choice);
-            }
-            if cancel.is_cancelled() {
-                break Decision::Cancelled;
-            }
-            if deadline.is_some_and(|d| clock.monotonic() >= d) {
-                break Decision::TimedOut;
+            // Taken whatever the decision is: a choice that meets Stop is discarded with the wait (`None` below means no choice).
+            let choice = s.decision.take();
+            let facts = WaitFacts {
+                choice,
+                cancelled: cancel.is_cancelled(),
+                timed_out: deadline.is_some_and(|d| clock.monotonic() >= d),
+            };
+            if let Some(done) = decide_wait(facts) {
+                break done;
             }
             s = self
                 .cv
@@ -754,6 +787,85 @@ mod tests {
         assert_eq!(gate.wait("c9", &cancel, &clock, None), Decision::Cancelled);
         let s = gate.lock();
         assert!(s.waiting.is_none() && s.deadline.is_none() && !s.remember);
+    }
+
+    /// Stop wins (user, 2026-12-03, in chat; ADR NEW-guard-order D2): a choice that meets Stop is not taken, so the tool does not
+    /// run and no Always allow is stored by the caller.
+    #[test]
+    fn stop_wins_over_a_late_choice_in_the_gate() {
+        for choice in [
+            ApprovalChoice::AllowOnce,
+            ApprovalChoice::AlwaysAllow,
+            ApprovalChoice::Deny,
+        ] {
+            let gate = Gate::default();
+            let clock = FakeClock::new();
+            gate.expect("c1", &clock, Some(Duration::from_secs(60)), true);
+            assert_eq!(gate.decide("c1", choice), Ok(()));
+            let cancel = Cancel::default();
+            cancel.cancel();
+            assert_eq!(
+                gate.wait("c1", &cancel, &clock, Some(Duration::from_secs(60))),
+                Decision::Cancelled,
+                "{choice:?} met Stop"
+            );
+        }
+    }
+
+    /// Every combination of the three rules that end a wait, written out by hand (the choice counted as none, a pick of each kind).
+    #[test]
+    fn a_wait_is_decided_over_every_combination_of_choice_stop_and_time() {
+        use ApprovalChoice::{AllowOnce, AlwaysAllow, Deny};
+        let table: [(Option<ApprovalChoice>, bool, bool, Option<Decision>); 16] = [
+            // (choice, cancelled, timed_out) -> decision
+            (None, false, false, None),
+            (None, false, true, Some(Decision::TimedOut)),
+            (None, true, false, Some(Decision::Cancelled)),
+            (None, true, true, Some(Decision::Cancelled)),
+            (
+                Some(AllowOnce),
+                false,
+                false,
+                Some(Decision::Chosen(AllowOnce)),
+            ),
+            (
+                Some(AllowOnce),
+                false,
+                true,
+                Some(Decision::Chosen(AllowOnce)),
+            ),
+            (Some(AllowOnce), true, false, Some(Decision::Cancelled)),
+            (Some(AllowOnce), true, true, Some(Decision::Cancelled)),
+            (
+                Some(AlwaysAllow),
+                false,
+                false,
+                Some(Decision::Chosen(AlwaysAllow)),
+            ),
+            (
+                Some(AlwaysAllow),
+                false,
+                true,
+                Some(Decision::Chosen(AlwaysAllow)),
+            ),
+            (Some(AlwaysAllow), true, false, Some(Decision::Cancelled)),
+            (Some(AlwaysAllow), true, true, Some(Decision::Cancelled)),
+            (Some(Deny), false, false, Some(Decision::Chosen(Deny))),
+            (Some(Deny), false, true, Some(Decision::Chosen(Deny))),
+            (Some(Deny), true, false, Some(Decision::Cancelled)),
+            (Some(Deny), true, true, Some(Decision::Cancelled)),
+        ];
+        for (choice, cancelled, timed_out, want) in table {
+            assert_eq!(
+                decide_wait(WaitFacts {
+                    choice,
+                    cancelled,
+                    timed_out
+                }),
+                want,
+                "choice={choice:?} cancelled={cancelled} timed_out={timed_out}"
+            );
+        }
     }
 
     #[test]

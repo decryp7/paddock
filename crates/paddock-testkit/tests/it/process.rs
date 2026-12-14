@@ -47,8 +47,8 @@ fn a_child_sees_only_listed_names_whatever_the_machine_has() {
     for k in [
         "ENGINEERING_RULES",
         "HEAVY_LOCK_DIR",
-        "HEAVY_SLOTS",
-        "PADDOCK_HEAVY",
+        "THROTTLE_SLOTS",
+        "PADDOCK_THROTTLE",
         "PADDOCK_DEV_HOME",
         "CI",
         "GITHUB_TOKEN",
@@ -563,7 +563,7 @@ fn an_installed_tool_beside_the_toolchain_is_not_reachable_and_the_toolchain_is(
     let mut cmd = TestCommand::on("/bin/sh", &m);
     cmd.args([
         "-c",
-        "if command -v heavy; then exit 3; fi; found=$(command -v rustc) && test -x \"$found\" && echo \"$found\"",
+        "if command -v throttle; then exit 3; fi; found=$(command -v rustc) && test -x \"$found\" && echo \"$found\"",
     ]);
     let report = cmd.path_report();
     let out = cmd.output().unwrap();
@@ -571,7 +571,7 @@ fn an_installed_tool_beside_the_toolchain_is_not_reachable_and_the_toolchain_is(
     assert_ne!(
         out.status.code(),
         Some(3),
-        "heavy is reachable: {said}\n{report}"
+        "throttle is reachable: {said}\n{report}"
     );
     assert!(
         out.status.success(),
@@ -640,7 +640,8 @@ fn git_for_windows_found_through_mingw64_brings_its_usr_bin() {
 /// child cargo must not reach a tool planted in the `CARGO_HOME` it was given.
 #[cfg(unix)]
 #[test]
-fn a_child_cargos_build_script_does_not_reach_the_tools_of_cargo_home() {
+fn build_a_child_cargos_build_script_does_not_reach_the_tools_of_cargo_home() {
+    paddock_testkit::build_cost::charge("a real `cargo build` of a one-file crate");
     let d = paddock_testkit::tempdir();
     let crate_dir = d.path().join("probe");
     std::fs::create_dir_all(crate_dir.join("src")).unwrap();

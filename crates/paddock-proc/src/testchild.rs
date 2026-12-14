@@ -7,6 +7,8 @@ use std::process::Command;
 use std::time::Duration;
 
 const MODE: &str = "PADDOCK_PROC_MODE";
+/// A file the [`Mode::Endless`] child creates once its first block is in the pipe: the test's signal that the child runs and has written.
+const READY_FILE: &str = "PADDOCK_PROC_READY_FILE";
 /// A child never outlives this, whatever the test did.
 const LIFETIME: Duration = Duration::from_secs(120);
 /// Prefix of the lines a child prints (libtest prints its own banner on the same stream).
@@ -22,7 +24,8 @@ pub enum Mode {
     Tree,
     /// Start a sleeping grandchild that shares the pipes and exit at once.
     Leave,
-    /// Write to stdout forever.
+    /// Write to stdout forever. With `PADDOCK_PROC_READY_FILE` set ([`endless_with_ready_file`]) it first writes one block, then creates
+    /// that file.
     Endless,
     /// Print the environment.
     PrintEnv,
@@ -91,6 +94,16 @@ pub fn child_of(exe: &std::path::Path, mode: Mode) -> Command {
     c
 }
 
+/// An [`Mode::Endless`] child that creates `ready` once its first block (smaller than any pipe buffer, so it needs no reader) is in the
+/// pipe. A test gates the run's start on that file (`run_bounded_noting`'s callback returns before the run's timer starts), so a
+/// timeout cannot pass while a slow start (Windows loads this whole test binary, antivirus scans it) still keeps the child from
+/// writing: the timeout then ends a child that has written, whatever the load.
+pub fn endless_with_ready_file(ready: &std::path::Path) -> Command {
+    let mut c = child(Mode::Endless);
+    c.env(READY_FILE, ready);
+    c
+}
+
 /// The payload of the lines a child printed.
 pub fn lines(text: &str) -> Vec<&str> {
     // libtest starts the first line with "test name ... ", so the prefix is searched for, not required at the start.
@@ -127,6 +140,14 @@ fn helper_main() {
         "endless" => {
             let mut out = std::io::stdout().lock();
             let block = [b'x'; 4096];
+            let first = std::env::var_os(READY_FILE).map(|ready| (ready, &block[..2048]));
+            if let Some((ready, first)) = first {
+                // silent: a reader that is gone ends the loop below; the test then reports a missing ready file
+                let _ = out
+                    .write_all(first)
+                    .and_then(|()| out.flush())
+                    .map(|()| std::fs::write(ready, b"ready"));
+            }
             while out.write_all(&block).is_ok() {}
         }
         "print_env" => {

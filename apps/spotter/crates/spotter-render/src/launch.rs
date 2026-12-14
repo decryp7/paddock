@@ -7,7 +7,7 @@ use crate::discover::{Browser, Flavor};
 use crate::page::Page;
 use crate::process::{self, Supervised};
 use crate::{Error, Result};
-use paddock_proc::{ExitInfo, Liveness, Patience, ProcessId};
+use paddock_proc::{ExitInfo, Liveness, Patience, ProcessId, Terminated};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -406,16 +406,26 @@ impl Chromium {
     /// Asks the browser to quit (`Browser.close` over DevTools) and waits up to [`CLOSE_GRACE`] for the process to
     /// end, then ends whatever is left. A browser that is killed while it still starts up can leave a copy of
     /// itself behind on macOS (the code-sign clone), so every normal end goes through here. Idempotent.
-    pub fn close(&mut self) {
+    ///
+    /// Returns how the end went: [`Terminated::Gone`] when the browser quit by itself and the end path never ran,
+    /// [`Terminated::Gracefully`] or [`Terminated::Killed`] when this call had to end it.
+    pub fn close(&mut self) -> Terminated {
+        self.close_within(CLOSE_GRACE)
+    }
+
+    /// [`Chromium::close`] with the time the browser gets to quit by itself. The product always gives it [`CLOSE_GRACE`]; a test
+    /// asks what the browser did, not how long it took, and gives a loaded host a hang detector's time (ER-12).
+    #[doc(hidden)] // no product caller
+    pub fn close_within(&mut self, grace: Duration) -> Terminated {
         if self.alive.load(Ordering::Acquire) && lock(&self.process).is_running() && !self.conn.is_closed() {
             let _ = self.conn.call(None, "Browser.close", serde_json::json!({}), Duration::from_secs(2));
-            let end = Instant::now() + CLOSE_GRACE;
+            let end = Instant::now() + grace;
             while lock(&self.process).is_running() && Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
         self.alive.store(false, Ordering::Release);
-        lock(&self.process).terminate(Duration::from_millis(500));
+        lock(&self.process).terminate(Duration::from_millis(500))
     }
 
     /// Arms a wall-clock cap that runs from now, in addition to [`LaunchOptions::max_lifetime`] (which runs from the spawn):

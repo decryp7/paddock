@@ -189,6 +189,9 @@ fn read_bounded(path: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
+/// Why only the pid, never a start time (ADR NEW-owned-records P11, A15): a reused pid keeps a stale discovery file readable, and
+/// the connect to its port then fails and says so; the file's `startedAt` has no declared resolution, so comparing it would turn a
+/// live Pitwall into a "stale" one. A leak of one small file is the cheaper mistake.
 /// Whether process `pid` exists (any user). When the process table cannot be read the answer is "yes" (a discovery file is
 /// never judged stale on a failed read); that failure is permanent, so it is logged once.
 pub fn pid_alive(pid: u32) -> bool {

@@ -9,7 +9,6 @@
  "icons": true,
  "ciImage": true,
  "paddockDev": true,
- "docs": false,
  "apps": [
   "x",
   "y",
@@ -29,7 +28,12 @@
    "ui"
   ]
  },
- "packages": {},
+ "packages": {
+  "apps/x/app/src-tauri": [],
+  "apps/z/app/src-tauri": [],
+  "crates": []
+ },
+ "cargoOnly": [],
  "why": {
   "app:x": [
    "everything (no base)"
@@ -47,8 +51,7 @@
    "everything (no base)"
   ],
   "conformance": [
-   "everything (no base)",
-   "conformance always runs"
+   "everything (no base)"
   ],
   "crates": [
    "everything (no base)"
@@ -68,5 +71,9 @@
   "ui": [
    "everything (no base)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {}
 }

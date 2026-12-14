@@ -13,6 +13,30 @@
 #
 # Sourced (`. boot-volume.sh`) it only defines the functions: job-tmpdir.sh uses volume_is_external. Rust tests reach the same
 # rule through paddock_testkit::boot_volume, which runs this script. Runs under macOS' bash 3.2.
+# A `df`, `diskutil` or `getconf` that fails says how on stderr (`probe`, ER-27): its status hid a stand-in killed by signal 9.
+
+# probe <what> <command> [<arg>...]: runs the command with its standard output passed on and returns its status. When it fails it
+# says how, on standard error, in one line (ER-27), in the words of `ci_tool::probe_failure` in tools/paddock-dev, so a shell step and
+# its Rust port print the same line:
+#   `<what> failed (exit N|signal N): <its last 4 non-blank standard-error lines>` (a status above 128 is bash's 128 + the signal);
+#   `<what> could not start: <command> is not installed on this runner (or not on PATH).` (127: not found).
+# Also sourced by host/host-tools.sh for its version probe.
+probe() {
+  local what="$1" errf rc=0 how tail=''
+  shift
+  errf="$(mktemp "${TMPDIR:-/tmp}/probe.XXXXXX" 2>/dev/null)" || errf=''
+  "$@" 2>"${errf:-/dev/null}" || rc=$?
+  if [ "$rc" = 127 ]; then
+    echo "$what could not start: $1 is not installed on this runner (or not on PATH)." >&2
+  elif [ "$rc" != 0 ]; then
+    if [ "$rc" -gt 128 ]; then how="signal $((rc - 128))"; else how="exit $rc"; fi
+    if [ -n "$errf" ]; then tail="$(grep -v '^[[:space:]]*$' "$errf" | tail -n 4 | tr '\n' ' ')"; fi
+    tail="${tail% }"
+    echo "$what failed ($how)${tail:+: $tail}" >&2
+  fi
+  if [ -n "$errf" ]; then rm -f "$errf"; fi
+  return "$rc"
+}
 
 # nearest_existing <path>: the path itself when it is a folder, else its nearest existing parent folder ("." for a bare
 # relative name, "/" at the top). A folder that is about to be made sits on the volume of that parent.
@@ -36,9 +60,9 @@ volume_is_external() {
     echo "boot-volume: cannot judge $1: its folder $base cannot be entered; treated as internal" >&2
     return 1
   }
-  mount="$(df -P "$dir" 2>/dev/null | awk 'NR==2 { $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }')"
+  mount="$(probe "boot-volume: df -P $dir" df -P "$dir" | awk 'NR==2 { $1=$2=$3=$4=$5=""; sub(/^ +/, ""); print }')" || mount=""
   [ -n "$mount" ] || { echo "boot-volume: cannot judge $dir: df names no mount; treated as internal" >&2; return 1; }
-  plist="$(diskutil info -plist "$mount" 2>/dev/null)" || return 1
+  plist="$(probe "boot-volume: diskutil info -plist $mount" diskutil info -plist "$mount")" || return 1
   printf '%s\n' "$plist" | awk '/<key>Internal<\/key>/ { getline; if ($0 ~ /<false\/>/) found = 1 } END { exit found ? 0 : 1 }'
 }
 
@@ -51,7 +75,7 @@ boot_volume_temp() {
     printf '%s\n' "$dir"
     return 0
   fi
-  user="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || user=""
+  user="$(probe "boot-volume: getconf DARWIN_USER_TEMP_DIR" getconf DARWIN_USER_TEMP_DIR)" || user=""
   user="${user%/}"
   case "$user" in
     /*)

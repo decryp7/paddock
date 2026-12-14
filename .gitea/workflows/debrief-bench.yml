@@ -50,13 +50,15 @@ jobs:
         working-directory: .
     steps:
       # A scheduled run ends early while a train is in CI (ADR 0093 amendment 2026-11-12); the action needs the checkout.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: github.event_name == 'schedule'
       - id: train
         if: github.event_name == 'schedule'
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief-bench.yml
+          # Ends while Debrief is not in docs/ci-active-apps.toml's `active` (user, 2026-11-25); active again needs no edit here.
+          app: debrief
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # Exact-key lookup only: nothing is downloaded. The marker is saved by the nightly-mark job after a fully green run.
@@ -67,6 +69,14 @@ jobs:
           path: .nightly-green
           key: debrief-bench-nightly-green-${{ github.sha }}
           lookup-only: true
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.green.outcome != 'skipped'
+        with:
+          name: bench-green
+          key: debrief-bench-nightly-green-${{ github.sha }}
+          hit: ${{ steps.green.outputs.cache-hit }}
+          matched: ${{ steps.green.outputs.cache-matched-key }}
+          saved: n/a
 
       - name: Decide
         id: plan
@@ -101,14 +111,15 @@ jobs:
       # `./dev` building itself first included. RUSTUP_TOOLCHAIN outranks the file and is set for every step of the job.
       RUSTUP_TOOLCHAIN: stable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in ci_build_jobs.rs: Linux 6 jobs on 30 cores).
+      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
       - uses: ./.gitea/actions/build-jobs
 
       # Restore and save separately, with the run id in the saved key: a fixed key can never be updated once it
       # exists, and a failing run still warms the cache (see build.yml).
       - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache2
         with:
           path: |
             ~/.cargo/registry
@@ -116,14 +127,31 @@ jobs:
             apps/debrief/target
           key: bench-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
           restore-keys: bench-${{ runner.os }}-
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache2.outcome != 'skipped'
+        with:
+          name: bench-target
+          key: bench-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}
+          hit: ${{ steps.cache2.outputs.cache-hit }}
+          matched: ${{ steps.cache2.outputs.cache-matched-key }}
+          saved: n/a
 
       # The store crates link the official prebuilt libduckdb (ADR 0014): fetched once per version, SHA-256 pinned,
       # so every job that builds the workspace links it (a test that is skipped still has to link).
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache3
         if: runner.os != 'Windows'
         with:
           path: ~/.cache/debrief-libduckdb
           key: libduckdb-${{ runner.os }}-${{ hashFiles('apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh') }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache3.outcome != 'skipped'
+        with:
+          name: libduckdb
+          key: libduckdb-${{ runner.os }}-${{ hashFiles('apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh') }}
+          hit: ${{ steps.cache3.outputs.cache-hit }}
+          matched: ${{ steps.cache3.outputs.cache-matched-key }}
+          saved: pending
 
       - name: libduckdb (prebuilt, pinned SHA-256)
         shell: bash
@@ -148,6 +176,7 @@ jobs:
         run: cargo bench -p debrief-core --bench engine -- --quick
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache4
         if: always()
         with:
           path: |
@@ -155,10 +184,16 @@ jobs:
             ~/.cargo/git
             apps/debrief/target
           key: bench-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache4.outcome != 'skipped'
+        with:
+          name: bench-target
+          key: bench-${{ runner.os }}-${{ hashFiles('apps/debrief/Cargo.lock') }}-${{ github.run_id }}
+          save-outcome: ${{ steps.cache4.outcome }}
 
       - name: Upload criterion report
         if: always()
-        uses: actions/upload-artifact@v3
+        uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
         with:
           name: criterion-report
           path: apps/debrief/target/criterion
@@ -180,18 +215,27 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in ci_build_jobs.rs: Linux 6 jobs on 30 cores).
+      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
       - uses: ./.gitea/actions/build-jobs
 
       # The store crates link the official prebuilt libduckdb (ADR 0014): fetched once per version, SHA-256 pinned,
       # so every job that builds the workspace links it (a test that is skipped still has to link).
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache5
         if: runner.os != 'Windows'
         with:
           path: ~/.cache/debrief-libduckdb
           key: libduckdb-${{ runner.os }}-${{ hashFiles('apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh') }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache5.outcome != 'skipped'
+        with:
+          name: libduckdb
+          key: libduckdb-${{ runner.os }}-${{ hashFiles('apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh') }}
+          hit: ${{ steps.cache5.outputs.cache-hit }}
+          matched: ${{ steps.cache5.outputs.cache-matched-key }}
+          saved: pending
 
       - name: libduckdb (prebuilt, pinned SHA-256)
         shell: bash
@@ -213,9 +257,18 @@ jobs:
           esac
 
       - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache6
         with:
           path: ~/.cache/debrief-bench-corpus
           key: store-bench-corpus-v1
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache6.outcome != 'skipped'
+        with:
+          name: bench-corpus
+          key: store-bench-corpus-v1
+          hit: ${{ steps.cache6.outputs.cache-hit }}
+          matched: ${{ steps.cache6.outputs.cache-matched-key }}
+          saved: pending
 
       - name: Import, index and reads at 10M events (budgets asserted)
         env:
@@ -224,14 +277,14 @@ jobs:
         # 0.5 s / 300 MB budgets (DEBRIEF_BENCH_STRICT=1 enforces them once the known misses in ADR 0014 are fixed).
         run: |
           export DEBRIEF_BENCH_DIR="$HOME/.cache/debrief-bench-corpus" DEBRIEF_BENCH_STORE="${RUNNER_TEMP:-/tmp}/debrief-bench-store"
-          cargo test --release -p debrief-store-duck --test bench -- --nocapture
-          cargo test --release -p debrief-store-duck --test bench_reads -- --nocapture
+          cargo nextest run --profile bench --release -p debrief-store-duck --test bench --no-capture
+          cargo nextest run --profile bench --release -p debrief-store-duck --test bench_reads --no-capture
 
       - name: The worker's memory budgets (20 copies of the samples)
         env:
           DEBRIEF_BENCH_COPIES: "20"
         run: |
-          cargo test --release -p debrief-store-worker --test it worker:: -- --nocapture
+          cargo nextest run --profile bench --release -p debrief-store-worker --test it --no-capture worker::
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.
@@ -246,12 +299,28 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green
           echo "${{ github.sha }}" > .nightly-green/sha
 
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache7
         with:
           path: .nightly-green
           key: debrief-bench-nightly-green-${{ github.sha }}
+      - uses: ./.gitea/actions/cache-report
+        if: always() && steps.cache7.outcome != 'skipped'
+        with:
+          name: bench-green
+          key: debrief-bench-nightly-green-${{ github.sha }}
+          save-outcome: ${{ steps.cache7.outcome }}

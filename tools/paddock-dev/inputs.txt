@@ -3,6 +3,8 @@
 # globs. tests/inputs.rs compares the list with `cargo metadata` (normal and build path dependencies only).
 tools/paddock-dev
 crates/Cargo.toml
+crates/paddock-approvals
+crates/paddock-ci-config
 crates/paddock-cli
 crates/paddock-download
 crates/paddock-env
@@ -12,6 +14,8 @@ crates/paddock-limits
 crates/paddock-net
 crates/paddock-proc
 crates/paddock-repo-graph
+crates/paddock-secrets
 crates/paddock-slots
+crates/paddock-throttle
 crates/paddock-workspace-hack
 .cargo/config.toml

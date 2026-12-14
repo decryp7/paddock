@@ -2,6 +2,8 @@
 // sibling into its first paint. Each row declares one entry and what it must not reach, by a static import graph over its sources,
 // followed through the other paddock-ui entries it imports.
 //   - `shell/contributions` (+ `shell/generated`): Debrief M1 paid +19.8 kB of paddock-ui and +41.9 kB of Material for the registry alone.
+//   - `shell/platform`: imports nothing at all (no Angular, no shell entry, so no `$localize` message): Debrief's i18n-debrief catalogue went STALE
+//     (16 `pd.menu.*`/`pd.startup.*` messages) when `keybinding.ts` took `currentPlatform` from `shell/menu`.
 //   - `locale` (loads in plain Node: no Angular, no ngrx, no shell) and `shell/i18n` (no root, Material or page).
 //   - `shell/service` and `shell/storage` carry components of their own, so only their `/page` entry (the Settings page, split out of the
 //     entry) is forbidden to them: the page entry may use the root and Material, the entry that others import may not reach it.
@@ -20,6 +22,8 @@ const ROOT = (s) => s === PREFIX;
 export const LIGHT_ENTRIES = {
   'shell/contributions': { forbid: [ROOT, isMaterial, (s) => s === `${PREFIX}/shell`] },
   'shell/generated': { forbid: [ROOT, isMaterial, (s) => s === `${PREFIX}/shell`] },
+  // The platform question alone (`currentOs`, `currentPlatform`): Debrief's key hints and the demo's traffic lights need it without the menu or startup code and their messages.
+  'shell/platform': { forbid: [() => true] },
   locale: { forbid: [ROOT, isMaterial, (s) => s.startsWith('@angular/') || s.startsWith('@ngrx') || s.includes('/shell')] },
   'shell/i18n': { forbid: [ROOT, isMaterial, (s) => s === `${PREFIX}/shell/i18n/page`] },
   'shell/service': { forbid: [(s) => s === `${PREFIX}/shell/service/page`] },

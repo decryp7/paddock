@@ -172,12 +172,16 @@ impl Runner {
     #[allow(clippy::disallowed_methods)]
     fn rust(&self, input: &Input, extra: &[(&str, &str)]) -> Result {
         self.reset();
+        // An empty backend leaves the flag out: the command's own default (s3, user decision 2026-11-21) is what runs.
+        let backend: Vec<&str> = if input.backend.is_empty() {
+            vec![]
+        } else {
+            vec!["--sccache-backend", input.backend]
+        };
         let r = crate::dev_bin::command()
+            .args(["ci", "setup-rust"])
+            .args(backend)
             .args([
-                "ci",
-                "setup-rust",
-                "--sccache-backend",
-                input.backend,
                 "--sccache-redis-db",
                 input.db,
                 "--tauri-linux-deps",
@@ -207,13 +211,13 @@ fn write_shim(path: &Path, calls: &Path, fail: Fail) {
             .appends_with(&calls.with_file_name("tokens").display().to_string(), "tok={env:PADDOCK_DEV_TOKEN}\n")
             .appends_with(
                 &calls.display().to_string(),
-                "{args} port={env:SCCACHE_SERVER_PORT} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL}\n",
+                "{args} port={env:SCCACHE_SERVER_PORT} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL} conf={env:SCCACHE_CONF}\n",
             )
     };
     let mut shim = StandIn::new(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap())
         .exact_name()
         .answers(base())
-        .when_args(&["--version"], base().stdout("sccache 0.19.0"));
+        .when_args(&["--version"], base().stdout("sccache 0.20.1"));
     if let Fail::On(first) = fail {
         shim = shim.when_args(&[first], base().exit(1));
     }
@@ -253,6 +257,14 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
     let r = Runner::new(Some(Fail::Never));
     let (_, rs) = same(&r, &LOCAL, &[], true);
     assert!(rs.env.contains("RUSTC_WRAPPER=sccache\nCARGO_INCREMENTAL=0\n"), "{}", rs.env);
+    // The variables sccache hashes into every key, as CI's key class and the local shim have them (local_sccache::CI_KEY_ENV).
+    for (k, v) in paddock_ci_config::settings::sccache::CI_KEY_ENV {
+        assert!(
+            rs.env.lines().any(|l| l == format!("{k}={v}")),
+            "{k} is exported to every later step: {}",
+            rs.env
+        );
+    }
     assert!(
         !rs.env.contains("__CARGO_"),
         "cargo's build-dir layout is changed on Windows only: {}",
@@ -286,6 +298,30 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         &[("PADDOCK_CI_SLOTS", "40"), ("PADDOCK_CI_SCCACHE_GB", "not-a-number")],
         true,
     );
+}
+
+/// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
+/// directories and keep the manifest paths verbatim, to the server (its start call) and to every later step.
+#[test]
+fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_paths_stay_verbatim() {
+    let r = Runner::new(Some(Fail::Never));
+    let extra = [
+        ("GITHUB_WORKSPACE", "/w/job-1234/"),
+        ("PADDOCK_WORKSPACE", "/ci/src/paddock-checkout-macOS-s1"),
+        ("PADDOCK_BUILD_FOLDER", "/ci/target-crates-s1"),
+    ];
+    let (_, rs) = same(&r, &LOCAL, &extra, true);
+    assert!(
+        rs.env.contains(
+            "SCCACHE_BASEDIRS=/ci/src/paddock-checkout-macOS-s1:/w/job-1234:/ci/target-crates-s1\n\
+             SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH\n"
+        ),
+        "{}",
+        rs.env
+    );
+    // Without a checkout variable there is nothing to name: no variable, no empty base.
+    let (_, rs) = same(&r, &LOCAL, &[], true);
+    assert!(!rs.env.contains("SCCACHE_BASEDIRS"), "{}", rs.env);
 }
 
 #[test]
@@ -488,13 +524,40 @@ fn redis_is_used_when_asked_for_or_when_auto_has_an_endpoint() {
 }
 
 #[test]
-fn a_server_that_does_not_start_or_answer_leaves_the_wrapper_unset_and_the_step_green() {
-    for shim in ["--start-server", "--show-stats"] {
+fn a_server_that_does_not_start_or_answer_is_tried_twice_then_the_job_is_plainly_uncached_and_says_why() {
+    for (shim, cause) in [("--start-server", "start-failed-twice"), ("--show-stats", "no-answer-after-start")] {
         let r = Runner::new(Some(Fail::On(shim)));
         let (_, rs) = same(&r, &LOCAL, &[], true);
-        assert_eq!((rs.code, rs.env.as_str()), (0, ""), "{shim}");
+        // No wrapper, no port, no conf: only the state, so the stats step reads "not measured", never the default port's numbers (ER-33, ER-51).
+        assert_eq!(
+            (rs.code, rs.env.as_str()),
+            (0, format!("PADDOCK_SCCACHE_STATE=off:{cause}\n").as_str()),
+            "{shim}"
+        );
         assert!(rs.out.contains("::warning::the sccache server did not start"), "{}", rs.out);
+        assert_eq!(rs.calls.matches("--start-server").count(), 2, "one retry, no more: {}", rs.calls);
+        assert!(rs.out.contains(cause), "the cause is in the log: {}", rs.out);
     }
+}
+
+#[test]
+fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_and_the_jobs_env() {
+    let r = Runner::new(Some(Fail::Never));
+    let (sh, rs) = same(&r, &LOCAL, &[], true);
+    for res in [&sh, &rs] {
+        let conf = res
+            .env
+            .lines()
+            .find_map(|l| l.strip_prefix("SCCACHE_CONF="))
+            .unwrap_or_else(|| panic!("SCCACHE_CONF is in the job's env: {}", res.env));
+        let text = std::fs::read_to_string(conf).unwrap_or_else(|e| panic!("the conf {conf}: {e}"));
+        assert_eq!(text.trim(), "server_startup_timeout_ms = 30000", "{conf}");
+        assert!(res.env.contains("SCCACHE_SERVER_PORT="), "the job's own port: {}", res.env);
+        assert!(!res.env.contains("PADDOCK_SCCACHE_STATE"), "{}", res.env);
+    }
+    // The server's own start sees the conf too (the client's wait is read there, from the file named by SCCACHE_CONF).
+    let start = rs.calls.lines().find(|l| l.starts_with("--start-server")).unwrap();
+    assert!(!start.trim_end().ends_with("conf="), "the start call has SCCACHE_CONF: {start}");
 }
 
 #[test]
@@ -547,7 +610,7 @@ fn without_sccache_the_job_builds_without_the_cache() {
     // The runner class of these cases is macOS: on an arm64 host it has a pin and the download fails; on another host there is
     // no pin. Both are a warning, in the shell and here.
     assert!(
-        rs.out.contains("::warning::could not download sccache 0.19.0")
+        rs.out.contains("::warning::could not download sccache 0.20.1")
             || rs.out.contains("::warning::no pinned sccache release for macOS"),
         "{}",
         rs.out
@@ -602,7 +665,7 @@ fn a_runner_without_a_pinned_release_is_the_same_warning_in_both() {
 #[test]
 fn a_pinned_copy_in_the_tool_cache_is_put_on_path_and_used() {
     let r = Runner::new(None);
-    let pinned = r.root.join("tools/sccache/0.19.0");
+    let pinned = r.root.join("tools/sccache/0.20.1");
     std::fs::create_dir_all(&pinned).unwrap();
     write_shim(&pinned.join("sccache"), &r.calls, Fail::Never);
     let (os, has_pin) = host_runner();
@@ -635,19 +698,19 @@ fn a_download_with_the_wrong_checksum_fails_the_step() {
         _ => return,
     };
     let os = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
-    let rel = r.root.join("no-releases/v0.19.0");
+    let rel = r.root.join("no-releases/v0.20.1");
     std::fs::create_dir_all(&rel).unwrap();
-    std::fs::write(rel.join(format!("sccache-v0.19.0-{target}.tar.gz")), b"not an archive").unwrap();
+    std::fs::write(rel.join(format!("sccache-v0.20.1-{target}.tar.gz")), b"not an archive").unwrap();
     let rs = r.rust(&LOCAL, &[("RUNNER_OS", os)]);
     assert_eq!(rs.code, 1, "{}", rs.out);
     assert!(
-        rs.out.contains(&format!("::error::sccache 0.19.0 checksum mismatch for {target}")),
+        rs.out.contains(&format!("::error::sccache 0.20.1 checksum mismatch for {target}")),
         "{}",
         rs.out
     );
     assert!(rs.out.contains("Next step:"), "{}", rs.out);
     assert_eq!(rs.path, "", "nothing is put on PATH");
-    assert!(!r.root.join("tools/sccache/0.19.0/sccache").exists());
+    assert!(!r.root.join("tools/sccache/0.20.1/sccache").exists());
 }
 
 #[test]
@@ -719,7 +782,7 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
 #[test]
 fn on_a_windows_host_a_pinned_copy_in_the_tool_cache_is_used() {
     let r = Runner::new(None);
-    let pinned = r.root.join("tools/sccache/0.19.0");
+    let pinned = r.root.join("tools/sccache/0.20.1");
     std::fs::create_dir_all(&pinned).unwrap();
     write_shim(&pinned.join("sccache.exe"), &r.calls, Fail::Never);
     let rs = r.rust(&LOCAL, &[("RUNNER_OS", "Windows"), ("PADDOCK_CI_ASSUME_WINDOWS", "1")]);
@@ -741,7 +804,7 @@ fn on_a_windows_host_a_pinned_copy_in_the_tool_cache_is_used() {
 #[test]
 fn in_a_container_a_pinned_copy_in_the_tool_cache_is_put_on_path() {
     let r = Runner::new(None);
-    let pinned = r.root.join("tools/sccache/0.19.0");
+    let pinned = r.root.join("tools/sccache/0.20.1");
     std::fs::create_dir_all(&pinned).unwrap();
     write_shim(&pinned.join("sccache"), &r.calls, Fail::Never);
     let mount = r.root.join("mount");
@@ -920,6 +983,87 @@ fn a_tag_run_with_a_key_stays_on_the_plain_local_disk() {
         .find(|l| l.starts_with("--start-server"))
         .expect("the server is started");
     assert!(start.contains("chain= ") && start.contains("key= "), "no chain and no key: {start}");
+}
+
+/// No `--sccache-backend` at all: the default is s3, so a job that passes its key uses the local disk first and the store behind it.
+#[test]
+fn the_default_backend_is_s3() {
+    let r = Runner::new(Some(Fail::Never));
+    health_curl(&r, 0);
+    let rs = r.rust(&Input { backend: "", ..S3_INPUT }, &S3_ENV);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    let start = rs
+        .calls
+        .lines()
+        .find(|l| l.starts_with("--start-server"))
+        .expect("the server is started");
+    assert!(
+        start.contains("chain=disk,s3") && start.contains("bucket=sccache-paddock"),
+        "the default is the S3 chain: {start}"
+    );
+    stop_guard(guard_port(&rs.env));
+}
+
+/// The default with no secret passed: the local disk, one notice naming the cause (never a failure).
+#[test]
+fn the_default_without_a_secret_falls_back_to_the_disk_with_a_notice() {
+    let r = Runner::new(Some(Fail::Never));
+    let env: Vec<(&str, &str)> = S3_ENV
+        .iter()
+        .copied()
+        .filter(|(k, _)| !k.contains("KEY") && !k.contains("SECRET"))
+        .collect();
+    let rs = r.rust(&Input { backend: "", ..S3_INPUT }, &env);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(rs.out.contains("::notice::sccache: this workflow passes no S3 key"), "{}", rs.out);
+    assert!(!rs.env.contains("MULTILEVEL") && rs.env.contains("SCCACHE_DIR="), "{}", rs.env);
+}
+
+/// A release or tag run with the default backend: the local disk, whatever key it holds.
+#[test]
+fn the_default_on_a_tag_or_release_run_is_the_plain_local_disk() {
+    for extra in [("GITHUB_REF", "refs/tags/dyno-v1.2.0"), ("PADDOCK_CI_RELEASE", "true")] {
+        let r = Runner::new(Some(Fail::Never));
+        health_curl(&r, 0);
+        let mut env = S3_ENV.to_vec();
+        env.push(extra);
+        let rs = r.rust(&Input { backend: "", ..S3_INPUT }, &env);
+        assert_eq!(rs.code, 0, "{}", rs.out);
+        assert!(
+            rs.out.contains("a release or tag build never reads the shared S3 cache"),
+            "{extra:?}: {}",
+            rs.out
+        );
+        let start = rs
+            .calls
+            .lines()
+            .find(|l| l.starts_with("--start-server"))
+            .expect("the server is started");
+        assert!(
+            start.contains("chain= ") && start.contains("key= "),
+            "{extra:?}: no chain and no key: {start}"
+        );
+        assert!(!rs.env.contains("PADDOCK_S3_GUARD_PORT"), "{}", rs.env);
+    }
+}
+
+/// The shell steps a release, rule 54 or tag run keeps until the release-path lane never use S3, whatever the default or the key
+/// (the cache-poisoning guard: any branch could have written to the shared store). Positive control: without the guard in the
+/// action's `sccache` step this run fails on `s3` as an unknown backend.
+#[test]
+fn the_release_paths_shell_steps_never_use_s3() {
+    let r = Runner::new(Some(Fail::Never));
+    let rs = r.shell(&S3_INPUT, &S3_ENV, true);
+    assert_eq!(rs.code, 0, "{}", rs.out);
+    assert!(
+        rs.out.contains("::notice::sccache-backend s3 is not used by this shell path"),
+        "{}",
+        rs.out
+    );
+    for gone in ["MULTILEVEL", "SCCACHE_BUCKET", "AWS_ACCESS", "AWS_SECRET", "PADDOCK_S3_GUARD_PORT"] {
+        assert!(!rs.env.contains(gone), "$GITHUB_ENV holds `{gone}`:\n{}", rs.env);
+    }
+    assert!(rs.env.contains("SCCACHE_DIR="), "{}", rs.env);
 }
 
 /// A store whose health check fails is not used: the job warns and runs on its local disk (never fails the build).

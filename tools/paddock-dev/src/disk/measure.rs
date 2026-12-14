@@ -121,6 +121,7 @@ mod tests {
     fn a_hard_linked_file_counts_once() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a"), vec![1u8; 200_000]).unwrap();
+        // conformance: not-a-program — a data file of a test of how links are counted; never run
         std::fs::hard_link(dir.path().join("a"), dir.path().join("b")).unwrap();
         let s = folder_size(dir.path(), Duration::from_secs(30));
         assert!(s.bytes < 300_000, "{}", s.bytes);

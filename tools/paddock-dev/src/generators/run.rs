@@ -3,6 +3,7 @@
 //! entry requires, a timeout.
 
 use super::registry::{Cost, Generator};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
@@ -78,7 +79,8 @@ pub struct Spec<'a> {
 
 /// Starts programs; faked in tests.
 pub trait Runner: Sync {
-    /// Runs `argv` in `dir`, ending it after `limit` (the wait for the slot counts).
+    /// Runs `argv` in `dir`, ending it after `limit` of run time: a heavy one's wait for the slot does not count (it is bounded by the
+    /// queue's own stall limit), except through a slot wrapper that is not our `throttle`, which cannot tell its wait from its run.
     fn run(&self, dir: &Path, argv: &[String], limit: Duration, spec: &Spec) -> Ran;
     /// Whether `path` exists (the `requires` of an entry).
     fn exists(&self, path: &Path) -> bool;
@@ -145,16 +147,18 @@ mod command_tests {
 }
 
 /// The real runner: bounded and started through `paddock-proc`. Every check runs with `CARGO_BUILD_JOBS` (the caller's, else 2)
-/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `heavy`.
+/// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `throttle`.
 pub struct Real {
     root: PathBuf,
     env: HashMap<String, String>,
     /// Build-folder roots tried when `PADDOCK_DEV_TARGET_DIR` is not set (`./dev disk`'s configured roots), first that exists.
     default_roots: Vec<PathBuf>,
     /// The heavy built from the tree, held for this whole run (never the shared cache path: see `tool_cache::Held`).
-    built_heavy: OnceLock<Result<crate::tool_cache::Held, String>>,
+    built_throttle: OnceLock<Result<crate::tool_cache::Held, String>>,
     /// The local sccache wrapper (`None`: off, or a test; [`crate::local_sccache`]).
     wrapper: crate::local_sccache::Lazy,
+    /// Who the heavy builds are for: train work takes `throttle`'s priority lane ([`crate::priority`]).
+    priority: crate::priority::Priority,
 }
 
 impl Real {
@@ -176,19 +180,54 @@ impl Real {
             root: root.to_path_buf(),
             env,
             default_roots,
-            built_heavy: OnceLock::new(),
+            built_throttle: OnceLock::new(),
             wrapper: crate::local_sccache::Lazy::off(),
+            priority: crate::priority::Priority::Normal,
         }
     }
 
-    /// The kept build folder of a workspace: `<root>/gen-check/<workspace>`, where the root is `PADDOCK_DEV_TARGET_DIR`, else the
+    /// The same, with its heavy builds for `priority` (train work goes before normal waiters in `throttle`).
+    pub fn with_priority(mut self, priority: crate::priority::Priority) -> Real {
+        self.priority = priority;
+        self
+    }
+
+    /// The kept build folder of a workspace: `<root>/gen-check/<worktree>/<workspace>`, one per worktree (ER-51, AGENTS.md "Build
+    /// folders": a folder shared by trees of different ages lets cargo's mtime check skip a build.rs, train ai), where the root is `PADDOCK_DEV_TARGET_DIR`, else the
     /// first of `./dev disk`'s configured roots that exists. Never inside the checkout and never under `$HOME` (ER-14: the
-    /// internal disk), and never on d8 unless that is what is configured.
+    /// internal disk), and never on a disk that is not configured.
     pub fn target_dir(&self, workspace: &str) -> Result<PathBuf, String> {
-        let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let base = self.build_root()?;
+        let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        let key_dir = base.join("gen-check").join(crate::kept_folders::worktree_key(&self.root));
+        let dir = key_dir.join(if slug == "-" { "root".to_string() } else { slug });
+        if dir.starts_with(&self.root) {
+            return Err(format!(
+                "the build folder {} is inside the checkout; point PADDOCK_DEV_TARGET_DIR outside it",
+                dir.display()
+            ));
+        }
+        // The owner record of the worktree's folder names the worktree it serves: `./dev worktree drop` removes the folder with it and
+        // `./dev disk clean` finds it once the worktree is gone (crate::kept_folders; `docs/kept-folders.toml`, entry `gen-check`).
+        crate::kept_folders::record_owner(&key_dir, "dev:gen-check", &self.root)
+            .map_err(|e| format!("cannot record the owner of the build folder {}: {e}", key_dir.display()))?;
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
+        }
+        Ok(dir)
+    }
+
+    /// The root the kept build folders live under: `PADDOCK_DEV_TARGET_DIR`, else the first of `./dev disk`'s configured roots that
+    /// exists; refused under `$HOME` (ER-14).
+    fn build_root(&self) -> Result<PathBuf, String> {
+        let configured = self
+            .env
+            .get(PADDOCK_DEV_TARGET_DIR.name)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
-            .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto d8 unless configured)")?;
+            .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
         if let Some(home) = self.env.get("HOME").filter(|h| !h.is_empty()).map(PathBuf::from)
             && paddock_env::home_guard::inside_home(&base.to_string_lossy(), &home, &self.root)
         {
@@ -198,23 +237,7 @@ impl Real {
                 home.display()
             ));
         }
-        let slug: String = workspace.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let dir = base.join("gen-check").join(if slug == "-" { "root".to_string() } else { slug });
-        if dir.starts_with(&self.root) {
-            return Err(format!(
-                "the build folder {} is inside the checkout; point PADDOCK_DEV_TARGET_DIR outside it",
-                dir.display()
-            ));
-        }
-        if !dir.exists() {
-            std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make the build folder {}: {e}", dir.display()))?;
-            // The owner record lets `./dev disk` and `safe_remove` know the folder is a build folder of ours.
-            let _ = crate::disk::record::write(
-                &dir,
-                &crate::disk::record::Record::new(crate::disk::record::Kind::Build, "dev:gen-check"),
-            );
-        }
-        Ok(dir)
+        Ok(base)
     }
 }
 
@@ -226,9 +249,18 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
     let text = format!("{}\n{}", o.stderr_text(), o.stdout_text());
     match o.outcome {
         paddock_proc::Outcome::Exited(status) => {
-            if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("heavy ") {
+            if heavy && status.code() == Some(paddock_throttle::exit::RUN_LIMIT) && text.contains("run limit: ") {
+                return Ran::TimedOut;
+            }
+            if heavy
+                && status.code() == Some(paddock_throttle::exit::QUEUE_LIMIT)
+                && let Some(who) = crate::throttle::stall_line_holder(&text)
+            {
+                return Ran::SlotWait(format!("the queue made no progress, held by {who}"));
+            }
+            if heavy && matches!(status.code(), Some(75 | 78)) && text.contains("throttle ") {
                 return Ran::Unavailable(format!(
-                    "heavy gave no slot (status {}): {}",
+                    "throttle gave no slot (status {}): {}",
                     status.code().unwrap_or(0),
                     tail(&text)
                 ));
@@ -239,7 +271,7 @@ pub(super) fn ran_from(o: &paddock_proc::Output, heavy: bool) -> Ran {
                 text,
             }
         }
-        paddock_proc::Outcome::TimedOut => match crate::pre_push::exec::slot_wait(&text).filter(|_| heavy) {
+        paddock_proc::Outcome::TimedOut => match crate::throttle::slot_wait(&text).filter(|_| heavy) {
             Some(w) => Ran::SlotWait(w),
             None => Ran::TimedOut,
         },
@@ -254,21 +286,39 @@ impl Runner for Real {
             Err(why) => return Ran::Unavailable(why),
         };
         let mut full: Vec<String> = Vec::new();
+        // The outer bound of the process: the run's guard, plus the wait for the slot when our `throttle` bounds the two apart.
+        let mut outer = limit;
         if spec.heavy {
             // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
             let mut env = self.env.clone();
-            if let Some(root) = target.parent().and_then(Path::parent) {
-                env.entry("PADDOCK_DEV_TARGET_DIR".into())
+            if let Ok(root) = self.build_root() {
+                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
                     .or_insert_with(|| root.display().to_string());
             }
-            match crate::pre_push::exec::heavy_command_for(
+            match crate::heavy_tool::throttle_command_for(
                 &self.root,
                 &env,
-                &|p| crate::pre_push::exec::on_path(&self.env, p),
-                &self.built_heavy,
+                &|p| crate::pathfind::on_path(&self.env, p),
+                &self.built_throttle,
                 limit,
             ) {
-                Ok(prefix) => full.extend(prefix),
+                // Our `throttle` gets the guard as its run limit (`--run-max`, counted from the slot taken) and bounds the wait apart
+                // (`--queue-stall`: a queue that makes no progress), as the push gate does: the guard is a hang detector for run time
+                // only (ER-12, ER-43). Counted from the start of the wait, it ended generators that queued past it and never ran
+                // (feat/charts-round-10: publish-dry-run waited 1850 s for the slot, then ran in 9 s). The process bound is then only
+                // the backstop of the wait ([`crate::throttle::WAIT_BACKSTOP`]). Another wrapper takes none of these flags: the guard
+                // bounds it from its start, as before.
+                Ok(prefix) if crate::throttle::is_ours(&prefix) => {
+                    full.extend(crate::throttle::with_throttle_flags(
+                        &prefix,
+                        self.priority.is_train(),
+                        crate::throttle::queue_stall(&self.env),
+                        limit,
+                        None,
+                    ));
+                    outer = limit + crate::throttle::WAIT_BACKSTOP + Duration::from_secs(60);
+                }
+                Ok(prefix) => full.extend(crate::throttle::with_priority(&prefix, self.priority.is_train())),
                 Err(why) => return Ran::Unavailable(format!("no machine-wide heavy slot: {why}")),
             }
         }
@@ -307,7 +357,7 @@ impl Runner for Real {
         } else {
             cmd.env("CARGO_TARGET_DIR", &target);
         }
-        match run_bounded(cmd, Limits::new(limit).max_output(1 << 22).stop_on_cap()) {
+        match run_bounded(cmd, Limits::new(outer).max_output(1 << 22).stop_on_cap()) {
             Ok(o) => ran_from(&o, spec.heavy),
             Err(e) => Ran::Unavailable(e.to_string()),
         }
@@ -318,27 +368,7 @@ impl Runner for Real {
     }
 
     fn subject(&self, root: &Path) -> Subject {
-        working_tree(root)
-    }
-}
-
-/// The head and a SHA-256 of the working tree's state (`git diff HEAD` and the untracked files' names): what a generator check
-/// that reads files is a check of. A git that cannot answer gives `unknown`, which no consumer matches to a commit.
-pub fn working_tree(root: &Path) -> Subject {
-    use sha2::{Digest, Sha256};
-    let git = crate::merge_check::git::Git::new(root);
-    let head = git
-        .text(&["rev-parse", "HEAD"])
-        .map(|t| t.trim().to_string())
-        .unwrap_or_else(|_| "unknown".into());
-    let mut h = Sha256::new();
-    for args in [&["diff", "HEAD"][..], &["ls-files", "--others", "--exclude-standard"][..]] {
-        h.update(git.text(args).unwrap_or_default());
-    }
-    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Subject::Files {
-        head: paddock_cli::outcome::Sha::new(head),
-        digest: paddock_cli::outcome::Sha256::new(hex),
+        crate::subject::working_tree(root)
     }
 }
 
@@ -351,7 +381,13 @@ fn tail(text: &str) -> String {
 /// What a tool says when it could not run at all (a missing module, command, subcommand or test target, a build that does not
 /// compile), which is not drift: the check did not look.
 pub fn broken_tool(text: &str) -> Option<&'static str> {
+    // Ordered: the first sign found wins. A missing prerequisite comes before "could not compile", because cargo prints both when the
+    // link of a crate fails for want of it (decision 356: ts-debrief-wire said "does not compile" when libduckdb was missing).
     const SIGNS: [(&str, &str); 11] = [
+        (
+            "library 'duckdb' not found",
+            "libduckdb is not set up; run `./dev worktree ready --needs libduckdb`",
+        ),
         ("ERR_MODULE_NOT_FOUND", "a Node module is missing; run `npm ci`"),
         ("Cannot find module", "a Node module is missing; run `npm ci`"),
         ("command not found", "a program is not installed"),
@@ -361,10 +397,6 @@ pub fn broken_tool(text: &str) -> Option<&'static str> {
         ("could not compile", "the code does not compile"),
         ("no test target named", "the test target does not exist"),
         ("did not match any packages", "the package does not exist"),
-        (
-            "library 'duckdb' not found",
-            "libduckdb is not set up; run `cargo xtask libduckdb` in apps/debrief",
-        ),
         ("error: unexpected argument", "the command line is wrong"),
     ];
     SIGNS.iter().find(|(sign, _)| text.contains(sign)).map(|(_, why)| *why)
@@ -393,6 +425,8 @@ pub struct Checked {
     pub took: Duration,
     /// How long its build phase took (`None`: the entry has no build, or it never started).
     pub built: Option<Duration>,
+    /// The entry's `needs`: the prerequisites a NOT MEASURED result names in its next step.
+    pub needs: Vec<String>,
 }
 
 /// Runs the checks of `due` in `root`: the fast ones up to [`PARALLEL`] at a time, then the heavy ones one by one. Results are
@@ -428,6 +462,7 @@ pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn 
                 outcome: Outcome::NotMeasured(Reason::new("the check did not run (a worker ended early)")),
                 took: Duration::ZERO,
                 built: None,
+                needs: g.needs.clone(),
             })
         })
         .collect()
@@ -472,6 +507,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
         outcome,
         took,
         built,
+        needs: g.needs.clone(),
     };
     if let Some(missing) = g.requires.iter().find(|r| !runner.exists(&root.join(r))) {
         let c = done(
@@ -547,8 +583,7 @@ fn one(root: &Path, g: &Generator, runner: &dyn Runner, subject: &Subject, log: 
                 Ran::Exited { code, tail, text } => classify_failure(g, code, &tail, &text),
                 Ran::Unavailable(why) => not(why),
                 Ran::SlotWait(who) => not(format!(
-                    "it waited {} s, the hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-                    limit(g.cost).as_secs()
+                    "it never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
                 )),
                 Ran::TimedOut => not(format!("it did not finish within {} s and was ended", limit(g.cost).as_secs())),
                 Ran::OutputCap => not("it wrote more output than the cap (4 MiB) and was ended".into()),
@@ -575,8 +610,7 @@ fn build_failed(ran: Ran) -> Option<String> {
         )),
         Ran::Unavailable(why) => Some(format!("the build phase could not start: {why}")),
         Ran::SlotWait(who) => Some(format!(
-            "the build phase waited {} s, its hang guard, for the machine-wide heavy slot and never started ({who}); run it again when the machine is quieter",
-            build_limit().as_secs()
+            "the build phase never got the machine-wide heavy slot ({who}); run it again when the machine is quieter"
         )),
         Ran::TimedOut => Some(format!(
             "the build phase did not finish within {} s, its own bound, and was ended. Next: build it once by hand to see why",
@@ -598,6 +632,17 @@ mod tests {
         assert!(broken_tool("error: no test target named `shell`").is_some());
         assert!(broken_tool("error: no such command: `hakari`").is_some());
         assert_eq!(broken_tool("messages.xlf is stale"), None);
+    }
+
+    /// Decision 356: a link that fails for a missing libduckdb also prints `could not compile`; the answer names the prerequisite and the
+    /// command that makes it, never "the code does not compile" (seen: ts-debrief-wire in a worktree without libduckdb).
+    #[test]
+    fn a_missing_libduckdb_is_named_as_the_prerequisite_even_when_cargo_says_it_could_not_compile() {
+        let cargo = "  = note: ld: library 'duckdb' not found\nerror: could not compile `debrief-store` (lib) due to 1 previous error";
+        assert_eq!(
+            broken_tool(cargo),
+            Some("libduckdb is not set up; run `./dev worktree ready --needs libduckdb`")
+        );
     }
 
     #[test]

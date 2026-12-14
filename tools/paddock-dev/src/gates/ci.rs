@@ -9,6 +9,7 @@
 use super::expr::{self, Lookup, Tri, Val};
 use super::shell;
 use super::yaml::{self, Node};
+use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS};
 use serde_json::Value as Json;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -116,6 +117,8 @@ pub struct Sources {
     pub root_contracts: BTreeMap<String, String>,
     /// The register's `[vars]` (repository variables as CI sets them).
     pub vars: BTreeMap<String, String>,
+    /// `.gitea/exit-tools.toml`: the tools that turn an exit code into a step's verdict (see [`shell::ExitTools`]).
+    pub exit_tools: String,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -235,15 +238,12 @@ fn parse_matrix(n: &Node) -> Matrix {
                     m.axes.push(("shard".to_string(), vec!["1".to_string()]));
                 }
                 // The crate and paddock-dev legs of ci.yml: every OS unless a rerun of the earlier run's failures narrows them (the
-                // plan step writes PLAN_OS_LEGS otherwise), so the model runs them on all three.
+                // planner writes the whole set otherwise: plan_ci::OS_LEGS), so the model runs them on all three.
                 Some(t)
                     if t.contains("fromJSON(needs.plan.outputs.crate_legs)")
                         || t.contains("fromJSON(needs.plan.outputs.paddock_dev_legs)") =>
                 {
-                    m.axes.push((
-                        "os".to_string(),
-                        ["ubuntu-latest", "windows-latest", "macos-latest"].map(String::from).to_vec(),
-                    ));
+                    m.axes.push(("os".to_string(), crate::plan_ci::os_legs()));
                 }
                 Some(_) => m.include.push(BTreeMap::from([("__unresolved".to_string(), "true".to_string())])),
                 None => m.include.extend(v.items().iter().map(|i| {
@@ -403,6 +403,8 @@ pub const LEG_KEYS: &[&str] = &[
     "rust",
     "ui",
     "filter",
+    "host_packages",
+    "host_filter",
     "e2e_checks",
     "e2e_shard",
     "e2e_leg",
@@ -456,9 +458,17 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
             .to_string()
     };
     let flag = |b: bool| if b { "true" } else { "false" }.to_string();
+    // A malformed `hostTests` is an error here as in `plan_ci::matrix`, never a silent "not scoped".
+    // The gate binds the leg keys and the workflow wiring, not the package lists: the placement derived from the code is not read here.
+    let host = crate::host_tests::read(
+        contract,
+        &format!("apps/{app}/paddock.ci.json"),
+        &crate::host_tests::Derived::default(),
+    )?;
     let mut legs: Vec<BTreeMap<String, String>> = Vec::new();
     for os in oses {
         let linux = os == LINUX;
+        let host_scope = host.as_ref().map(|h| h.scope(&os)).unwrap_or_default();
         let m: BTreeMap<String, String> = [
             ("app", app.to_string()),
             ("os", os.clone()),
@@ -479,6 +489,8 @@ fn app_legs(app: &str, contract: &Json, webkit: bool) -> Result<Vec<BTreeMap<Str
                     join_lines(contract, "hostRustChecks")
                 },
             ),
+            ("host_packages", host_scope.packages.join(" ")),
+            ("host_filter", host_scope.filter.clone()),
             ("ui_checks", if linux { join_lines(contract, "ui") } else { String::new() }),
             (
                 "angular_dir",
@@ -699,6 +711,7 @@ struct Walker<'a> {
     contracts: &'a BTreeMap<String, Json>,
     root_contracts: &'a BTreeMap<String, Json>,
     vars: &'a BTreeMap<String, String>,
+    exit_tools: &'a shell::ExitTools,
     root: String,
     lines: BTreeMap<LineKey, RunLine>,
     workflows: Reach,
@@ -948,7 +961,8 @@ impl Walker<'_> {
         }
         out.extend(m.include.iter().cloned());
         if m.app_legs {
-            let webkit = ctx.level != Level::Branch;
+            // The WebKit legs: a tag, the nightly and a manual ask (plan_ci::wants_webkit), never a branch or a push to main.
+            let webkit = !matches!(ctx.level, Level::Branch | Level::Main);
             for (name, c) in self.contracts {
                 match app_legs(name, c, webkit) {
                     Ok(legs) => out.extend(legs),
@@ -1050,13 +1064,14 @@ impl Walker<'_> {
                 .as_deref()
                 .or(self.default_shell.as_deref())
                 .is_some_and(|sh| sh.starts_with("bash"));
-            let cmds = shell::commands_with(
+            let cmds = shell::commands_with_tools(
                 &text,
                 wd,
                 shell::Opts {
                     pipefail,
                     lines_checked: false,
                 },
+                self.exit_tools,
             );
             for c in cmds {
                 self.emit(
@@ -1139,9 +1154,9 @@ impl Walker<'_> {
                     if project == "conformance"
                         && let Some(a) = contract.and_then(|c| crate::ci_run::contract::conformance_args(c).ok())
                     {
-                        env.insert("PADDOCK_CONFORMANCE_ARGS".into(), a[1..].join(" "));
+                        env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
                         if let Some(r) = contract.and_then(|c| crate::ci_run::contract::conformance_rust_args(c).ok()) {
-                            env.insert("PADDOCK_CONFORMANCE_RUST_ARGS".into(), r.join(" "));
+                            env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), r.join(" "));
                         }
                     }
                     for c in shell::commands(&list.join("\n"), Some(String::new())) {
@@ -1370,6 +1385,13 @@ pub fn build(src: &Sources) -> CiModel {
                 .push((format!("{project}/paddock.ci.json"), format!("not valid JSON: {e}"))),
         }
     }
+    let exit_tools = match shell::ExitTools::parse(&src.exit_tools) {
+        Ok(t) => t,
+        Err(e) => {
+            model.problems.push((".gitea/exit-tools.toml".to_string(), e));
+            shell::ExitTools::default()
+        }
+    };
     let mut lines: BTreeMap<LineKey, RunLine> = BTreeMap::new();
     let mut workflows = Reach::new();
     let mut action_reach = Reach::new();
@@ -1387,6 +1409,7 @@ pub fn build(src: &Sources) -> CiModel {
                 contracts: &contracts,
                 root_contracts: &root_contracts,
                 vars: &src.vars,
+                exit_tools: &exit_tools,
                 root: path.clone(),
                 lines: BTreeMap::new(),
                 workflows: Reach::new(),
@@ -1437,6 +1460,15 @@ pub fn build(src: &Sources) -> CiModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_malformed_host_tests_is_an_error_of_the_model_not_a_silent_unscoped_leg() {
+        let ok = serde_json::json!({"cargo": ".", "hostTests": {"add": [{"name": "a", "reason": "a reason here"}]}});
+        assert!(app_legs("x", &ok, false).is_ok());
+        let bad = serde_json::json!({"cargo": ".", "hostTests": {"ad": []}});
+        let e = app_legs("x", &bad, false).unwrap_err();
+        assert!(e.contains("apps/x/paddock.ci.json") && e.contains("unknown `hostTests.ad`"), "{e}");
+    }
 
     fn sources(files: &[(&str, &str)]) -> Sources {
         let mut s = Sources::default();
@@ -1591,6 +1623,7 @@ jobs:
             npm: Graph::new(),
             apps: ["x".to_string()].into(),
             configs: [("x".to_string(), serde_json::json!({"cargo": ".", "dir": "apps/x"}))].into(),
+            ..Default::default()
         };
         let plan = serde_json::json!({"all": false, "apps": ["x"], "kinds": {"x": ["rust"]}, "packages": {}});
         let legs = crate::plan_ci::matrix(&plan, &graph, crate::plan_ci::MatrixOpts::default()).unwrap();
@@ -1610,6 +1643,56 @@ jobs:
         assert_eq!(only(&m, "cargo test").cwd.as_deref(), Some("tools/paddock-dev"));
         assert_eq!(only(&m, "cargo fmt").cwd.as_deref(), Some("tools/paddock-dev"));
         assert_eq!(only(&m, "cargo test").line, 14);
+    }
+
+    #[test]
+    fn a_step_that_hands_its_code_to_a_declared_exit_tool_is_gated_and_an_undeclared_one_is_not() {
+        let step = |tool: &str| {
+            format!(
+                "on:\n  pull_request:\njobs:\n  c:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          code=0\n          node a.mjs || code=$?\n          ./dev ci {tool} --code \"$code\" --name x\n"
+            )
+        };
+        let register = "[[tool]]\ncommand = \"ci nextest-exit\"\ncode_flag = \"--code\"\n";
+        let with = |tool: &str, reg: &str| {
+            let mut s = sources(&[(".gitea/workflows/ci.yml", &step(tool))]);
+            s.exit_tools = reg.to_string();
+            let m = build(&s);
+            only(&m, "a.mjs").levels[&Level::Branch]
+        };
+        assert_eq!(with("nextest-exit", register), Status::Gated);
+        // The controls: no register, an undeclared tool in the same shape, a register that is not valid.
+        assert_eq!(with("nextest-exit", ""), Status::ReportOnly);
+        assert_eq!(with("other-exit", register), Status::ReportOnly);
+        let broken = build(&{
+            let mut s = sources(&[(".gitea/workflows/ci.yml", &step("nextest-exit"))]);
+            s.exit_tools = "[[tool]]\ncommand = 1\n".to_string();
+            s
+        });
+        assert!(broken.problems.iter().any(|(p, _)| p == ".gitea/exit-tools.toml"));
+    }
+
+    /// On the real tree: Debrief's "Memory budget" step (`cmd || code=$?` then `./dev ci nextest-exit --code "$code"`) is read as a gate
+    /// through `.gitea/exit-tools.toml`, and the same tree without the register reads it as report-only.
+    #[test]
+    fn tree_debrief_memory_budget_is_gated_by_its_exit_tool() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut src = crate::gates::edge::load_sources(&root).expect("the checkout reads");
+        assert!(!src.exit_tools.is_empty(), "the register file is missing");
+        let status = |src: &Sources| {
+            let m = build(src);
+            let line = m
+                .lines
+                .iter()
+                .find(|l| {
+                    l.text
+                        .contains("--profile bench --release -p debrief-store-duck --test analysis_memory")
+                })
+                .expect("the step is in debrief.yml");
+            line.levels.values().copied().max().unwrap()
+        };
+        assert_ne!(status(&src), Status::ReportOnly);
+        src.exit_tools.clear();
+        assert_eq!(status(&src), Status::ReportOnly);
     }
 
     #[test]

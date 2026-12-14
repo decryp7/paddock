@@ -6,7 +6,7 @@
 #
 # A long Node runner takes the lock for its WHOLE run through `scripts/vm-lock-run.sh <label> -- <command...>`.
 #
-# It is the pattern of tools/macos-vm-smoke.sh: an OS file lock from `./dev ci slot acquire --max 1` (paddock-slots) under ONE
+# It is the pattern of the Tart VM script deleted 2026-12-02 (user decision 207): an OS file lock from `./dev ci slot acquire --max 1` (paddock-slots) under ONE
 # fixed root, so the kernel frees it when the holder dies; there is no stale lock file to break. The holder is a detached
 # process that lives as long as the owner folder made here, which the EXIT trap (and a later acquirer, for a killed script)
 # removes. The holder has NO time cap (--max-hold-secs 0): a chain release runs for hours. Replaced by the VM broker.

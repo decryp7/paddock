@@ -9,35 +9,35 @@
 //! The checkout must be the merge result (the gates run in it, as the generator step does): the integrator has just merged the
 //! member in their own worktree, so HEAD is the merge. Any other checkout is NOT MEASURED, never a pass (ER-33).
 //!
-//! **Report-only until the first green run (ER-41, D3 (a)).** While [`ENFORCED`] is false the result is printed and the exit code
-//! is unchanged, with a `::warning::` line that says the member would be sent back. The first green run on a real train is
-//! recorded in ADR 0098 (WP-1) by the train's head; the change that records it flips [`ENFORCED`], and a failing gate then
-//! exits 5 (a gate that could not look, 6), which is the integrator's cue to take the member out and send it back.
+//! **Blocking since 2026-11-24 (user, recorded in ADR 0098's status).** A failing gate exits 5 (a gate that could not look, 6),
+//! which is the integrator's cue to take the member out and send it back. It was report-only from 2026-11-13 (ER-41, D3 (a)): the
+//! result printed with a `::warning::` and the exit code unchanged; [`ENFORCED`] false restores that.
 
 use super::generator_step::{Step, checkout_problem};
-use super::{Merge, git::Git, short};
+use super::{Merge, short};
+use crate::git::Git;
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::{Exit, Outcome, Severity, Subject};
 use paddock_proc::{Limits, command, run_bounded};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
 
-/// Whether a failing member gate changes the exit code. False until ADR 0098 records the first green run on a real train.
-pub const ENFORCED: bool = false;
+/// Whether a failing member gate changes the exit code: true since the user's decision of 2026-11-24 (ADR 0098's status). No first
+/// green run on a real train was recorded (ER-41's record, D3 (a)): the user flipped it on the check-value audit's evidence instead.
+pub const ENFORCED: bool = true;
 
-/// An outer bound on the gate run (ER-32): `check --pre-push` stops starting rows after its run budget, lets a started row run its row
-/// cap and the grace beyond it (the stack capture), builds `heavy` once at most (its build limit), and waits for the slot and for
-/// build folders at most its queue allowance; this one only ends a hang of the gate itself, so it is that sum and a few minutes more,
-/// never shorter. The sum, from the constants: 15 min budget + 30 min queue allowance + 60 min row cap + 75 s grace + 20 min heavy
-/// build + 5 min slack = 131 min 15 s (it was 20 minutes while the gate's budget was 15, then 110 without the grace and the build).
-const TIMEOUT: Duration = Duration::from_secs(
-    crate::pre_push::exec::BUDGET.as_secs()
-        + crate::pre_push::exec::QUEUE_MAX.as_secs()
-        + crate::pre_push::exec::ROW_CAP.as_secs()
-        + crate::pre_push::exec::CAP_GRACE.as_secs()
-        + crate::pre_push::heavy_tool::BUILD_LIMIT.as_secs()
-        + 5 * 60,
-);
+/// An outer bound on the gate run (ER-32). `check --pre-push` has no total of its own: each row has its own cap on its own run time
+/// ([`ROW_CAP`](crate::throttle::ROW_CAP) and the grace beyond it for the stack capture), and a wait for the heavy slot goes on
+/// while the queue moves and ends only after [`QUEUE_STALL`](crate::throttle::QUEUE_STALL) without progress. So this one only
+/// ends a hang of the gate itself and must never end a healthy run: at least one worst row (a whole wait for the slot, the row cap and
+/// its grace) and one heavy build; the figure is the measured one below.
+///
+/// Measured cause (ER-12, docs/benchmarks.md, "Pre-push heavy queue progress gaps"): the longest push gate run seen is 95 minutes (5,705 s,
+/// the push of fix/push-gate-queue-stall on 2026-11-21: 27 rows passed, each waiting its turn behind other agents' steps; the refused
+/// pushes of the same day ran 33 to 76 minutes); 24 hours is 15 times that. A backstop for a hung gate, not a judgement: the row cap and
+/// the queue's progress end every normal run first.
+const TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What the gates said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,13 +52,14 @@ pub struct GateRun {
 
 /// Starts the fast gates of a checkout against a base.
 pub trait Gates {
-    /// Runs `check --pre-push --member-gate --base <base>` in `root`; an error is a failure to start.
-    fn run(&self, root: &Path, base: &str) -> Result<GateRun, String>;
+    /// Runs `check --pre-push --member-gate --base <base>` in `root`, with `extra` arguments after the member-gate ones (the member's
+    /// slow-row record, `--slow-held-by <sha>`); an error is a failure to start.
+    fn run(&self, root: &Path, base: &str, extra: &[String]) -> Result<GateRun, String>;
 }
 
 /// The program that runs the gates: this tool, or `PADDOCK_MERGE_CHECK_GATES` (tests point it at a stand-in).
 fn program() -> Result<std::path::PathBuf, String> {
-    match std::env::var_os("PADDOCK_MERGE_CHECK_GATES") {
+    match std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name) {
         Some(p) => Ok(p.into()),
         None => crate::tool_cache::self_exe().map_err(|e| format!("this program cannot be found: {e}")),
     }
@@ -68,28 +69,43 @@ fn program() -> Result<std::path::PathBuf, String> {
 pub struct Real;
 
 impl Gates for Real {
-    fn run(&self, root: &Path, base: &str) -> Result<GateRun, String> {
-        let mut cmd = command(program()?);
-        cmd.args(["--json", "check", "--pre-push", "--member-gate", "--base", base, "--root"])
-            .arg(root)
-            .current_dir(root);
-        let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`check --pre-push` could not run: {e}"))?;
-        let code = match out.outcome {
-            paddock_proc::Outcome::Exited(st) => st.code(),
-            _ => None,
-        };
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let wire = stdout
-            .lines()
-            .find(|l| l.starts_with('{'))
-            .and_then(|l| serde_json::from_str(l).ok());
-        let text = format!("{}\n{}", stdout, out.stderr_text());
-        Ok(GateRun {
-            code,
-            text: text.trim().to_string(),
-            wire,
-        })
+    fn run(&self, root: &Path, base: &str, extra: &[String]) -> Result<GateRun, String> {
+        let mut args: Vec<&str> = vec!["--member-gate", "--priority", "train"];
+        args.extend(extra.iter().map(String::as_str));
+        run_pre_push(root, base, &args)
     }
+}
+
+/// Runs `<this tool> --json check --pre-push <extra> --base <base> --root <root>` in `root` and reads what it printed (the member gate
+/// and the static rows of `merge sync-member` differ only in `extra`).
+pub fn run_pre_push(root: &Path, base: &str, extra: &[&str]) -> Result<GateRun, String> {
+    run_pre_push_with(&program()?, root, base, extra)
+}
+
+/// [`run_pre_push`] with the program given (`merge sync-member` runs the sync tip's own `./dev`).
+pub fn run_pre_push_with(program: &Path, root: &Path, base: &str, extra: &[&str]) -> Result<GateRun, String> {
+    let mut cmd = command(program);
+    cmd.args(["--json", "check", "--pre-push"])
+        .args(extra)
+        .args(["--base", base, "--root"])
+        .arg(root)
+        .current_dir(root);
+    let out = run_bounded(cmd, Limits::new(TIMEOUT)).map_err(|e| format!("`check --pre-push` could not run: {e}"))?;
+    let code = match out.outcome {
+        paddock_proc::Outcome::Exited(st) => st.code(),
+        _ => None,
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let wire = stdout
+        .lines()
+        .find(|l| l.starts_with('{'))
+        .and_then(|l| serde_json::from_str(l).ok());
+    let text = format!("{}\n{}", stdout, out.stderr_text());
+    Ok(GateRun {
+        code,
+        text: text.trim().to_string(),
+        wire,
+    })
 }
 
 fn step(exit: Exit, outcome: &str, base: &str, text: Vec<String>, rows: &str) -> Step {
@@ -109,12 +125,22 @@ pub fn not_run(why: &str) -> Step {
     }
 }
 
-/// Runs the gates on the merge `merge` (checked out in `root`) and turns the answer into a step. `enforced` is [`ENFORCED`] outside
-/// the tests.
-pub fn run(root: &Path, git: &Git, merge: &Merge, gates: &dyn Gates, enforced: bool) -> Step {
-    let Some(base) = merge.parents.first() else {
+/// Runs the gates on the merge `merge` (checked out in `root`) and turns the answer into a step. `enforced` is [`ENFORCED`] outside the
+/// tests. They are measured from `base` (`--gates-base`) when given, else from the merge's first parent: the rows of the whole range, so
+/// a later push of the same tree finds a pass record for each of them.
+pub fn run(
+    root: &Path,
+    git: &Git,
+    merge: &Merge,
+    gates: &dyn Gates,
+    enforced: bool,
+    base: Option<&str>,
+    slow: &super::member_slow::Reuse,
+) -> Step {
+    let Some(first) = merge.parents.first() else {
         return not_run("the merge has no parents");
     };
+    let base = base.unwrap_or(first.as_str());
     if let Some((why, next)) = checkout_problem(git, merge) {
         let (level, report_only) = wording(enforced);
         return step(
@@ -127,7 +153,27 @@ pub fn run(root: &Path, git: &Git, merge: &Merge, gates: &dyn Gates, enforced: b
             "",
         );
     }
-    interpret(gates.run(root, base), short(base), enforced, &merge.subject())
+    with_slow(slow, |extra| {
+        interpret(gates.run(root, base, extra), short(base), enforced, &merge.subject())
+    })
+}
+
+/// The member's slow rows (decision 323; ER-33): a red record refuses before any row runs; a green one leaves out exactly the rows it
+/// holds (`--slow-held-by`, which the gate checks against the record again itself); a missing or unfinished one is not held, so the gate
+/// runs them as before and says so. `gate` runs the member gate with the extra arguments.
+fn with_slow(slow: &super::member_slow::Reuse, gate: impl FnOnce(&[String]) -> Step) -> Step {
+    if let Some(refused) = super::member_slow::refusal(slow) {
+        return refused;
+    }
+    let extra: Vec<String> = match slow {
+        super::member_slow::Reuse::Held(record) => vec!["--slow-held-by".into(), record.clone()],
+        _ => Vec::new(),
+    };
+    let mut s = gate(&extra);
+    if let Some(line) = super::member_slow::note(slow) {
+        s.text.insert(0, line);
+    }
+    s
 }
 
 /// What a failure costs: nothing while report-only, the exit code once enforced.
@@ -216,9 +262,9 @@ fn interpret(answer: Result<GateRun, String>, base: &str, enforced: bool, subjec
     }
 }
 
-// Flip ENFORCED only in the change that records the first green train run in ADR 0098 (this fails the build until it is decided).
+// ENFORCED is the user's decision recorded in ADR 0098's status (2026-11-24); turning it off again is a change of that record too.
 #[cfg(test)]
-const _: () = assert!(!ENFORCED);
+const _: () = assert!(ENFORCED);
 
 #[cfg(test)]
 mod tests {
@@ -229,7 +275,7 @@ mod tests {
 
     struct Fake(Result<GateRun, String>);
     impl Gates for Fake {
-        fn run(&self, _root: &Path, _base: &str) -> Result<GateRun, String> {
+        fn run(&self, _root: &Path, _base: &str, _extra: &[String]) -> Result<GateRun, String> {
             self.0.clone()
         }
     }
@@ -289,6 +335,73 @@ mod tests {
             // The next step names the member-gate command: a plain `check --pre-push` skips the audits and would not reproduce the finding.
             assert!(text.contains("`check --pre-push --member-gate --base "), "{text}");
         }
+    }
+
+    /// Records the arguments the gate was started with, and answers clean.
+    #[derive(Default)]
+    struct Spy(std::cell::RefCell<Vec<Vec<String>>>);
+
+    fn spy_run(spy: &Spy) -> impl FnOnce(&[String]) -> Step + '_ {
+        move |extra| {
+            spy.0.borrow_mut().push(extra.to_vec());
+            interpret(
+                Ok(GateRun {
+                    code: Some(0),
+                    text: "ok".into(),
+                    wire: clean().map(|o| serde_json::json!({ "outcome": o })),
+                }),
+                "b",
+                true,
+                &subject(),
+            )
+        }
+    }
+
+    /// Decision 323: a green record of the member's head is reused (the gate is started with `--slow-held-by <record>`); a red one refuses
+    /// before any row runs; a missing or still running one runs the rows itself and says it is not held. Deleting the reuse (an empty
+    /// `extra` for `Held`) turns the first assertion red: the positive control.
+    #[test]
+    fn a_green_slow_record_is_reused_a_red_one_refuses_and_a_missing_or_running_one_runs_the_rows() {
+        use super::super::member_slow::Reuse;
+        let spy = Spy::default();
+        let held = with_slow(&Reuse::Held("abc123def".into()), spy_run(&spy));
+        assert_eq!(
+            spy.0.borrow().last().unwrap(),
+            &["--slow-held-by", "abc123def"],
+            "the green record is passed to the gate"
+        );
+        assert_eq!(held.exit, Exit::Ok);
+        assert!(
+            held.text.join("\n").contains("held by the green record of abc123def"),
+            "{:?}",
+            held.text
+        );
+
+        let spy = Spy::default();
+        let red = with_slow(
+            &Reuse::Red {
+                record: "abc123def".into(),
+                rows: vec!["tests crates".into()],
+            },
+            spy_run(&spy),
+        );
+        assert!(spy.0.borrow().is_empty(), "a red record starts no row");
+        assert_eq!(red.exit, Exit::Findings);
+        assert!(red.text.join("\n").contains("tests crates"), "{:?}", red.text);
+
+        for why in [
+            "no slow-row run is recorded",
+            "the slow rows of x have not finished (a run that was interrupted or is still going)",
+        ] {
+            let spy = Spy::default();
+            let s = with_slow(&Reuse::NotHeld(why.into()), spy_run(&spy));
+            assert_eq!(*spy.0.borrow(), [Vec::<String>::new()], "the gate runs every row itself: {why}");
+            assert!(s.text[0].starts_with("::warning::member slow rows NOT HELD"), "{:?}", s.text);
+            assert_eq!(s.exit, Exit::Ok, "the member's own rows decide, not the missing record");
+        }
+        let spy = Spy::default();
+        with_slow(&Reuse::NotAsked("a branch".into()), spy_run(&spy));
+        assert_eq!(*spy.0.borrow(), [Vec::<String>::new()]);
     }
 
     #[test]
@@ -357,15 +470,20 @@ mod tests {
         }
     }
 
-    /// The member gate's outer bound is never shorter than what the gate allows itself (budget, queue allowance, one row cap with its
-    /// grace, one heavy build): a shorter one would end a healthy long run as "could not run" before the gate's own guards could say
-    /// anything. The written sum (131 min 15 s) is what the constants give.
+    /// The member gate's outer bound is never shorter than one worst row (a whole wait for the slot, then the whole row cap with its
+    /// grace) plus one heavy build: a shorter one would end a healthy long run as "could not run" before the gate's own guards could say
+    /// anything.
     #[test]
     fn the_outer_bound_outlasts_everything_the_gate_allows_itself() {
-        use crate::pre_push::exec::{BUDGET, CAP_GRACE, QUEUE_MAX, ROW_CAP};
-        use crate::pre_push::heavy_tool::BUILD_LIMIT;
-        assert!(TIMEOUT > BUDGET + QUEUE_MAX + ROW_CAP + CAP_GRACE + BUILD_LIMIT, "{TIMEOUT:?}");
-        assert_eq!(TIMEOUT, Duration::from_secs(131 * 60 + 15), "the sum written next to the constant");
+        use crate::heavy_tool::BUILD_LIMIT;
+        use crate::throttle::{CAP_GRACE, ROW_CAP, WAIT_BACKSTOP};
+        let worst_row = ROW_CAP + CAP_GRACE + WAIT_BACKSTOP;
+        assert!(TIMEOUT > worst_row + BUILD_LIMIT + Duration::from_secs(5 * 60), "{TIMEOUT:?}");
+        assert_eq!(
+            TIMEOUT,
+            Duration::from_secs(24 * 60 * 60),
+            "the figure written next to the constant"
+        );
     }
 
     /// The mapping without the checkout precondition.

@@ -8,6 +8,25 @@ pub(crate) const SOURCE: &str = include_str!("pathfind.rs");
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Whether `rel` (a path written in a doc or config, `/`-separated) exists below `root` spelled exactly: every component must match a
+/// directory entry byte for byte. `Path::exists` follows the file system, which is case-insensitive on macOS and Windows, so a link
+/// to `docs/RULES.md` would pass beside `docs/rules.md` there and fail only on Linux CI.
+pub fn exists_exact(root: &Path, rel: &str) -> bool {
+    let mut at = root.to_path_buf();
+    for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if part == ".." {
+            at.push(part);
+            continue;
+        }
+        let listed = std::fs::read_dir(&at).is_ok_and(|mut it| it.any(|e| e.is_ok_and(|e| e.file_name() == part)));
+        if !listed {
+            return false;
+        }
+        at.push(part);
+    }
+    at.exists()
+}
+
 /// The value of `key` in `vars`: exact on Unix, ignoring case on Windows (the real variable is usually `Path`, and `Env` keeps the
 /// spelling the process had). An exact match wins over a differently-cased one.
 pub fn lookup<'a>(vars: &'a BTreeMap<String, String>, key: &str, windows: bool) -> Option<&'a str> {
@@ -75,6 +94,13 @@ pub fn find_program(path: &str, name: &str, windows: bool, extensions: &[String]
     None
 }
 
+/// Whether `program` is on the `PATH` of `env`, by the rule of [`find_program`] (Windows: `PATHEXT`; Unix: the executable bit; absolute
+/// folders only). `command -v` for a job's own environment, one definition for every caller.
+pub fn on_path(env: &std::collections::HashMap<String, String>, program: &str) -> bool {
+    let Some(path) = env.get("PATH") else { return false };
+    find_program(path, program, cfg!(windows), &extensions(env.get("PATHEXT").map(String::as_str))).is_some()
+}
+
 #[cfg(unix)]
 fn is_executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -88,6 +114,18 @@ fn is_executable(_: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exists_exact_needs_every_component_spelled_as_listed() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("docs")).unwrap();
+        std::fs::write(d.path().join("docs/rules.md"), "x").unwrap();
+        let r = d.path();
+        assert!(super::exists_exact(r, "docs/rules.md") && super::exists_exact(r, "docs") && super::exists_exact(r, "./docs/../docs"));
+        assert!(
+            !super::exists_exact(r, "docs/RULES.md") && !super::exists_exact(r, "DOCS/rules.md") && !super::exists_exact(r, "docs/none.md")
+        );
+    }
+
     use super::*;
 
     fn vars(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -103,6 +141,18 @@ mod tests {
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
         }
         let _ = mode;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_the_execute_bit_is_not_on_the_path() {
+        let d = tempfile::tempdir().unwrap();
+        touch(d.path(), "throttle", 0o644);
+        let env = std::collections::HashMap::from([("PATH".to_string(), d.path().to_string_lossy().into_owned())]);
+        assert!(!on_path(&env, "throttle"));
+        touch(d.path(), "throttle", 0o755);
+        assert!(on_path(&env, "throttle"));
+        assert!(!on_path(&std::collections::HashMap::new(), "throttle"), "no PATH, nothing is on it");
     }
 
     fn joined(dirs: &[&Path]) -> String {

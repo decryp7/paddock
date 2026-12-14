@@ -7,21 +7,28 @@
 //! The reader also owns the error paths, so every check that uses it has the same ones on both hosts (ER-21 class "the two hosts
 //! diverge on an error path": C125 in 865498235, then C121 and C124): an allow file that is missing, not JSON, without its list or
 //! with a malformed entry is one unwaivable check-broken finding and nothing else ([`read`]), and a file the check cannot read is a
-//! not-measured error at that file ([`AllowList::read`]). Used by C121, C124 and C125, each declaring the [`Spec`] it reads with in
+//! not-measured error at that file ([`AllowList::read`]). Used by C131, declaring the [`Spec`] it reads with in
 //! [`super::Check::allow_list`]. The port of `conformance/src/util/allow-list.mjs`; `tests/it/check_allow_list.rs` compares the error
 //! paths of every user on both hosts.
 //!
-//! The list only ever shrinks (ER-12, ER-21; C129's baseline has the same rule): the reader compares every entry, counted `count` times,
+//! A rename is not a change to the list: the reader takes git's own rename detection between the merge base and the tree
+//! ([`Ctx::renames`]) and an entry follows its file. An entry written under the old path counts for the new one (and says so in a warning
+//! that asks for the rewrite), and the growth comparison reads the merge base's and the current entries under the paths their files have
+//! now, so a rewritten entry is not growth and needs no approval. The text of a moved file is judged as ever: an entry whose site is no
+//! longer on the line matches nothing, a new offending line is a finding (ER-21: the throttle move re-registered entries by hand).
+//!
+//! The list only ever shrinks (ER-12, ER-21): the reader compares every entry, counted `count` times,
 //! with the list at the merge base (`baseline::growth`, the one comparison C53 and C115 use), and an entry the merge base lacks, or a
 //! raised `count`, is one unwaivable finding at the allow file that needs the user's approval. The comparison runs only on a checkout
 //! (a folder git accepts as a work tree): a tree in memory (a control) or a fixture folder has nothing to compare, and says nothing. In a checkout
 //! where git cannot give a merge base it warns that the rule is not enforced, and in CI it is a not-measured error (ADR 0089), never
 //! silence. The base is the target ref ([`baseline::target_ref`], the one reader of `PADDOCK_BASE_REF`). The growth finding is a
-//! warning only because the checks that use this reader (C121, C124, C125, C130) are report-only themselves (ER-41); the blocking
+//! warning for a report-only user (ER-41) and an error for a blocking one ([`Spec::growth_blocks`]: C131); the blocking
 //! baselines (C53, C71, C104, C115) use the same target ref and stay errors.
 
-use super::baseline::{self, Growth};
+use super::baseline::{self, Growth, Renames};
 use super::finding::Finding;
+use super::growth_approval::{self, Standing};
 use super::outcome::Outcome;
 use super::record::Precondition;
 use super::{CheckOutput, Ctx};
@@ -43,6 +50,9 @@ pub struct Spec {
     pub unseen: &'static str,
     /// The fix of the check-broken finding: how the allow file looks.
     pub restore: &'static str,
+    /// Whether growth against the merge base is an error (a blocking check, ER-41) rather than a warning (a report-only one); the
+    /// JavaScript reader's `growth: 'error'`.
+    pub growth_blocks: bool,
 }
 
 /// The allow list of check `spec` read through `ctx`, with what `parse` reads beside its entries; or, when the file is missing, not
@@ -58,7 +68,7 @@ pub fn read<T>(
         .map(|t| parse(&t))
         .unwrap_or_else(|| Err(format!("{} cannot be read", spec.file)));
     match parsed {
-        Ok((entries, data)) => Ok((AllowList::new(spec, entries), data)),
+        Ok((entries, data)) => Ok((AllowList::new(spec, entries).following(ctx.renames()), data)),
         Err(why) => Err(Box::new(CheckOutput {
             findings: vec![
                 Finding::warn(
@@ -189,6 +199,7 @@ pub struct AllowList {
     hits: Vec<usize>,
     scanned: HashSet<String>,
     unread: HashSet<String>,
+    renames: Rc<Renames>,
 }
 
 impl AllowList {
@@ -201,7 +212,19 @@ impl AllowList {
             hits,
             scanned: HashSet::new(),
             unread: HashSet::new(),
+            renames: Rc::default(),
         }
+    }
+
+    /// The list with its entries following the files `renames` says moved (old path to new).
+    pub fn following(mut self, renames: Rc<Renames>) -> AllowList {
+        self.renames = renames;
+        self
+    }
+
+    /// The path an entry's file has now: the new one when git saw it renamed, else the entry's own.
+    fn at<'a>(&'a self, e: &'a Entry) -> &'a str {
+        self.renames.get(&e.path).map_or(e.path.as_str(), String::as_str)
     }
 
     /// The text of `path`, a file the check looks at, or, when it cannot be read, a not-measured error at that file, which the check
@@ -227,7 +250,7 @@ impl AllowList {
         ))
     }
 
-    /// Passes over `path` after reading it (C125: a file with a NUL byte is not text): it is not scanned, so an entry for it names a
+    /// Passes over `path` after reading it (C131: a file with a NUL byte is not text): it is not scanned, so an entry for it names a
     /// file the check does not read, and it is no probe.
     pub fn skip(&mut self, path: &str) {
         self.scanned.remove(path);
@@ -247,13 +270,13 @@ impl AllowList {
         }
     }
 
-    /// What the list says about one flagged site at `path`: `matches(site)` says whether an entry's `site` names it (C121 and C124:
-    /// the flagged line holds the site's text; C125: the literal starts with the site's whole path components). The site counts on the
+    /// What the list says about one flagged site at `path`: `matches(site)` says whether an entry's `site` names it (C131:
+    /// the flagged line holds the site's text). The site counts on the
     /// first matching entry with room left; when every matching entry is at its count it is [`Admit::Beyond`], and the caller reports
     /// it at its own file and line.
     pub fn admit(&mut self, path: &str, matches: impl Fn(&str) -> bool) -> Admit {
         let named: Vec<usize> = (0..self.entries.len())
-            .filter(|&i| self.entries[i].path == path && matches(&self.entries[i].site))
+            .filter(|&i| self.at(&self.entries[i]) == path && matches(&self.entries[i].site))
             .collect();
         if named.is_empty() {
             return Admit::Unlisted;
@@ -269,31 +292,57 @@ impl AllowList {
 
     /// The one finding about growth against the merge base (see the module): empty when nothing was added or it cannot apply here.
     fn growth_findings(&self, ctx: &Ctx) -> Vec<Finding> {
-        let Spec { id, rule, file, .. } = *self.spec;
+        let Spec {
+            id,
+            rule,
+            file,
+            growth_blocks,
+            ..
+        } = *self.spec;
+        let severity = |id: &str, rule: u32, file: &str, line: usize, message: String, fix: String| {
+            if growth_blocks {
+                Finding::error(id, rule, file, line, message, fix)
+            } else {
+                Finding::warn(id, rule, file, line, message, fix)
+            }
+        };
         if ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
             return Vec::new();
         }
         let current = expand(&self.entries);
         let entries_of = |text: &str| parse(text, file).ok().map(|e| expand(&e));
         let exact = |k: &String| k.clone();
-        match baseline::growth(ctx.root(), &ctx.base_ref(), file, &current, &entries_of, &exact, None) {
+        // An entry key is `path NUL site`: its path follows the file's rename on both sides of the comparison.
+        let rekey = |k: String, map: &Renames| match k.split_once('\0') {
+            Some((p, site)) => format!("{}\u{0}{site}", map.get(p).map_or(p, String::as_str)),
+            None => k,
+        };
+        match baseline::growth_following(ctx.root(), &ctx.base_ref(), file, &current, &entries_of, &exact, None, Some(&rekey)) {
             Growth::Unmeasured(why) => vec![baseline::unmeasured_finding(ctx.in_ci(), id, rule, file, "the allow list", &why)],
-            Growth::Added { added: 0, .. } => Vec::new(),
-            Growth::Added { base, added, .. } => vec![
-                Finding::warn(
-                    id,
-                    rule,
-                    file,
-                    1,
-                    format!(
-                        "the allow list grew: {added} entr{} (counting each `count`) not in {file} at the merge base {}; it may only shrink",
-                        if added == 1 { "y is" } else { "ies are" },
-                        &base[..base.len().min(9)]
-                    ),
-                    "Remove the added entries or lower the raised counts and fix the sites. Growing the list needs the user's approval.",
-                )
-                .unwaivable(),
-            ],
+            Growth::Added { added: 0, .. } => growth_approval::stale_finding(ctx, id, rule).into_iter().collect(),
+            Growth::Added { base, added, fresh, .. } => {
+                let (detail, ask, stage_severity) = match growth_approval::standing(ctx, id, &fresh) {
+                    Standing::Approved => return Vec::new(),
+                    Standing::Stands { detail, ask, severity } => (detail, ask, severity),
+                };
+                vec![growth_approval::at_severity(
+                    severity(
+                        id,
+                        rule,
+                        file,
+                        1,
+                        format!(
+                            "the allow list grew: {added} entr{} (counting each `count`) not in {file} at the merge base {}; it may only shrink{detail}",
+                            if added == 1 { "y is" } else { "ies are" },
+                            &base[..base.len().min(9)]
+                        ),
+                        format!("Remove the added entries or lower the raised counts and fix the sites. Growing the list needs the user's approval. {ask}"),
+                    )
+                    .unwaivable()
+                    .as_base_growth(),
+                    stage_severity,
+                )]
+            }
         }
     }
 
@@ -305,10 +354,22 @@ impl AllowList {
         let Spec { id, rule, file, .. } = *self.spec;
         let mut out = self.growth_findings(ctx);
         let looked = |p: &str| self.scanned.contains(p) || (!self.unread.contains(p) && ctx.read(p).is_none());
+        let moved = |a: &Entry| self.at(a) != a.path;
         let files = ctx.files();
         let run: HashSet<&str> = files.iter().map(String::as_str).collect();
         for (a, &hits) in self.entries.iter().zip(&self.hits) {
-            if run.contains(a.path.as_str()) && !self.scanned.contains(&a.path) && !self.unread.contains(&a.path) {
+            let at = self.at(a);
+            if moved(a) {
+                out.push(Finding::warn(
+                    id,
+                    rule,
+                    file,
+                    1,
+                    format!("allow entry ({}: {}) follows its file, which moved to {at}", a.path, a.site),
+                    format!("Rewrite its `path` in {file} to {at}: a rename is not growth and needs no approval."),
+                ));
+            }
+            if run.contains(at) && !self.scanned.contains(at) && !self.unread.contains(at) {
                 out.push(Finding::warn(
                     id,
                     rule,
@@ -317,7 +378,7 @@ impl AllowList {
                     format!("allow entry ({}: {}) names a file this check does not read", a.path, a.site),
                     format!("Remove it from {file}: no site in that file can need it."),
                 ));
-            } else if hits < a.count && looked(&a.path) {
+            } else if hits < a.count && looked(at) {
                 let (what, fix) = if hits == 0 {
                     ("matches no site".to_string(), format!("Remove it from {file}."))
                 } else {
@@ -353,6 +414,7 @@ mod tests {
         file: FILE,
         unseen: "a site",
         restore: "Restore it.",
+        growth_blocks: false,
     };
 
     fn list(entries: &str) -> AllowList {

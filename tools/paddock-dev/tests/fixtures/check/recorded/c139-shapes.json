@@ -1,0 +1,33 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C139"
+ ],
+ "findings": [
+  {
+   "check": "C139",
+   "severity": "error",
+   "rule": 49,
+   "file": "apps/debrief/app/eslint-suppressions.json",
+   "line": 1,
+   "message": "the check cannot look: not ESLint bulk suppressions (an object of files, rules and counts of at least 1)",
+   "fix": "Restore the file: ESLint bulk suppressions, `{ \"e2e/a.spec.ts\": { \"paddock/e2e-ready-reads\": { \"count\": 1 } } }` (`npx eslint e2e --suppress-rule paddock/e2e-ready-reads` writes it).",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  },
+  {
+   "check": "C139",
+   "severity": "error",
+   "rule": 49,
+   "file": "apps/pitwall/app/eslint-suppressions.json",
+   "line": 1,
+   "message": "the check cannot look: not ESLint bulk suppressions (an object of files, rules and counts of at least 1)",
+   "fix": "Restore the file: ESLint bulk suppressions, `{ \"e2e/a.spec.ts\": { \"paddock/e2e-ready-reads\": { \"count\": 1 } } }` (`npx eslint e2e --suppress-rule paddock/e2e-ready-reads` writes it).",
+   "unwaivable": true,
+   "outcome": "check-broken"
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 0
+}

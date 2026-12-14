@@ -11,8 +11,8 @@
 //!
 //! The tag refusal: [`blocked_by`] answers which ratchet entries block a tag (`dyno-v1.2.0` against `dyno-v*`). The release
 //! path calls `./dev check ipc-endpoints --tag <tag>` on the tag path of `dyno-release.yml` and `pitcrew-release.yml` (ADR 0072,
-//! "M0 plan" item 2 and D8). C58 (ADR 0034's copies check) does not exist on this branch, so the call is declared in those
-//! workflows directly; it moves into C58's tag check when that lands.
+//! "M0 plan" item 2 and D8). The copies check (ADR 0034's, never built) does not exist, so the call is declared in those
+//! workflows directly; it would move into that check's tag run if it were built.
 //!
 //! The scan walks the files git knows (`git ls-files`, tracked and not ignored), not the file system, and fails closed: a
 //! macro whose tokens do not parse as expressions but name a listen identifier is reported as a site of its own kind.
@@ -90,6 +90,12 @@ pub const SCENARIOS: [&str; 13] = [
     "listener-stop-with-client-in-backlog",
     "stop-with-open-connection",
     "mixed-version-peer-ignores-fail0",
+];
+/// The precondition names of `[[precondition_exempt]]` (ADR 0122; kept in step with the harness like [`SCENARIOS`]).
+pub const PRECONDITIONS: [&str; 3] = [
+    "input-queued-when-refused",
+    "peer-not-reading-at-close",
+    "peer-reads-before-reason-deadline",
 ];
 /// The fault kinds of the ratchet file (see [`SCENARIOS`]).
 pub const FAULTS: [&str; 13] = [
@@ -642,6 +648,20 @@ pub struct NotApplicable {
     pub os: String,
 }
 
+/// One `[[precondition_exempt]]` entry: a default precondition of a scenario that does not apply to an endpoint (ADR 0122).
+/// The harness's loader also refuses a precondition the scenario does not declare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreconditionExempt {
+    /// The endpoint id.
+    pub endpoint: String,
+    /// The scenario name.
+    pub scenario: String,
+    /// The precondition name.
+    pub precondition: String,
+    /// Why it does not apply.
+    pub reason: String,
+}
+
 /// The register file.
 #[derive(Debug, Clone, Default)]
 pub struct Register {
@@ -651,6 +671,8 @@ pub struct Register {
     pub out_of_scope: Vec<OutOfScope>,
     /// The scenarios that do not apply, per endpoint.
     pub not_applicable: Vec<NotApplicable>,
+    /// The precondition exemptions.
+    pub precondition_exempt: Vec<PreconditionExempt>,
 }
 
 fn text_of(t: &toml::Table, key: &str) -> String {
@@ -716,10 +738,20 @@ pub fn parse_register(text: &str) -> Result<Register, String> {
             os: text_of(t, "os"),
         })
         .collect();
+    let precondition_exempt = tables(&doc, "precondition_exempt")
+        .into_iter()
+        .map(|t| PreconditionExempt {
+            endpoint: text_of(t, "endpoint"),
+            scenario: text_of(t, "scenario"),
+            precondition: text_of(t, "precondition"),
+            reason: text_of(t, "reason"),
+        })
+        .collect();
     Ok(Register {
         endpoints,
         out_of_scope,
         not_applicable,
+        precondition_exempt,
     })
 }
 
@@ -957,6 +989,28 @@ pub fn findings(root: &Path, sites: &[Site], register: &Register, ratchet: &[Rat
             out.push(format!("{at}: the ratchet lists a fault for a scenario that does not apply."));
         }
     }
+    let mut exempt_seen = BTreeSet::new();
+    for x in &register.precondition_exempt {
+        let at = format!(
+            "{REGISTER}: precondition_exempt {} / {} / {}",
+            x.endpoint, x.scenario, x.precondition
+        );
+        if !exempt_seen.insert((&x.endpoint, &x.scenario, &x.precondition)) {
+            out.push(format!("{at}: listed twice; one entry per endpoint, scenario and precondition."));
+        }
+        if !ids.contains(&x.endpoint) {
+            out.push(format!("{at}: the endpoint is not registered."));
+        }
+        if !SCENARIOS.contains(&x.scenario.as_str()) {
+            out.push(format!("{at}: unknown scenario."));
+        }
+        if !PRECONDITIONS.contains(&x.precondition.as_str()) {
+            out.push(format!("{at}: unknown precondition (one of {}).", PRECONDITIONS.join(", ")));
+        }
+        if x.reason.trim().is_empty() {
+            out.push(format!("{at}: an exemption needs its reason."));
+        }
+    }
     for r in ratchet {
         let at = format!("{RATCHET}: entry {} / {} / {}", r.instance, r.endpoint, r.scenario);
         // The fault's kind decides the instance: the drain that WP-2 defers is WP-2, a logging gap is WP-7, the rest is a row of
@@ -1045,14 +1099,7 @@ pub fn check_with(root: &Path, tick: &dyn Fn()) -> Result<Checked, String> {
 
 /// `./dev check ipc-endpoints [--tag <tag>]`.
 pub fn command(root: Option<PathBuf>, tag: Option<String>) -> Result<Report, CliError> {
-    let root = match root {
-        Some(r) => r,
-        None => {
-            let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
-            let out = crate::input_hash::Exec::run(&crate::input_hash::Real, "git", &["rev-parse", "--show-toplevel"], &cwd, None)?;
-            PathBuf::from(out.trim())
-        }
-    };
+    let root = crate::repo_root::repo_root(root.as_deref())?;
     let (sites, register, ratchet, found) = check(&root).map_err(|e| {
         CliError::failure(format!("::error::C102 {e}")).with_hint("Fix the file named above and run `./dev check ipc-endpoints` again.")
     })?;

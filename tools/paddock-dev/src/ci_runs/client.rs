@@ -1,10 +1,12 @@
-// ci-runs-reader: the shared Gitea client that ./dev ci verdict, flakes, timings and schedule-skip use
-//! The run listing of `ci flakes` and `ci timings`: Gitea's run list, a run's jobs with their times (every attempt), and job
+// ci-runs-reader: the shared Gitea client that ./dev ci verdict, triage and schedule-skip use
+//! The run listing of the flake history and `ci verdict`: Gitea's run list, a run's jobs with their times (every attempt), and job
 //! logs (through the planner's [`GiteaRuns`]); the run list is the part `plan_since` does not have.
 
+use super::step_log::StepSpan;
 use super::time::ts;
+use crate::http::Http;
+use crate::job_outcome::JobOutcome;
 use crate::plan_since::GiteaRuns;
-use crate::wait::Http;
 use serde_json::Value;
 
 /// One run of the list (`GET .../actions/runs`).
@@ -29,6 +31,9 @@ pub struct RunInfo {
     /// Which attempt the run is on: a rerun in Gitea is another attempt of the same run, so the run's `conclusion` is the
     /// last attempt's and earlier attempts are read through [`Client::attempt_jobs`].
     pub run_attempt: u64,
+    /// The run's title as the list shows it (`display_title`): the commit subject, or the workflow's `run-name` (a dispatch through
+    /// `./dev ci dispatch` names its `dispatch_id` there, [`super::dispatch::DispatchTag`]).
+    pub title: String,
 }
 
 impl RunInfo {
@@ -47,7 +52,7 @@ impl RunInfo {
         self.status == "completed" || matches!(self.status.as_str(), "success" | "failure" | "cancelled" | "skipped")
     }
 
-    fn from_json(v: &Value) -> RunInfo {
+    pub(super) fn from_json(v: &Value) -> RunInfo {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         RunInfo {
             id: v["id"].as_u64().unwrap_or(0),
@@ -59,6 +64,7 @@ impl RunInfo {
             head_branch: s("head_branch"),
             created_at: s("created_at"),
             run_attempt: v["run_attempt"].as_u64().filter(|n| *n >= 1).unwrap_or(1),
+            title: s("display_title"),
         }
     }
 }
@@ -82,14 +88,25 @@ pub struct TimedJob {
     pub runner_id: u64,
     /// The runner's name, when the job ran on one.
     pub runner: Option<String>,
-    /// `success`, `failure`...
-    pub conclusion: String,
+    /// How it ended (its `conclusion`, parsed once).
+    pub outcome: JobOutcome,
     /// Start and end, milliseconds since the epoch.
     pub start: Option<f64>,
     /// End, milliseconds since the epoch.
     pub end: Option<f64>,
     /// Its steps: name and duration in seconds.
     pub steps: Vec<(String, Option<f64>)>,
+    /// The job's page (`html_url`), where its log reads.
+    pub html_url: String,
+    /// The names of its steps whose conclusion is `failure` (the jobs API lists each step with `name`, `number` and `conclusion`).
+    pub failed_steps: Vec<String>,
+    /// The same failed steps with the seconds they started and completed: what their own part of the log is cut by
+    /// ([`super::step_log`]).
+    pub failed_spans: Vec<StepSpan>,
+    /// The names of its steps whose conclusion is anything but `success` (failure, skipped, cancelled, or no conclusion at all).
+    pub unpassed_steps: Vec<String>,
+    /// The names of its steps whose conclusion is `skipped` (a step whose `if:` did not hold).
+    pub skipped_steps: Vec<String>,
     /// `queued`, `waiting`, `in_progress`, `completed`... (empty when the server did not say).
     pub status: String,
     /// The runner labels it runs on (`macos-latest`): its `runs-on`, with a matrix value filled in.
@@ -97,11 +114,6 @@ pub struct TimedJob {
 }
 
 impl TimedJob {
-    /// Whether the job did not pass (a failure, a cancel, a job that never finished).
-    pub fn failed(&self) -> bool {
-        !matches!(self.conclusion.as_str(), "success" | "skipped")
-    }
-
     /// Whether the job is the caller of a reusable workflow: no runner and no steps of its own, but a real start before its
     /// end (it spans its children, which are listed beside it). It has no log and nothing to measure of its own.
     pub fn is_caller(&self) -> bool {
@@ -117,7 +129,7 @@ impl TimedJob {
         self.runner_id == 0 || self.steps.iter().all(|(_, secs)| secs.is_none_or(|s| s <= 0.0))
     }
 
-    fn from_json(j: &Value) -> TimedJob {
+    pub(super) fn from_json(j: &Value) -> TimedJob {
         let t = |v: &Value, k: &str| ts(v[k].as_str().unwrap_or(""));
         TimedJob {
             id: j["id"].as_u64().unwrap_or(0),
@@ -127,7 +139,7 @@ impl TimedJob {
                 .as_str()
                 .filter(|r| !r.is_empty() && *r != "undefined")
                 .map(str::to_string),
-            conclusion: j["conclusion"].as_str().unwrap_or("").to_string(),
+            outcome: JobOutcome::from_api(j["conclusion"].as_str().unwrap_or("")),
             start: t(j, "started_at"),
             end: t(j, "completed_at"),
             steps: j["steps"]
@@ -139,6 +151,51 @@ impl TimedJob {
                             let secs = t(s, "started_at").zip(t(s, "completed_at")).map(|(a, b)| (b - a) / 1000.0);
                             (s["name"].as_str().unwrap_or("").to_string(), secs)
                         })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            html_url: j["html_url"].as_str().unwrap_or("").to_string(),
+            failed_steps: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] == "failure")
+                        .filter_map(|s| s["name"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            failed_spans: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] == "failure")
+                        .map(|s| StepSpan {
+                            name: s["name"].as_str().unwrap_or("").to_string(),
+                            started: s["started_at"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                            completed: s["completed_at"].as_str().filter(|t| !t.is_empty()).map(str::to_string),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            unpassed_steps: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] != "success")
+                        .map(|s| s["name"].as_str().unwrap_or("").to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            skipped_steps: j["steps"]
+                .as_array()
+                .map(|steps| {
+                    steps
+                        .iter()
+                        .filter(|s| s["conclusion"] == "skipped")
+                        .map(|s| s["name"].as_str().unwrap_or("").to_string())
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -156,14 +213,44 @@ fn is_not_found(e: &str) -> bool {
     e.contains("error: 404") || e.contains("HTTP 404")
 }
 
+/// One artifact of a run (`GET .../runs/<id>/artifacts`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    /// The artifact's id (for [`Client::artifact_zip`]).
+    pub id: u64,
+    /// The name the upload step gave it.
+    pub name: String,
+    /// Whether the server's retention has removed it.
+    pub expired: bool,
+}
+
+/// One runner of the server (`GET /api/v1/admin/actions/runners`: the repository's own list is empty on this server, and the answer
+/// has no time of its last contact, only the status now).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerInfo {
+    /// The runner's id (a job's `runner_id`).
+    pub id: u64,
+    /// Its name.
+    pub name: String,
+    /// `online`, `offline`, `idle`, `active`... as the server says.
+    pub status: String,
+    /// The labels it serves (`windows-latest`).
+    pub labels: Vec<String>,
+}
+
+impl RunnerInfo {
+    /// Whether the server calls the runner offline now.
+    pub fn offline(&self) -> bool {
+        self.status.eq_ignore_ascii_case("offline")
+    }
+}
+
 /// The Gitea Actions API of one repository. The token travels in a header only (the [`Http`] contract).
 pub struct Client<'a> {
     http: &'a mut dyn Http,
     server: String,
     repo: String,
     token: String,
-    /// Waits between retries; tests set it to nothing.
-    pub backoff_ms: u64,
 }
 
 impl<'a> Client<'a> {
@@ -174,7 +261,6 @@ impl<'a> Client<'a> {
             server: server.to_string(),
             repo: repo.to_string(),
             token: token.to_string(),
-            backoff_ms: 500,
         }
     }
 
@@ -182,16 +268,14 @@ impl<'a> Client<'a> {
         format!("{}/api/v1/repos/{}/actions", self.server.trim_end_matches('/'), self.repo)
     }
 
+    /// One read; a 404 is `Ok(None)`. There is no retry here: the shared HTTP layer ([`crate::wait::Retrying`]) is the one place a
+    /// refusing server is held and retried (ER-22).
     fn retry<T>(&mut self, mut once: impl FnMut(&mut Client<'a>) -> Result<T, String>) -> Result<Option<T>, String> {
-        for attempt in 0..4u64 {
-            match once(self) {
-                Ok(v) => return Ok(Some(v)),
-                Err(e) if is_not_found(&e) => return Ok(None),
-                Err(e) if attempt >= 3 => return Err(e),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(self.backoff_ms * (attempt + 1))),
-            }
+        match once(self) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if is_not_found(&e) => Ok(None),
+            Err(e) => Err(e),
         }
-        Ok(None)
     }
 
     /// One run by id; `Ok(None)` when the server has no such run (404).
@@ -212,6 +296,18 @@ impl<'a> Client<'a> {
         Ok(v.and_then(|v| v["commit"]["id"].as_str().filter(|s| !s.is_empty()).map(str::to_string)))
     }
 
+    /// The parents of a commit (`GET .../git/commits/<sha>`), first parent first; `Ok(None)` when the server has no such commit (404).
+    pub fn commit_parents(&mut self, sha: &str) -> Result<Option<Vec<String>>, String> {
+        let url = format!("{}/api/v1/repos/{}/git/commits/{sha}", self.server.trim_end_matches('/'), self.repo);
+        let v = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        Ok(v.map(|v| {
+            v["parents"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|p| p["sha"].as_str().map(str::to_string)).collect())
+                .unwrap_or_default()
+        }))
+    }
+
     /// Page `page` of the run list (50 a page), an empty page for a missing one.
     pub fn runs_page(&mut self, page: u32) -> Result<RunsPage, String> {
         self.runs_page_where(page, "")
@@ -229,6 +325,32 @@ impl<'a> Client<'a> {
                 .unwrap_or_default(),
             total: body["total_count"].as_u64().unwrap_or(0),
         })
+    }
+
+    /// The artifacts of a run named `name`; `Ok(None)` when the server has no such run (404).
+    pub fn run_artifacts(&mut self, run: u64, name: &str) -> Result<Option<Vec<ArtifactInfo>>, String> {
+        let url = format!("{}/runs/{run}/artifacts?name={}", self.api(), encode_path(name));
+        let body = self.retry(|c| c.http.get_json(&url, &c.token))?;
+        Ok(body.map(|b| {
+            b["artifacts"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|x| ArtifactInfo {
+                            id: x["id"].as_u64().unwrap_or(0),
+                            name: x["name"].as_str().unwrap_or("").to_string(),
+                            expired: x["expired"].as_bool().unwrap_or(false),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        }))
+    }
+
+    /// The zip of an artifact, at most `max_bytes`; `Ok(None)` when the server has none (404, or an expired one).
+    pub fn artifact_zip(&mut self, id: u64, max_bytes: u64) -> Result<Option<Vec<u8>>, String> {
+        let url = format!("{}/artifacts/{id}/zip", self.api());
+        self.retry(|c| c.http.get_bytes(&url, &c.token, max_bytes))
     }
 
     /// The jobs of a run's last attempt with their times (up to four pages of 50); `None` when the server has no job list (404).
@@ -264,6 +386,33 @@ impl<'a> Client<'a> {
         Ok(Some(jobs))
     }
 
+    /// The server's runners, read-only (user decision 393). `Ok(None)` when the server does not list them (404); an `Err` (no right to read
+    /// them) is the caller's "not known": a runner that cannot be looked up is never taken as offline.
+    pub fn runners(&mut self) -> Result<Option<Vec<RunnerInfo>>, String> {
+        let url = format!("{}/api/v1/admin/actions/runners?limit=50", self.server.trim_end_matches('/'));
+        let Some(body) = self.retry(|c| c.http.get_json(&url, &c.token))? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            body["runners"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|r| RunnerInfo {
+                            id: r["id"].as_u64().unwrap_or(0),
+                            name: r["name"].as_str().unwrap_or("").to_string(),
+                            status: r["status"].as_str().unwrap_or("").to_string(),
+                            labels: r["labels"]
+                                .as_array()
+                                .map(|l| l.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
+                                .unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ))
+    }
+
     /// A job's log (read through the planner's reader); `Ok(None)` when the server has none (404).
     pub fn log(&mut self, job: u64) -> Result<Option<String>, String> {
         let (server, repo) = (self.server.clone(), self.repo.clone());
@@ -295,6 +444,83 @@ mod tests {
 
     use super::*;
     use crate::ci_runs::testutil::Fake;
+    use crate::http::Http;
+    use crate::wait::{READ_HOLD, Retrying};
+    use std::cell::RefCell;
+    use std::sync::atomic::AtomicU32;
+    use std::time::Duration;
+
+    /// Fails with a 503 `fail` times (every time when `usize::MAX`), then answers a run; counts the calls.
+    struct Flaky {
+        fail: usize,
+        calls: usize,
+    }
+    impl Http for Flaky {
+        fn get_json(&mut self, _url: &str, _token: &str) -> Result<Value, String> {
+            self.calls += 1;
+            if self.calls <= self.fail {
+                return Err("curl: (22) The requested URL returned error: 503".into());
+            }
+            Ok(serde_json::json!({"id": 9, "status": "completed", "conclusion": "success"}))
+        }
+    }
+
+    impl Http for &mut Flaky {
+        fn get_json(&mut self, url: &str, token: &str) -> Result<Value, String> {
+            (**self).get_json(url, token)
+        }
+    }
+
+    /// The runners API lists runners with their status; a runner the server calls anything but `online` is offline.
+    #[test]
+    fn the_runners_list_names_each_runner_and_whether_it_is_offline() {
+        let mut f = Fake::default();
+        f.json(
+            "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+            serde_json::json!({"runners": [
+                {"id": 31, "name": "linux", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
+                {"id": 33, "name": "win", "status": "offline", "labels": [{"name": "windows-latest"}]},
+            ], "total_count": 2}),
+        );
+        let runners = Client::new(&mut f, "https://gitea.invalid", "o/r", "t").runners().unwrap().unwrap();
+        assert_eq!(runners.len(), 2);
+        assert!(!runners[0].offline() && runners[1].offline());
+        assert_eq!(
+            (runners[1].id, runners[1].name.as_str(), runners[1].labels.as_slice()),
+            (33, "win", ["windows-latest".to_string()].as_slice())
+        );
+        // A server that does not list them (404) is "not known", never "none offline".
+        let mut none = Fake::default();
+        assert_eq!(Client::new(&mut none, "https://gitea.invalid", "o/r", "t").runners().unwrap(), None);
+    }
+
+    /// The client has no retry loop of its own: a read is retried exactly by the shared layer's schedule, once per layer (ER-22).
+    #[test]
+    fn a_client_read_is_retried_by_the_layer_only() {
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let mut flaky = Flaky { fail: 2, calls: 0 };
+        let run = {
+            let mut layer = Retrying::new(&mut flaky, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap()
+        };
+        assert!(run.is_some());
+        assert_eq!(flaky.calls, 3, "two refusals and the answer: not 4 attempts per layer attempt");
+        assert_eq!(*sleeps.borrow(), [2, 4].map(Duration::from_secs));
+
+        // Never answering: the layer's whole schedule, not a client schedule on top of it.
+        let (good, sleeps) = (AtomicU32::new(1), RefCell::new(Vec::new()));
+        let mut down = Flaky {
+            fail: usize::MAX,
+            calls: 0,
+        };
+        let err = {
+            let mut layer = Retrying::new(&mut down, &good, Box::new(|d| sleeps.borrow_mut().push(d)), Box::new(|_| {}));
+            Client::new(&mut layer, "https://gitea.invalid", "o/r", "t").run(9).unwrap_err()
+        };
+        assert!(err.contains("503"), "{err}");
+        assert_eq!(down.calls, sleeps.borrow().len() + 1, "one call per pause plus the last");
+        assert!(sleeps.borrow().iter().sum::<Duration>() <= READ_HOLD);
+    }
 
     /// The job list of run 7880 of the real server (a dyno release run), saved through the API.
     const RUN_7880: &str = include_str!("../../tests/ci-runs/run-7880-jobs.json");
@@ -318,12 +544,15 @@ mod tests {
         let jobs = jobs_7880();
         // `installers` (34496): no runner, no steps, but a real start and end; its children are listed beside it.
         let caller = named(&jobs, 34496);
-        assert!(caller.failed() && caller.is_caller() && !caller.never_ran(), "{caller:?}");
-        // A job the workflow skipped has no runner and epoch times: it is not failed at all.
-        assert!(!named(&jobs, 34497).failed());
+        assert!(
+            caller.outcome == JobOutcome::Failed && caller.is_caller() && !caller.never_ran(),
+            "{caller:?}"
+        );
+        // A job the workflow skipped has no runner and epoch times: it is skipped, not failed.
+        assert_eq!(named(&jobs, 34497).outcome, JobOutcome::Skipped);
         // A failed job that ran steps is neither.
         let ran = named(&jobs, 34520);
-        assert!(ran.failed() && !ran.is_caller() && !ran.never_ran());
+        assert!(ran.outcome == JobOutcome::Failed && !ran.is_caller() && !ran.never_ran());
     }
 
     #[test]

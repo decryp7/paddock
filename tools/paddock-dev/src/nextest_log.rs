@@ -31,6 +31,18 @@ pub struct Nextest {
     pub failed: BTreeSet<TestId>,
     /// Ended flaky (`FLAKY`, `FLKY-*`, or a retry that passed).
     pub flaky: BTreeSet<TestId>,
+    /// The failures the runs' summaries count. With `flaky-result = "fail"` a flaky test counts among them, so a row whose exit is
+    /// non-zero is explained by the log only when this equals what the log names ([`Nextest::explains_failure_by_flaky_only`]).
+    pub counted_failed: usize,
+}
+
+impl Nextest {
+    /// Whether the log accounts for a failed run by flaky tests alone (ER-12, user decision 292): no test failed both tries, at least
+    /// one passed on its retry, and every failure the summaries count is one of those. Anything else (a count the log does not name, a
+    /// failure with no flaky test) is not explained, so the failure stands (ER-33).
+    pub fn explains_failure_by_flaky_only(&self) -> bool {
+        self.failed.is_empty() && !self.flaky.is_empty() && self.counted_failed == self.flaky.len()
+    }
 }
 
 /// Why a log gives no answer.
@@ -70,7 +82,7 @@ static CANCELLING: LazyLock<Regex> = LazyLock::new(|| re(r"Cancelling due to"));
 static LINE: LazyLock<Regex> = LazyLock::new(|| {
     re(concat!(
         r"^\s*(TRY \d+ )?(PASS|FAIL|TIMEOUT|TMT|SIG[A-Z]+|ABORT|LEAK-FAIL|(?:FLAKY|FLKY)[-A-Z]*)(?: \d+/\d+)?",
-        r"\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$"
+        r"\s+\[([^\]]*)\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S+)\s*$"
     ))
 });
 
@@ -78,6 +90,7 @@ static LINE: LazyLock<Regex> = LazyLock::new(|| {
 struct Block {
     started: u64,
     summarised: bool,
+    counted_failed: usize,
     states: BTreeMap<TestId, Last>,
 }
 
@@ -92,6 +105,7 @@ impl Block {
                 "a nextest run ended without its summary (it crashed or was stopped)".into(),
             ));
         }
+        out.counted_failed += self.counted_failed;
         for (id, state) in self.states {
             match state {
                 Last::Failed => out.failed.insert(id),
@@ -101,6 +115,107 @@ impl Block {
         }
         Ok(())
     }
+}
+
+/// How a status line ended its test: the label, and whether it was a retry (`TRY n`).
+fn last_of(m: &regex::Captures) -> Last {
+    let label = &m[2];
+    if label.starts_with("FLAKY") || label.starts_with("FLKY") {
+        Last::Flaky
+    } else if label == "PASS" {
+        if m.get(1).is_some() { Last::PassedOnRetry } else { Last::Passed }
+    } else {
+        Last::Failed
+    }
+}
+
+static PANIC: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(thread '.*' (?:\(\d+\) )?panicked at .*?):?\s*$"));
+
+/// What a failed step's nextest output shows so far: for the one-line cause of a push gate's row, never for a decision (that is
+/// [`read`]'s, which refuses a run that was cut short).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The tests whose last status line is a failure, `binary test`, in the order nextest names them (sorted).
+    pub failed: Vec<String>,
+    /// The first panic line with its message (`thread 't' (163) panicked at src/lib.rs:7:9: no`).
+    pub first_panic: Option<String>,
+}
+
+/// [`Seen`] for a step's output, also when the run was cut short (nextest's fail-fast prints `Cancelling due to test failure`, which
+/// [`read`] refuses). `None` when the output has no nextest run.
+pub fn seen(log: &str) -> Option<Seen> {
+    let mut states: BTreeMap<TestId, Last> = BTreeMap::new();
+    let (mut ran, mut first_panic, mut panic_at) = (false, None, None::<String>);
+    for raw in log.lines() {
+        let l = plain(raw);
+        if let Some(head) = panic_at.take() {
+            // The panic's message is the line after it; the backtrace note is not a message.
+            let msg = l.trim();
+            first_panic = Some(if msg.is_empty() || msg.starts_with("note:") {
+                head
+            } else {
+                format!("{head}: {msg}")
+            });
+        }
+        if STARTING.is_match(&l) {
+            ran = true;
+        } else if let Some(m) = LINE.captures(&l) {
+            states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
+        } else if first_panic.is_none()
+            && let Some(m) = PANIC.captures(&l)
+        {
+            panic_at = Some(m[1].trim().to_string());
+        }
+    }
+    if let Some(head) = panic_at {
+        first_panic.get_or_insert(head);
+    }
+    ran.then(|| Seen {
+        failed: states
+            .into_iter()
+            .filter(|(_, s)| *s == Last::Failed)
+            .map(|((b, t), _)| format!("{b} {t}"))
+            .collect(),
+        first_panic,
+    })
+}
+
+/// The binaries a log ran, by how their tests ended.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Ran {
+    /// Binary ids all of whose tests ended `PASS` on the first try.
+    pub clean: BTreeSet<String>,
+    /// Binary ids with a test that failed, ended flaky or passed on a retry (ADR 0116 §3: never a pass, ER-12).
+    pub not_clean: BTreeSet<String>,
+    /// How many tests each binary id ran.
+    pub tests: BTreeMap<String, u64>,
+}
+
+/// The binaries of a log by how their tests ended, from each test's last status line. Binary ids come as nextest prints them:
+/// `package` or `package::binary`. Whether the run was whole is [`read`]'s to say.
+pub fn ran_binaries(log: &str) -> Ran {
+    let mut states: BTreeMap<TestId, Last> = BTreeMap::new();
+    for raw in log.lines() {
+        let l = plain(raw);
+        if let Some(m) = LINE.captures(&l) {
+            states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
+        }
+    }
+    let mut out = Ran::default();
+    for (b, _) in states.keys() {
+        *out.tests.entry(b.clone()).or_default() += 1;
+    }
+    for ((b, _), s) in &states {
+        if *s != Last::Passed {
+            out.not_clean.insert(b.clone());
+        }
+    }
+    for (b, _) in states.keys() {
+        if !out.not_clean.contains(b) {
+            out.clean.insert(b.clone());
+        }
+    }
+    out
 }
 
 /// Reads every nextest run of a job log.
@@ -136,6 +251,7 @@ pub fn read(log: &str) -> Result<Nextest, NextestError> {
             }
             let count = |r: &Regex| r.captures_iter(&m[2]).filter_map(|c| c[1].parse::<usize>().ok()).sum::<usize>();
             let (failed, flaky) = (count(&FAILED_COUNT), count(&FLAKY_COUNT));
+            b.counted_failed = failed;
             // With `flaky-result = "fail"` nextest counts a flaky test among the failed ones.
             let problems = b.named(&[Last::Failed, Last::Flaky, Last::PassedOnRetry]);
             if problems < failed {
@@ -152,15 +268,7 @@ pub fn read(log: &str) -> Result<Nextest, NextestError> {
             continue;
         }
         if let Some(m) = LINE.captures(&l) {
-            let label = &m[2];
-            let state = if label.starts_with("FLAKY") || label.starts_with("FLKY") {
-                Last::Flaky
-            } else if label == "PASS" {
-                if m.get(1).is_some() { Last::PassedOnRetry } else { Last::Passed }
-            } else {
-                Last::Failed
-            };
-            b.states.insert((m[3].to_string(), m[4].to_string()), state);
+            b.states.insert((m[4].to_string(), m[5].to_string()), last_of(&m));
         }
     }
     match block {
@@ -169,6 +277,80 @@ pub fn read(log: &str) -> Result<Nextest, NextestError> {
         None => {}
     }
     Ok(out)
+}
+
+/// The time nextest gives a test on its last status line (`PASS [  12.345s]`, a timeout's `TMT [  60.003s]`): the try that decided.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Timed {
+    /// The test.
+    pub id: TestId,
+    /// Seconds of its last try.
+    pub secs: f64,
+    /// It ended failed (a failure, a timeout or a signal) rather than passed or flaky.
+    pub failed: bool,
+}
+
+/// The duration of every test of a log's nextest runs, read only from runs [`read`] accepts as whole (a partial log is the same error,
+/// never a shorter list). A test that runs in several runs of the log keeps its longest time.
+pub fn durations(log: &str) -> Result<Vec<Timed>, NextestError> {
+    let decided = read(log)?;
+    let mut out: BTreeMap<TestId, Timed> = BTreeMap::new();
+    let mut last: BTreeMap<TestId, f64> = BTreeMap::new();
+    let mut in_run = false;
+    for raw in log.lines() {
+        let l = plain(raw);
+        if STARTING.is_match(&l) {
+            for (id, secs) in std::mem::take(&mut last) {
+                keep(&mut out, &decided, id, secs);
+            }
+            in_run = true;
+            continue;
+        }
+        if !in_run {
+            continue;
+        }
+        if let Some(m) = LINE.captures(&l) {
+            let secs = m[3].trim().trim_start_matches('>').trim().trim_end_matches('s').parse::<f64>();
+            if let Ok(secs) = secs {
+                last.insert((m[4].to_string(), m[5].to_string()), secs);
+            }
+        }
+    }
+    for (id, secs) in last {
+        keep(&mut out, &decided, id, secs);
+    }
+    Ok(out.into_values().collect())
+}
+
+fn keep(out: &mut BTreeMap<TestId, Timed>, decided: &Nextest, id: TestId, secs: f64) {
+    let failed = decided.failed.contains(&id);
+    let e = out.entry(id.clone()).or_insert(Timed { id, secs, failed });
+    if secs > e.secs {
+        e.secs = secs;
+    }
+    e.failed |= failed;
+}
+
+/// A whole nextest run (`retries = 1`, `flaky-result = "fail"`) in which `test` of `binary` failed once and passed its retry and
+/// one other test passed: the shape of the captured `nextest-r1-fail.log` with the always-failing test removed. Invented names only (ER-46).
+#[cfg(test)]
+pub(crate) fn flaky_only_log(binary: &str, test: &str) -> String {
+    [
+        "     Starting 2 tests across 1 binary".to_string(),
+        format!("        PASS [   0.063s] (1/2) {binary} t::passes"),
+        format!("  TRY 1 FAIL [   0.065s] (───) {binary} {test}"),
+        "  stderr ───".to_string(),
+        "    thread 'x' (279) panicked at src/lib.rs:14:13:".to_string(),
+        "    first attempt fails".to_string(),
+        format!("  TRY 2 PASS [   0.057s] (2/2) {binary} {test}"),
+        "           - test configured to fail if flaky".to_string(),
+        "────────────".to_string(),
+        "     Summary [   0.120s] 2 tests run: 1 passed, 1 failed, 0 skipped".to_string(),
+        format!(" FLKY-FL 2/2 [   0.057s] (2/2) {binary} {test}"),
+        "error: test run failed".to_string(),
+    ]
+    .join("\n")
+        + "\n"
 }
 
 #[cfg(test)]
@@ -191,6 +373,35 @@ mod tests {
             .collect()
     }
 
+    /// A push gate's failed nextest row (member-audits, fail-fast on): the names and the first panic, also when the run was cut short.
+    #[test]
+    fn seen_names_the_failed_tests_and_first_panic_also_of_a_run_cut_short() {
+        let r0 = include_str!("../tests/ci-runs/nextest-r0-fail.log");
+        let s = seen(r0).unwrap();
+        assert_eq!(s.failed, ["nxflaky t::always_fails", "nxflaky t::flaky_once"]);
+        assert_eq!(
+            s.first_panic.as_deref(),
+            Some("thread 't::always_fails' (163) panicked at src/lib.rs:7:9: no")
+        );
+        let cut = r0
+            .lines()
+            .take_while(|l| !l.contains("(3/3)"))
+            .chain([
+                "  Cancelling due to test failure: 1 test still running",
+                "     Summary [   0.100s] 2/3 tests run: 1 passed, 1 failed",
+                "warning: 1/3 tests were not run due to test failure",
+            ])
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(read(&cut).is_err(), "the control: the decision reader refuses a cut run");
+        assert_eq!(seen(&cut).unwrap().failed, ["nxflaky t::always_fails"]);
+        // No nextest run: nothing is named, whatever panicked.
+        assert_eq!(
+            seen("error: could not compile `x`\nthread 'main' panicked at a.rs:1:1:\nboom\n"),
+            None
+        );
+    }
+
     #[test]
     fn the_last_line_of_a_test_decides_in_every_captured_configuration() {
         for log in [R1_PASS, R1_FAIL] {
@@ -200,6 +411,24 @@ mod tests {
         }
         assert_eq!(read(R0_PASS).unwrap().failed.len(), 2);
         assert_eq!(read(TIMEOUT_R1).unwrap().failed, [id("slow::hangs")].into());
+    }
+
+    /// ER-12, user decision 292: a failed run is explained by flaky tests alone only when the summaries count exactly those failures.
+    #[test]
+    fn a_failed_run_is_explained_by_flaky_tests_only_when_the_summary_counts_just_them() {
+        let flaky_only = flaky_only_log("nxflaky", "t::flaky_once");
+        let n = read(&flaky_only).unwrap();
+        assert_eq!((n.counted_failed, n.flaky.len(), n.failed.len()), (1, 1, 0));
+        assert!(n.explains_failure_by_flaky_only());
+        // A test that failed both tries: not explained by flakiness.
+        assert!(!read(R1_FAIL).unwrap().explains_failure_by_flaky_only());
+        // The summary counts a failure the log does not name as flaky (a second, hidden failure): not explained.
+        let hidden = flaky_only.replace("1 passed, 1 failed", "1 passed, 2 failed");
+        assert_ne!(hidden, flaky_only);
+        let n = read(&hidden);
+        assert!(n.map_or(true, |n| !n.explains_failure_by_flaky_only()));
+        // No flaky test at all: nothing to explain it by.
+        assert!(!read(R0_PASS).unwrap().explains_failure_by_flaky_only());
     }
 
     #[test]
@@ -212,6 +441,28 @@ mod tests {
         );
         let cut = cut_before(R0_PASS, "FAIL");
         assert!(matches!(read(&cut), Err(NextestError::Partial(_))));
+    }
+
+    #[test]
+    fn durations_are_the_last_try_of_each_test_and_a_partial_log_gives_none() {
+        let d = durations(R1_FAIL).unwrap();
+        let of = |t: &str| d.iter().find(|x| x.id == id(t)).cloned().unwrap();
+        assert_eq!(of("t::passes").secs, 0.063);
+        assert!(!of("t::passes").failed);
+        assert_eq!(of("t::flaky_once").secs, 0.057);
+        assert!(of("t::always_fails").failed);
+        assert_eq!(of("t::always_fails").secs, 0.060);
+        let t = durations(TIMEOUT_R1).unwrap();
+        assert_eq!(
+            t,
+            vec![Timed {
+                id: id("slow::hangs"),
+                secs: 1.017,
+                failed: true
+            }]
+        );
+        assert!(matches!(durations(&cut_before(R1_FAIL, "Summary")), Err(NextestError::Partial(_))));
+        assert_eq!(durations("clippy output\n"), Err(NextestError::NoRun));
     }
 
     #[test]

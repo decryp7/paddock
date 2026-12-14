@@ -12,7 +12,7 @@
 #            the literal). Without symbols, any counted change to a matching file touches the member. Only non-test source
 #            files count (no tests, fixtures, manifests, lockfiles, docs or generated files).
 #
-# Check C58 (ADR 0034 §3, follow-up WP-1):
+# The copies check (ADR 0034 §3, follow-up WP-1; never built, its gate-register entry was deleted 2026-12-07, user decision 299). It would:
 #   - a change that touches one member of a mechanism touches every other copy and a built canonical, or waives a member
 #     in a commit that touches the mechanism:  Copies-waived: <mechanism-id> <member-path>: <reason>
 #     (`*` for the member path only when the mechanism has at most two members besides wiring)
@@ -1198,17 +1198,6 @@ adr = "docs/adr/0022-rust-developer-and-ci-tool.md"
   note = "CI-in-Rust WP-3 (docs/plans/ci-in-rust.md): the script stays for tag, release and rule 54 runs (conformance/ci/kit.sh `build-env` picks the implementation by the kit's rule, as for the other kit steps) and for conformance check C56, which reads the two names from its `buildEnv` function (conformance/src/checks/C56-build-env-names.mjs), until the conformance engine (WP-10) and the release path (WP-11) are ported; tools/paddock-dev/tests/it/build_env.rs runs both on the same inputs."
 
 # =====================================================================================================================
-# CI run readers (RT-8)
-# =====================================================================================================================
-
-[[mechanism]]
-id = "ci-timings"
-title = "CI timings from the Gitea Actions API: wall time, delay, runners, step categories, critical path, log phases"
-canonical = "tools/paddock-dev"
-paths = ["tools/paddock-dev/src/ci_runs/timings.rs"]
-status = "built"
-
-# =====================================================================================================================
 # Environment overrides in a shipped build
 # =====================================================================================================================
 
@@ -1397,7 +1386,7 @@ status = "built"
 # =====================================================================================================================
 
 # =====================================================================================================================
-# Development folders derived, never named (C125)
+# Development folders derived, never named (rule 40)
 # =====================================================================================================================
 
 [[mechanism]]
@@ -1414,8 +1403,15 @@ status = "built"
   delete_by = "v0.5.0"
   note = "The guard hooks' copy (dev_targets_of, dev_targets, main_checkout): Python, because the hooks run before any binary is built; scripts call `./dev places` instead. .claude/hooks/paddockpaths-parity.test.sh runs both on one table (named, root-level, relative, `..`, blank and whitespace values). Goes when the guards move onto `./dev hook pre-tool-use` (ADR 0083)."
 
+  [[mechanism.copy]]
+  paths = ["crates/paddock-throttle/src/capture.rs", "crates/paddock-throttle/src/boot.rs"]
+  symbols = ["text:dev_targets_of", "text:PADDOCK_DEV_TARGETS", "text:paddock.worktreeRoot"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "the throttle's copy, for where its run logs go (`<dev-targets>/runs`): throttle is its own workspace, installed for other projects too, and cannot call `./dev places`; `./dev throttle` passes PADDOCK_DEV_TARGETS from places.rs, so the copy only serves a bare `heavy run`. Its unit test uses the places.rs table's cases (named, parent of the root, root-level, relative, `..`, blank). Goes when the rule moves into a shared crate heavy can depend on."
+
 # =====================================================================================================================
-# Guarded removal under an explicit root (C127)
+# Guarded removal under an explicit root
 # =====================================================================================================================
 
 [[mechanism]]
@@ -1433,22 +1429,22 @@ status = "built"
   note = "The shell scripts' copy (safe_rm): the CI kit's shell fallback and the dev scripts run without the paddock-dev binary. Same root and path rules, read lexically; Windows paths are spelled by cygpath -m first. conformance/test/safe-rm.test.mjs tests it in bash and sh; there is no parity table with the Rust guard yet. Goes with the shell kit (docs/plans/ci-in-rust.md, WP-11) for the CI scripts; the dev scripts move to `./dev` or keep it."
 
 # =====================================================================================================================
-# The npm audit exceptions list (scripts/npm-audit-allow.json)
+# The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================
 
 [[mechanism]]
-id = "npm-audit-allow-reader"
-title = "Reading and checking the approved npm audit exceptions (id, reason, approver, approval day, later review day, no duplicates; an entry counts until its review day)"
-canonical = "scripts"
-paths = ["scripts/npm-audit.mjs"]
-symbols = ["text:parseAllow", "text:reviewBy"]
+id = "npm-audit-report-reader"
+title = "Reading an `npm audit --json` report: advisories at high or critical, and what counts as not measured (no JSON, error object, no vulnerabilities, zero dependencies, unknown severity)"
+canonical = "tools/paddock-dev/src/audit/parse.rs"
+paths = ["tools/paddock-dev/src/audit/parse.rs"]
+symbols = ["fn:parse_npm"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["tools/paddock-dev/src/audit/allow.rs"]
+  paths = ["tools/paddock-dev/src/audit/plain.rs"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "`./dev audit` reads the same scripts/npm-audit-allow.json in Rust (parse_allow, Exception::live) so the nightly and the train audit honour the approved exceptions; the app jobs' plain audit is the script. scripts/npm-audit-fixtures.json holds the cases (reports and allow lists, valid and invalid, the 90-day cap, not-measured reports); scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs (every_shared_report_fixture_is_read_as_the_script_reads_it, every_shared_allow_fixture_is_read_as_the_script_reads_it) both read that one file, so the two readers cannot drift. Goes when the app jobs' audit moves onto `./dev audit` and the script is retired."
+  note = "`dev audit npm` (the apps' plain audit, ported from the retired npm-audit script, decision 379) judges one app's report with the script's ids (the GHSA id found in the url, one finding per id) and keeps the script's lines and exit codes; `parse_npm` judges a whole repository with dependency paths. Both read the same not-measured cases from scripts/npm-audit-fixtures.json (tests.rs; tests/golden/npm-audit/cases.json holds the script's recorded answers). The allow list's reader is one: npm_allow.rs."
 
 # =====================================================================================================================
 # The re-land rule (what a re-land subject is, which body line names its revert)
@@ -1488,20 +1484,13 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/md-tables.mjs",
     "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The 12 checks C39, C53, C119-C125 and C129-C131 have no JavaScript module any more: `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/checks/C139-e2e-ready-directives.mjs"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C139 is the one check with a module in both hosts (tools/paddock-dev/src/check/c139.rs); tests/it/check_c139.rs runs both on the same trees and on this one. It is the next to retire as the 12 were (record its answers, delete the module)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)
@@ -1583,3 +1572,74 @@ status = "built"
   owner = "debrief"
   delete_by = "debrief-v1.2.0"
   note = "Debrief's own `notify` watcher (notify-debouncer-mini) behind the engine's FileWatcher port; paddock-watch was built to replace it (its doc names Debrief) and pins notify 8. Debrief moves onto `paddock_watch::NotifySource`, so the family has one notify version and no fork of notify 9. Registered 2026-11-22 (ADR audit)."
+
+# =====================================================================================================================
+# Ending the processes a unit of work started (ADR 0112, rule 97)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "unit-owned-processes"
+title = "Which processes belong to one unit of work, and ending them by held identity (ER-51, rule 53)"
+canonical = "paddock-proc"
+paths = ["crates/paddock-proc/src/owner.rs"]
+symbols = ["item:Unit", "item:members"]
+status = "built"
+adr = "0112"
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-testkit-start/src/reap.rs"]
+  kind = "wiring"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "ADR 0103's Reaper holds its Unit and implements Owned over it (ADR 0112 WP-2); what stays here is its sampler, its kill-on-close job (Windows) and its words for each reason. The job ledger (WP-3, conformance/ci/job-group.sh and tools/paddock-dev/src/ci_isolation/ledger.rs) and the slot holder (WP-7) join it as wiring when they land."
+
+  [[mechanism.copy]]
+  paths = ["tools/host-cleanup.sh"]
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "Ends a job's leftovers by `pkill -f` on a folder pattern (Windows: Get-CimInstance and a name match), found again by name, not held by identity. The job action's cleanup (ADR 0112 WP-4) replaces it with the ledger's members, and the pattern net stays only as the second net (WP-3)."
+
+[[mechanism]]
+id = "process-scope"
+title = "A unit of work's processes held in one value that ends them all: prepare, start, run, cancel, end with a grace (ER-51)"
+canonical = "paddock-proc"
+paths = ["crates/paddock-proc/src/scope.rs"]
+symbols = ["item:Scope", "item:Held"]
+status = "built"
+adr = "0119"
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-proc/src/supervised.rs"]
+  symbols = ["item:spawn", "item:spawn_capped", "item:spawn_in", "item:spawn_owning_folder"]
+  kind = "wiring"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "What goes by v0.5.0: the public start constructors Supervised::spawn, spawn_capped, spawn_in and spawn_owning_folder, which start a child outside any Scope; they become crate-private once the migration (ADR 0119 WP-6 to WP-8) has moved every caller onto Scope::start. Supervised itself stays: it is the child holder Scope::start returns (with a memory cap when one is asked for), not a copy."
+
+  [[mechanism.copy]]
+  paths = ["crates/paddock-testkit-start/src/reap.rs"]
+  symbols = ["item:Reaper"]
+  kind = "wiring"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "ADR 0103's test Reaper holds what a test spawned through its own Unit and job. ADR 0119 §1 makes it a Scope in test mode (its sampler and its words stay); until then it is a second holder of a unit's processes (WP-6)."
+
+# =====================================================================================================================
+# CI (ADR 0123: the job model lives in one pure crate and every reader asks it)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "ci-workflow-reading"
+title = "Reading a CI workflow file: job ids, display names, legs and triggers (ADR 0123)"
+canonical = "paddock-ci-config"
+paths = ["crates/paddock-ci-config/src/yaml.rs", "crates/paddock-ci-config/src/jobs.rs"]
+status = "built"
+adr = "0123"
+
+  [[mechanism.copy]]
+  paths = ["tools/paddock-dev/src/active_apps.rs"]
+  symbols = ["item:app_of_job"]
+  kind = "copy"
+  owner = "paddock"
+  delete_by = "v0.5.0"
+  note = "The nightly's `installers (<App>, ...)` jobs are matched by their display name. They run only in the nightly and are never reused, so the scope line carries no name for them (ADR 0123 §3, out of scope on purpose); the match leaves when the nightly's installer jobs are written into the line or the nightly is split by app."

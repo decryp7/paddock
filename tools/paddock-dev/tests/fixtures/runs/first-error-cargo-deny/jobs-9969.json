@@ -1,0 +1,215 @@
+{
+  "jobs": [
+    {
+      "id": 63866,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63866",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63866",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "gates (version, icons, ui, app)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:33:33Z",
+          "completed_at": "2026-12-09T03:33:54Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/build-jobs",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:33:54Z",
+          "completed_at": "2026-12-09T03:36:44Z"
+        },
+        {
+          "name": "Run actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:36:44Z",
+          "completed_at": "2026-12-09T03:36:48Z"
+        },
+        {
+          "name": "The tag names the app's version",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "skipped",
+          "started_at": "2026-12-09T03:36:48Z",
+          "completed_at": "2026-12-09T03:36:48Z"
+        },
+        {
+          "name": "The app icons are the icon pipeline's",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:36:48Z",
+          "completed_at": "2026-12-09T03:36:48Z"
+        },
+        {
+          "name": "The release notes (the version's CHANGELOG section)",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:36:48Z",
+          "completed_at": "2026-12-09T03:36:48Z"
+        },
+        {
+          "name": "UI (specs, translations, the shell demo's build and browser checks)",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:36:48Z",
+          "completed_at": "2026-12-09T03:44:44Z"
+        },
+        {
+          "name": "App (fmt, clippy, tests on the mock runtime, advisories)",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-09T03:44:44Z",
+          "completed_at": "2026-12-09T03:46:24Z"
+        }
+      ],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "2026-12-09T03:33:32Z",
+      "completed_at": "2026-12-09T03:46:24Z"
+    },
+    {
+      "id": 63867,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63867",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63867",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "bundle (macos-latest)",
+      "labels": [
+        "macos-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 63868,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63868",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63868",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "bundle (ubuntu-latest)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 63869,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63869",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63869",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "bundle (windows-latest)",
+      "labels": [
+        "windows-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    },
+    {
+      "id": 63870,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63870",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63870",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "C99 (no Keychain in a macOS build)",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "success",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:33:33Z",
+          "completed_at": "2026-12-09T03:33:44Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/keychain",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-09T03:33:44Z",
+          "completed_at": "2026-12-09T03:33:53Z"
+        }
+      ],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "2026-12-09T03:33:32Z",
+      "completed_at": "2026-12-09T03:33:55Z"
+    },
+    {
+      "id": 63871,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/63871",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/9969/jobs/63871",
+      "run_id": 9969,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/9969",
+      "name": "release",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "5b68cfb22582f64413de2b907986cf9faaccab29",
+      "head_branch": "throwaway/rule54-2026-12-09-bf-eb03fe763-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "skipped",
+      "runner_id": 0,
+      "steps": [],
+      "created_at": "2026-12-09T03:33:30Z",
+      "started_at": "1970-01-01T00:00:00Z",
+      "completed_at": "1970-01-01T00:00:00Z"
+    }
+  ],
+  "total_count": 6
+}

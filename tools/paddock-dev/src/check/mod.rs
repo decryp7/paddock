@@ -15,55 +15,28 @@
 pub mod allow_list;
 pub mod baseline;
 pub mod c53_liveness;
+pub mod c53_parents;
 pub mod config;
 pub mod conformance;
 pub mod finding;
+pub mod growth_approval;
 pub mod inline_waiver;
 pub mod jsre;
 pub mod lex;
+pub mod lists;
 pub mod mask;
 pub mod outcome;
 pub mod record;
 pub mod report;
-pub mod shell_baseline;
+pub mod scan;
 pub mod tree;
 pub mod util;
 pub mod waivers;
 
-/// Registers checks: one line per check, `module::Type`. It declares the module and adds the check to [`registry`], in the order of
-/// `conformance/src/checks/index.mjs`. Nothing else names a check: the host, `--only`, `list` and the parity tests read the registry.
-macro_rules! register_checks {
-    ($($module:ident :: $check:ident),+ $(,)?) => {
-        $(pub mod $module;)+
-
-        /// The checks the host has, in the order of `conformance/src/checks/index.mjs`.
-        pub fn registry() -> Vec<Box<dyn Check>> {
-            vec![$(Box::new($module::$check)),+]
-        }
-
-        /// `(check id, source file)` of every registered check, for `list --json`.
-        pub fn sources() -> Vec<(&'static str, &'static str)> {
-            vec![$(($module::$check.id(), concat!("tools/paddock-dev/src/check/", stringify!($module), ".rs"))),+]
-        }
-    };
-}
-
-register_checks! {
-    c39::C39,
-    c53::C53,
-    c119::C119,
-    c120::C120,
-    c121::C121,
-    c122::C122,
-    c123::C123,
-    c124::C124,
-    c125::C125,
-    c129::C129,
-    c130::C130,
-    c131::C131,
-    c139::C139,
-    c141::C141,
-}
+// The registry and the `pub mod c<n>;` lines are written by build.rs from the file names `src/check/c<n>.rs` (user decision, 2026-11-28:
+// each check declares itself once, in its own `impl Check`, and the lists are generated, ER-40). A new check is one new file whose unit
+// struct `C<n>` implements [`Check`]; nothing here names it. The registry is in id order (the order of `conformance/src/checks/index.mjs`).
+include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 
 use config::Config;
 use finding::{Finding, Severity, Waived};
@@ -72,8 +45,8 @@ use paddock_cli::{CliError, Exit, Report};
 use record::{Precondition, RunRecord, Scope};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
-use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use tree::Tree;
 
@@ -81,12 +54,19 @@ use tree::Tree;
 pub struct Ctx<'a> {
     tree: &'a Tree,
     scoped: Rc<Vec<String>>,
+    /// The files git tracks, or `None` when every file counts (a tree of memory, a folder that is not a work tree).
+    tracked: Option<Rc<HashSet<String>>>,
+    files: OnceCell<Rc<Vec<String>>>,
+    tree_files: OnceCell<Rc<Vec<String>>>,
     base_ref: Option<String>,
     config: &'a Config,
     scope: Option<String>,
     today: String,
     ci: bool,
+    stage: paddock_approvals::Stage,
     workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
+    renames: OnceCell<Rc<baseline::Renames>>,
+    moves: OnceCell<Result<Rc<Vec<crate::git::Moved>>, String>>,
 }
 
 impl<'a> Ctx<'a> {
@@ -102,12 +82,18 @@ impl<'a> Ctx<'a> {
         Ctx {
             tree,
             scoped,
+            tracked: None,
+            files: OnceCell::new(),
+            tree_files: OnceCell::new(),
             base_ref,
             config,
             scope,
             today,
             ci: false,
+            stage: paddock_approvals::Stage::Landing,
             workflows: OnceCell::new(),
+            renames: OnceCell::new(),
+            moves: OnceCell::new(),
         }
     }
 
@@ -117,14 +103,49 @@ impl<'a> Ctx<'a> {
         self
     }
 
+    /// Where the run is ([`paddock_approvals::Stage`]): what a missing approval counts as. Landing (the strictest) unless the caller says.
+    pub fn with_stage(mut self, stage: paddock_approvals::Stage) -> Ctx<'a> {
+        self.stage = stage;
+        self
+    }
+
+    /// The stage of this run.
+    pub fn stage(&self) -> paddock_approvals::Stage {
+        self.stage
+    }
+
     /// Whether this is a CI run.
     pub fn in_ci(&self) -> bool {
         self.ci
     }
 
-    /// The files this run looks at (all of the tree, or the `--files` that the tree knows), sorted.
+    /// The files git tracks, which the run looks at: the checks read this list, so a file a machine adds to its checkout and git ignores
+    /// (a CI host's `.cargo/ci.toml` names that machine's disk, nightly 9555) is not judged. Sorted. A `--files` run also reads the files
+    /// it names, tracked or not. A check whose input is a file git does not track asks [`Ctx::files_on_disk`].
     pub fn files(&self) -> Rc<Vec<String>> {
+        self.files.get_or_init(|| self.tracked_of(&self.scoped)).clone()
+    }
+
+    /// The files this run looks at on disk, tracked or not (the walk's list: ignored and untracked files too). Only a check whose input is
+    /// such a file asks for it, by this name.
+    pub fn files_on_disk(&self) -> Rc<Vec<String>> {
         self.scoped.clone()
+    }
+
+    /// `list` narrowed to the tracked files.
+    fn tracked_of(&self, list: &Rc<Vec<String>>) -> Rc<Vec<String>> {
+        match &self.tracked {
+            None => list.clone(),
+            Some(t) => Rc::new(list.iter().filter(|f| t.contains(f.as_str())).cloned().collect()),
+        }
+    }
+
+    /// Marks the files git tracks (`git ls-files`, plus the files a `--files` run names): [`Ctx::files`] and [`Ctx::tree_files`] then hold
+    /// only those.
+    #[must_use]
+    pub fn with_tracked(mut self, tracked: HashSet<String>) -> Ctx<'a> {
+        self.tracked = Some(Rc::new(tracked));
+        self
     }
 
     /// The ref a baseline's growth is measured against: the run's own, else `PADDOCK_BASE_REF`, else `origin/main`.
@@ -149,14 +170,19 @@ impl<'a> Ctx<'a> {
         self.tree.root()
     }
 
-    /// Every file of the tree, whatever the scope (for a precondition).
+    /// Every tracked file of the tree, whatever the scope (for a precondition): [`Ctx::files`] without the run's narrowing.
     pub fn tree_files(&self) -> Rc<Vec<String>> {
-        self.tree.files()
+        self.tree_files.get_or_init(|| self.tracked_of(&self.tree.files())).clone()
     }
 
     /// A file's text, or `None` when it cannot be read.
     pub fn read(&self, rel: &str) -> Option<Rc<String>> {
         self.tree.read(rel)
+    }
+
+    /// A file's bytes (an image), or `None` when it cannot be read.
+    pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
+        self.tree.read_bytes(rel)
     }
 
     /// Whether the path exists in the tree.
@@ -182,6 +208,42 @@ impl<'a> Ctx<'a> {
     /// Today, `YYYY-MM-DD` (UTC).
     pub fn today(&self) -> &str {
         &self.today
+    }
+
+    /// The files git sees renamed between the run's merge base and the tree (old path to new), read once; empty for a tree in memory, a
+    /// folder that is no work tree, or a target git cannot resolve (a register then gets no help: the stricter reading, never a pass).
+    pub fn renames(&self) -> Rc<baseline::Renames> {
+        self.renames
+            .get_or_init(|| {
+                if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
+                    return Rc::new(baseline::Renames::new());
+                }
+                Rc::new(
+                    baseline::merge_base(self.root(), &self.base_ref())
+                        .map(|b| baseline::renames(self.root(), &b))
+                        .unwrap_or_default(),
+                )
+            })
+            .clone()
+    }
+
+    /// The files git sees renamed or deleted between the run's merge base and the tree, read once through the shared reader
+    /// ([`crate::git::Git::moves`]), or why that could not be read (an in-memory tree, a folder that is no work tree, a target git cannot
+    /// resolve): a check that needs the list reports "not measured" then, never an empty answer (ER-33).
+    pub fn moves(&self) -> Result<Rc<Vec<crate::git::Moved>>, String> {
+        self.moves
+            .get_or_init(|| {
+                if self.is_in_memory() || !baseline::is_work_tree(self.root()) {
+                    return Err("the folder is not a git work tree".to_string());
+                }
+                let base = baseline::merge_base(self.root(), &self.base_ref())
+                    .map_err(|(msg, why)| format!("no merge base with {}: {} {}", self.base_ref(), msg, why.trim()))?;
+                crate::git::Git::new(self.root())
+                    .moves(&[&base])
+                    .map(Rc::new)
+                    .map_err(|e| e.to_string())
+            })
+            .clone()
     }
 
     /// The workflow files (`<workflowsDir>/*.yml|yaml`) with their jobs and steps, read once.
@@ -218,7 +280,21 @@ pub struct CheckOutput {
 }
 
 impl CheckOutput {
-    /// A check that does not apply to this run (C119 judges the Paddock repository only): no findings, and no error for having
+    /// A run that could not look at everything it meant to (a file it listed but could not read, a file it could not parse): what it
+    /// found stays, but the run is `not measured` and never a pass (ER-33). `unread` names each thing and why; empty leaves `self` as it is.
+    pub fn unless_blind(mut self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        self.completed = false;
+        self.precondition = Precondition {
+            met: false,
+            detail: format!("not measured: {}", unread.join("; ")),
+        };
+        self
+    }
+
+    /// A check that does not apply to this run (a check that judges the Paddock repository only): no findings, and no error for having
     /// looked at nothing. It counts as one probe so the host does not call the run empty; the precondition says why it is empty.
     pub fn not_applicable(why: &str) -> CheckOutput {
         CheckOutput {
@@ -266,6 +342,12 @@ pub trait Check {
     fn needs(&self) -> Needs {
         Needs::All
     }
+    /// Whether the check was ported from the JavaScript host or written in Rust from the start. A [`Origin::BornInRust`] check has no
+    /// JavaScript answers to be held to (`tests/it/check_engine.rs` asks for its own `tests/it/check_c<n>.rs` instead), and may have no
+    /// JavaScript module.
+    fn origin(&self) -> Origin {
+        Origin::Ported
+    }
     /// The allow list the check reads through [`allow_list::read`] (`allowList` of the JavaScript check), if any: the same `Spec` its
     /// `run` passes to the reader, so the error-path parity tests (`tests/it/check_allow_list.rs`) run for every check that names one.
     fn allow_list(&self) -> Option<&'static allow_list::Spec> {
@@ -310,6 +392,25 @@ impl Mode {
         match self {
             Mode::Gate => "gate",
             Mode::ReportOnly => "report-only",
+        }
+    }
+}
+
+/// Where a check came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Ported from the JavaScript host: parity tests hold it to the JavaScript answers.
+    Ported,
+    /// Written in Rust from the start (`conformance/README.md` lists it as such).
+    BornInRust,
+}
+
+impl Origin {
+    /// The name in the README's list of Rust checks.
+    pub fn name(self) -> &'static str {
+        match self {
+            Origin::Ported => "ported",
+            Origin::BornInRust => "born in Rust",
         }
     }
 }
@@ -515,11 +616,26 @@ fn control_holds(check: &dyn Check) -> bool {
 /// Runs the selected checks of `registry` over the tree. A check that panics, did not complete, failed its control, had no
 /// precondition or looked at nothing adds an error no waiver covers, whatever else it found; waivers are applied last.
 pub fn run_checks(opts: &RunOptions, registry: &[Box<dyn Check>]) -> Result<RunResult, UnknownCheck> {
-    run_checks_in(&Tree::open(&opts.root), opts, registry)
+    run_checks_at(opts, registry, paddock_approvals::Stage::Landing)
+}
+
+/// [`run_checks`] at `stage`: what a missing approval of a growth check counts as ([`paddock_approvals::severity`]).
+pub fn run_checks_at(opts: &RunOptions, registry: &[Box<dyn Check>], stage: paddock_approvals::Stage) -> Result<RunResult, UnknownCheck> {
+    run_checks_in_at(&Tree::open(&opts.root), opts, registry, stage)
 }
 
 /// [`run_checks`] over a tree the caller opened (a test passes one that reports a listing error).
 pub fn run_checks_in(tree: &Tree, opts: &RunOptions, registry: &[Box<dyn Check>]) -> Result<RunResult, UnknownCheck> {
+    run_checks_in_at(tree, opts, registry, paddock_approvals::Stage::Landing)
+}
+
+/// [`run_checks_in`] at `stage`.
+pub fn run_checks_in_at(
+    tree: &Tree,
+    opts: &RunOptions,
+    registry: &[Box<dyn Check>],
+    stage: paddock_approvals::Stage,
+) -> Result<RunResult, UnknownCheck> {
     let only = opts.only.clone().unwrap_or_default();
     let unknown: Vec<String> = only
         .iter()
@@ -551,21 +667,47 @@ pub fn run_checks_in(tree: &Tree, opts: &RunOptions, registry: &[Box<dyn Check>]
         opts.scope.clone(),
         opts.today.clone(),
     )
-    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())));
+    .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
+    .with_stage(stage);
+    let mut findings: Vec<Finding> = Vec::new();
+    let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {
+        ctx
+    } else {
+        match baseline::git(tree.root(), &["ls-files", "-z"]) {
+            Ok(out) => {
+                let mut tracked: HashSet<String> = out.split('\0').map(str::to_string).collect();
+                tracked.extend(scoped.iter().filter(|_| opts.files.is_some()).cloned());
+                ctx.with_tracked(tracked)
+            }
+            // Not held (ER-33): no list, so no check reads the files of a tree it cannot tell from a machine's own.
+            Err((cmd, why)) => {
+                findings.push(
+                    Finding::error(
+                        "FILES",
+                        0,
+                        ".",
+                        1,
+                        format!("not measured: {cmd} failed ({}), so the tracked files cannot be listed", why.trim()),
+                        "Run it in the repository's work tree and fix what git says.",
+                    )
+                    .unwaivable()
+                    .with_outcome(Outcome::NotMeasured),
+                );
+                ctx.with_tracked(HashSet::new())
+            }
+        }
+    };
 
-    let mut findings: Vec<Finding> = unknown_files
-        .iter()
-        .map(|f| {
-            Finding::warn(
-                "FILES",
-                0,
-                f,
-                1,
-                "--files names a file the tree does not have (a deleted file is fine; a typo narrows the run silently)",
-                "Fix the path, or drop it if the file was deleted.",
-            )
-        })
-        .collect();
+    findings.extend(unknown_files.iter().map(|f| {
+        Finding::warn(
+            "FILES",
+            0,
+            f,
+            1,
+            "--files names a file the tree does not have (a deleted file is fine; a typo narrows the run silently)",
+            "Fix the path, or drop it if the file was deleted.",
+        )
+    }));
     let mut runs = Vec::new();
     let mut inline_waived: Vec<Waived> = Vec::new();
     for check in &selected {
@@ -710,18 +852,9 @@ pub struct Args {
     pub out: Option<PathBuf>,
 }
 
-fn find_root(given: Option<PathBuf>) -> Result<PathBuf, CliError> {
-    if let Some(r) = given {
-        return Ok(r);
-    }
-    let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("The current folder cannot be read: {e}.")))?;
-    let out = crate::input_hash::Exec::run(&crate::input_hash::Real, "git", &["rev-parse", "--show-toplevel"], &cwd, None)?;
-    Ok(Path::new(out.trim()).to_path_buf())
-}
-
 /// `./dev check run`: runs the checks and reports. Exit 5 (findings) when an error was found.
 pub fn command(args: Args) -> Result<Report, CliError> {
-    let root = find_root(args.root)?;
+    let root = crate::repo_root::repo_root(args.root.as_deref())?;
     let config = Config::load(&root, Some(&args.app)).map_err(CliError::failure)?;
     let opts = RunOptions {
         root,
@@ -733,7 +866,8 @@ pub fn command(args: Args) -> Result<Report, CliError> {
         base_ref: None,
         ci: None,
     };
-    let result = run_checks(&opts, &registry()).map_err(|u| {
+    let stage = growth_approval::stage_from_env(&|k| std::env::var(k).ok()).map_err(CliError::usage)?;
+    let result = run_checks_at(&opts, &registry(), stage).map_err(|u| {
         let known: Vec<&str> = registry().iter().map(|c| c.id()).collect();
         CliError::usage(format!("unknown check: {}.", u.0.join(", "))).with_hint(format!(
             "`./dev check run --only` knows {} so far; the rest still run in conformance/.",

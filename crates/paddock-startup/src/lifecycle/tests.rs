@@ -503,7 +503,7 @@ fn pruning_removes_only_dead_pid_folders() {
     std::fs::write(inst.join("a-file"), "x").unwrap();
     // A file with a pid for a name is not an instance folder: left alone.
     std::fs::write(inst.join("104"), "x").unwrap();
-    // 101 runs (no marker: decided by pid), 102 is dead, 103 has a marker whose pid was reused, 300 is this process's.
+    // 101 runs (no marker: decided by pid), 102 is dead, 103 has a marker whose start differs but its pid runs (kept: P9), 300 is this process's.
     let m = marker_file(&inst.join("103"));
     m.save(&MarkerBody {
         pid: 103,
@@ -513,16 +513,46 @@ fn pruning_removes_only_dead_pid_folders() {
     .unwrap();
     let procs = Procs::default().with(101, 1).with(103, 4000).with(300, 1);
     let removed = prune_instances(t.path(), 300, &procs.probe());
-    assert_eq!(removed, 3);
+    assert_eq!(removed, 2);
     assert!(
-        inst.join("101").exists() && inst.join("notapid").exists() && inst.join("a-file").exists()
+        inst.join("101").exists()
+            && inst.join("103").exists()
+            && inst.join("notapid").exists()
+            && inst.join("a-file").exists()
     );
     assert!(inst.join("104").is_file());
-    assert!(!inst.join("102").exists() && !inst.join("103").exists() && !inst.join("300").exists());
+    assert!(!inst.join("102").exists() && !inst.join("300").exists());
     assert_eq!(
         prune_instances(&t.path().join("nowhere"), 1, &procs.probe()),
         0
     );
+}
+
+/// ADR NEW-owned-records P9 (E16): `instances/<pid>/` is disposable, but a start time that moved (a stepped clock, a
+/// rounding the tolerance does not cover) must not read a live process as a reused pid: a live pid keeps its folder.
+#[test]
+fn a_start_time_that_moved_keeps_a_live_instance() {
+    let t = tempfile::tempdir().unwrap();
+    let inst = t.path().join(INSTANCES_DIR);
+    std::fs::create_dir_all(inst.join("101")).unwrap();
+    marker_file(&inst.join("101"))
+        .save(&MarkerBody {
+            pid: 101,
+            started_at: Some(1000),
+            ..MarkerBody::default()
+        })
+        .unwrap();
+    // The same process, read 1 hour later on a clock that stepped: far outside START_TOLERANCE_SECS.
+    let procs = Procs::default().with(101, 1000 + 3600);
+    assert_eq!(prune_instances(t.path(), 300, &procs.probe()), 0);
+    assert!(
+        inst.join("101").exists(),
+        "a live pid keeps the folder, whatever its start time says"
+    );
+    // The pid itself gone: the folder goes.
+    procs.gone(101);
+    assert_eq!(prune_instances(t.path(), 300, &procs.probe()), 1);
+    assert!(!inst.join("101").exists());
 }
 
 #[test]

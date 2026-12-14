@@ -39,8 +39,9 @@ pub mod sccache_stats;
 pub mod stable_workspace;
 
 use crate::ci_isolation::{self, Ctx, Sinks};
-use crate::ci_tool::error_line;
+use crate::log_text::error_line;
 use clap::Subcommand;
+use paddock_ci_config::settings::PADDOCK_CI_ASSUME_WINDOWS;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -83,7 +84,7 @@ pub enum HostStep {
 /// Runs a host step for the real process.
 pub fn run(step: &HostStep, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let env: HashMap<String, String> = crate::process_env::vars().collect();
-    let windows = cfg!(windows) || env.get("PADDOCK_CI_ASSUME_WINDOWS").is_some_and(|v| v == "1");
+    let windows = cfg!(windows) || env.get(PADDOCK_CI_ASSUME_WINDOWS.name).is_some_and(|v| v == "1");
     match step {
         HostStep::StableWorkspace(a) => stable_workspace::run(&env, windows, a, out),
         HostStep::NodeCaches(a) => node_caches::run(&env, windows, a, out),
@@ -204,19 +205,6 @@ pub fn tail_flat(text: &str, n: usize) -> String {
         start += 1;
     }
     text[start..].replace(['\r', '\n'], " ")
-}
-
-/// Whether `program` is on `PATH` (`command -v`), by looking at the folders of the job's own `PATH`.
-pub fn on_path(env: &HashMap<String, String>, program: &str) -> bool {
-    let Some(path) = env.get("PATH") else { return false };
-    let pathext = env.get("PATHEXT").map(String::as_str);
-    crate::release_isolation::pathfind::find_program(
-        path,
-        program,
-        cfg!(windows),
-        &crate::release_isolation::pathfind::extensions(pathext),
-    )
-    .is_some()
 }
 
 /// A file with an execute bit (any file on Windows).

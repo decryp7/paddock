@@ -1,7 +1,7 @@
 // ci-runs-reader: the fake Gitea of the tests
 //! A scripted [`Http`] for the tests: replies by URL, records every request.
 
-use crate::wait::Http;
+use crate::http::Http;
 use serde_json::Value;
 use std::collections::HashMap;
 
@@ -12,11 +12,14 @@ pub struct Fake {
     logs: HashMap<u64, Result<String, String>>,
     urls: Vec<String>,
     errors: HashMap<String, String>,
+    bytes: HashMap<String, Vec<u8>>,
+    posts: Vec<String>,
 }
 
 impl Fake {
     /// The replies recorded in a folder: `runs-1.json` (page 1 of the run list), `run-<id>.json` (one run), `jobs-<run>.json` (page 1 of a run's jobs) and
-    /// `log-<job>.txt`, for `repo` on `https://gitea.invalid`. Anything else is a 404.
+    /// `log-<job>.txt`, `runners.json` (the server's runners), `attempt-<run>-<n>.json` (the jobs of an earlier attempt) and `commit-<sha>.json` (a commit's parents), for `repo` on
+    /// `https://gitea.invalid`. Anything else is a 404.
     pub fn from_dir(dir: &std::path::Path, repo: &str) -> Fake {
         let api = format!("https://gitea.invalid/api/v1/repos/{repo}/actions");
         let mut f = Fake::default();
@@ -42,6 +45,52 @@ impl Fake {
                     &format!("{api}/runs/{id}/jobs?limit=50&page=1"),
                     serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
                 );
+            } else if let Some((run, attempt)) = n
+                .strip_prefix("attempt-")
+                .and_then(|r| r.strip_suffix(".json"))
+                .and_then(|r| r.split_once('-'))
+            {
+                f.json(
+                    &format!("{api}/runs/{run}/attempts/{attempt}/jobs?limit=50&page=1"),
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
+            } else if let Some(sha) = n.strip_prefix("commit-").and_then(|r| r.strip_suffix(".json")) {
+                f.json(
+                    &format!("https://gitea.invalid/api/v1/repos/{repo}/git/commits/{sha}"),
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
+            } else if let Some(id) = n.strip_prefix("artifacts-").and_then(|r| r.strip_suffix(".json")) {
+                // The list of a run's artifacts, served whether the reader asks for all or by name.
+                let body: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                f.json(&format!("{api}/runs/{id}/artifacts"), body.clone());
+                // By name, as the server filters: the plan job's `plan-record` and each artifact the recording lists (a job's `job-record-...`).
+                let named = |name: &str| {
+                    let of: Vec<&Value> = body["artifacts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|a| a["name"].as_str() == Some(name))
+                        .collect();
+                    serde_json::json!({"total_count": of.len(), "artifacts": of})
+                };
+                f.json(&format!("{api}/runs/{id}/artifacts?name=plan-record"), named("plan-record"));
+                for name in body["artifacts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|a| a["name"].as_str())
+                {
+                    f.json(&format!("{api}/runs/{id}/artifacts?name={name}"), named(name));
+                }
+            } else if let Some(id) = n.strip_prefix("artifact-").and_then(|r| r.strip_suffix(".zip.hex")) {
+                let zip = crate::ci_runs::record::unhex(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                f.bytes.insert(format!("{api}/artifacts/{id}/zip"), zip);
+            } else if n == "runners.json" {
+                // The server's runners (`GET /api/v1/admin/actions/runners`), for a shape that has a runner go away.
+                f.json(
+                    "https://gitea.invalid/api/v1/admin/actions/runners?limit=50",
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap(),
+                );
             } else if let Some(id) = n.strip_prefix("log-").and_then(|r| r.strip_suffix(".txt")) {
                 f.log(id.parse().unwrap(), &std::fs::read_to_string(&path).unwrap());
             }
@@ -52,6 +101,11 @@ impl Fake {
     /// Answer `url` with `body`.
     pub fn json(&mut self, url: &str, body: Value) {
         self.json.insert(url.to_string(), body);
+    }
+
+    /// Answer a download of `url` with `bytes` (an artifact's zip).
+    pub fn zip(&mut self, url: &str, bytes: Vec<u8>) {
+        self.bytes.insert(url.to_string(), bytes);
     }
 
     /// Fail `url` with `error` (a server error, not a 404).
@@ -99,6 +153,79 @@ impl Fake {
     pub fn requested(&self) -> &[String] {
         &self.urls
     }
+
+    /// Every URL posted to, in order (a write is recorded and answers empty).
+    pub fn posted(&self) -> &[String] {
+        &self.posts
+    }
+}
+
+/// A zip with one entry as a server's download holds it: stored (method 0) or deflated (8). The reader does not check the CRC.
+pub fn zip_of(name: &str, data: &[u8], deflate: bool) -> Vec<u8> {
+    let (method, body) = if deflate {
+        (8u16, miniz_oxide::deflate::compress_to_vec(data, 6))
+    } else {
+        (0u16, data.to_vec())
+    };
+    let mut z = Vec::new();
+    z.extend(0x0403_4b50u32.to_le_bytes());
+    z.extend([20, 0, 0, 0]);
+    z.extend(method.to_le_bytes());
+    z.extend([0u8; 4]);
+    z.extend(0u32.to_le_bytes());
+    z.extend((body.len() as u32).to_le_bytes());
+    z.extend((data.len() as u32).to_le_bytes());
+    z.extend((name.len() as u16).to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z.extend(name.as_bytes());
+    z.extend(&body);
+    let cd = z.len() as u32;
+    z.extend(0x0201_4b50u32.to_le_bytes());
+    z.extend([20, 0, 20, 0, 0, 0]);
+    z.extend(method.to_le_bytes());
+    z.extend([0u8; 4]);
+    z.extend(0u32.to_le_bytes());
+    z.extend((body.len() as u32).to_le_bytes());
+    z.extend((data.len() as u32).to_le_bytes());
+    z.extend((name.len() as u16).to_le_bytes());
+    z.extend([0u8; 8]);
+    z.extend(0u32.to_le_bytes());
+    z.extend(0u32.to_le_bytes());
+    z.extend(name.as_bytes());
+    let cd_len = z.len() as u32 - cd;
+    z.extend(0x0605_4b50u32.to_le_bytes());
+    z.extend([0u8; 4]);
+    z.extend(1u16.to_le_bytes());
+    z.extend(1u16.to_le_bytes());
+    z.extend(cd_len.to_le_bytes());
+    z.extend(cd.to_le_bytes());
+    z.extend(0u16.to_le_bytes());
+    z
+}
+
+/// Serves `record` as the artifact of its run (id `id`) under `api` (`https://gitea.invalid/api/v1/repos/<repo>/actions`).
+pub fn serve_record(f: &mut Fake, api: &str, id: u64, record: &crate::ci_runs::job_record::JobRecord) {
+    use crate::ci_runs::job_record::{RECORD_FILE, artifact_name};
+    let name = artifact_name(&record.job, record.attempt);
+    f.json(
+        &format!("{api}/runs/{}/artifacts?name={name}", record.run),
+        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    );
+    f.zip(
+        &format!("{api}/artifacts/{id}/zip"),
+        zip_of(RECORD_FILE, serde_json::to_string(&record.to_json()).unwrap().as_bytes(), true),
+    );
+}
+
+/// Serves `text` as the `results.jsonl` artifact of job `job` in attempt 1 of `run` (id `id`) under `api`.
+pub fn serve_results(f: &mut Fake, api: &str, run: u64, job: &str, id: u64, text: &str) {
+    use crate::ci_runs::results::{RESULTS_FILE, artifact_name};
+    let name = artifact_name(job, 1);
+    f.json(
+        &format!("{api}/runs/{run}/artifacts?name={name}"),
+        serde_json::json!({"total_count": 1, "artifacts": [{"id": id, "name": name, "expired": false}]}),
+    );
+    f.zip(&format!("{api}/artifacts/{id}/zip"), zip_of(RESULTS_FILE, text.as_bytes(), true));
 }
 
 impl Http for Fake {
@@ -112,6 +239,23 @@ impl Http for Fake {
             .get(url)
             .cloned()
             .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))
+    }
+
+    fn send_json(&mut self, method: &str, url: &str, token: &str, _body: Option<&Value>) -> Result<Value, String> {
+        assert!(!token.is_empty(), "the client must send its token");
+        self.posts.push(format!("{method} {url}"));
+        Ok(Value::Null)
+    }
+
+    fn get_bytes(&mut self, url: &str, token: &str, max_bytes: u64) -> Result<Vec<u8>, String> {
+        assert!(!token.is_empty(), "the client must send its token");
+        self.urls.push(url.to_string());
+        let b = self
+            .bytes
+            .get(url)
+            .ok_or_else(|| format!("curl exited with 22: The requested URL returned error: 404 ({url})"))?;
+        assert!(b.len() as u64 <= max_bytes, "the client bounds an artifact download");
+        Ok(b.clone())
     }
 
     fn get_text(&mut self, url: &str, _token: &str) -> Result<String, String> {

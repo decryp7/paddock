@@ -9,7 +9,9 @@
 # PADDOCK_DEV_FRESH=1 (build from source in a fresh folder without a compiler wrapper, as release jobs do).
 # Download: PADDOCK_DEV_DOWNLOAD (1 on, 0 off; default on only when GITHUB_ACTIONS=true), PADDOCK_DEV_PACKAGES (the Gitea generic
 # package base, default https://dev.decryptology.net/api/packages/paddock-build-inputs/generic), PADDOCK_DEV_TOKEN (read token, else the job's
-# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60).
+# GITHUB_TOKEN; sent through curl's stdin config, never on a command line), PADDOCK_DEV_DOWNLOAD_TIMEOUT (seconds per file, default 60),
+# PADDOCK_DEV_CI_PACKAGES (the CI tier, ADR 0126: the same kind of package under another owner, written only by
+# train runs; asked after the main store misses, only when set, which ci.yml does on branches and trains and never on main or a tag).
 set -eu
 
 # Set by a restart (restart_or_fail) for this run only: the tool and anything it starts, a nested ./dev included, must not inherit it.
@@ -40,36 +42,133 @@ run_bounded() {
   wait "$_pid"
 }
 
-# proc_stamp <pid>: the start time of a process, empty when it is not running ("-" when it runs and the platform's ps cannot say when).
+# proc_stamp <pid> [utc]: the start time of a process, empty when it is not running or may not be signalled ("-" when it runs and the
+# platform's ps cannot say when). `ps -o lstart` is local time, so the same process reads differently under another TZ (E11): with `utc`
+# the stamp is read under TZ=UTC LC_ALL=C, the one a new lock record compares.
 proc_stamp() {
   kill -0 "$1" 2>/dev/null || return 0
-  _st=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  if [ "${2:-}" = utc ]; then
+    # Where /proc/<pid>/stat is readable the stamp is exact: the boot id and the start ticks (field 22, counted after the last `)`, since
+    # comm may hold spaces and parentheses). `ps -o lstart` adds the ticks to btime, which can move by a second for one live process.
+    _pr=${PADDOCK_DEV_PROC_ROOT:-/proc}
+    _tk=$(sed 's/.*) //' "$_pr/$1/stat" 2>/dev/null | cut -d' ' -f20)
+    _bt=$(cat "$_pr/sys/kernel/random/boot_id" 2>/dev/null) || _bt=
+    case $_tk in *[!0-9]*) _tk= ;; esac
+    if [ -n "$_tk" ] && [ -n "$_bt" ]; then
+      printf 'proc:%s:%s\n' "$_bt" "$_tk"
+      return 0
+    fi
+    _st=$(TZ=UTC LC_ALL=C ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  else
+    _st=$(ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' | sed 's/^ //; s/ $//') || _st=
+  fi
   printf '%s\n' "${_st:--}"
 }
 
+# ps_lists <pid>: succeeds when `ps -p` lists that pid. Fails when it does not, and also when there is no ps.
+ps_lists() {
+  _pl=$(ps -p "$1" -o pid= 2>/dev/null | tr -d ' ') || _pl=
+  [ "$_pl" = "$1" ]
+}
+
+# proc_alive <pid>: 0 when the process runs (`kill -0` succeeds, or `ps -p` lists it: a process of another account may not be signalled),
+# 1 when it is gone, 2 when that is not known. Gone needs `ps` to prove it can see: it must list this shell. A missing or non-working ps
+# (a minimal image) is unknown, never gone, so a live owner's lock is kept. Call it as `proc_alive <pid> || rc=$?` under `set -e`.
+proc_alive() {
+  kill -0 "$1" 2>/dev/null && return 0
+  ps_lists "$1" && return 0
+  ps_lists "$$" && return 1
+  return 2
+}
+
 # toolchain_lock <acquire|release> <pin>: one `rustup toolchain install` of a pin at a time on a host (two installs of one pin
-# in one RUSTUP_HOME corrupt each other). A `mkdir` lock in RUSTUP_HOME with the owner's pid and start time. A lock whose owner is gone,
-# or whose pid now belongs to another process (another start time), is taken over; a lock is never judged by its age (rule 53).
-# The wait for a live owner is bounded by the install time limit.
+# in one RUSTUP_HOME corrupt each other). Two locks, in this order: a kernel lock (flock, through `perl`) on descriptor 9 of the file
+# "<lock>.flock" (made 0600, so another account can neither read nor lock it), which the kernel frees when its holder dies and which an
+# orphaned `rustup` keeps holding through the inherited descriptor; then the `mkdir` lock "<lock>" in RUSTUP_HOME, a record of
+#   line 1 pid | line 2 start stamp, local time (kept for an older ./dev) | line 3 `flock` (its owner holds the kernel lock) or `mkdir` |
+#   line 4 start stamp read by `proc_stamp utc` (boot id and start ticks from /proc, else `ps` under TZ=UTC; of another form: unknown, keep). A record of an older ./dev has lines 1 and 2 only.
+# Without perl, or when the kernel lock cannot be opened or taken: one warning, the mkdir lock alone. The record is judged gone when
+#   its pid is gone (proc_alive); or when it says `flock` and we hold the kernel lock (whatever its pid: the owner would hold it);
+#   or when it has line 4 and the live pid's UTC stamp differs (a reused pid). A `flock` record read by a run that does not hold the kernel
+#   lock is judged by pid and stamp only. An old record (no line 4) whose pid runs is never taken, since its stamp is local time of an
+#   unknown zone: a leftover of an older ./dev whose pid was reused blocks until that process ends or the bound (cost, accepted). The wait
+#   for a live owner is bounded by the install time limit; a lock is never judged by its age (rule 53).
+# An ./dev of an older commit ignores the kernel lock and judges by its stamp: against it the exclusion is narrowed (the record is read again
+# just before the removal and kept when its owner changed), not closed.
+# `release` removes the record only when line 1 is this process, then closes descriptor 9, as does every failed return, so nothing started
+# later inherits the kernel lock. `rustup` inherits it on purpose. Not measured here: whether Git for Windows' perl can lock an inherited
+# descriptor; where it cannot, the warning and the mkdir lock apply (the CI trial measures it).
 toolchain_lock() {
   _lk="${RUSTUP_HOME:-${HOME:-/nonexistent}/.rustup}/.paddock-install-$2.lock"
-  if [ "$1" = release ]; then rm -rf "${_lk:?}" || true; return 0; fi
+  if [ "$1" = release ]; then
+    [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" != "$$" ] || rm -rf "${_lk:?}" || true
+    exec 9>&-
+    return 0
+  fi
   _w0=$(date +%s)
-  while ! mkdir "$_lk" 2>/dev/null; do
-    _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
-    _os=$(sed -n 2p "$_lk/owner" 2>/dev/null || true)
-    if [ -n "$_op" ] && [ "$(proc_stamp "$_op")" != "$_os" ]; then
-      echo "dev: the toolchain install lock $_lk belongs to a process ($_op) that is gone; taking it over." >&2
-      rm -rf "${_lk:?}" || true
-      continue
+  _fl=0
+  _held=0
+  _um=$(umask)
+  umask 077
+  # A failed redirection of the special builtin `exec` ends a non-interactive POSIX shell (dash), so a flock file this account cannot
+  # open would end ./dev instead of giving the mkdir lock: the open is tried in a subshell first, which absorbs that. (`command exec`
+  # is not the way: macOS's bash 3.2 corrupts its memory with it and ended ./dev by SIGSEGV or SIGABRT later in the run, trial 9591.)
+  # The second open can still fail only if the file changes in between.
+  if (exec 9>>"$_lk.flock") 2>/dev/null && exec 9>>"$_lk.flock"; then _fl=1; else echo "dev: cannot open $_lk.flock; the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2; fi
+  umask "$_um"
+  while :; do
+    if [ "$_fl" = 1 ] && [ "$_held" = 0 ]; then
+      _fr=0
+      perl -MFcntl=:flock -e 'open(my $f, ">&=", 9) or exit 2; flock($f, LOCK_EX | LOCK_NB) and exit 0; exit(($!{EWOULDBLOCK} || $!{EAGAIN}) ? 1 : 2)' 2>/dev/null || _fr=$?
+      case $_fr in
+        0) _held=1 ;;
+        1) ;;
+        *)
+          echo "dev: perl could not take the kernel lock on $_lk.flock (exit $_fr); the toolchain install lock is the mkdir lock alone, without the kernel lock." >&2
+          exec 9>&-
+          _fl=0
+          ;;
+      esac
+    fi
+    if [ "$_fl" = 0 ] || [ "$_held" = 1 ]; then
+      mkdir "$_lk" 2>/dev/null && break
+      _op=$(sed -n 1p "$_lk/owner" 2>/dev/null || true)
+      _ok=$(sed -n 3p "$_lk/owner" 2>/dev/null || true)
+      _ou=$(sed -n 4p "$_lk/owner" 2>/dev/null || true)
+      _gone=0
+      if [ -n "$_op" ]; then
+        _al=0
+        proc_alive "$_op" || _al=$?
+        if [ "$_al" -eq 1 ]; then
+          _gone=1
+        elif [ "$_ok" = flock ] && [ "$_held" = 1 ]; then
+          _gone=1
+        elif [ "$_al" -eq 0 ] && [ -n "$_ou" ]; then
+          _cu=$(proc_stamp "$_op" utc)
+          # Another form of line 4 (written by a host without /proc, or read where /proc cannot be read) is unknown: keep.
+          case $_cu in proc:*) _cf=proc ;; *) _cf=ps ;; esac
+          case $_ou in proc:*) _of=proc ;; *) _of=ps ;; esac
+          if [ -n "$_cu" ] && [ "$_cu" != - ] && [ "$_ou" != - ] && [ "$_cf" = "$_of" ] && [ "$_cu" != "$_ou" ]; then _gone=1; fi
+        fi
+      fi
+      if [ "$_gone" = 1 ]; then
+        # An older ./dev ignores the kernel lock and may have replaced the record meanwhile: only the record we judged is removed.
+        [ "$(sed -n 1p "$_lk/owner" 2>/dev/null || true)" = "$_op" ] || continue
+        echo "dev: the toolchain install lock $_lk belongs to a process ($_op) that is gone; taking it over." >&2
+        rm -rf "${_lk:?}" || true
+        continue
+      fi
     fi
     if [ $(($(date +%s) - _w0)) -ge "${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900}" ]; then
       echo "::error::./dev: another install of the toolchain $2 (pid ${_op:-unknown}) holds $_lk and did not finish within ${PADDOCK_DEV_TOOLCHAIN_TIMEOUT:-900} s. Wait for it, or if no install runs on this host, delete $_lk and run ./dev again." >&2
+      exec 9>&-
       return 1
     fi
     sleep 1
   done
-  printf '%s\n%s\n' "$$" "$(proc_stamp "$$")" >"$_lk/owner"
+  _kind="mkdir"
+  if [ "$_held" = 1 ]; then _kind=flock; fi
+  printf '%s\n%s\n%s\n%s\n' "$$" "$(proc_stamp "$$")" "$_kind" "$(proc_stamp "$$" utc)" >"$_lk/owner"
   return 0
 }
 
@@ -346,15 +445,21 @@ compiler_now() {
 }
 
 # only_build_folder <file>: the config sets nothing but the build folder (`target-dir` in `[build]`, or a top-level
-# `build.target-dir`), besides blank lines and comments. The build folder never changes the binary (CARGO_TARGET_DIR is not
-# hashed either), and CI's build-folder action writes exactly such a ci.toml next to the tool in the middle of a job. Prints
-# nothing, so a trace never shows what the file holds.
+# `build.target-dir`, and the path remap of that folder that CI's build-folder action writes next to it: the one line
+# `rustflags = ['--remap-path-prefix=<folder>=/paddock-target']` under `[target.'cfg(all())']`), besides blank lines and comments.
+# The build folder never changes the binary (CARGO_TARGET_DIR is not hashed either; the remap only renames the folder in the paths
+# the binary embeds), and CI's build-folder action writes exactly such a ci.toml next to the tool in the middle of a job. Prints
+# nothing, so a trace never shows what the file holds. The twin of input_hash::only_names_build_folder.
 only_build_folder() {
-  awk '
+  # q is the single quote (the program is itself in single quotes; a hex escape is not portable across awks).
+  awk -v q="'" '
+    BEGIN { remap_sec = "[target." q "cfg(all())" q "]"
+            remap_re = "^rustflags = \\[" q "--remap-path-prefix=[^" q "]*=/paddock-target" q "\\]$" }
     { line = $0; gsub(/\r/, "", line); sub(/^[ \t]+/, "", line) }
     line == "" || line ~ /^#/ { next }
-    line ~ /^\[/ { sec = line; gsub(/[ \t]/, "", sec); if (sec != "[build]") bad = 1; next }
+    line ~ /^\[/ { sec = line; gsub(/[ \t]/, "", sec); if (sec != "[build]" && sec != remap_sec) bad = 1; next }
     (sec == "[build]" && line ~ /^target-dir[ \t]*=/) || (sec == "" && line ~ /^build\.target-dir[ \t]*=/) { next }
+    sec == remap_sec && line ~ remap_re { next }
     { bad = 1 }
     END { exit bad ? 1 : 0 }' "$1"
 }
@@ -436,12 +541,99 @@ config_path() {
   if command -v cygpath > /dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
 }
 
-build() {
-  refuse_build_target
+# run_cargo_build <target dir> <hash> [extra cargo arguments]: the one cargo call of a self-build.
+run_cargo_build() {
+  _rt=$1 _rh=$2
+  shift 2
   # The build folder as cargo configuration, never CARGO_TARGET_DIR: sccache hashes every CARGO_* variable (lessons.md; src/cargo_target.rs).
   # A caller's own CARGO_TARGET_DIR is dropped, because the variable would outrank the configuration.
-  (cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && PADDOCK_DEV_HASH="${2:-dirty}" cargo build --release --locked --quiet --config "build.target-dir='$(config_path "$1")'") || {
-    code=$?
+  (cd "$tool" && unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR && PADDOCK_DEV_HASH="$_rh" cargo build --release --locked --quiet "$@" --config "build.target-dir='$(config_path "$_rt")'")
+}
+
+# selfbuild_cache: in a CI job on a runner with the kept volume, the cold self-build compiles through a local-disk sccache in a folder of
+# that volume (docs/benchmarks.md, 2026-11-27, "the tool's own build"): the dependencies come from it and only the tool's own crate
+# compiles. Sets `sb_dir` and `sb_lock` when the cache is to be used, empty otherwise. Not used when: this is not a CI job; RUSTC_WRAPPER
+# is set (an explicit wrapper wins: setup-rust's, a developer's shim); sccache is missing; the kept volume (PADDOCK_SCCACHE_MOUNT, default
+# /sccache) is not a writable folder; the run is a release, rule 54 or tag run (a tag build reads nothing kept, ADR 0085: the test of
+# conformance/ci/kit.sh release_reason, where PADDOCK_DEV_DOWNLOAD=0 also stands for a job with no read token); or
+# PADDOCK_DEV_SELFBUILD_CACHE=off. None of these variables is in the hash (input_hash.rs), so the tool's key is the same either way.
+selfbuild_cache() {
+  sb_dir=
+  sb_lock=
+  [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+  [ "${PADDOCK_DEV_SELFBUILD_CACHE:-}" = off ] && return 0
+  [ -z "${RUSTC_WRAPPER:-}" ] || return 0
+  case "${GITHUB_REF:-}" in refs/tags/*) return 0 ;; esac
+  [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ] && return 0
+  [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
+  command -v sccache >/dev/null 2>&1 || return 0
+  _m=${PADDOCK_SCCACHE_MOUNT:-/sccache}
+  { [ -d "$_m" ] && [ -w "$_m" ]; } || return 0
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "::notice::./dev builds paddock-dev without the compile cache: no flock to hold the cache folder's lock (ER-33: a cache that cannot confirm its lock is not used)." >&2
+    return 0
+  fi
+  mkdir -p "$_m/paddock-dev-build-cache" || return 0
+  sb_dir=$_m/paddock-dev-build-cache
+  sb_lock=$_m/paddock-dev-build-cache.lock
+}
+
+# selfbuild_cached <target dir> <hash>: the build through the compile cache. The folder has one owner at a time (ER-51): the lock is
+# held for the whole use, the server's life included, and neither the server nor cargo inherits it (9>&-). The server is ours alone:
+# a stale one is stopped, ours ends with the build. Own limit: 5 GB, evicted by sccache's LRU. The job count goes by flag, and the
+# two CARGO_* variables CI's setup-rust fixes are fixed here, since sccache hashes every CARGO_* variable and the keys must not differ
+# between runners or jobs. Returns cargo's code, or 99 (nothing built) when the cache could not be used.
+selfbuild_cached() {
+  _ct=$1 _ch=$2
+  (
+    exec 9>"$sb_lock" || exit 99
+    flock -w 1800 9 || {
+      echo "::notice::./dev builds paddock-dev without the compile cache: the cache folder's lock was not free in 30 min." >&2
+      exit 99
+    }
+    export SCCACHE_DIR=$sb_dir SCCACHE_CACHE_SIZE=5G SCCACHE_SERVER_PORT=4229 SCCACHE_IGNORE_SERVER_IO_ERROR=1
+    export SCCACHE_BASEDIRS="$root" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+    sccache --stop-server >/dev/null 2>&1 9>&- || true
+    if ! sccache --start-server >/dev/null 2>&1 9>&-; then
+      echo "::notice::./dev builds paddock-dev without the compile cache: the sccache server did not start." >&2
+      exit 99
+    fi
+    _jobs=
+    if [ -n "${CARGO_BUILD_JOBS:-}" ]; then
+      _jobs=$CARGO_BUILD_JOBS
+      unset CARGO_BUILD_JOBS
+    fi
+    _rc=0
+    if [ -n "$_jobs" ]; then
+      RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=always run_cargo_build "$_ct" "$_ch" -j "$_jobs" 9>&- || _rc=$?
+    else
+      RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=always run_cargo_build "$_ct" "$_ch" 9>&- || _rc=$?
+    fi
+    _st=$(sccache --show-stats 2>/dev/null 9>&-) || _st=
+    _h=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "hits" && NF == 3 { print $3; exit }')
+    _x=$(printf '%s\n' "$_st" | awk '$1 == "Cache" && $2 == "misses" && NF == 3 { print $3; exit }')
+    echo "dev: compile cache of the self-build ($sb_dir): ${_h:-unknown} hits, ${_x:-unknown} misses." >&2
+    sccache --stop-server >/dev/null 2>&1 9>&- || true
+    exit "$_rc"
+  )
+}
+
+build() {
+  refuse_build_target
+  selfbuild_cache
+  code=0
+  if [ -n "$sb_dir" ]; then
+    selfbuild_cached "$1" "${2:-dirty}" || code=$?
+    # 99: the cache could not be used and nothing was built; the build below is the plain one.
+    [ "$code" -eq 99 ] && code=-1
+  else
+    code=-1
+  fi
+  if [ "$code" -eq -1 ]; then
+    code=0
+    run_cargo_build "$1" "${2:-dirty}" || code=$?
+  fi
+  [ "$code" -eq 0 ] || {
     toolchain_changed "$code" || return $?
     echo "::error::./dev could not build paddock-dev (hash ${2:-dirty}, cargo exit $code, build folder $1). Run 'cargo build --release --locked' in tools/paddock-dev to see why; a stale tools/paddock-dev/Cargo.lock is the usual cause." >&2
     return 1
@@ -481,8 +673,12 @@ download_enabled() {
   esac
   [ "${GITHUB_ACTIONS:-}" = true ]
 }
+# download_prebuilt <package base> <tier name> [more]: one tier. `more` says another tier is tried next (the notices say so).
 download_prebuilt() {
-  _base=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  _base=$1
+  _tier=$2
+  _then="building it"
+  [ -z "${3:-}" ] || _then="trying the ci tier"
   _tmo=${PADDOCK_DEV_DOWNLOAD_TIMEOUT:-60}
   command -v curl >/dev/null 2>&1 || {
     echo "::notice::./dev cannot download the prebuilt paddock-dev: curl is not installed. Building it." >&2
@@ -502,13 +698,13 @@ download_prebuilt() {
     case "$_code" in
       200) ;;
       404)
-        echo "::notice::./dev: paddock-dev $hash is not published for $host (HTTP 404 for $_f); building it." >&2
-        explain_hash
+        echo "::notice::./dev: paddock-dev $hash is not published for $host in the $_tier (HTTP 404 for $_f); $_then." >&2
+        [ -n "${3:-}" ] || explain_hash
         rm -rf "$_dl"
         return 1
         ;;
       *)
-        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f (HTTP $_code after $(($(date +%s) - _t0)) s, timeout ${_tmo} s, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Building it instead." >&2
+        echo "::warning::./dev could not download $_base/paddock-dev/$hash/$_f from the $_tier (HTTP $_code after $(($(date +%s) - _t0)) s, timeout ${_tmo} s, $_tokinfo): $(head -c 300 "$_dl/curl.err" 2>/dev/null | tr '\n' ' ') Next: $_then." >&2
         rm -rf "$_dl"
         return 1
         ;;
@@ -516,29 +712,42 @@ download_prebuilt() {
   done
   _want=$(tr -d '\r' <"$_dl/$name.sha256" | awk '{print $1; exit}')
   if command -v sha256sum >/dev/null 2>&1; then
+    # Git for Windows' sha256sum writes a backslash before the digest when the path holds one: the digest is the hex only (run 9497).
     _got=$(sha256sum "$_dl/$name" | awk '{print $1}')
+    _got=${_got#\\}
   else
     _got=$(shasum -a 256 "$_dl/$name" | awk '{print $1}')
   fi
   if [ -z "$_want" ] || [ "$_want" != "$_got" ]; then
-    echo "::warning::./dev: the downloaded $name has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Building it instead." >&2
+    echo "::warning::./dev: the $name downloaded from the $_tier has checksum ${_got:-unknown}, the published one says ${_want:-nothing}: the checksum does not match, so it is not used. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   chmod +x "$_dl/$name"
   if ! "$_dl/$name" self hash 2>/dev/null | grep -q "^embedded $hash\$"; then
-    echo "::warning::./dev: the downloaded $name is not for hash $hash (it reports another one, or none). Building it instead." >&2
+    echo "::warning::./dev: the $name downloaded from the $_tier is not for hash $hash (it reports another one, or none). Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   if ! mv -f "$_dl/$name" "$cache/$name"; then
-    echo "::warning::./dev could not move the downloaded $name into $cache. Building it instead." >&2
+    echo "::warning::./dev could not move the $name downloaded from the $_tier into $cache. Next: $_then." >&2
     rm -rf "$_dl"
     return 1
   fi
   rm -rf "$_dl"
-  echo "dev: downloaded paddock-dev $hash for $host in $(($(date +%s) - _t0)) s, transport checks passed (checksum, embedded hash)." >&2
+  echo "dev: downloaded paddock-dev $hash for $host from the $_tier in $(($(date +%s) - _t0)) s, transport checks passed (checksum, embedded hash)." >&2
   return 0
+}
+# The main store first (written only by main), then the CI tier when the run has one (PADDOCK_DEV_CI_PACKAGES: ci.yml sets it on every
+# ref but main and tags). One tier answering ends it: the other is never asked. A tier that is down, slow or wrong costs the caller
+# its bounded wait (connect timeout 10 s, PADDOCK_DEV_DOWNLOAD_TIMEOUT per file) and the build.
+download_any() {
+  _main=${PADDOCK_DEV_PACKAGES:-https://dev.decryptology.net/api/packages/paddock-build-inputs/generic}
+  if [ -z "${PADDOCK_DEV_CI_PACKAGES:-}" ]; then
+    download_prebuilt "$_main" "main store"
+    return
+  fi
+  download_prebuilt "$_main" "main store" more || download_prebuilt "$PADDOCK_DEV_CI_PACKAGES" "ci tier"
 }
 
 # restart_or_fail <build status> <the wrapper's arguments>: 75 starts the wrapper over once (the compiler changed under the build),
@@ -554,13 +763,18 @@ restart_or_fail() {
 }
 
 # The tool cache (`$home/bin`, `$home/bin-source`) holds every cached tool: paddock-dev's entries (`<hash>/paddock-dev-<host>`) and
-# those paddock-dev builds itself (`heavy-<hash>/heavy`, tools/paddock-dev/src/tool_cache.rs). One policy for all of them:
-#  - each tool keeps its five newest entries (a tool is the name of the file an entry holds, so heavy's never count as ours);
+# those paddock-dev builds itself (`throttle-<hash>/throttle`, tools/paddock-dev/src/tool_cache.rs). One policy for all of them:
+#  - each tool keeps its five newest entries (a tool is the name of the file an entry holds, so the throttle's never count as ours);
 #  - an entry used within the last day is never removed: a job on the same mount (several runners share a host's tools folder)
 #    runs it again at its end, when its temp folder is already gone and a rebuild cannot work (run 7773, job-isolation release),
 #    and every hit touches its entry;
-#  - an entry a run holds is never removed: a hold is a hard link under `$home/held/` (tool_cache::hold), so a file with more
-#    than one link is in use (2026-11-14: heavy vanished in the middle of a train-10 `gen check`).
+#  - an entry a run holds is never removed: a hold is a file under `$home/held/<entry>/` (tool_cache::hold), so a folder there that
+#    is not empty means in use (2026-11-14: the throttle vanished in the middle of a train-10 `gen check`). On macOS a hold is a copy,
+#    never a hard link (rule 112: a removed link of a starting program gets its siblings killed); a file
+#    of the entry with more than one link still counts, for a flat hard-linked hold an older paddock-dev made. A hold of a run that is gone
+#    (killed, or its pid handed on) is removed first by `self sweep-holds` (pid plus start time, never by name, and only for holds of this pid namespace: others go by age, a week; 2026-11-30: 588 holds
+#    since 11-25 kept 1.7 GB of tools), and ONE summary line says what was kept and removed (prune_cache prints `kept` once per kept entry
+#    on stdout, for the caller to count).
 # Only paddock-dev's own entries take their legacy build folders (`target-<hash>`) with them.
 # cache_tool <entry>: the tool an entry holds (the first file whose name does not start with a dot; a temp copy sorts after it).
 # shellcheck disable=SC2012 # entry and tool names are hashes and tool names, never with spaces or newlines
@@ -576,11 +790,12 @@ prune_cache() {
     [ -n "$_old" ] || continue
     _d=$_root/$_old
     [ -n "$(find "$_d" -maxdepth 0 -mmin +1440 2>/dev/null)" ] || continue
-    if [ -n "$(find "$_d" -type f -links +1 2>/dev/null | head -n 1)" ]; then
-      echo "dev: kept the cached tool $_d although it is past the five newest: a run holds it (a hard link under $home/held)." >&2
+    if [ -n "$(find "$home/held/$_old" -type f 2>/dev/null | head -n 1)" ] || [ -n "$(find "$_d" -type f -links +1 2>/dev/null | head -n 1)" ]; then
+      echo kept
       continue
     fi
     rm -rf "${_d:?}" || true
+    rmdir "$home/held/$_old" 2>/dev/null || true
     case $_tool in
       "$name"*) [ -d "$home/bin/$_old" ] || [ -d "$home/bin-source/$_old" ] || rm -rf "${home:?}/target-$_old" "${home:?}/target-$_old".* || true ;;
     esac
@@ -619,9 +834,34 @@ if [ -e "$cache/$name" ] && ! is_for_hash "$cache/$name"; then
   echo "dev: the cached tool binary $cache/$name does not run or is not for hash $hash; rebuilding it." >&2
   stale=1
 fi
+# One build of a hash at a time on a host (user, 2026-11-26): two jobs that need the same new hash built it at once (on 48 h of runs, 38
+# such pairs, about 144 runner-min). The build runs under a kernel file lock (flock(2) through perl, which macOS, Git for Windows and
+# the CI image all have; macOS has no flock(1)) in `<home>/locks`: this run starts itself again under the lock with
+# PADDOCK_DEV_BUILD_ONLY=1, which builds (or finds the binary another run published while this one waited) and ends without running it;
+# the lock goes with that process, so a crashed build never leaves it held, and cargo and sccache never inherit it. The wait is at most
+# 60 min. Then this run starts over once (PADDOCK_DEV_AFTER_LOCK), which finds the published binary, also when the compiler changed
+# during the build and the build under the lock published another hash. Without perl the build runs as before, unlocked (cargo's own
+# folder lock still serialises one compiler's builds).
+if { [ -n "$stale" ] || [ ! -x "$cache/$name" ]; } && [ -z "${PADDOCK_DEV_BUILD_ONLY:-}" ] && [ -z "${PADDOCK_DEV_AFTER_LOCK:-}" ] \
+  && command -v perl >/dev/null 2>&1 && mkdir -p "$home/locks"; then
+  PADDOCK_DEV_BUILD_ONLY=1 perl -MFcntl=:flock -e '
+    my ($file, $hash) = (shift, shift);
+    open(my $fh, ">>", $file) or die "dev: cannot open the build lock $file: $!\n";
+    unless (flock($fh, LOCK_EX | LOCK_NB)) {
+      print STDERR "dev: another run is building paddock-dev $hash on this host; waiting for its build (lock $file, at most 60 min).\n";
+      local $SIG{ALRM} = sub { print STDERR "::error::./dev waited 60 min for the build lock $file. Next step: see which process holds it (lsof $file), then run ./dev again.\n"; exit 75 };
+      alarm 3600;
+      flock($fh, LOCK_EX) or die "dev: cannot lock $file: $!\n";
+      alarm 0;
+    }
+    my $rc = system(@ARGV);
+    exit($rc == -1 ? 127 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
+  ' "$home/locks/build-$binroot-$hash.lock" "$hash" sh "$0" || exit $?
+  PADDOCK_DEV_AFTER_LOCK=1 exec sh "$0" "$@"
+fi
 if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
   fetched=
-  if download_enabled && download_prebuilt; then fetched=1; fi
+  if download_enabled && download_any; then fetched=1; fi
   if [ -z "$fetched" ]; then
     # One build folder per compiler (never one that spans two): cargo's own lock on it serialises builds of one compiler, a
     # change to an input rebuilds only the tool's own crate (warm), and a build of another compiler cannot meet its rlibs (run 8027:
@@ -669,7 +909,23 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
     fi
     echo "dev: built paddock-dev $hash in $(($(date +%s) - _b0)) s (not downloaded)." >&2
   fi
-  prune_cache "$home/$binroot"
+  # Holds of runs that are gone first, so the prune below sees only holds of live runs. A tool without the command (an older cached
+  # binary) answers something else: the sweep is then not measured, and the summary says so (never "removed 0").
+  _swept=$("$cache/$name" self sweep-holds 2>/dev/null) || _swept=
+  case $_swept in
+    "swept "[0-9]*" "[0-9]*" "[0-9]*)
+      _removed=${_swept#swept }; _foreign=${_removed##* }; _removed=${_removed% *}; _unverified=${_removed#* }; _removed=${_removed% *} ;;
+    *) _removed=; _unverified=; _foreign= ;;
+  esac
+  _kept=$(prune_cache "$home/$binroot" | wc -l | tr -d ' ')
+  if [ -z "$_removed" ]; then
+    [ "$_kept" -eq 0 ] || echo "dev: kept $_kept cached tools held by live runs; stale holds not swept (this cached tool has no sweep-holds)." >&2
+  elif [ "$_kept" -ne 0 ] || [ "$_removed" -ne 0 ] || [ "$_unverified" -ne 0 ] || [ "$_foreign" -ne 0 ]; then
+    _more=
+    [ "$_unverified" -eq 0 ] || _more="; $_unverified holds could not be verified and stay"
+    [ "$_foreign" -eq 0 ] || _more="$_more; $_foreign holds from other runs' namespaces kept"
+    echo "dev: kept $_kept cached tools held by live runs; removed $_removed stale holds$_more." >&2
+  fi
   # Build folders of compilers no longer installed go a week after their last build (each build touches its own folder). A build
   # is never judged by the age of a folder: the folder of the compiler in use is never removed, and nothing else is built in a
   # `rustc-*` folder of another compiler by this wrapper. Legacy per-hash folders (`target-<hash>.*`, an earlier wrapper) go
@@ -687,6 +943,10 @@ if [ -n "$stale" ] || [ ! -x "$cache/$name" ]; then
     if [ -n "$(find "$t" -maxdepth 0 -mmin +1440 2>/dev/null)" ]; then rm -rf "${t:?}" || true; fi
   done
 fi
+# The run under the build lock ends here: the binary is published (or was already), and the run that started it runs it.
+[ -n "${PADDOCK_DEV_BUILD_ONLY:-}" ] && exit 0
+# A ./dev the tool starts takes the build lock again when it needs a build of its own.
+unset PADDOCK_DEV_AFTER_LOCK
 # A hit counts as use: the prune keeps the newest-used tools, so main's hash outlives a stream of branch hashes.
 touch "$cache" 2>/dev/null || true
 # `--print-binary`: where the tool is (built if need be), without running it. job-isolation pins it for the whole job: the hash

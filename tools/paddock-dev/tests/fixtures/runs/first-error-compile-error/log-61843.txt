@@ -1,0 +1,19 @@
+2026-12-06T12:15:07.8564378Z Job: app
+2026-12-06T12:22:17.6735798Z [32;1m    Starting[0m [1m462[0m tests across [1m10[0m binaries
+2026-12-06T12:22:28.7107366Z [32;1m     Summary[0m [  11.037s] [1m462[0m tests run: [1m462[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-06T12:23:06.5847153Z Success - Post ./.gitea/actions/job-record
+2026-12-06T12:23:06.6065352Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T12:23:06.6280880Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-06T12:23:06.6510499Z Success - Post ./.gitea/actions/app-gates
+2026-12-06T12:23:07.0410396Z Success - Post Angular build cache
+2026-12-06T12:23:07.2168604Z Success - Post npm download cache
+2026-12-06T12:23:07.2333860Z Success - Post ./dev tool cache
+2026-12-06T12:23:07.2489522Z Success - Post ./.gitea/actions/node-caches
+2026-12-06T12:23:07.2685029Z Success - Post ./dev tool cache
+2026-12-06T12:23:07.2850278Z Success - Post ./.gitea/actions/setup-rust
+2026-12-06T12:23:07.3047520Z Success - Post ./.gitea/actions/job-isolation
+2026-12-06T12:23:07.3247344Z Success - Post ./dev tool cache
+2026-12-06T12:23:07.3437081Z Success - Post ./.gitea/actions/build-jobs
+2026-12-06T12:23:07.5078180Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-06T12:23:07.5078850Z Cleaning up container for job app pitcrew (ubuntu-latest)
+2026-12-06T12:23:08.7431012Z Job succeeded

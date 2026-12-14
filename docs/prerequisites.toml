@@ -1,0 +1,127 @@
+# The register of worktree prerequisites (ADR NEW-worktree-ready, option B; user decision 263, 2026-12-04; ER-21, ER-22, ER-45, ER-51).
+#
+# A fresh worktree lacks what only a hand-run step prepares on one machine, so a check reports NOT MEASURED on a tree that is fine
+# (five instances before this register: docs/lessons.md, "A fresh worktree lacks what the gates need"). Each prerequisite is declared
+# here once; `./dev worktree ready` makes what is missing. `worktree add` and `merge sync-member` call it and `./dev worktree ready` runs it by
+# hand. A check never prepares anything (ER-45): a generator's `needs` in docs/generators.toml names entries of this file, and a
+# NOT MEASURED line says `./dev worktree ready --needs <ids>`. Read through tools/paddock-dev/src/prerequisites/registry.rs, which
+# refuses an unknown key, a repeated id, a machine path (ER-62) and a `requires` that is not declared earlier.
+#
+#   id        short unique name (`--needs`, a generator's `needs`, the output).
+#   what      one line.
+#   scope     "worktree": made by a `./dev` command (or an `npm run` script of the repository, never `npm ci`) into the worktree, or into
+#             a cache that has its own entry in docs/kept-folders.toml; "machine-tool": a tool outside the repository, checked and its
+#             `setup` printed as the next step, never run (ER-14: nothing here touches the user's toolchains).
+#   when      "eager": every `worktree add` makes it (cheap); "on-demand": only a caller that names it (or a generator whose `needs`
+#             names it, for sync-member) makes it, because it downloads or builds.
+#   cost      "fast" or "heavy".
+#   provides  repository-relative files it leaves.
+#   keys      repository-relative files (or folders: their committed tree id) whose content decides whether `provides` is still current;
+#             the last good setup's key is kept in `<git dir of the worktree>/paddock-ready/<id>.key`, so a changed lockfile or pin makes it
+#             run again and an unchanged one never does. A folder's tree id is the committed one: an uncommitted edit does not change it
+#             (the ui build guard still refuses a stale ui/dist at load).
+#   check     "files" (provides exist and the key matches), "setup" (the command is its own idempotent check and always runs) or a
+#             command array with `expect` (a machine tool's version; the output must contain it).
+#   requires  ids that are made first; each is declared earlier in this file.
+#   setup     the command, run from the worktree root.
+#   lock      what is held while it runs (ER-51, ER-43).
+#   owner     who owns it and what it writes (ER-51).
+#
+# One lock per worktree, `<git dir of the worktree>/paddock-ready/ready.lock`, is held for a whole `ready` run, so two preparers of one
+# worktree never run a setup twice; it is waited for at most 60 minutes (the longest `./dev` build wait) and never while holding a cache
+# lock: a setup takes the cache's own per-key locks itself, inside its own process (ER-43). Kept folder: `worktree-ready` in
+# docs/kept-folders.toml.
+#
+# Comparable practice (ER-37): devcontainer `onCreateCommand` (one declared step, before tools run), Bazel repository rules (fetched when a
+# target needs them, keyed by their inputs), mise `sources`/`outputs`. Review date: 2027-01-31 (ER-41): an entry that caught nothing real is deleted.
+
+version = 1
+
+[[prerequisite]]
+id = "node-modules"
+what = "node_modules of the root npm workspace, cloned from the shared content-keyed cache (or `npm ci` once, then stored)"
+scope = "worktree"
+when = "eager"
+cost = "fast"
+provides = ["node_modules/.package-lock.json"]
+keys = ["package-lock.json"]
+check = "files"
+setup = "./dev deps install"
+lock = "the cache's per-key kernel lock (deps_cache.rs), held by `./dev deps` for the whole clone or build, never by this register's caller"
+owner = "tools/paddock-dev deps_cache; writes the worktree's node_modules and the cache (kept folder deps-cache)"
+
+[[prerequisite]]
+id = "sccache-config"
+what = "the pinned sccache, its local server and the machine's `.cargo/config.toml` wrapper that every cargo below the worktree root reads"
+scope = "worktree"
+when = "eager"
+cost = "fast"
+check = "setup"
+setup = "./dev sccache env"
+lock = "the sccache server's own port; the command is idempotent, so a repeat run only reads"
+owner = "tools/paddock-dev local_sccache; writes the tool cache and <worktree root>/.cargo/config.toml (kept folders dev-tool-cache, sccache-local)"
+
+[[prerequisite]]
+id = "ui-dist"
+what = "ui/dist and the generated css (@decryp7/paddock-ui), cloned from the shared cache (or built once, then stored)"
+scope = "worktree"
+when = "on-demand"
+cost = "heavy"
+provides = ["ui/dist/paddock-ui/package.json", "ui/projects/paddock-ui/css/tokens.css"]
+keys = ["package-lock.json", "ui"]
+check = "files"
+requires = ["node-modules"]
+setup = "./dev deps ui"
+lock = "the cache's per-key kernel lock (deps_cache.rs), held by `./dev deps` for the whole clone or build, never by this register's caller"
+owner = "tools/paddock-dev deps_cache; writes ui/dist and the css in the worktree and the cache (kept folder deps-cache)"
+
+[[prerequisite]]
+id = "ui-e2e-dist"
+what = "ui/dist/paddock-e2e (@decryp7/paddock-e2e), which `./dev deps ui` does not build and `packages publish` reads"
+scope = "worktree"
+when = "on-demand"
+cost = "fast"
+provides = ["ui/dist/paddock-e2e/package.json"]
+keys = ["ui/projects/paddock-e2e"]
+check = "files"
+requires = ["ui-dist"]
+setup = "npm run build:e2e -w ui"
+lock = "none beyond this register's per-worktree lock: it writes only ui/dist/paddock-e2e of its own worktree"
+owner = "ui/scripts/build-e2e.mjs; writes only the worktree's ui/dist/paddock-e2e"
+
+[[prerequisite]]
+id = "libduckdb"
+what = "the pinned libduckdb (fetch-libduckdb.sh, SHA-256 per platform) in the worktree's build folder, and apps/debrief/.cargo/dev-test.toml pointing cargo at it"
+scope = "worktree"
+when = "on-demand"
+cost = "heavy"
+provides = ["apps/debrief/.cargo/dev-test.toml"]
+keys = ["apps/debrief/crates/debrief-store-duck/scripts/fetch-libduckdb.sh"]
+check = "files"
+setup = "./dev debrief test-setup --lib-only"
+lock = "none beyond this register's per-worktree lock: the library goes into the worktree's own build folder"
+owner = "tools/paddock-dev debrief_test_setup; writes <build folder>/libduckdb (kept folder worktree-build, removed with the worktree) and the git-ignored dev-test.toml"
+
+[[prerequisite]]
+id = "debrief-test-setup"
+what = "the store worker and plugins binaries Debrief's host tests need, built into the worktree's build folder, and DEBRIEF_PLUGINS in dev-test.toml"
+scope = "worktree"
+when = "on-demand"
+cost = "heavy"
+check = "setup"
+requires = ["libduckdb"]
+setup = "./dev debrief test-setup"
+lock = "the machine-wide heavy slot (throttle) for the build, taken and released by the command; it skips a build that has nothing to do"
+owner = "tools/paddock-dev debrief_test_setup; writes only <build folder> (kept folder worktree-build) and dev-test.toml"
+
+[[prerequisite]]
+id = "cargo-about"
+what = "cargo-about 0.9.2, the notices generator's tool"
+scope = "machine-tool"
+when = "on-demand"
+cost = "heavy"
+check = ["cargo", "about", "--version"]
+expect = "cargo-about 0.9.2"
+setup = "cargo install cargo-about --version 0.9.2 --locked --features cli"
+lock = "none: this tool never runs it; the user's cargo holds its own install lock"
+owner = "the user's toolchain (ER-14: checked and named, never installed here)"

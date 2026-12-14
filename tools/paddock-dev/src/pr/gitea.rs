@@ -2,7 +2,7 @@
 //! The Gitea API calls of the ledger: labels, pull requests and the CI runs of a commit. The token travels in a header only
 //! (the [`Http`] contract) and is in no message.
 
-use crate::wait::Http;
+use crate::http::Http;
 use serde_json::{Value, json};
 
 /// A label on the server.
@@ -258,6 +258,16 @@ impl<'a> Api<'a> {
             .iter()
             .filter_map(|v| v["number"].as_u64())
             .collect())
+    }
+
+    /// The bodies of the comments of pull request (issue) `number`, oldest first (the first 50: the queue's own recent comments).
+    pub fn comments(&mut self, number: u64) -> Result<Vec<String>, String> {
+        let url = format!("{}/issues/{number}/comments?limit=50", self.root);
+        let body = self.http.get_json(&url, &self.token)?;
+        Ok(body
+            .as_array()
+            .map(|a| a.iter().filter_map(|c| c["body"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default())
     }
 
     /// Adds a comment to pull request (issue) `number`.

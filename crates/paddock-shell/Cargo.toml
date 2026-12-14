@@ -1,7 +1,7 @@
 [package]
 name = "paddock-shell"
 # Lockstep with the npm package @decryp7/paddock-ui (ADR 0012 §3, "one version across the boundary"): the UI checks
-# `shell_version` against its own version at start-up. `scripts/publish.mjs` and this crate's tests check the two agree.
+# `shell_version` against its own version at start-up. `./dev packages publish` and this crate's tests check the two agree.
 version = "0.3.0"
 description = "The Paddock app shell as one Tauri plugin: every shell command behind one guard, the shell's managed state and window, page and run hooks, generated permission sets per window class, and the manifest check."
 edition.workspace = true
@@ -10,6 +10,9 @@ repository.workspace = true
 publish = ["decryp7"]
 # Tauri plugins name themselves through `links` (the app's build reads the plugin's permissions through it).
 links = "paddock-shell"
+
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
 
 [features]
 # Dialogs are not parented to a native window and nothing is shown natively: for tests on Tauri's mock runtime only.
@@ -63,6 +66,7 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 tauri-plugin = { version = "2.7", features = ["build"] }
 
 [dev-dependencies]
+paddock-commands = { workspace = true, features = ["test-support"] }
 paddock-testkit = { workspace = true }
 # The background service test drives a fake OS (`paddock_service::testing`).
 paddock-service = { workspace = true, features = ["tauri"] }
@@ -70,8 +74,8 @@ tauri = { workspace = true, features = ["test"] }
 paddock-dialogs = { workspace = true, features = ["tauri", "mock-runtime"] }
 # The diagnostics test installs a scoped log and folders in a temporary directory.
 # The Pitwall step is tested against the fake Pitwall on an ephemeral loopback port.
-paddock-pitwall = { workspace = true, features = ["testing"] }
-paddock-siblings = { workspace = true, features = ["testing"] }
+paddock-pitwall = { workspace = true, features = ["test-support"] }
+paddock-siblings = { workspace = true, features = ["test-support"] }
 paddock-secrets = { workspace = true }
 # The permission sets are resolved through Tauri's own ACL in the tests.
 tauri-utils = "2.10"
@@ -83,3 +87,30 @@ ts-rs = "11.1"
 [[test]]
 name = "start_log"
 required-features = ["mock-runtime"]
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/tests.rs`: the generated TypeScript of the shell entry point, the `src` folders `assert_async` checks, the workspace manifests
+# `cargo metadata --no-deps` reads; `tests/it/plugin.rs`: the npm package's version.
+test-reads = [
+    "ui/projects/paddock-ui/shell/generated/*",
+    "ui/projects/paddock-ui/shell/confirm/generated/dialog-contracts.ts",
+    "ui/projects/paddock-ui/package.json",
+    "crates/*/Cargo.toml",
+    "crates/paddock-startup/src/**",
+    "crates/paddock-health/src/**",
+    "crates/paddock-dialogs/src/**",
+    "crates/paddock-diag/src/**",
+    "crates/paddock-files/src/**",
+    "crates/paddock-storage/src/**",
+    "crates/paddock-service/src/**",
+    "crates/paddock-packs/src/**",
+    "crates/paddock-channels/src/**",
+    "crates/paddock-mcp/src/**",
+    "crates/paddock-jobs/src/**",
+    "crates/paddock-settings/src/**",
+    "crates/paddock-updater/src/**",
+    "crates/paddock-window/src/**",
+    "crates/paddock-menu/src/**",
+]

@@ -214,6 +214,12 @@ impl Opts {
     };
 }
 
+/// Whether the handler after `||` is exactly `var=$?` for a variable that a declared exit tool takes as its code: the failure is
+/// kept for that tool, not swallowed.
+fn hands_code_on(handler: &str, consumed: &[String]) -> bool {
+    handler.trim().strip_suffix("=$?").is_some_and(|v| consumed.iter().any(|c| c == v))
+}
+
 /// Whether the handler after `||` ends in a failure (`exit 1`, a bare `exit`, `false`, `return`): then the failure is not swallowed.
 fn handler_fails(handler: &str) -> bool {
     let words: Vec<&str> = handler
@@ -227,6 +233,17 @@ fn handler_fails(handler: &str) -> bool {
     })
 }
 
+/// The rest of a line after a `case` arm's pattern (`pat1|pat2) rest`), `None` when the line starts no arm. Only a plain pattern
+/// (no space, quote or substitution) counts; anything else stays as written, so no command is ever dropped by guesswork.
+fn strip_case_arm(line: &str) -> Option<&str> {
+    let (pattern, rest) = line.split_once(')')?;
+    let pattern = pattern.strip_prefix('(').unwrap_or(pattern);
+    let plain = !pattern.is_empty() && !pattern.contains(|c: char| c.is_whitespace() || "(\"'`$;&".contains(c));
+    let rest = rest.trim();
+    // `;;` alone closes the arm.
+    plain.then(|| if rest == ";;" { "" } else { rest })
+}
+
 /// Reads a script as a command list (see [`Opts::CHECKED`]).
 pub fn commands(script: &str, start: Option<String>) -> Vec<Cmd> {
     commands_with(script, start, Opts::CHECKED)
@@ -237,11 +254,78 @@ pub fn commands(script: &str, start: Option<String>) -> Vec<Cmd> {
 /// `start` is the folder the script starts in. A `cd` holds for the commands after it, as in `run-commands.sh` and in a
 /// `run:` block; a `cd` inside `( … )` does not.
 pub fn commands_with(script: &str, start: Option<String>, opts: Opts) -> Vec<Cmd> {
+    commands_with_tools(script, start, opts, &ExitTools::default())
+}
+
+/// The tools that turn an exit code into the step's verdict (rule 113), declared in `.gitea/exit-tools.toml` and read through the
+/// toml parser (ER-42): `./dev ci nextest-exit --code "$code"` is the shape `cmd || code=$?` ends in. Without a declared tool that
+/// shape swallows the failure (the step reads the same whatever `cmd` did), so the command stays report-only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExitTools {
+    /// Each tool's words after `dev` (`["ci", "nextest-exit"]`) and the flag that takes the code (`--code`).
+    tools: Vec<(Vec<String>, String)>,
+}
+
+impl ExitTools {
+    /// Parses the register text (`[[tool]]` entries with `command` and `code_flag`); an empty text declares none.
+    pub fn parse(text: &str) -> Result<ExitTools, String> {
+        let table: toml::Table = text.parse().map_err(|e| format!("not valid TOML: {e}"))?;
+        let mut tools = Vec::new();
+        for (i, t) in table.get("tool").and_then(toml::Value::as_array).into_iter().flatten().enumerate() {
+            let command = t.get("command").and_then(toml::Value::as_str).unwrap_or_default();
+            let flag = t.get("code_flag").and_then(toml::Value::as_str).unwrap_or_default();
+            let words: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+            if words.is_empty() || !flag.starts_with("--") {
+                return Err(format!(
+                    "tool #{}: needs `command` (the words after dev) and `code_flag` (--name)",
+                    i + 1
+                ));
+            }
+            tools.push((words, flag.to_string()));
+        }
+        Ok(ExitTools { tools })
+    }
+
+    /// The `command` of every declared tool, for tests that hold the register to the real command line.
+    pub fn commands(&self) -> Vec<(String, String)> {
+        self.tools.iter().map(|(w, f)| (w.join(" "), f.clone())).collect()
+    }
+
+    /// Names of the variables a declared tool is given as its code (`--code "$code"`) on this line.
+    fn consumed(&self, line: &str) -> Vec<String> {
+        let words: Vec<&str> = line.split_whitespace().map(|w| w.trim_matches(|c| c == '"' || c == '\'')).collect();
+        let mut out = Vec::new();
+        for (i, w) in words.iter().enumerate() {
+            if !w.ends_with("dev") {
+                continue;
+            }
+            for (cmd, flag) in &self.tools {
+                if words.get(i + 1..i + 1 + cmd.len()).is_none_or(|x| x != cmd.as_slice()) {
+                    continue;
+                }
+                let rest = &words[i + 1 + cmd.len()..];
+                if let Some(v) = rest.iter().position(|x| x == flag).and_then(|k| rest.get(k + 1)) {
+                    let name = v.trim_start_matches('$').trim_matches(|c| c == '{' || c == '}');
+                    if v.starts_with('$') && !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        out.push(name.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Like [`commands_with`], with the declared exit tools: `cmd || code=$?` is not swallowed when a later line of the script hands
+/// `$code` to one of them.
+pub fn commands_with_tools(script: &str, start: Option<String>, opts: Opts, tools: &ExitTools) -> Vec<Cmd> {
+    let consumed: Vec<String> = script.lines().flat_map(|l| tools.consumed(l)).collect();
     let mut pipefail = opts.pipefail;
     let mut cwd = start;
     let mut out = Vec::new();
     let mut set_plus_e = false;
     let mut blocks: i32 = 0;
+    let mut cases: i32 = 0;
     let mut in_func = false;
     let mut physical: Vec<(usize, String)> = Vec::new();
     // Join backslash continuations.
@@ -281,6 +365,15 @@ pub fn commands_with(script: &str, start: Option<String>, opts: Opts) -> Vec<Cmd
             }
             continue;
         }
+        // A `case` arm's pattern (`refs/heads/train/*)`, `a|b)`) is no command: only what follows its `)` is.
+        let arm = if cases > 0 { strip_case_arm(trimmed) } else { None };
+        let trimmed = arm.unwrap_or(trimmed);
+        if arm.is_some() && trimmed.is_empty() {
+            continue;
+        }
+        let case_opens = trimmed.matches("case ").count() as i32;
+        let case_closes = trimmed.split(|c: char| !c.is_alphanumeric()).filter(|w| *w == "esac").count() as i32;
+        cases = (cases + case_opens - case_closes).max(0);
         let opens = ["if ", "case "].iter().map(|k| trimmed.matches(k).count()).sum::<usize>() as i32;
         let closes = trimmed
             .split(|c: char| !c.is_alphanumeric())
@@ -294,7 +387,10 @@ pub fn commands_with(script: &str, start: Option<String>, opts: Opts) -> Vec<Cmd
         // A trailing `|| true`/`; true` makes every earlier command of the line report-only.
         // Any `|| handler` that does not end in a failure swallows what is left of it (`|| true`, `|| echo …`), and so does `; true`.
         let tail_true = segs.iter().enumerate().any(|(i, (sep, t))| match sep {
-            Sep::Or => !handler_fails(&segs[i..].iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join(" ; ")),
+            Sep::Or => {
+                let handler = segs[i..].iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>().join(" ; ");
+                !handler_fails(&handler) && !hands_code_on(&handler, &consumed)
+            }
             Sep::Semi => t == "true" || t == ":" || t == "exit 0",
             _ => false,
         });
@@ -356,6 +452,18 @@ mod tests {
         c.iter()
             .map(|c| (c.text.as_str(), c.cwd.as_deref(), c.report_only, c.conditional))
             .collect()
+    }
+
+    #[test]
+    fn a_case_arm_pattern_is_no_command() {
+        // conformance/ci/dev-tool-publish.sh: `refs/heads/train/*) ;;` was read as a command running a path that resolves to no
+        // file, so the model's users ran in full (unresolved ref).
+        let c = commands(
+            "case \"${GITHUB_REF:-}\" in\n  refs/heads/train/*) ;;\n  a|b/c) echo hi ;;\n  *) done_with x ;;\nesac\necho after",
+            Some(String::new()),
+        );
+        let t: Vec<&str> = c.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(t, vec!["case \"${GITHUB_REF:-}\" in", "echo hi", "done_with x", "echo after"]);
     }
 
     #[test]
@@ -483,5 +591,65 @@ mod tests {
         );
         assert_eq!(join("apps/dyno", "../x"), Some("apps/x".into()));
         assert_eq!(join("", "/abs"), None);
+    }
+
+    const REGISTER: &str = "[[tool]]\ncommand = \"ci nextest-exit\"\ncode_flag = \"--code\"\n";
+    const STEP: &str = "code=0\ncargo nextest run -p a || code=$?\n\"${W:-$G}/dev\" ci nextest-exit --code \"$code\" --name x";
+
+    fn gated(script: &str, tools: &ExitTools) -> Vec<(String, bool)> {
+        let o = Opts {
+            pipefail: false,
+            lines_checked: false,
+        };
+        commands_with_tools(script, Some(String::new()), o, tools)
+            .into_iter()
+            .map(|c| (c.text, c.report_only))
+            .collect()
+    }
+
+    #[test]
+    fn a_declared_exit_tool_keeps_the_failure_of_the_command_it_is_given_the_code_of() {
+        let t = ExitTools::parse(REGISTER).unwrap();
+        let r = gated(STEP, &t);
+        let nextest = r.iter().find(|(c, _)| c.starts_with("cargo nextest")).unwrap();
+        assert!(!nextest.1, "{r:?}");
+    }
+
+    #[test]
+    fn an_undeclared_tool_in_the_same_shape_stays_report_only() {
+        let t = ExitTools::parse(REGISTER).unwrap();
+        let r = gated(&STEP.replace("nextest-exit", "other-exit"), &t);
+        assert!(r.iter().find(|(c, _)| c.starts_with("cargo nextest")).unwrap().1, "{r:?}");
+    }
+
+    #[test]
+    fn without_the_register_the_shape_swallows_the_failure() {
+        // The positive control: the test above only means something because this one is red when the register is gone.
+        let r = gated(STEP, &ExitTools::default());
+        assert!(r.iter().find(|(c, _)| c.starts_with("cargo nextest")).unwrap().1, "{r:?}");
+        let r = gated(STEP, &ExitTools::parse("").unwrap());
+        assert!(r.iter().find(|(c, _)| c.starts_with("cargo nextest")).unwrap().1, "{r:?}");
+    }
+
+    #[test]
+    fn a_code_that_no_declared_tool_reads_is_still_swallowed() {
+        let t = ExitTools::parse(REGISTER).unwrap();
+        let other = "cargo nextest run || other=$?\n\"${W}/dev\" ci nextest-exit --code \"$code\" --name x";
+        assert!(gated(other, &t).iter().find(|(c, _)| c.starts_with("cargo nextest")).unwrap().1);
+        let after_true = "cargo nextest run || code=$? || true\n\"${W}/dev\" ci nextest-exit --code \"$code\" --name x";
+        assert!(
+            gated(after_true, &t)
+                .iter()
+                .find(|(c, _)| c.starts_with("cargo nextest"))
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn a_register_entry_without_a_command_or_flag_is_an_error() {
+        assert!(ExitTools::parse("[[tool]]\ncommand = \"ci x\"\n").is_err());
+        assert!(ExitTools::parse("[[tool]]\ncode_flag = \"--code\"\n").is_err());
+        assert!(ExitTools::parse("not toml [").is_err());
     }
 }

@@ -10,6 +10,7 @@ authors = ["decryp7"]
 publish = false
 
 [lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
 name = "dyno_app_lib"
 # rlib only: the desktop binary links the rlib. Tauri's template also builds a staticlib (iOS) and a cdylib (Android) on
 # every build, which cost 25-38% of an incremental debug rebuild (docs/research/2026-10-29-link-time.md). Add them back
@@ -103,6 +104,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService"] }
 
 [dev-dependencies]
+paddock-service = { path = "../../../../crates/paddock-service", features = ["test-support"] }
+paddock-jobs = { path = "../../../../crates/paddock-jobs", features = ["test-support"] }
+paddock-commands = { path = "../../../../crates/paddock-commands", features = ["test-support"] }
 paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 # The capabilities are resolved through Tauri's own ACL in the tests.
 tauri-utils = "2.10"
@@ -124,3 +128,14 @@ tiny-skia = { version = "0.11", default-features = false, features = ["std", "pn
 
 [lints]
 workspace = true
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/service_ops.rs` tests walk the agent's service sources; `src/lib.rs` and `src/report.rs` read the process's working folder.
+# Root rules (ADR 0116 §6), read site by site: also `current_exe` (the test binary started again, or files beside it: build output);
+# paths taken from the environment (`HOME`, `XDG_*`, `OUT_DIR`, `CARGO_*`, tool and runtime folders, folders a test passes);
+# `home_dir` (the user's folder). None is a repository file outside the globs.
+test-reads = [
+    "apps/dyno/crates/dyno-agent/src/service/**",
+]

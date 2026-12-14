@@ -108,23 +108,48 @@ fn only_the_listed_files_set_the_build_folder_as_a_variable() {
 #[test]
 fn the_allow_list_does_not_grow_against_the_merge_base() {
     use paddock_dev::check::baseline::{Growth, growth};
+    use paddock_dev::check::growth_approval;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let base_ref = std::env::var("PADDOCK_BASE_REF")
         .ok()
         .filter(|r| !r.is_empty())
-        .unwrap_or_else(|| "origin/main".into());
+        // No network (ER-14): a commit id from the clone's own refs, as every test over the live tree does.
+        .unwrap_or_else(|| {
+            paddock_dev::git::Git::new(&root)
+                .text(&["merge-base", "HEAD", "origin/main"])
+                .map(|t| t.trim().to_string())
+                .ok()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "HEAD".into())
+        });
     let current: Vec<String> = entries(&std::fs::read_to_string(root.join(ALLOW)).unwrap()).into_iter().collect();
     let entries_of = |text: &str| Some(entries(text).into_iter().collect::<Vec<String>>());
     match growth(&root, &base_ref, ALLOW, &current, &entries_of, &|k: &String| k.clone(), None) {
-        Growth::Unmeasured(why) => eprintln!(
-            "::warning::NOT MEASURED: the allow list's shrink-only rule ({ALLOW}) was not checked against {base_ref}: {}. Next: fetch the target branch (`git fetch origin main`, full history) or set PADDOCK_BASE_REF",
-            why.reason()
+        Growth::Unmeasured(why) => paddock_testkit::not_measured::record(
+            env!("CARGO_PKG_NAME"),
+            &format!(
+                "the allow list's shrink-only rule ({ALLOW}) was not checked against {base_ref}: {}",
+                why.reason()
+            ),
+            "fetch the target branch (`git fetch origin main`, full history) or set PADDOCK_BASE_REF",
         ),
         Growth::Added { added: 0, .. } => {}
-        Growth::Added { base, added, .. } => panic!(
-            "the allow list grew against {base_ref} (merge base {base}): {added} entr{} not in the list there; it may only shrink. A new call passes the folder as configuration; an entry needs the user's approval",
-            if added == 1 { "y is" } else { "ies are" }
-        ),
+        Growth::Added { base, added, fresh, .. } => {
+            let gates = std::fs::read_to_string(root.join(growth_approval::REGISTER)).ok();
+            let records = gates
+                .as_deref()
+                .and_then(|t| paddock_approvals::parse_gates(t).ok())
+                .map(|g| g.growth)
+                .unwrap_or_default();
+            if paddock_approvals::judge_growth(&records, "cargo_target_allow", &fresh) != paddock_approvals::Verdict::Approved {
+                panic!(
+                    "the allow list grew against {base_ref} (merge base {base}): {added} entr{} not in the list there; it may only shrink. A new call passes the folder as configuration; or the user adds to {}: {}",
+                    if added == 1 { "y is" } else { "ies are" },
+                    growth_approval::REGISTER,
+                    paddock_approvals::growth_line("cargo_target_allow", &fresh)
+                );
+            }
+        }
     }
 }
 

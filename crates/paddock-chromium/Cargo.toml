@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 publish = ["decryp7"]
 
+[lib]
+doctest = false # doctests are off (crates/README.md, "Doctests")
+
 [features]
 # A fake DevTools browser (Unix) for tests of this crate and of the apps that drive it (it writes its program through
 # `paddock_testkit::exe`, which needs the test kit as a normal dependency while this feature is on).
@@ -29,7 +32,17 @@ paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 libc = "0.2"
 
 [dev-dependencies]
+# The self dev-dependency that turns `test-support` on for this package's own integration tests (rule 99).
+paddock-chromium = { path = ".", features = ["test-support"] }
+paddock-jobs = { workspace = true, features = ["test-support"] }
 paddock-testkit = { workspace = true }
 paddock-testkit-start = { workspace = true }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[package.metadata.paddock]
+# What this crate's tests read that the test cache's reads extractor cannot resolve (ADR 0116 §2, user decision 122), as globs from the
+# repository root; `[]` says the blind reads touch no repository file.
+# `src/fake.rs` and `src/launch/tests.rs` start the test binary again (`current_exe`) as a fake browser or a browser owner: no
+# repository file.
+test-reads = []

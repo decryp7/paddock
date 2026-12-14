@@ -47,7 +47,7 @@ origin/docs/redesign-adrs-7-9 4b0633e73
 origin/feat/rt5-check-host ec8530a95
 origin/docs/adr-private-files e2f7e946b
 origin/docs/adr-user-approvals d21eddcbf
-engineering-rules main ca4124bdc
+engineering-playbook main ca4124bdc
 ```
 
 ## Context: the incidents
@@ -70,6 +70,8 @@ midday; the night-only schedules of 2026-11-10 are on the train.
 scheduled runs yet; it is in the register from the start. With it there are 9 scheduled workflows (`canary`,
 `debrief-bench`, `debrief-corpus`, `debrief-fuzz`, `debrief-mutants`, `debrief`, `dev-tool`, `nightly`,
 `service-smoke`); with this ADR's digest workflow, 10.
+
+*2026-12-02 (user decision 207): `service-smoke.yml` is deleted (it was disabled and cannot run safely); the register no longer lists it.*
 
 **The first `::error::` line is often not the error.** In job 34160 (`fuzz (shard 1)`, run 7861) the first lines
 containing `::error::` are script text echoed by the runner (line 220: `command -v rustup >/dev/null || { echo

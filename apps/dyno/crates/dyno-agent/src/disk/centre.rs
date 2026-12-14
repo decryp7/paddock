@@ -17,6 +17,7 @@ use dyno_core::disk::volume::{Volume, VolumeLocation};
 use dyno_core::protocol::{AgentError, ErrorCode};
 use dyno_core::threads::Threads;
 use dyno_core::time::Timestamp;
+use paddock_jobs::{Answer, SingleFlight};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -408,9 +409,8 @@ pub struct DiskCentre {
     /// Scans (and retries) that have a slot but are not kept yet: counted as running, so two starts cannot both take the last slot.
     starting: Mutex<HashSet<String>>,
     kept_nodes: AtomicUsize,
-    refreshing: std::sync::atomic::AtomicBool,
-    /// An OS event arrived while a listing ran: list once more when it ends.
-    relist_again: std::sync::atomic::AtomicBool,
+    /// Whether a background listing runs, and whether an OS event arrived while it ran (Dyno ADR 0034).
+    relist: SingleFlight<()>,
     /// Tickets of the listings, and the newest one applied (Dyno ADR 0034): an older listing that comes back last is refused.
     listing_ticket: dyno_core::newer::Generation,
     listing_applied: dyno_core::newer::NewerSlot<()>,
@@ -495,8 +495,7 @@ impl DiskCentre {
             known: Mutex::new(None),
             starting: Mutex::new(HashSet::new()),
             kept_nodes: AtomicUsize::new(MAX_KEPT_NODES),
-            refreshing: std::sync::atomic::AtomicBool::new(false),
-            relist_again: std::sync::atomic::AtomicBool::new(false),
+            relist: SingleFlight::new(),
             listing_ticket: dyno_core::newer::Generation::new(),
             listing_applied: dyno_core::newer::NewerSlot::new(),
             space_at: Mutex::new(None),
@@ -698,25 +697,39 @@ impl DiskCentre {
     }
 
     fn refresh_in_background_for(self: &Arc<Self>, trigger: &'static str) {
-        if self.refreshing.swap(true, Ordering::SeqCst) {
-            self.relist_again.store(true, Ordering::SeqCst);
+        if self.relist.ask(()) != Answer::Start {
             return;
         }
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("dyno-volumes".into()).spawn(move || {
             // The Disk map's volume list fills from it: live work (rule 52).
             dyno_platform::priority::set_current_thread(dyno_platform::priority::ThreadRole::Live);
-            loop {
-                me.refresh_as(trigger);
-                if !me.relist_again.swap(false, Ordering::SeqCst) {
-                    break;
-                }
-            }
-            me.refreshing.store(false, Ordering::SeqCst);
+            me.relist_loop(trigger, &|| {});
         });
-        if spawned.is_err() {
-            self.refreshing.store(false, Ordering::SeqCst);
+        if let Err(e) = spawned {
+            // Nothing runs: a request remembered meanwhile is dropped with it, and the next event or tick lists.
+            self.relist.abandon();
+            log::warn!("disk volumes: the listing thread could not start: {e}");
         }
+    }
+
+    /// Lists until no request came during the last listing; the caller has started it ([`SingleFlight::ask`] answered `Start`).
+    /// `before_end` runs after each listing, before the decision to end: the moment a request can still arrive (tests ask there).
+    fn relist_loop(&self, trigger: &'static str, before_end: &dyn Fn()) {
+        loop {
+            self.refresh_as(trigger);
+            before_end();
+            // The decision to end is taken under the lock a request asks under (Dyno ADR 0034).
+            if self.relist.end().is_none() {
+                return;
+            }
+        }
+    }
+
+    /// Whether a background listing runs.
+    #[cfg(test)]
+    fn is_refreshing(&self) -> bool {
+        self.relist.is_running()
     }
 
     fn refresh(&self) -> Vec<ListedVolume> {
@@ -1620,9 +1633,13 @@ mod tests {
         );
     }
 
+    /// The cached list once the first background listing has finished and nothing runs any more. Asking while the list is
+    /// still empty asks for one more listing (a request during a listing makes it run again, so the last change is never
+    /// missed), so the first answer can arrive while that second listing is still to come: a test that counts the lister's
+    /// calls after this returns must not see the count move under it (lessons.md, the volume-cache tests under load).
     fn wait_cached(r: &Rig) -> Vec<Volume> {
         let began = std::time::Instant::now();
-        loop {
+        let listed = loop {
             if let Some(v) = r.centre.cached_volumes() {
                 break v;
             }
@@ -1631,7 +1648,99 @@ mod tests {
                 "the background listing never finished"
             );
             std::thread::yield_now();
+        };
+        while r.centre.is_refreshing() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the background listing never ended"
+            );
+            std::thread::yield_now();
         }
+        listed
+    }
+
+    /// A lister whose n-th call waits at `gates[n]` (a call past the list does not wait), so a test decides when each listing ends.
+    struct Held(Arc<Fixed>, Vec<Arc<Gate>>);
+
+    impl VolumeLister for Held {
+        fn list(&self) -> Vec<ListedVolume> {
+            let n = self.0 .1.load(Ordering::SeqCst);
+            let listed = self.0.list();
+            if let Some(g) = self.1.get(n) {
+                g.pass();
+            }
+            listed
+        }
+
+        fn capacity_now(&self, v: &ListedVolume) -> Option<(u64, u64)> {
+            self.0.capacity_now(v)
+        }
+
+        fn space_now(&self, v: &ListedVolume) -> Option<(u64, u64)> {
+            self.0.space_now(v)
+        }
+    }
+
+    /// Regression for the flaky `the_cached_volumes_never_list_on_the_request`: a second ask while the first listing runs makes it
+    /// list once more, after the first answer is already visible. `wait_cached` returns only when that is over, so the call count
+    /// a test takes next is final. Fails with the helper that returned at the first answer: the second listing is still held.
+    #[test]
+    fn wait_cached_returns_after_the_listing_the_polling_asked_for_has_ended() {
+        let fs = Arc::new(FakeFs::new());
+        let (first, second) = (Gate::new(), Gate::new());
+        let fixed = Arc::new(Fixed(
+            Mutex::new(vec![vol("Macintosh HD", &fs.root(), VolumeLocation::Internal)]),
+            AtomicUsize::new(0),
+            Mutex::new(None),
+            AtomicUsize::new(0),
+        ));
+        let held = Arc::new(Held(fixed.clone(), vec![first.clone(), second.clone()]));
+        let (events, clock, access) = (
+            Arc::new(Events::default()),
+            Arc::new(Manual::default()),
+            Arc::new(Access::default()),
+        );
+        let centre = Arc::new(DiskCentre::new(
+            fs.clone(),
+            held,
+            events.clone(),
+            clock.clone(),
+            access.clone(),
+            8,
+            ScanLimits {
+                max_nodes: 10_000,
+                notable_bytes: MB,
+                max_hard_links: 100,
+            },
+        ));
+        let r = Rig {
+            centre: centre.clone(),
+            events,
+            clock,
+            access,
+            lister: fixed,
+        };
+        assert_eq!(centre.cached_volumes(), None, "the first ask starts the listing");
+        first.wait_arrived(1);
+        assert_eq!(centre.cached_volumes(), None, "still listing: this ask makes it list once more");
+        first.open();
+        // The second listing is held at its gate until the helper lets it go, as a loaded machine would hold it.
+        let release = {
+            let second = second.clone();
+            std::thread::spawn(move || {
+                second.wait_arrived(1);
+                second.open();
+            })
+        };
+        let listed = wait_cached(&r);
+        assert_eq!(listed.len(), 1);
+        assert!(!centre.is_refreshing(), "nothing runs when the helper returns");
+        assert_eq!(
+            r.lister.1.load(Ordering::SeqCst),
+            2,
+            "the polling asked for exactly one more listing"
+        );
+        release.join().unwrap();
     }
 
     /// Waits until `reads` space readings have been asked and none is running.
@@ -1779,7 +1888,7 @@ mod tests {
             (0, 0),
             "no listing, no reading"
         );
-        assert!(!r.centre.refreshing.load(Ordering::SeqCst));
+        assert!(!r.centre.is_refreshing());
     }
 
     /// While the start listing is still running (held), five ticks do not run a second listing alongside it.
@@ -1814,7 +1923,7 @@ mod tests {
         assert_eq!(lister.calls.load(Ordering::SeqCst), 1, "only the start listing asked the system");
         hold.open();
         let began = std::time::Instant::now();
-        while centre.refreshing.load(Ordering::SeqCst) {
+        while centre.is_refreshing() {
             assert!(
                 began.elapsed() < std::time::Duration::from_secs(60),
                 "the start listing never ended"
@@ -2542,7 +2651,7 @@ mod tests {
             1,
             "the answer of the last listing, without waiting for the system"
         );
-        while r.centre.refreshing.load(Ordering::SeqCst) {
+        while r.centre.is_refreshing() {
             std::thread::yield_now();
         }
         assert_eq!(r.lister.1.load(Ordering::SeqCst), 2);
@@ -2648,7 +2757,7 @@ mod tests {
 
     fn wait_listings(r: &Rig, listings: usize) {
         let began = std::time::Instant::now();
-        while r.lister.1.load(Ordering::SeqCst) < listings || r.centre.refreshing.load(Ordering::SeqCst) {
+        while r.lister.1.load(Ordering::SeqCst) < listings || r.centre.is_refreshing() {
             assert!(began.elapsed() < std::time::Duration::from_secs(60), "the listing never ran");
             std::thread::yield_now();
         }
@@ -2717,12 +2826,32 @@ mod tests {
         centre.on_system_event("mount");
         hold.open();
         let began = std::time::Instant::now();
-        while lister.calls.load(Ordering::SeqCst) < 2 || centre.refreshing.load(Ordering::SeqCst) {
+        while lister.calls.load(Ordering::SeqCst) < 2 || centre.is_refreshing() {
             assert!(began.elapsed() < std::time::Duration::from_secs(60), "the second listing never ran");
             std::thread::yield_now();
         }
         let names: Vec<String> = lock(&centre.known).clone().unwrap().iter().map(|l| l.volume.id.clone()).collect();
         assert_eq!(names, ["NEW"]);
+    }
+
+    /// Dyno ADR 0034 (decision 3): an OS event that arrives after the listing's last look, as it decides to end, is listed: the request
+    /// and the decision to end are one lock, so the event is served by this listing or starts one of its own, never lost in between.
+    #[test]
+    fn an_event_that_arrives_as_a_listing_ends_is_listed() {
+        let fs = Arc::new(FakeFs::new());
+        let r = rig(fs.clone(), vec![vol("V", &fs.root(), VolumeLocation::Internal)]);
+        // What `refresh_in_background_for` does before it starts the thread; the loop runs here, on the test's thread.
+        assert_eq!(r.centre.relist.ask(()), Answer::Start);
+        let asked = std::cell::Cell::new(false);
+        r.centre.relist_loop("start", &|| {
+            if !asked.replace(true) {
+                lock(&r.lister.0).push(vol("USB", &fs.root(), VolumeLocation::External { bus: None }));
+                r.centre.on_system_event("mount");
+            }
+        });
+        assert_eq!(r.lister.1.load(Ordering::SeqCst), 2, "the event was listed once more");
+        assert!(!r.centre.is_refreshing(), "and nothing is left running");
+        assert_eq!(r.centre.cached_volumes().unwrap().len(), 2, "the new volume is known");
     }
 
     /// A lister whose first answer is held (an older question that comes back last).

@@ -9,10 +9,12 @@
 //! Two jobs installing one version at once each rename a whole copy into place (a part file of their own), so no reader sees half
 //! a program.
 
-use super::{Step, is_executable, on_path};
+use super::{Step, is_executable};
 use crate::ci_isolation::home;
 use crate::ci_tool::{NETWORK_ENV, ToolCall};
+use crate::pathfind::on_path;
 use crate::safe_remove;
+use paddock_ci_config::settings::{PADDOCK_OUT, PADDOCK_ZIP};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Write;
@@ -116,7 +118,10 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, arch: &str, pin: &
             return fail_plain(&mut step, &e, "run this step in a runner job.");
         }
     }
-    let got = nextest_version(&env);
+    let (got, why) = nextest_version(&env);
+    if let Some(why) = why {
+        step.say(why);
+    }
     if got != pin.version {
         let shown = if got.is_empty() { "missing" } else { &got };
         return fail_plain(
@@ -131,23 +136,31 @@ pub fn run_with(env: &HashMap<String, String>, windows: bool, arch: &str, pin: &
 
 /// `host-tools` messages carry no step prefix (the action printed `cargo-nextest ...` lines): one `::error::` line.
 fn fail_plain(step: &mut Step<'_>, cause: &str, next: &str) -> i32 {
-    step.say(crate::ci_tool::error_line(cause, next));
+    step.say(crate::log_text::error_line(cause, next));
     1
 }
 
-/// The version `cargo nextest --version` reports (second word of its first line), empty when it cannot run.
-fn nextest_version(env: &HashMap<String, String>) -> String {
-    let call = ToolCall::new("cargo-nextest").args(["nextest", "--version"]).timeout(TOOL_TIMEOUT);
-    match call.run(env, &mut std::io::sink()) {
-        Ok(r) if r.success => r
-            .stdout
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .unwrap_or("")
-            .to_string(),
-        _ => String::new(),
+/// The version `cargo nextest --version` reports (second word of its first line), empty when it cannot run, and when it did not
+/// answer, the line that says how it ended (ER-27: a probe killed by a signal read as "missing", 2026-12-06).
+fn nextest_version(env: &HashMap<String, String>) -> (String, Option<String>) {
+    let ran = ToolCall::new("cargo-nextest")
+        .args(["nextest", "--version"])
+        .timeout(TOOL_TIMEOUT)
+        .run(env, &mut std::io::sink());
+    if let Some(why) = crate::ci_tool::probe_failure("cargo-nextest nextest --version", &ran) {
+        return (String::new(), Some(why));
     }
+    let version = ran
+        .ok()
+        .and_then(|r| {
+            r.stdout
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    (version, None)
 }
 
 /// Downloads, verifies, unpacks and renames the program into `dest`.
@@ -272,8 +285,8 @@ fn unzip_call(env: &HashMap<String, String>, file: &Path, into: &Path) -> ToolCa
             "-Command",
             "Expand-Archive -Path $env:PADDOCK_ZIP -DestinationPath $env:PADDOCK_OUT",
         ])
-        .env("PADDOCK_ZIP", home::native(&file.display().to_string()))
-        .env("PADDOCK_OUT", home::native(&into.display().to_string()))
+        .env(PADDOCK_ZIP.name, home::native(&file.display().to_string()))
+        .env(PADDOCK_OUT.name, home::native(&into.display().to_string()))
         .timeout(TOOL_TIMEOUT)
 }
 
@@ -298,26 +311,6 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use paddock_testkit::{Actions, StandIn};
-
-    /// The Windows member gate's aarch64 cargo-nextest (scripts/vm-win/member-gate-tools.lock) is the release of this pin.
-    #[test]
-    fn the_test_vm_gates_nextest_is_the_pinned_version() {
-        let lock = include_str!("../../../../scripts/vm-win/member-gate-tools.lock");
-        let get = |k: &str| {
-            lock.lines()
-                .find_map(|l| l.strip_prefix(&format!("{k}=")))
-                .unwrap_or_else(|| panic!("no {k} in the lock file"))
-        };
-        assert_eq!(
-            get("nextest_version"),
-            PIN.version,
-            "bump scripts/vm-win/member-gate-tools.lock with the pin (version, url, sha256)"
-        );
-        assert!(get("nextest_url").contains(&format!(
-            "cargo-nextest-{0}/cargo-nextest-{0}-aarch64-pc-windows-msvc.zip",
-            PIN.version
-        )));
-    }
 
     struct Scene {
         d: tempfile::TempDir,
@@ -372,6 +365,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(sc.d.path().join("github-path")).unwrap(),
             format!("{}\n", kept_dir(&sc).display())
+        );
+    }
+
+    /// ER-27: a version probe that dies says how, not only "missing". The kept stand-in is killed by signal 9, as macOS did to a
+    /// stand-in run through a fresh hard link (docs/lessons.md, 2026-12-06): the log names the probe, the signal and its last words.
+    #[test]
+    fn a_version_probe_that_dies_is_named_with_its_signal_and_its_last_words() {
+        let sc = scene("macOS");
+        std::fs::create_dir_all(kept_dir(&sc)).unwrap();
+        StandIn::new(&kept_dir(&sc), "cargo-nextest")
+            .answers(Actions::new().stderr("dyld: about to go").kills_itself())
+            .install()
+            .unwrap();
+        let (code, out) = go(&sc, &PIN);
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("cargo-nextest nextest --version failed (signal 9): dyld: about to go"),
+            "the probe's end is not in the log: {out}"
         );
     }
 

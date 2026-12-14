@@ -1,16 +1,15 @@
-//! The push gate's budget counts RUN time, not time queued for the machine-wide heavy slot (ADR 0102). Pure: instants and text in,
-//! numbers out, so every rule is tested without a clock or a process.
+//! The push gate's timing vocabulary. A row's run time is its own and is bounded by its own cap ([`crate::throttle::ROW_CAP`]); the time
+//! it waits for the machine-wide heavy slot is never run time and has its own bound, the queue's progress ([`crate::throttle::QUEUE_STALL`]).
+//! There is no total budget shared by the rows of a push (2026-11-21, ADR 0102 amendment). Pure: instants and text in, numbers out.
 //!
-//! - [`BudgetClock`]: the 15-minute budget with credit for time queued behind OTHER agents' steps. Time a step queued while a
-//!   sibling gate of the same push held the slot is run time of the push, not waiting for others, and earns no credit.
-//! - [`parse_heavy_timing`]: the `<agent> timing queued Q s, ran R s` line `heavy` prints for every run.
+//! - [`parse_throttle_timing`]: the `<agent> timing queued Q s, ran R s` line `throttle` prints for every run.
 //! - [`is_landing_ref`]: the refs whose pre-push gate takes the priority lane (`train/*`, `main`, a release tag).
-//! - [`with_heavy_flags`]: puts the lane and the two limits into the `heavy run ... --` prefix.
+//! - [`with_throttle_flags`]: puts the lane and the two limits into the `throttle run ... --` prefix (in [`crate::throttle`], shared with
+//!   `./dev gen check`).
 
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-/// Queue and run seconds of one step, as `heavy` measured them.
+/// Queue and run seconds of one step, as `throttle` measured them.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Timing {
     /// Seconds from the start until the command began (slot queue and load gate).
@@ -19,14 +18,14 @@ pub struct Timing {
     pub ran: f64,
 }
 
-/// How far the heavy step in flight has got, as the executor sees it live.
+/// How far the heavy step in flight has got, as the executor sees it live: the row cap counts only from [`Slot::Taken`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Slot {
     /// Nothing is known (the executor does not look).
     #[default]
     Unknown,
-    /// Waiting for the machine-wide slot since `since` (when the step was handed to `heavy`: the build of `heavy` before it is
-    /// not waiting for others): every second since is waiting for others.
+    /// Waiting for the machine-wide slot since `since` (when the step was handed to `throttle`): every second since is queue time,
+    /// never run time.
     Queued {
         /// When the wait began.
         since: Instant,
@@ -40,147 +39,20 @@ pub enum Slot {
     },
 }
 
-/// The heavy step of the push in flight, as the clock knows it: which one (the instant it was launched), the most its wait may
-/// count (its own `--queue-max`) and how far it has got.
-struct Live {
-    token: Instant,
-    max: Duration,
-    slot: Slot,
-}
-
-#[derive(Default)]
-struct Inner {
-    credit: Duration,
-    /// Spans in which a gate of this push held the slot.
-    held: Vec<(Instant, Instant)>,
-    /// The heavy step in flight, if any: its live wait counts in [`BudgetClock::left_live`] until [`BudgetClock::record`] or
-    /// [`BudgetClock::end_step`] clears it, under the same lock as the credit, so a wait is never counted twice.
-    live: Option<Live>,
-}
-
-/// The budget of one push gate: `total` of run time from `start`, plus the time its steps queued for others.
-pub struct BudgetClock {
-    start: Instant,
-    total: Duration,
-    inner: Mutex<Inner>,
-}
-
-/// The length of `[a, b]` covered by `spans` (which may overlap each other).
-fn covered(a: Instant, b: Instant, spans: &[(Instant, Instant)]) -> Duration {
-    let mut cut: Vec<(Instant, Instant)> = spans
-        .iter()
-        .filter_map(|&(s, e)| {
-            let (s, e) = (s.max(a), e.min(b));
-            (s < e).then_some((s, e))
-        })
-        .collect();
-    cut.sort();
-    let mut total = Duration::ZERO;
-    let mut upto: Option<Instant> = None;
-    for (s, e) in cut {
-        let s = upto.map_or(s, |u| s.max(u));
-        if e > s {
-            total += e - s;
-            upto = Some(e);
-        }
-    }
-    total
-}
-
-impl BudgetClock {
-    /// A budget of `total` run time starting at `start`.
-    pub fn new(start: Instant, total: Duration) -> BudgetClock {
-        BudgetClock {
-            start,
-            total,
-            inner: Mutex::new(Inner::default()),
-        }
-    }
-
-    /// The run time left at `now`: the budget, plus the credit, minus the time since the start.
-    pub fn left(&self, now: Instant) -> Duration {
-        let credit = self.inner.lock().map_or(Duration::ZERO, |i| i.credit);
-        (self.start + self.total + credit).saturating_duration_since(now)
-    }
-
-    /// A heavy step of this push is launched at `token` and may wait `max` at most (its own queue limit).
-    pub fn begin_step(&self, token: Instant, max: Duration) {
-        if let Ok(mut i) = self.inner.lock() {
-            i.live = Some(Live {
-                token,
-                max,
-                slot: Slot::Unknown,
-            });
-        }
-    }
-
-    /// What the executor says about the step launched at `token`; ignored when that step has already ended (a late answer about a
-    /// step whose credit is on the clock must not count again).
-    pub fn observe(&self, token: Instant, slot: Slot) {
-        if let Ok(mut i) = self.inner.lock()
-            && let Some(l) = i.live.as_mut()
-            && l.token == token
-        {
-            l.slot = slot;
-        }
-    }
-
-    /// The step in flight is over without a timing to record (nothing was measured): its live wait stops counting.
-    pub fn end_step(&self) {
-        if let Ok(mut i) = self.inner.lock() {
-            i.live = None;
-        }
-    }
-
-    /// [`BudgetClock::left`] while a heavy step of this push is in flight: its wait so far is not run time either, but it is
-    /// credited only when the step ends ([`BudgetClock::record`]), so a row that starts meanwhile would see the budget spent by
-    /// waiting for others. The wait is what [`Slot`] says (queued: since it began; taken: until then), at most the step's queue
-    /// limit; no step in flight, or nothing known (no live credit: the end-of-step credit is all there is, as for a heavy of
-    /// someone else's): none. Credit and live wait are read under one lock.
-    pub fn left_live(&self, now: Instant) -> Duration {
-        let Ok(i) = self.inner.lock() else { return Duration::ZERO };
-        let waited = i.live.as_ref().map_or(Duration::ZERO, |l| {
-            let w = match l.slot {
-                Slot::Unknown => Duration::ZERO,
-                Slot::Queued { since } => now.saturating_duration_since(since),
-                Slot::Taken { since, at } => at.min(now).saturating_duration_since(since),
-            };
-            w.min(l.max)
-        });
-        (self.start + self.total + i.credit + waited).saturating_duration_since(now)
-    }
-
-    /// The total credit so far.
-    pub fn credit(&self) -> Duration {
-        self.inner.lock().map_or(Duration::ZERO, |i| i.credit)
-    }
-
-    /// A step that began at `started`, ended at `ended` and queued for `queued` before its command ran (heavy's own measure,
-    /// clamped to the wall time it was seen to take). The part of the queue time in which no gate of this push held the slot is
-    /// credited: that was waiting for others.
-    pub fn record(&self, started: Instant, ended: Instant, queued: Duration) {
-        let queued = queued.min(ended.saturating_duration_since(started));
-        let held_at = started + queued;
-        let Ok(mut i) = self.inner.lock() else { return };
-        let own = covered(started, held_at, &i.held);
-        i.credit += queued.saturating_sub(own);
-        // Even a step that did not queue held the slot from `started`: a sibling that queued behind it is not waiting for others.
-        i.held.push((held_at, ended));
-        i.live = None;
-    }
-}
-
-/// `heavy`'s `<agent> timing queued 12.3 s, ran 45.6 s` line, the last one in `log`.
-pub fn parse_heavy_timing(log: &str) -> Option<Timing> {
-    log.lines().rev().find_map(|l| {
-        let rest = l.split(" timing queued ").nth(1)?;
+/// `throttle`'s `<agent> timing queued 12.3 s, ran 45.6 s` line, the last one in `log`.
+/// `None` when there is no such line; `Err` naming the line when the last one cannot be read (never an older line instead).
+pub fn parse_throttle_timing(log: &str) -> Option<Result<Timing, String>> {
+    let line = log.lines().rev().find(|l| l.contains(" timing queued "))?;
+    let read = || {
+        let rest = line.split(" timing queued ").nth(1)?;
         let (q, rest) = rest.split_once(" s, ran ")?;
         let (r, _) = rest.split_once(" s")?;
         Some(Timing {
             queued: q.trim().parse().ok()?,
             ran: r.trim().parse().ok()?,
         })
-    })
+    };
+    Some(read().ok_or_else(|| format!("throttle's timing line is not `queued Q s, ran R s`: {:?}", line.trim())))
 }
 
 /// Whether a push to `remote_ref` is a landing: a `train/*` branch, `main`, or a release tag (`<app>-vX.Y.Z` or `vX.Y.Z`).
@@ -206,144 +78,64 @@ pub fn is_landing_ref(remote_ref: &str) -> bool {
     }
 }
 
-/// Seconds, as `heavy` takes them.
-fn secs(d: Duration) -> String {
-    format!("{}", d.as_secs().max(1))
+/// Whether a run's heavy steps take the priority lane: `--priority train`, or a push to a landing ref.
+pub fn takes_priority_lane(priority: crate::priority::Priority, remote_refs: &[&str]) -> bool {
+    priority.is_train() || remote_refs.iter().any(|r| is_landing_ref(r))
 }
 
-/// `prefix` (the `heavy run <agent> --` command) with the priority lane and the limits. Only our own `heavy` has them: a
-/// `PADDOCK_HEAVY` of someone else's, or `heavy.sh`, is returned unchanged.
-pub fn with_heavy_flags(prefix: &[String], priority: bool, queue_max: Duration, run_max: Duration) -> Vec<String> {
-    let ours = prefix.len() >= 3 && prefix[1] == "run" && prefix.last().is_some_and(|l| l == "--");
-    if !ours {
-        return prefix.to_vec();
-    }
-    let mut flags: Vec<String> = Vec::new();
-    if priority {
-        flags.push("--high".into());
-    }
-    flags.extend(["--queue-max".into(), secs(queue_max), "--run-max".into(), secs(run_max)]);
-    let mut out = prefix[..2].to_vec();
-    out.extend(flags);
-    out.extend_from_slice(&prefix[2..]);
-    out
+/// The longest quiet gap of a passed step, in seconds, per long row kind: the `max_gap_secs` of `step-history.jsonl` over every passed
+/// step on record (this Mac, 2026-11-14 to 2026-11-27: clippy 844 steps, clippy-windows 352, conformance-tests 592, member-audits 201,
+/// tests 123). It is the longest time between two progress events, so an upper bound of the time with no output and no CPU that
+/// `throttle --stall` counts. The limit of each kind is [`HANG_LIMITS`].
+pub const HANG_MEASURED_GAP_SECS: [(&str, f64); 5] = [
+    ("clippy", 230.1),
+    ("clippy-windows", 291.0),
+    ("conformance-tests", 294.8),
+    ("member-audits", 113.1),
+    ("tests", 291.5),
+];
+
+/// The time a long row may show no output and use no CPU before `throttle --stall` ends it (exit 81). A hang detector, never a speed
+/// limit (ER-12): at least three times the longest gap measured for the kind ([`HANG_MEASURED_GAP_SECS`]), in whole 5-minute steps, so
+/// a healthy row never gets near it, and a hung one (the local sccache server, 2026-11-27) costs 10 to 15 minutes, not the 60-minute row cap.
+pub const HANG_LIMITS: [(&str, Duration); 5] = [
+    ("clippy", Duration::from_secs(900)),
+    ("clippy-windows", Duration::from_secs(900)),
+    ("conformance-tests", Duration::from_secs(900)),
+    ("member-audits", Duration::from_secs(600)),
+    ("tests", Duration::from_secs(900)),
+];
+
+/// The hang limit of a row kind (the first word of its id), or `None` for a short row or one with no measured gap.
+pub fn hang_limit(kind: &str) -> Option<Duration> {
+    HANG_LIMITS.iter().find(|(k, _)| *k == kind).map(|(_, d)| *d)
 }
 
-/// `prefix` (our `heavy run <agent> --`) with `name` as the agent: a step's own name, so its lines in a log are told from any other
-/// step's (`<name> holds the lock (pid`). Anything else (not our `heavy`) is returned unchanged.
-pub fn with_agent_name(prefix: &[String], name: &str) -> Vec<String> {
-    let ours = prefix.len() >= 3 && prefix[1] == "run" && prefix.last().is_some_and(|l| l == "--");
-    let mut out = prefix.to_vec();
-    if ours {
-        let at = out.len() - 2;
-        out[at] = name.to_string();
-    }
-    out
-}
+pub use crate::throttle::with_throttle_flags;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn at(base: Instant, s: u64) -> Instant {
-        base + Duration::from_secs(s)
-    }
     const MIN15: Duration = Duration::from_secs(900);
 
     #[test]
-    fn without_queueing_the_budget_is_the_wall_clock() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        assert_eq!(c.left(at(b, 100)), Duration::from_secs(800));
-        c.record(at(b, 0), at(b, 100), Duration::ZERO);
-        assert_eq!(c.left(at(b, 100)), Duration::from_secs(800));
-        assert_eq!(c.left(at(b, 2000)), Duration::ZERO);
-    }
-
-    #[test]
-    fn time_queued_behind_other_agents_is_not_budget() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        // queued 20 min behind someone else, then ran 5 min: 25 min on the wall, 5 min of budget spent
-        c.record(at(b, 0), at(b, 1500), Duration::from_secs(1200));
-        assert_eq!(c.credit(), Duration::from_secs(1200));
-        assert_eq!(c.left(at(b, 1500)), Duration::from_secs(600));
-    }
-
-    #[test]
-    fn a_step_still_queued_is_not_run_time_and_one_that_got_the_slot_counts_only_from_then() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        let max = Duration::from_secs(1800);
-        c.begin_step(b, max);
-        // queued the whole 20 minutes: all run time is left
-        c.observe(b, Slot::Queued { since: b });
-        assert_eq!(c.left_live(at(b, 1200)), MIN15);
-        // the slot taken at 300 s: at 700 s, 400 s have run
-        c.observe(b, Slot::Taken { since: b, at: at(b, 300) });
-        assert_eq!(c.left_live(at(b, 700)), Duration::from_secs(500));
-        // the build of heavy before the wait began (queued since 100 s) is not waiting for others
-        c.observe(b, Slot::Queued { since: at(b, 100) });
-        assert_eq!(c.left_live(at(b, 700)), Duration::from_secs(800));
-        // the wait counts at most the step's own queue limit
-        c.begin_step(b, Duration::from_secs(60));
-        c.observe(b, Slot::Queued { since: b });
-        assert_eq!(c.left_live(at(b, 700)), Duration::from_secs(260));
-        // nothing known, or no step in flight: the wall clock
-        c.observe(b, Slot::Unknown);
-        assert_eq!(c.left_live(at(b, 700)), Duration::from_secs(200));
-        c.end_step();
-        c.observe(b, Slot::Queued { since: b });
-        assert_eq!(c.left_live(at(b, 700)), Duration::from_secs(200), "no step in flight");
-    }
-
-    #[test]
-    fn a_late_answer_about_a_step_whose_credit_is_recorded_is_not_counted_twice() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        c.begin_step(b, Duration::from_secs(1800));
-        c.observe(b, Slot::Taken { since: b, at: at(b, 300) });
-        // the step ends: its 300 s are credit now ...
-        c.record(b, at(b, 400), Duration::from_secs(300));
-        // ... and a stale answer of the executor about it does not add them again
-        c.observe(b, Slot::Taken { since: b, at: at(b, 300) });
-        assert_eq!(c.left_live(at(b, 400)), Duration::from_secs(800));
-    }
-
-    #[test]
-    fn time_queued_behind_a_sibling_gate_of_the_same_push_is_run_time() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        // A holds the slot 0..300; B started at 0, queued 300 behind A, ran until 400: nothing to credit
-        c.record(at(b, 0), at(b, 300), Duration::ZERO);
-        c.record(at(b, 0), at(b, 400), Duration::from_secs(300));
-        assert_eq!(c.credit(), Duration::ZERO);
-        assert_eq!(c.left(at(b, 400)), Duration::from_secs(500));
-    }
-
-    #[test]
-    fn only_the_part_not_covered_by_a_sibling_is_credited() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        c.record(at(b, 0), at(b, 300), Duration::ZERO); // sibling holds 0..300
-        c.record(at(b, 0), at(b, 600), Duration::from_secs(500)); // queued 500, 300 of it behind the sibling
-        assert_eq!(c.credit(), Duration::from_secs(200));
-    }
-
-    #[test]
-    fn a_queue_time_longer_than_the_step_was_seen_to_take_is_clamped() {
-        let b = Instant::now();
-        let c = BudgetClock::new(b, MIN15);
-        c.record(at(b, 0), at(b, 10), Duration::from_secs(10_000));
-        assert_eq!(c.credit(), Duration::from_secs(10));
-    }
-
-    #[test]
     fn heavys_timing_line_is_read_and_the_last_one_wins() {
-        let log = "heavy: X timing queued 1.0 s, ran 2.0 s\nnoise\nheavy: pre-push timing queued 12.3 s, ran 45.6 s\n";
-        assert_eq!(parse_heavy_timing(log), Some(Timing { queued: 12.3, ran: 45.6 }));
-        assert_eq!(parse_heavy_timing("heavy: nothing here\n"), None);
-        assert_eq!(parse_heavy_timing("a timing queued x s, ran 1.0 s"), None);
+        let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nnoise\nthrottle: pre-push timing queued 12.3 s, ran 45.6 s\n";
+        assert_eq!(parse_throttle_timing(log), Some(Ok(Timing { queued: 12.3, ran: 45.6 })));
+        assert_eq!(parse_throttle_timing("throttle: nothing here\n"), None);
+    }
+
+    /// Decision 268 (ER-33): the last timing line is the one that counts; one that cannot be read is not measured and names the line,
+    /// never an older line used in its place.
+    #[test]
+    fn a_last_timing_line_that_cannot_be_read_is_not_measured_and_never_an_older_line() {
+        let log = "throttle: X timing queued 1.0 s, ran 2.0 s\nthrottle: pre-push timing queued x s, ran 3.0 s\n";
+        let Some(Err(why)) = parse_throttle_timing(log) else {
+            panic!("an older line was used")
+        };
+        assert!(why.contains("timing queued x s, ran 3.0 s"), "{why}");
+        assert!(matches!(parse_throttle_timing("a timing queued x s, ran 1.0 s"), Some(Err(_))));
     }
 
     #[test]
@@ -374,27 +166,49 @@ mod tests {
     }
 
     #[test]
-    fn a_step_gets_its_own_agent_name_in_our_heavy_only() {
-        let ours: Vec<String> = ["heavy", "run", "--high", "--queue-max", "1", "pre-push", "--"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(
-            with_agent_name(&ours, "pre-push-7-1").join(" "),
-            "heavy run --high --queue-max 1 pre-push-7-1 --"
+    fn train_priority_or_a_landing_push_takes_the_priority_lane() {
+        use crate::priority::Priority::{Normal, Train};
+        assert!(takes_priority_lane(Train, &["refs/heads/feat/x"]), "asked for by name");
+        assert!(takes_priority_lane(Normal, &["refs/heads/feat/x", "refs/heads/main"]), "a landing");
+        assert!(
+            !takes_priority_lane(Normal, &["refs/heads/feat/x"]),
+            "an ordinary push waits its turn"
         );
-        let other = vec!["heavy.sh".to_string()];
-        assert_eq!(with_agent_name(&other, "x"), other);
+        assert!(!takes_priority_lane(Normal, &[]));
     }
 
     #[test]
     fn the_flags_go_into_our_heavy_only() {
-        let ours: Vec<String> = ["heavy", "run", "pre-push", "--"].map(String::from).to_vec();
-        let got = with_heavy_flags(&ours, true, Duration::from_secs(1800), Duration::from_secs(900));
-        assert_eq!(got.join(" "), "heavy run --high --queue-max 1800 --run-max 900 pre-push --");
-        let got = with_heavy_flags(&ours, false, Duration::from_secs(1800), Duration::from_millis(100));
-        assert_eq!(got.join(" "), "heavy run --queue-max 1800 --run-max 1 pre-push --");
-        for other in [vec!["heavy.sh".to_string()], vec!["my-heavy".into(), "--x".into()], vec![]] {
-            assert_eq!(with_heavy_flags(&other, true, MIN15, MIN15), other);
+        let ours: Vec<String> = ["throttle", "run", "pre-push", "--"].map(String::from).to_vec();
+        let got = with_throttle_flags(&ours, true, Duration::from_secs(1800), Duration::from_secs(900), None);
+        assert_eq!(got.join(" "), "throttle run --high --queue-stall 1800 --run-max 900 pre-push --");
+        let got = with_throttle_flags(&ours, false, Duration::from_secs(1800), Duration::from_millis(100), None);
+        assert_eq!(got.join(" "), "throttle run --queue-stall 1800 --run-max 1 pre-push --");
+        let got = with_throttle_flags(&ours, false, Duration::from_secs(1800), Duration::from_secs(900), Some(MIN15));
+        assert_eq!(
+            got.join(" "),
+            "throttle run --queue-stall 1800 --run-max 900 --stall 900 pre-push --"
+        );
+        for other in [vec!["heavy.sh".to_string()], vec!["my-throttle".into(), "--x".into()], vec![]] {
+            assert_eq!(with_throttle_flags(&other, true, MIN15, MIN15, Some(MIN15)), other);
+        }
+    }
+
+    /// Every long heavy row kind has a hang limit that is a wide multiple of the longest quiet gap measured for it; a short row has none.
+    #[test]
+    fn the_long_rows_have_a_hang_limit_wider_than_their_measured_gap() {
+        for (kind, longest) in HANG_MEASURED_GAP_SECS {
+            let limit = hang_limit(kind).unwrap_or_else(|| panic!("{kind} has no hang limit"));
+            assert!(
+                limit.as_secs_f64() >= 3.0 * longest,
+                "{kind}: {limit:?} is not a wide margin over {longest} s"
+            );
+        }
+        for kind in ["tests", "clippy", "clippy-windows", "conformance-tests", "member-audits"] {
+            assert!(hang_limit(kind).is_some(), "{kind}");
+        }
+        for kind in ["fmt", "lockfile", "commit-lint", "gates-register", "doctest"] {
+            assert_eq!(hang_limit(kind), None, "{kind} is short or has no measured gap: no hang limit");
         }
     }
 }

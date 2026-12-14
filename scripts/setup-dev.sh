@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks a developer machine for the tools in docs/dev-setup.md. With --install (macOS), installs the missing tools
-# first. Never edits the shell profile; prints the lines to add instead.
+# first. Never edits the shell profile; prints the lines to add instead. The machine's configuration (site settings, S3 keys, worktree
+# root, git hooks) is `./dev setup`, not this script: docs/dev-setup.md, "A new or moved PC".
 set -euo pipefail
 
 install=false
@@ -28,6 +29,8 @@ report() {
   check "cargo-machete" "cargo machete --version"
   check "docker" "docker version --format '{{.Server.Version}}'"
   if [ "$(uname)" = "Darwin" ]; then check "Xcode Command Line Tools" "xcode-select -p"; fi
+  echo "Git hooks:"
+  check "pre-push hook installed (./dev hooks install)" "cmp -s \"\$(git rev-parse --show-toplevel)/tools/githooks/pre-push\" \"\$(git rev-parse --path-format=absolute --git-path hooks)/pre-push\""
   echo "Environment:"
   if [ -n "${SCCACHE_DIR:-}" ]; then echo "  ok       SCCACHE_DIR=$SCCACHE_DIR"; else echo "  not set  SCCACHE_DIR (the cache then lands on the system disk)"; fi
   if [ "$(basename "${RUSTC_WRAPPER:-}")" = "sccache" ] && [ "$(basename "$(dirname "$RUSTC_WRAPPER")")" != "shim" ]; then echo "  wrong    RUSTC_WRAPPER=$RUSTC_WRAPPER (cc-rs wraps clang-cl in it and sccache cannot probe it: unset it; \`eval \"\$(./dev sccache env)\"\` sets the shim)"; fi
@@ -51,6 +54,9 @@ if $install && [ "${#missing[@]}" -gt 0 ]; then
   done
   report
 fi
+
+echo
+echo "Machine configuration (site settings, S3 keys, worktree root, git hooks): ./dev setup --check, then ./dev setup (docs/dev-setup.md)."
 
 if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
   cat <<'EOF'

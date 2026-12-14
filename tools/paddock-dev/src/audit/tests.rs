@@ -85,6 +85,16 @@ fn cargo_deny_that_counts_errors_but_prints_none_is_not_measured() {
     assert!(matches!(parse_deny("s", text), Measure::NotMeasured(_)));
 }
 
+/// Decision 268 (ER-33): a JSON line cargo deny printed that cannot be read may be an advisory; the run is not measured and names it.
+#[test]
+fn a_cargo_deny_line_that_cannot_be_read_is_not_measured_and_named() {
+    let text = deny_json(Some("RUSTSEC-2020-0071")).replacen(r#""type":"diagnostic"}"#, r#""type":"diagnostic""#, 1);
+    let Measure::NotMeasured(why) = parse_deny("s", &text) else {
+        panic!("an unreadable advisory line was skipped")
+    };
+    assert!(why.contains("RUSTSEC-2020-0071"), "{why}");
+}
+
 #[test]
 fn a_warning_severity_advisory_is_not_a_finding() {
     let text = deny_json(Some("RUSTSEC-2020-0071"))
@@ -522,7 +532,7 @@ fn an_approved_exception_warns_with_its_review_date_and_does_not_fail() {
 
 #[test]
 fn an_expired_exception_counts_as_a_finding_again_and_says_it_expired() {
-    // The review day itself no longer counts, as in npm-audit.mjs.
+    // The review day itself no longer counts, as in `dev audit npm`.
     for today in ["2026-12-18", "2027-01-01"] {
         let mut v = Verdict::nightly("npm package-lock.json", &found(vec![npm_finding()]));
         v.apply_exceptions(&[exception("2026-12-18")], today);
@@ -589,7 +599,7 @@ fn today_is_read_as_a_utc_day() {
     assert_eq!(allow::day_of(11_016), "2000-02-29");
 }
 
-/// The cases both readers answer (scripts/npm-audit-fixtures.json: the script's own test reads the same file, rule 55).
+/// The cases the readers answer (scripts/npm-audit-fixtures.json, the report and list cases recorded from the script `dev audit npm` replaced).
 fn fixtures() -> Value {
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/npm-audit-fixtures.json");
     serde_json::from_str(&std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{} cannot be read: {e}", file.display()))).unwrap()
@@ -613,7 +623,7 @@ fn cases(kind: &str) -> Vec<Value> {
 }
 
 #[test]
-fn every_shared_report_fixture_is_read_as_the_script_reads_it() {
+fn every_shared_report_fixture_is_is_read_as_recorded() {
     for c in cases("reports") {
         let name = c["name"].as_str().unwrap();
         let m = parse_npm("n", &text_of(&c), "high");
@@ -635,7 +645,7 @@ fn every_shared_report_fixture_is_read_as_the_script_reads_it() {
 }
 
 #[test]
-fn every_shared_allow_fixture_is_read_as_the_script_reads_it() {
+fn every_shared_allow_fixture_is_is_read_as_recorded() {
     for c in cases("allow") {
         let name = c["name"].as_str().unwrap();
         let got = parse_allow(&text_of(&c));
@@ -666,49 +676,13 @@ fn an_exception_may_run_at_most_90_days_and_days_are_real_days() {
     assert!(allow::day_number("2028-02-29").is_some(), "a leap day");
 }
 
-/// Runs the script's own `parseAllow` on a text: `Some(Ok(ids))` or `Some(Err)` when it throws, `None` (said out loud) without node.
-fn script_reads(text: &str) -> Option<Result<Vec<String>, String>> {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/npm-audit.mjs");
-    let code = "import(process.argv[1]).then((m) => { try { console.log(JSON.stringify(m.parseAllow(process.argv[2]).map((e) => e.id))); } catch (e) { console.log('THROWS ' + e.message); } });";
-    // conformance: test-env — node is found through the caller's PATH and runs a read-only script of the repository on its argv
-    let mut cmd = paddock_proc::command("node");
-    cmd.args(["-e", code, &script.display().to_string(), text]);
-    let out = match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(60))) {
-        Ok(o) if o.success() => o,
-        other => {
-            eprintln!(
-                "NOT MEASURED: node did not run ({other:?}), so the script's own reader was not compared; the shared fixtures above still hold for both readers"
-            );
-            return None;
-        }
-    };
-    let o = out.stdout_text();
-    Some(match o.trim().strip_prefix("THROWS ") {
-        Some(why) => Err(why.to_string()),
-        None => Ok(serde_json::from_str(o.trim()).expect("ids")),
-    })
-}
-
 #[test]
-fn the_rust_reader_and_the_script_agree_on_every_shared_allow_fixture_when_node_runs() {
-    for c in cases("allow") {
-        let text = text_of(&c);
-        let Some(js) = script_reads(&text) else { return };
-        let rust = parse_allow(&text).map(|v| v.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(rust.is_ok(), js.is_ok(), "{}: rust {rust:?}, script {js:?}", c["name"]);
-    }
-}
-
-#[test]
-fn the_families_real_list_is_read_by_the_accessor_and_by_the_script_whatever_it_holds() {
+fn the_families_real_list_is_read_by_the_accessor_whatever_it_holds() {
+    // No entry is required (removing the last exception is the aim): the list on disk is a list the accessor accepts.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join(ALLOW_FILE)).unwrap();
-    let from_file = allow::load(&root).unwrap();
-    // No entry is required (removing the last exception is the aim): the two readers agree on whatever is there.
-    let ids: Vec<String> = from_file.iter().map(|e| e.id.clone()).collect();
-    if let Some(js) = script_reads(&text) {
-        assert_eq!(Ok(ids), js);
-    }
+    let ids: Vec<String> = parse_allow(&text).unwrap().into_iter().map(|e| e.id).collect();
+    assert_eq!(allow::load(&root).unwrap().into_iter().map(|e| e.id).collect::<Vec<_>>(), ids);
 }
 
 #[test]
@@ -778,4 +752,20 @@ fn an_npm_severity_npm_does_not_define_is_not_measured_and_a_missing_one_too() {
         matches!(parse_npm("n", &none, "high"), Measure::NotMeasured(w) if w.contains("severity")),
         "{none}"
     );
+}
+
+/// User decision 336, caller class "audit" (`audit compare`'s base): the base folder is the remote's tip even when `main` and
+/// `origin/main` are stale. Red before the resolver: it held the stale commit's files and lacked `moved-by-main.toml`.
+#[test]
+fn the_base_folder_is_the_remotes_tip_not_a_stale_main() {
+    let s = crate::base_ref::fixture::stale();
+    for base in ["origin/main", "main"] {
+        let b = GitBase {
+            root: s.clone.clone(),
+            base: base.to_string(),
+        };
+        let work = b.prepare().unwrap();
+        assert!(work.join("moved-by-main.toml").is_file(), "base {base}");
+        b.release();
+    }
 }

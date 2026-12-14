@@ -51,7 +51,27 @@ test('the kit picks Rust off the release path and the shell on it', () => {
     assert.equal(c.run(['which']).stdout.trim(), 'dev', 'a branch run');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/heads/main' }).stdout.trim(), 'dev');
     assert.equal(c.run(['which'], { GITHUB_REF: 'refs/tags/debrief-v1.2.0' }).stdout.trim(), 'shell', 'a tag run');
-    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release and rule 54 jobs never download the tool');
+    assert.equal(c.run(['which'], { PADDOCK_DEV_DOWNLOAD: '0' }).stdout.trim(), 'shell', 'release jobs never download the tool');
+  } finally {
+    c.done();
+  }
+});
+
+test('release-path is the one definition of a release or tag run, and names its trigger', () => {
+  const c = checkout();
+  try {
+    const ask = (env) => { const r = c.run(['release-path'], env); return { out: r.stdout.trim(), why: r.stderr }; };
+    assert.equal(ask({}).out, 'false', 'a branch run');
+    assert.equal(ask({ GITHUB_REF: 'refs/heads/main' }).out, 'false');
+    for (const [env, named] of [
+      [{ GITHUB_REF: 'refs/tags/dyno-v1.2.0' }, /a tag run/],
+      [{ PADDOCK_TAG_REHEARSAL: '1' }, /a tag rehearsal/],
+      [{ PADDOCK_DEV_DOWNLOAD: '0' }, /PADDOCK_DEV_DOWNLOAD=0 \(a release run\)/],
+    ]) {
+      const r = ask(env);
+      assert.equal(r.out, 'true', JSON.stringify(env));
+      assert.match(r.why, named, 'the trigger is named');
+    }
   } finally {
     c.done();
   }
@@ -98,10 +118,12 @@ test('build-jobs: Rust with a core limit for the tool\'s own first build, the sc
     assert.match(r.log, /^dev ci build-jobs 3 .* jobs=4 /m, r.log);
     r = c.run(['build-jobs'], { CARGO_BUILD_JOBS: '7', GITHUB_TOKEN: 't' });
     assert.match(r.log, /jobs=7 /, 'a value set earlier in the job is kept for the tool\'s build');
+    // The script reads docs/ci-fleet.toml itself and starts no tool, so the shell route sets none up: no tool home, no core limit for a
+    // first build (the tool's build in that step cost +60 s on the Mac and +160 s on Windows, run 10233).
     r = c.run(['build-jobs', '2'], { PADDOCK_DEV_DOWNLOAD: '0' });
-    assert.match(r.log, /^build-jobs\.sh 2 /, r.log);
+    assert.match(r.log, /^build-jobs\.sh 2 home= target= dl=0 jobs= /m, r.log);
     r = c.run(['build-jobs'], { GITHUB_REF: 'refs/tags/x-v1' });
-    assert.match(r.log, /^build-jobs\.sh /, r.log);
+    assert.match(r.log, /^build-jobs\.sh .*home= .*jobs= /m, r.log);
   } finally {
     c.done();
   }
@@ -152,6 +174,31 @@ test('build-jobs and value commands on a host also keep the tool under the CI ho
   }
 });
 
+// Run 9054: the paddock-dev (windows-latest) job built the tool at its first kit step under the CI home, then built the same hash again
+// (137 s) in the checkout for a plain `./dev ci test-cost` step, which had no PADDOCK_DEV_HOME. The first kit step of a host job hands
+// the CI home's tools folder to every later step through GITHUB_ENV, so a plain ./dev finds the binary kept there by its hash.
+test('on a host the first kit step hands the CI home\'s tools folder to the job\'s later steps; Linux, a person\'s machine and an explicit home are left alone', () => {
+  const c = checkout();
+  try {
+    const env = join(c.root, 'github-env');
+    writeFileSync(env, '');
+    let r = c.run(['build-jobs'], { GITHUB_TOKEN: 't', GITHUB_ENV: env });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(
+      readFileSync(env, 'utf8'),
+      `PADDOCK_DEV_HOME=${c.root}/ci-home/tools/paddock-dev\nPADDOCK_DEV_TARGET_DIR=${c.root}/ci-home/tools/paddock-dev-target\n`,
+    );
+    for (const extra of [{ RUNNER_OS: 'Linux' }, { GITHUB_ACTIONS: '' }, { PADDOCK_DEV_HOME: join(c.root, 'mine') }]) {
+      writeFileSync(env, '');
+      r = c.run(['build-jobs'], { GITHUB_TOKEN: 't', GITHUB_ENV: env, ...extra });
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(readFileSync(env, 'utf8'), '', JSON.stringify(extra));
+    }
+  } finally {
+    c.done();
+  }
+});
+
 test('a person\'s machine (no GITHUB_ACTIONS) never gets the CI home\'s tools folder: the tool stays where ./dev puts it', () => {
   const c = checkout();
   try {
@@ -167,7 +214,7 @@ test('PADDOCK_CI_KIT=shell is the fallback switch: every step runs its script, a
   const c = checkout();
   try {
     let r = c.run(['build-jobs', '2'], { PADDOCK_CI_KIT: 'shell' });
-    assert.match(r.log, /^build-jobs\.sh 2 /, r.log);
+    assert.match(r.log, /^build-jobs\.sh 2 /m, r.log);
     assert.match(r.stderr, /^kit: shell \(PADDOCK_CI_KIT=shell\)$/m, r.stderr);
     r = c.run(['isolation', 'acquire'], { PADDOCK_CI_KIT: 'shell' });
     assert.match(r.log, /^job-isolation\.sh acquire /, r.log);
@@ -323,13 +370,13 @@ test('a failed setup step (build-jobs, isolation acquire) marks the job aborted 
       const r = c.run(args, { GITHUB_ENV: env });
       assert.equal(r.status, 1, `${args}: ${r.stderr}`);
       assert.match(r.stderr, /::error::A job setup step failed \(exit 1/, `${args}: ${r.stderr}`);
-      assert.equal(readFileSync(env, 'utf8'), 'PADDOCK_JOB_ABORTED=1\n', `${args} marks the job`);
+      assert.match(readFileSync(env, 'utf8'), /^PADDOCK_JOB_ABORTED=1$/m, `${args} marks the job`);
     }
     exe(join(c.root, 'dev'), 'case "$*" in "--print-binary") echo "$0-none" ;; esac');
     writeFileSync(env, '');
     const ok = c.run(['build-jobs'], { GITHUB_ENV: env });
     assert.equal(ok.status, 0, ok.stderr);
-    assert.equal(readFileSync(env, 'utf8'), '', 'a good setup step marks nothing');
+    assert.doesNotMatch(readFileSync(env, 'utf8'), /PADDOCK_JOB_ABORTED/, 'a good setup step marks nothing');
   } finally {
     c.done();
   }

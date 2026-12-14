@@ -9,17 +9,20 @@
  "icons": false,
  "ciImage": false,
  "paddockDev": false,
- "docs": false,
  "apps": [],
  "kinds": {},
  "packages": {},
+ "cargoOnly": [],
  "why": {
-  "conformance": [
-   "ci files .gitea/workflows/ci.yml",
-   "conformance always runs"
-  ],
   "ui": [
-   ".gitea/workflows/ci.yml, job ui"
+   "job:ci.yml#ui runs it (job:ci.yml#ui changed in .gitea/workflows/ci.yml)"
   ]
- }
+ },
+ "graph": {},
+ "planner": "graph",
+ "docs": false,
+ "gradePackages": {},
+ "packageGraded": [
+  "ui"
+ ]
 }

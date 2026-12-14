@@ -10,13 +10,15 @@
 //! Read: the `eslint-suppressions.json` of an app (`apps/<app>/app/`) and of the ui. A malformed file is one check-broken finding at it.
 //! A run that finds no e2e spec at all (`apps/<app>/app/e2e/*.ts`, `ui/e2e/*.ts`) did not look at anything: one not-measured error, never a pass (ER-33).
 //!
-//! **Report-only (warnings) until its first green CI run that includes it (ER-41); it turns blocking then (mode `Gate`, `--strict C139`),
-//! with that run id recorded here, in `C139-e2e-ready-directives.mjs` and in docs/gates.toml.** Recorded: ci.yml run 8335 (train 15, 2026-11-20).
+//! **Errors (mode `Gate`, ER-41): its first green CI run that included it was ci.yml run 8335 (train 15, 2026-11-20), and ci.yml run 8869
+//! (cdd4c3d10, 2026-11-24) ran it clean on the real tree; switched on 2026-11-24 (user).**
 //! The lint rule itself is an error already: it had its report-only phase, and the real tree is at 0 sites outside the suppressions files.
-//! Rust host; `conformance/src/checks/C139-e2e-ready-directives.mjs` is the port and `tests/it/check_c139.rs` compares them.
+//! Rust host only since 2026-12-11: the JavaScript port was deleted after a live parity run, and `tests/it/check_c139.rs` holds this host to the
+//! answers the port recorded.
 
 use super::baseline::{self, Growth};
 use super::finding::Finding;
+use super::growth_approval::{self, Standing};
 use super::jsre::rx;
 use super::outcome::Outcome;
 use super::record::Precondition;
@@ -73,7 +75,7 @@ impl Check for C139 {
     }
 
     fn mode(&self) -> super::Mode {
-        super::Mode::ReportOnly
+        super::Mode::Gate
     }
 
     fn control(&self) -> Control {
@@ -143,7 +145,7 @@ impl Check for C139 {
             };
             let Some(current) = entries_of(&text) else {
                 findings.push(
-                    Finding::warn(
+                    Finding::error(
                         "C139",
                         49,
                         f,
@@ -164,22 +166,27 @@ impl Check for C139 {
             let exact = |k: &String| k.clone();
             match baseline::growth(ctx.root(), &ctx.base_ref(), f, &current, &of, &exact, None) {
                 Growth::Unmeasured(why) => findings.push(baseline::unmeasured_finding(ctx.in_ci(), "C139", 49, f, "the exception list", &why)),
-                Growth::Added { added: 0, .. } => {}
-                Growth::Added { base, added, .. } => findings.push(
-                    Finding::warn(
-                        "C139",
-                        49,
-                        f,
-                        1,
-                        format!(
-                            "the exception list grew: {added} entr{} (counting each `count`) not in {f} at the merge base {}; it may only shrink",
-                            if added == 1 { "y is" } else { "ies are" },
-                            &base[..base.len().min(9)]
-                        ),
-                        FIX_GROW,
-                    )
-                    .unwaivable(),
-                ),
+                Growth::Added { added: 0, .. } => findings.extend(growth_approval::stale_finding(ctx, "C139", 49)),
+                Growth::Added { base, added, fresh, .. } => match growth_approval::standing(ctx, "C139", &fresh) {
+                    Standing::Approved => {}
+                    Standing::Stands { detail, ask, severity } => findings.push(growth_approval::at_severity(
+                        Finding::error(
+                            "C139",
+                            49,
+                            f,
+                            1,
+                            format!(
+                                "the exception list grew: {added} entr{} (counting each `count`) not in {f} at the merge base {}; it may only shrink{detail}",
+                                if added == 1 { "y is" } else { "ies are" },
+                                &base[..base.len().min(9)]
+                            ),
+                            format!("{FIX_GROW} {ask}"),
+                        )
+                        .unwaivable()
+                        .as_base_growth(),
+                        severity,
+                    )),
+                },
             }
         }
         CheckOutput {

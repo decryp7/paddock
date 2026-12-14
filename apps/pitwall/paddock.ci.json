@@ -1,5 +1,6 @@
 {
   "$comment": "Pitwall's CI contract (./dev plan, .gitea/actions/app-gates, ADR 0014 §6; the field list is in .gitea/actions/README.md): a leg of ci.yml on Linux (the app's own checks, then fmt, clippy, tests, doc tests, deny, then the frontend: audit, lint, build, index.html check, unit tests with the 80 % guard; the Chromium e2e in two parallel legs, `e2e`/`e2eShards`, and the WebKit e2e in a leg of its own, `e2eWebkit`, on main, tags, the nightly and a dispatch with `webkit`) and, for the code that differs there (the server with its Windows service and macOS launch agent code), the Rust gates on Windows and macOS. The Tauri shell (pitwall-app) is tested apart and last on Linux only: tauri-build copies its placeholder sidecar over target/debug/pitwall-server, which stays out of the way of the server's end-to-end tests (they start the pitwall-fake-engine test bin as a child process). Installers and the release are .gitea/workflows/pitwall-release.yml (a pitwall-v* tag, a push to main, the nightly or a manual run), through the shared app-release.yml.",
+  "releaseProof": {"gates": {"jobs": ["gates"], "legs": ["app pitwall ("]}, "bundles": {"legs": ["bundle ("]}},
   "cargo": ".",
   "os": ["ubuntu-latest", "windows-latest", "macos-latest"],
   "angularDir": "app",
@@ -29,7 +30,7 @@
   "ui": [
     "npm run build -w ui",
     "cd apps/pitwall/app",
-    "node ../../../scripts/npm-audit.mjs",
+    "../../../dev audit npm",
     "npm run lint",
     "npm run lint:report",
     "npx ng build",
@@ -52,5 +53,51 @@
     "cd apps/pitwall/app",
     "npx ng build",
     "PW_E2E_PREBUILT=1 PW_E2E_PORT=4393 npx playwright test --project=webkit --workers=1"
+  ],
+  "graph": {
+    "tests": {
+      "vitest": [
+        "app/src/**/*.spec.ts"
+      ],
+      "playwright": [
+        "app/e2e/**/*.e2e.ts"
+      ],
+      "node-test": [
+        "scripts/**/*.test.mjs"
+      ],
+      "helpers": [
+        "app/e2e/**",
+        "app/src/testing/**"
+      ]
+    },
+    "smoke": {
+      "phases": [
+        "checks"
+      ],
+      "nextest": "package(=pitwall-core)"
+    }
+  },
+  "hostTests": {},
+  "textAudits": [
+    {
+      "package": "pitwall-server",
+      "test": "service::tests::the_system_service_writes_no_file_in_a_folder_users_can_make",
+      "reads": ["crates/paddock-service/src/native.rs", "crates/paddock-service/src/service_main.rs", "crates/paddock-service/src/scm_host.rs"]
+    },
+    {
+      "package": "pitwall-server",
+      "test": "service::tests::the_elevated_registration_touches_no_folder_the_user_controls",
+      "reads": ["crates/paddock-service/src/backend/windows.rs", "crates/paddock-service/src/system.rs", "crates/paddock-service/src/elevated.rs", "crates/paddock-service/src/repair.rs", "crates/paddock-service/src/os_log.rs", "crates/paddock-service/src/privileged/known_folders.rs", "crates/paddock-env/src/command.rs", "crates/paddock-proc/src/run.rs", "crates/paddock-proc/src/identity.rs"]
+    },
+    {
+      "package": "pitwall-app",
+      "test": "legal_tests::the_update_feed_is_the_moving_release_the_workflow_publishes",
+      "reads": [".gitea/workflows/pitwall-release.yml"]
+    },
+    {
+      "package": "pitwall-app",
+      "test": "shell::the_tray_popover_opens_the_main_window_when_none_is_open",
+      "reads": ["crates/paddock-shell/permissions/window-classes.toml"]
+    }
   ]
 }

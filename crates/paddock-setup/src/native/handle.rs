@@ -110,7 +110,8 @@ pub fn owner_sid(h: &Owned) -> Option<String> {
     let s = sid_string(owner);
     // SAFETY: allocated by GetSecurityInfo.
     unsafe { LocalFree(sd) };
-    s
+    // The shipped mapping returns the SID unchanged; a test seam shows its playing account as Administrators (principals.rs).
+    s.map(|s| crate::principals::current().read_sid(&s).into_owned())
 }
 
 /// The user SID of a process token (`token` opened with `TOKEN_QUERY`).
@@ -186,7 +187,9 @@ pub struct Descriptor {
 impl Descriptor {
     /// Parses `sddl`.
     pub fn from_sddl(sddl: &str) -> Result<Descriptor, u32> {
-        let wide = to_wide(sddl);
+        // The one place every protected object's descriptor goes through: the shipped mapping returns `sddl` unchanged (principals.rs).
+        let sddl = crate::principals::current().creation_sddl(sddl);
+        let wide = to_wide(&sddl);
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
         // SAFETY: `wide` is NUL-terminated; `sd` is freed in Drop.
         let ok = unsafe {

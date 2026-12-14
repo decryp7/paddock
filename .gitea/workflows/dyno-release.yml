@@ -15,16 +15,26 @@
 # (a Gitea access token with write:repository) and, once there is a Developer ID, APPLE_SIGNING_IDENTITY.
 
 name: dyno-release
+# A run dispatched through ./dev ci dispatch shows its dispatch_id in its title, so the tool finds that exact run (guard A6, ER-51).
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
   push:
     tags: ["dyno-v*"]
   workflow_dispatch:
     inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
       gates:
         description: "Also run Dyno's gates (ci.yml legs) before the installers"
         type: boolean
         default: false
+
+# The fallback switch of conformance/ci/kit.sh (WP-1): set the repository variable to shell and every kit step runs its script.
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
 
 # A newer push to main supersedes the run still going; a tag has its own ref, so a release is never cancelled by a later push. The group differs from ci.yml's (that
 # one is called below and names this workflow too), or the called workflow would cancel its caller.
@@ -42,10 +52,15 @@ jobs:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      # 'true' when the app is not active (docs/ci-active-apps.toml): the verdict says so instead of failing a manual run.
+      inactive: ${{ steps.plan.outputs.inactive }}
+      # User decision 293: 'true' when this container has a systemd user manager; `linux-units` runs only then.
+      manager: ${{ steps.units.outputs.manager }}
     env:
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
       # A train run is dispatched at once and waits here, on Linux, until no older run holds the Mac or Windows runner it
@@ -62,9 +77,14 @@ jobs:
           tag-pattern: dyno-v*
           nightly-marker: "false"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
-          release: "true"
+          workflow: dyno-release.yml
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/dyno-v') || github.event.inputs.gates == 'true' }}
+
+      - name: Is there a systemd user manager? (for linux-units)
+        id: units
+        if: ${{ steps.plan.outputs.run == 'true' }}
+        run: ./dev ci dyno-linux-units --probe
 
       # ADR 0072 D8: a tag whose pattern a ratchet entry of docs/ipc-endpoint-ratchet.toml blocks is refused (connection endings
       # not yet made right), before the gates run. Fails this job, so `gates` and `release` do not start.
@@ -81,8 +101,8 @@ jobs:
     with:
       app: dyno
       release: true
-      # A manual run with gates is the "one CI build with bundles" before a tag: WebKit included.
-      webkit: ${{ github.event_name == 'workflow_dispatch' }}
+      # No `webkit` input (user decision 382, rule 54 (a4)): a manual run with gates builds the installers and runs the legs, WebKit only
+      # on a tag (the planner reads the ref); the train's ci.yml run and the nightly test the rest.
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
@@ -138,18 +158,30 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
+  # User decisions 301, 312 and 313: the Windows tests of the elevated updater's refusals (paddock-setup tests/vm) on the Windows runner, unelevated, with the test seams S1
+  # and S2 (docs/plans/setup-vm-tests-unelevated.md; G1 to G9 are not measured and the job says so), in their own confined folders and values (setup-windows-tests.yml). Dyno ships
+  # paddock-setup.exe, so a tag waits for them: the release below needs a green run, and a run that cannot look (`not measured`) stops the tag, never passes it (ER-33).
+  setup-windows-tests:
+    name: paddock-setup Windows tests
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') }}
+    uses: ./.gitea/workflows/setup-windows-tests.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+
   # A tag: the gates first (ER-15: no release past red gates), then the same installers and the Gitea release. Only a tag run has
   # the gates, so this job never waits on a skipped need.
   release:
     name: installers + release
-    needs: [plan, gates]
-    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') && needs.gates.result == 'success' }}
+    needs: [plan, gates, setup-windows-tests]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/dyno-v') && needs.gates.result == 'success' && needs.setup-windows-tests.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -192,11 +224,42 @@ jobs:
       setup-node: false
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY }}
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.PADDOCK_TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       TAURI_UPDATER_PUBKEY: ${{ secrets.PADDOCK_TAURI_UPDATER_PUBKEY }}
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  # Release step 2c (apps/dyno/docs/releasing.md): the benchmark-unit tests need a systemd user manager, which no CI container has (user decision
+  # 159, 2026-11-29). User decision 293 (2026-12-07): the job skips itself where there is none, so it shows as skipped, never green or red.
+  # The plan job's `Is there a systemd user manager?` step asks `./dev ci dyno-linux-units --probe` (`manager=true|false`, in this image: the
+  # one `linux-units` runs in) and `linux-units` runs only when that says true, in which case
+  # the tests run and the tool's exits apply (rule 113, decision 288: failing tests are a `::warning::`, cargo that cannot
+  # run is 7). The job is not part of the installers verdict (rule 54; nothing `needs` it, tests/it/dyno_release_units.rs) and the release
+  # does not count them. The check is run by hand on a Linux machine with a user session before a Dyno tag (releasing.md, step 2c).
+  linux-units:
+    name: benchmark units (Linux, systemd user manager)
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && needs.plan.outputs.manager == 'true' }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    env:
+      # A tag run builds ./dev from source (the tag rule for setup-rust and build-jobs).
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.gitea/actions/build-jobs
+      # No S3 key: the release path holds no secret of the compile cache (C141's NO_SECRET list); sccache stays on the local disk here.
+      - uses: ./.gitea/actions/setup-rust
+      - name: Benchmark unit tests
+        shell: bash
+        run: ./dev ci dyno-linux-units
 
   # What this run proves about the installers (rule 54): "installers: built" or "installers: not built (why)" in the summary, and a
   # red run when a manual run or a tag was meant to build them and did not. The verdict reads whichever of the two installer jobs ran.
@@ -208,10 +271,11 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.gitea/actions/release-verdict
         with:
           app: dyno
           plan-run: ${{ needs.plan.outputs.run }}
+          skip-reason: ${{ needs.plan.outputs.inactive == 'true' && 'inactive' || '' }}
           release-result: ${{ needs.release.result != 'skipped' && needs.release.result || needs.installers.result }}
           gates-result: ${{ needs.gates.result }}
