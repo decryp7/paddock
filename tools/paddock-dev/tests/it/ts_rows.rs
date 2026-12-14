@@ -35,6 +35,8 @@ fn put(dir: &Path, name: &str, text: &str) {
 }
 
 /// The command a row runs, started exactly as the row's `Gate` says (program, arguments, folder), with this process's environment.
+// A test starts the very program a row starts, in a fixture folder; the child is short and ends with `output()`.
+#[allow(clippy::disallowed_methods)]
 fn run(dir: &Path, program: &str, args: Vec<String>) -> Output {
     Command::new(program)
         .args(args)

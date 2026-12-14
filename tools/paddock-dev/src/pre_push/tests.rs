@@ -5001,8 +5001,8 @@ mod member_tests {
             inactive: Ok(BTreeSet::from(["dyno".to_string()])),
             overlap: overlap_of("apps/dyno", &["dyno-app"]),
             // The TypeScript rows (decision 415) are planned per reached project: dyno's is one.
-            ts: super::ts_rows::TsFacts {
-                projects: Ok(vec![super::ts_rows::TsProject {
+            ts: crate::pre_push::ts_rows::TsFacts {
+                projects: Ok(vec![crate::pre_push::ts_rows::TsProject {
                     id: "apps/dyno".into(),
                     dir: "apps/dyno/app".into(),
                     tsconfigs: vec!["tsconfig.app.json".into()],
