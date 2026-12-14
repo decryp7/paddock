@@ -49,6 +49,7 @@ mod ipc_endpoints;
 mod isolation;
 mod job_model;
 mod lessons_merge;
+mod lists_merge;
 mod locks;
 mod locks_guard;
 mod member_audits;
