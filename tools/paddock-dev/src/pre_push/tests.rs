@@ -70,6 +70,34 @@ fn ids(planned: &[Planned]) -> Vec<String> {
     run_gates(planned).iter().map(|g| g.id.clone()).collect()
 }
 
+/// User decision 400: `registrations` (C175, C178 and the declaration table's order, read together in seconds) is the FIRST row planned for
+/// every kind of change, so a layer break fails before any build is queued. The control is the same plan with the row moved: the order check
+/// reads the plan, not the table, so it fails when the row is planned anywhere but first. It is also a cheap, build-free row.
+#[test]
+fn registrations_is_the_first_row_planned_for_every_kind_of_change() {
+    for files in [
+        &["crates/paddock-proc/src/lib.rs", "apps/dyno/src/a.rs"][..],
+        &["tools/paddock-dev/src/check/c178.rs"],
+        &["docs/rules.md"],
+        &[],
+    ] {
+        let planned = plan_gates(&plan(), &change(files), &facts());
+        let got = ids(&planned);
+        assert_eq!(got.first().map(String::as_str), Some("registrations"), "first for {files:?}: {got:?}");
+        assert_eq!(got.iter().filter(|g| g.as_str() == "registrations").count(), 1, "planned once: {got:?}");
+        let row = run_gates(&planned).into_iter().find(|g| g.id == "registrations").unwrap();
+        assert!(!row.heavy && row.rank == 0, "a cheap row: it starts before any build");
+        assert_eq!(row.args, ["check", "registrations"], "it runs the one command that reads the registers");
+    }
+    // The control: a plan with the row moved to the end is not "first".
+    let planned = plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
+    let mut moved = ids(&planned);
+    let at = moved.iter().position(|g| g == "registrations").unwrap();
+    let row = moved.remove(at);
+    moved.push(row);
+    assert_ne!(moved.first().map(String::as_str), Some("registrations"));
+}
+
 #[test]
 fn a_crates_change_reaches_every_gate_of_ci_er_9() {
     let planned = plan_gates(
