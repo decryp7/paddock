@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C34"
+ ],
+ "findings": [
+  {
+   "check": "C34",
+   "severity": "error",
+   "rule": 23,
+   "file": "app/src-tauri/tauri.conf.json",
+   "line": 1,
+   "message": "the sidecar svc is not in \"sidecars\" of paddock.conformance.json, so CI never starts it from the bundle",
+   "fix": "Add { \"name\": \"svc\", \"args\": [\"--self-test\"] } to \"sidecars\"."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

@@ -1,5 +1,5 @@
 {
-  "$comment": "Approved exceptions of the app jobs' npm audit (scripts/npm-audit.mjs). ER-46: an entry is added only with the user's approval, and the list only shrinks otherwise; on its review day an entry stops counting and the audit fails until it is renewed or removed.",
+  "$comment": "Approved exceptions of the app jobs' npm audit (`./dev audit npm`). ER-46: an entry is added only with the user's approval, and the list only shrinks otherwise; on its review day an entry stops counting and the audit fails until it is renewed or removed.",
   "allow": [
     {
       "id": "GHSA-fc5q-39xc-vjpf",
