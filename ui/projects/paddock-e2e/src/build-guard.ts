@@ -118,11 +118,34 @@ export function appBuildGuardOf(appDir: string): BuildGuard {
 export function appBuildGuard(appDir: string, uiRoot: string, env: Readonly<Record<string, string | undefined>> = process.env): void {
   assertFreshBuilds(uiRoot, appBuildGuardOf(appDir), env);
   if (isOn(env['PW_SKIP_BUILD_GUARD'])) return;
-  // The specs import @decryp7/paddock-e2e; without ui/dist/paddock-e2e Playwright stops later with a bare "Cannot find module".
+  // The specs import @decryp7/paddock-e2e by name only in some apps (Dyno); an app whose tsconfig maps it but whose config and specs import
+  // paddock-e2e by relative path (Debrief) never reads ui/dist/paddock-e2e, so the build is demanded only where a source asks for it.
   const tsconfig = join(appDir, 'tsconfig.json');
-  if (existsSync(tsconfig) && /ui\/dist\/paddock-e2e/.test(readFileSync(tsconfig, 'utf8')) && !existsSync(join(uiRoot, E2E_DIST_ENTRY))) {
+  if (existsSync(tsconfig) && /ui\/dist\/paddock-e2e/.test(readFileSync(tsconfig, 'utf8')) && importsPaddockE2eByName(appDir) && !existsSync(join(uiRoot, E2E_DIST_ENTRY))) {
     throw new Error(`ui/${E2E_DIST_ENTRY} is missing (the specs import @decryp7/paddock-e2e): ./dev worktree ready --needs ${READY_E2E_DIST}`);
   }
+}
+
+const NAMED_IMPORT = /['"]@decryp7\/paddock-e2e['"/]/;
+const SOURCE_FILE = /\.[cm]?[jt]s$/;
+// Not the app's own sources: dependencies, build output, the Rust side.
+const APP_SKIP_DIRS = new Set(['node_modules', 'dist', '.angular', 'src-tauri', 'target', 'test-results', 'playwright-report']);
+
+/** Whether a TypeScript or JavaScript source under `appDir` imports `@decryp7/paddock-e2e` by name (so Node or tsc must find ui/dist/paddock-e2e). */
+export function importsPaddockE2eByName(appDir: string): boolean {
+  let entries;
+  try {
+    entries = readdirSync(appDir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const e of entries) {
+    const path = join(appDir, e.name);
+    if (e.isDirectory()) {
+      if (!APP_SKIP_DIRS.has(e.name) && !e.name.startsWith('.') && importsPaddockE2eByName(path)) return true;
+    } else if (SOURCE_FILE.test(e.name) && NAMED_IMPORT.test(readFileSync(path, 'utf8'))) return true;
+  }
+  return false;
 }
 
 /** The ui workspace's own load-time check: its webServers run `build:css` first, so the css is checked only when a running server is reused. */

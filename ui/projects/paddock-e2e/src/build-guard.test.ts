@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { parse as parseToml } from 'smol-toml';
-import { appBuildGuard, appBuildGuardOf, assertFreshBuilds, CSS_ENTRIES, E2E_DIST_ENTRY, READY_E2E_DIST, READY_UI_DIST, REBUILD_HINT, reuseServer, stampBuild, staleBuilds, uiConfigGuard } from './build-guard.ts';
+import { appBuildGuard, appBuildGuardOf, assertFreshBuilds, CSS_ENTRIES, E2E_DIST_ENTRY, importsPaddockE2eByName, READY_E2E_DIST, READY_UI_DIST, REBUILD_HINT, reuseServer, stampBuild, staleBuilds, uiConfigGuard } from './build-guard.ts';
 
 const put = (file: string, text = 'x') => {
   mkdirSync(join(file, '..'), { recursive: true });
@@ -157,6 +157,7 @@ test('an app that maps @decryp7/paddock-e2e to ui/dist fails at config load, nam
   const app = mkdtempSync(join(tmpdir(), 'build-guard-app-'));
   try {
     put(join(app, 'tsconfig.json'), '{"paths": {"@decryp7/paddock-ui": ["../../../ui/dist/paddock-ui"], "@decryp7/paddock-e2e": ["../../../ui/dist/paddock-e2e"]}}');
+    put(join(app, 'e2e', 'a.spec.ts'), "import { test } from '@decryp7/paddock-e2e';\n");
     assert.throws(() => appBuildGuard(app, ui, {}), new RegExp(`ready --needs ${READY_E2E_DIST}`));
     assert.doesNotThrow(() => appBuildGuard(app, ui, { PW_SKIP_BUILD_GUARD: '1' }));
     put(join(ui, ...E2E_DIST_ENTRY.split("/")));
@@ -164,5 +165,42 @@ test('an app that maps @decryp7/paddock-e2e to ui/dist fails at config load, nam
   } finally {
     rmSync(ui, { recursive: true, force: true });
     rmSync(app, { recursive: true, force: true });
+  }
+});
+
+// Debrief's shape: the tsconfig maps the package to ui/dist, but the config and the specs import paddock-e2e by relative path
+// (apps/debrief/app/playwright.config.ts), so nothing needs ui/dist/paddock-e2e and its release e2e jobs never build it.
+test('an app whose tsconfig maps @decryp7/paddock-e2e but whose sources import it by path is not refused', () => {
+  const ui = fixture();
+  const app = mkdtempSync(join(tmpdir(), 'build-guard-app-'));
+  try {
+    put(join(app, 'tsconfig.json'), '{"paths": {"@decryp7/paddock-ui": ["../../../ui/dist/paddock-ui"], "@decryp7/paddock-e2e": ["../../../ui/dist/paddock-e2e"]}}');
+    put(join(app, 'e2e', 'axe.ts'), "import { WCAG_TAGS } from '../../../../ui/projects/paddock-e2e/src/axe.ts';\n");
+    put(join(app, 'node_modules', 'x', 'y.ts'), "import { t } from '@decryp7/paddock-e2e';\n");
+    assert.doesNotThrow(() => appBuildGuard(app, ui, {}));
+  } finally {
+    rmSync(ui, { recursive: true, force: true });
+    rmSync(app, { recursive: true, force: true });
+  }
+});
+
+test('every real app: the guard refuses for ui/dist/paddock-e2e only when a source imports the package by name', () => {
+  for (const dir of appDirs) {
+    const ui = fixture();
+    try {
+      put(join(ui, 'projects', 'paddock-ui', 'css', 'x.css'));
+      let message = '';
+      try {
+        appBuildGuard(dir, ui, {});
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      const named = /paddock-e2e is missing/.test(message) || /ready --needs ui-e2e-dist/.test(message);
+      assert.equal(named, importsPaddockE2eByName(dir), dir);
+      if (dir.endsWith('/debrief/app')) assert.equal(named, false, 'Debrief imports paddock-e2e by relative path');
+      if (dir.endsWith('/dyno/app')) assert.equal(named, true, 'Dyno imports @decryp7/paddock-e2e');
+    } finally {
+      rmSync(ui, { recursive: true, force: true });
+    }
   }
 });
