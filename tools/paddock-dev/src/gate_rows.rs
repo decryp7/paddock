@@ -163,11 +163,20 @@ pub const ROWS: &[RowKind] = &[
         advisory_at_push: true,
         ..fixed("rule54")
     },
-    // Decision 415: the touched TypeScript is type-checked, linted and its Playwright configs loaded here, per reached project; an inactive
-    // app's rows are named and left out (CI runs nothing of that app either).
-    per_workspace("tsc"),
-    per_workspace("eslint"),
-    per_workspace("playwright-list"),
+    // Decision 415: the touched TypeScript is type-checked, linted and its Playwright configs loaded here, per reached project. They run for an
+    // inactive app too (CI runs nothing of it; the rows cost seconds): the apps that slipped through were the inactive ones.
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("tsc")
+    },
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("eslint")
+    },
+    RowKind {
+        inactive: Inactive::Runs,
+        ..per_workspace("playwright-list")
+    },
     // Decision 416: an app with a first-paint JS budget is built and measured here; the apps that break one are the inactive ones, so it runs
     // for them too. Not `slow`: the slow set is the host tests alone (the train's ER-53 split).
     RowKind {

@@ -302,7 +302,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   branch passed its author's push and failed the member gate on a host test): the test still runs on the pushed commit, only not inside the push. Inactive
   apps are skipped and named. Measured: docs/benchmarks.md, "Host tests in a developer's push" and "Slow rows detached after a developer's push".
 - **A developer's push checks the touched TypeScript (user decision 415, 2026-12-14; ER-9, ER-33).** Three rows per reached Angular project (`ui`, `apps/<app>`; the planner's reach,
-  an inactive app is named and left out), all through throttle, each reading only its tool's own config (`tools/paddock-dev/src/pre_push/ts_rows.rs`): `tsc <project>` runs `tsc --noEmit -p` for the
+  an inactive app's rows run too, amended 2026-12-15: CI runs nothing of it and the rows cost seconds), all through throttle, each reading only its tool's own config (`tools/paddock-dev/src/pre_push/ts_rows.rs`): `tsc <project>` runs `tsc --noEmit -p` for the
   `tsConfig` of every `build` and `test` target in the project's `angular.json`; `eslint <project>` runs the project's own flat config (`eslint.config.*` in its Angular folder: there is none at the
   root) on the changed `.ts` files; `playwright-list <project>` runs `playwright test --list -c <config>` for every tracked `playwright.config.ts` (loads the config and its specs, starts no browser).
   Tools that are not installed are not measured and name `./dev worktree ready --needs node-modules`; a push that reaches no TypeScript skips the rows with the reason. Positive controls:

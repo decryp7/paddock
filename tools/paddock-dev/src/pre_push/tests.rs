@@ -5027,7 +5027,11 @@ mod member_tests {
         with_audit["textAudits"] = json!([{
             "app": "dyno", "workspace": "apps/dyno", "package": "dyno-core", "test": "units::tests::x", "files": ["ui/a.json"]
         }]);
-        let planned = plan_gates(&with_audit, &change(&["apps/dyno/crates/dyno-core/src/a.rs"]), &off);
+        let planned = plan_gates(
+            &with_audit,
+            &change(&["apps/dyno/crates/dyno-core/src/a.rs", "apps/dyno/app/src/a.ts"]),
+            &off,
+        );
         let mut checked = 0;
         for k in ROWS.iter().filter(|k| k.per_workspace) {
             let id = format!("{} apps/dyno", k.name);
