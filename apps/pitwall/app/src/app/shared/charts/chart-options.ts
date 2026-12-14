@@ -1,3 +1,4 @@
+import { maxBucketsForWidth, outcomeItemStyle, stackCorners, stackTops, withStackGap } from '@decryp7/paddock-ui/chart';
 import type { EChartsCoreOption } from 'echarts/core';
 import type { HistoryPoint, HistoryRange, KeyedSeries, PitwallEvent, ReleaseReason, UsageSeries } from '../../core/api.types';
 import { bytes, clock, compact, date, rate } from '../format';
@@ -11,7 +12,8 @@ import { seriesColor, type ThemeTokens } from '../theme-tokens';
  */
 
 const GB = 1024 ** 3;
-const FONT = "Inter, system-ui, -apple-system, 'Segoe UI', sans-serif";
+/** The left inset of a chart of several grids: room for the widest y label ("128 GB", "1.2k") and its 8 px gap. */
+const Y_LABELS = 52;
 
 /** The x-axis tick text for a range. */
 export function timeLabel(range: HistoryRange): (value: number) => string {
@@ -26,13 +28,15 @@ function base(t: ThemeTokens): EChartsCoreOption {
     animation: !reducedMotion(),
     animationDuration: 300,
     animationDurationUpdate: 250,
-    textStyle: { fontFamily: FONT, color: t.text2, fontSize: 11 },
+    textStyle: { color: t.text2, fontSize: 11 },
+    // The layout the paddock theme used to set (an outer box around the axis labels, a confined tooltip) is stated in each option.
     tooltip: {
       trigger: 'axis',
+      confine: true,
       backgroundColor: t.tooltipBg,
       borderWidth: 0,
       padding: [8, 10],
-      textStyle: { color: t.tooltipText, fontSize: 12, fontFamily: FONT },
+      textStyle: { color: t.tooltipText, fontSize: 12 },
       axisPointer: { type: 'line', lineStyle: { color: t.axis, width: 1 } },
       extraCssText: 'border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);',
     },
@@ -44,6 +48,8 @@ function timeAxis(t: ThemeTokens, range: HistoryRange, gridIndex = 0, show = tru
     type: 'time',
     gridIndex,
     boundaryGap: false,
+    // Few enough ticks that no label needs hiding: hideOverlap dropped some of a denser set, so the labels skipped (13:50, 14:05).
+    splitNumber: 4,
     axisLine: { show, lineStyle: { color: t.axis } },
     axisTick: { show: false },
     splitLine: { show: false },
@@ -153,13 +159,40 @@ export interface MemoryChartInput {
 const gbText = (v: number) => `${(v / GB).toFixed(1)} GB`;
 
 /** Height of the event lane under the plot (px), and the room the time axis labels need between them. */
-const LANE = 16;
+const LANE = 24;
 const AXIS_LABELS = 22;
 
 /**
  * RAM, VRAM and Pitwall's own memory over time (the guide's sky blue, orange and bluish green; Pitwall's line dashed),
  * with loads, releases and restarts on their own lane under the plot instead of lines drawn through the data.
  */
+/**
+ * The row of each lane marker (in the order given), so markers that would touch go in another row instead of over each other (round
+ * 10 P2-12: the shape is the cue, and an overlapped shape cannot be told): greedy in time, a marker takes the first row whose last
+ * marker is `minGapMs` or more before it, else the row whose last marker is farthest (an overlap only past `rows` at one spot). Pure.
+ */
+export function laneRows(times: readonly number[], minGapMs: number, rows = 2): number[] {
+  const out = new Array<number>(times.length).fill(0);
+  const last = new Array<number>(rows).fill(-Infinity);
+  const order = times.map((_, i) => i).sort((a, b) => times[a]! - times[b]!);
+  for (const i of order) {
+    const at = times[i]!;
+    let row = last.findIndex((l) => at - l >= minGapMs);
+    if (row < 0) row = last.indexOf(Math.min(...last));
+    out[i] = row;
+    last[row] = at;
+  }
+  return out;
+}
+
+/** The narrowest plot the memory chart is drawn at (px): the dashboard at the window's 860 px minimum, less the sidebar and insets. */
+const MIN_PLOT_PX = 400;
+/** The lane marker's size (px), and the clear space kept between two in one row. */
+const LANE_SYMBOL = 9;
+const LANE_CLEAR = 2;
+/** The lane rows' centres on its 0 to 1 axis: one row centred, two rows 2 px apart in the 24 px lane. */
+const LANE_ROW_Y = [0.27, 0.73] as const;
+
 export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCoreOption {
   const { points, events, range, stepMs } = input;
   const [cRam, cVram, cOwn] = t.history;
@@ -169,11 +202,14 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
   const total = points[points.length - 1]?.ramTotal ?? null;
   const from = points[0]?.at ?? 0;
   const to = points[points.length - 1]?.at ?? 0;
-  const marks = events
+  const shown = events
     .filter((e) => e.at >= from)
     .map((e) => ({ e, m: eventMark(e, t) }))
-    .filter((x): x is { e: PitwallEvent; m: EventMark } => x.m !== null)
-    .map(({ e, m }) => ({ name: `${m.label}: ${e.message}`, value: [e.at, 0.5], symbol: m.shape, itemStyle: { color: m.color } }));
+    .filter((x): x is { e: PitwallEvent; m: EventMark } => x.m !== null);
+  // Markers closer than their own width at the narrowest plot go in a second row (zooming in only spreads them further).
+  const rows = laneRows(shown.map(({ e }) => e.at), ((to - from) * (LANE_SYMBOL + LANE_CLEAR)) / MIN_PLOT_PX);
+  const twoRows = rows.some((r) => r > 0);
+  const marks = shown.map(({ e, m }, i) => ({ name: `${m.label}: ${e.message}`, value: [e.at, twoRows ? LANE_ROW_Y[rows[i]!]! : 0.5], symbol: m.shape, itemStyle: { color: m.color } }));
   const tf = timeLabel(range);
   const sliderRoom = input.zoom ? 34 : 0;
   const laneBottom = 6 + sliderRoom;
@@ -182,8 +218,10 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
     ...base(t),
     color: [cRam, cVram, cOwn],
     grid: [
-      { left: 8, right: 16, top: 22, bottom: laneBottom + LANE + AXIS_LABELS },
-      { left: 8, right: 16, height: LANE, bottom: laneBottom },
+      // Stated insets, the GB labels inside the left one and room for half the last time label on the right: the events lane lines
+      // up with the plot (the family grid rule; ECharts 6 would otherwise pull the plot in to keep that label inside the chart).
+      { left: Y_LABELS, right: 24, top: 22, bottom: laneBottom + LANE + AXIS_LABELS, containLabel: false },
+      { left: Y_LABELS, right: 24, height: LANE, bottom: laneBottom, containLabel: false },
     ],
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     legend: { show: false },
@@ -214,7 +252,9 @@ export function memoryChart(input: MemoryChartInput, t: ThemeTokens): EChartsCor
         xAxisIndex: 1,
         yAxisIndex: 1,
         data: marks,
-        symbolSize: 9,
+        symbolSize: LANE_SYMBOL,
+        // A 1 px edge in the card surface keeps touching markers apart (the paddock theme used to supply it).
+        itemStyle: { borderColor: t.surface, borderWidth: 1 },
         animation: false,
         tooltip: { trigger: 'item', formatter: (p: { name: string }) => escapeHtml(p.name) },
         emphasis: { scale: 1.4 },
@@ -250,12 +290,13 @@ export function throughputChart(points: HistoryPoint[], range: HistoryRange, t: 
     tooltip: { ...(base(t)['tooltip'] as object), formatter: (p: unknown) => tooltipRows(p, (v) => `${rate(v)} tok/s`) },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     grid: [
-      { left: 8, right: 12, top: 30, height: '30%' },
-      { left: 8, right: 12, top: '66%', bottom: 4 },
+      // One left inset for both plots, their labels inside it: the two plots line up under the shared time axis.
+      { left: Y_LABELS, right: 12, top: 30, height: '30%', containLabel: false },
+      { left: Y_LABELS, right: 12, top: '66%', bottom: 22, containLabel: false },
     ],
     title: [
-      { text: 'Generation', left: 4, top: 0, textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 } },
-      { text: 'Prompt processing', left: 4, top: '52%', textStyle: { fontSize: 11, fontWeight: 500, color: t.text2 } },
+      { text: 'Generation', left: 4, top: 0, textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 } },
+      { text: 'Prompt processing', left: 4, top: '52%', textStyle: { fontSize: 11, fontWeight: 600, color: t.text2 } },
     ],
     xAxis: [timeAxis(t, range, 0, false), timeAxis(t, range, 1)],
     yAxis: [valueAxis(t, 0, (v) => `${Math.round(v)}`, { splitNumber: 2 }), valueAxis(t, 1, (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`), { splitNumber: 2 })],
@@ -281,7 +322,7 @@ export function latencyChart(points: HistoryPoint[], range: HistoryRange, t: The
     ...base(t),
     tooltip: { ...(base(t)['tooltip'] as object), formatter: (p: unknown) => tooltipRows(p, unit) },
     legend: legend(t, ['p50', 'p95']),
-    grid: { left: 8, right: 12, top: 30, bottom: 4 },
+    grid: { left: 8, right: 12, top: 30, bottom: 4, containLabel: true },
     xAxis: timeAxis(t, range),
     yAxis: valueAxis(t, 0, unit),
     dataZoom: [{ type: 'inside', filterMode: 'none' }],
@@ -310,8 +351,43 @@ export function foldKeyed(series: KeyedSeries[], max = MAX_KEYED): KeyedSeries[]
   return [...kept, other];
 }
 
-/** At most this many bars per chart: more steps are summed into buckets (thin bars read as noise). */
+/** At most this many bars per chart, however wide: more steps are summed into buckets (thin bars read as noise). */
 export const MAX_BARS = 48;
+
+/**
+ * The bars a requests chart whose plot is `plotPx` wide shows: as many as keep every bar wide enough for the stack gap
+ * (`maxBucketsForWidth`, user decision 272; bars take 75% of their slot), at most {@link MAX_BARS}. The plot's width is pd-chart's
+ * `plotWidth` (ECharts' grid); until the chart is laid out it is {@link MAX_BARS}.
+ */
+export function requestBars(plotPx: number | undefined): number {
+  return plotPx && plotPx > 0 ? Math.min(MAX_BARS, maxBucketsForWidth(plotPx, 0.75)) : MAX_BARS;
+}
+
+/** The time one request bar spans, in ms: the history's step times the steps summed into it ({@link bucketKeyed}). */
+export function requestBucketMs(at: readonly number[], plotPx: number | undefined): number {
+  const step = at.length >= 2 ? at[1]! - at[0]! : 0;
+  const max = requestBars(plotPx);
+  return step * (at.length <= max ? 1 : Math.ceil(at.length / max));
+}
+
+/** A bucket's span in words, for a chart's name and title: "30 s", "40 min", "2 h", "1 day", "3 days". */
+export function bucketSpan(ms: number): string {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s} s`;
+  if (s < 3600) return `${Math.round(s / 60)} min`;
+  if (s < 86_400) return `${+(s / 3600).toFixed(1)} h`;
+  const d = +(s / 86_400).toFixed(1);
+  return `${d} ${d === 1 ? 'day' : 'days'}`;
+}
+
+/** The range a bucket ending at `end` covers, for a tooltip's header: "14:00–14:40", or the dates for a bucket of a day or more. */
+export function bucketRange(end: number, ms: number): string {
+  const f = (t: number) => {
+    const d = new Date(t);
+    return ms >= 86_400_000 ? `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+  return `${f(end - ms)}–${f(end)}`;
+}
 
 /** Sums consecutive steps into at most `max` buckets, each stamped with its last step's time. */
 export function bucketKeyed(at: number[], series: KeyedSeries[], max = MAX_BARS): { at: number[]; series: KeyedSeries[] } {
@@ -335,31 +411,48 @@ export function stackedLegend(series: KeyedSeries[], t: ThemeTokens, nameOf: (ke
 }
 
 /** Requests per step as stacked bars, one colour per key in a fixed order; the legend is the card's ({@link stackedLegend}). */
-export function stackedRequestsChart(points: HistoryPoint[], series: KeyedSeries[], range: HistoryRange, t: ThemeTokens, nameOf: (key: string) => string = (k) => k): EChartsCoreOption {
-  const { at, series: bucketed } = bucketKeyed(points.map((p) => p.at), foldKeyed(series));
+export function stackedRequestsChart(
+  points: HistoryPoint[],
+  series: KeyedSeries[],
+  range: HistoryRange,
+  t: ThemeTokens,
+  nameOf: (key: string) => string = (k) => k,
+  plotPx?: number,
+): EChartsCoreOption {
+  // As many bars as the plot's width keeps wide enough for the gap (pd-chart's `plotWidth`, ECharts' grid).
+  const steps = points.map((p) => p.at);
+  const { at, series: bucketed } = bucketKeyed(steps, foldKeyed(series), requestBars(plotPx));
+  const bucketMs = requestBucketMs(steps, plotPx);
   const folded = bucketed.map((s) => ({ ...s, key: s.key === OTHER ? OTHER : nameOf(s.key) }));
+  const requestTops = stackTops(folded.map((s) => s.values));
   return {
     ...base(t),
     tooltip: {
       ...(base(t)['tooltip'] as object),
       axisPointer: { type: 'shadow', shadowStyle: { color: `${t.text3}14` } },
-      formatter: (p: unknown) => tooltipRows(p, (v) => `${Math.round(v)}`),
+      // The bucket's range heads the rows: a bar is the sum of its steps (decision 277 review: name the bucket drawn).
+      formatter: (p: unknown) => {
+        const end = (Array.isArray(p) ? (p[0] as { value?: [number, number] } | undefined) : (p as { value?: [number, number] }))?.value?.[0];
+        const head = end !== undefined && bucketMs > 0 ? `<div style="margin-bottom:4px">${bucketRange(end, bucketMs)}</div>` : '';
+        return head + tooltipRows(p, (v) => `${Math.round(v)}`);
+      },
     },
     legend: { show: false },
-    grid: { left: 8, right: 12, top: 10, bottom: 4 },
+    grid: { left: 8, right: 12, top: 10, bottom: 4, containLabel: true },
     xAxis: timeAxis(t, range),
     yAxis: valueAxis(t, 0, (v) => (v >= 1000 ? `${(v / 1000).toFixed(1)}k` : `${Math.round(v)}`)),
     dataZoom: [{ type: 'inside', filterMode: 'none' }],
-    series: folded.map((s, i) => ({
+    series: withStackGap(folded.map((s, i) => ({
       name: s.key,
       type: 'bar',
       stack: 'requests',
       barMaxWidth: 14,
       barCategoryGap: '25%',
-      data: s.values.map((v, k) => [at[k] ?? 0, v]),
-      itemStyle: { color: seriesColor(t, i), borderColor: t.surface, borderWidth: 0.5, borderRadius: i === folded.length - 1 ? [2, 2, 0, 0] : 0 },
-      emphasis: { focus: 'series' },
-    })),
+      // Only the top of each stack is rounded (stackCorners, the family rule): where the last key is empty, the one under it.
+      data: s.values.map((v, k) => ({ value: [at[k] ?? 0, v], itemStyle: { borderRadius: stackCorners(requestTops, i, k, 2) } })),
+      itemStyle: { color: seriesColor(t, i) }, // withStackGap adds the gap: a 1 px border in the card colour
+      emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
+    })), t.surface),
   };
 }
 
@@ -379,7 +472,8 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
   const at = series.starts;
   const pts = (values: number[]) => values.map((v, i) => [at[i] ?? 0, v] as [number, number]);
   const unit = metric === 'memory' ? (v: number) => bytes(v) : (v: number) => (metric === 'tokens' ? `${compact(v)} tokens` : `${Math.round(v)} requests`);
-  type Entry = { name: string; color: string; values: number[] };
+  type Entry = { name: string; color: string; values: number[]; style?: object };
+  const outcomes = { neutralBar: t.neutralBar, neutralBarAlt: t.neutralBarAlt, danger: t.bad, surface1: t.surface };
   let entries: Entry[];
   if (split === 'kind') {
     const tot = series.total;
@@ -391,8 +485,10 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
           ]
         : metric === 'requests'
           ? [
-              { name: 'Successful', color: seriesColor(t, 0), values: tot.map((c) => c.requests - c.errors) },
-              { name: 'Errors', color: t.bad, values: tot.map((c) => c.errors) },
+              // Outcomes, never a palette pair: Errors over Successful was red on blue at 1.06:1 in luminance. Successful is the neutral
+              // bar, Errors the danger colour with the surface-coloured failure hatch (the bars and their legend keys).
+              { name: 'Successful', color: t.neutralBar, values: tot.map((c) => c.requests - c.errors), style: outcomeItemStyle('succeeded', outcomes) },
+              { name: 'Errors', color: t.bad, values: tot.map((c) => c.errors), style: outcomeItemStyle('failed', outcomes) },
             ]
           : [{ name: 'Peak memory', color: seriesColor(t, 0), values: tot.map((c) => c.peakMemoryBytes) }];
   } else {
@@ -401,6 +497,7 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
   }
   const bars = metric !== 'memory';
   const wide = Math.max(1, series.stepMs / 3_600_000);
+  const usageTops = stackTops(entries.map((e) => e.values));
   return {
     ...base(t),
     tooltip: {
@@ -410,10 +507,10 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
     },
     // By app, the card's table under the chart names each app beside its colour: no second legend for the same fact.
     legend: split === 'app' ? { show: false } : { ...legend(t, entries.map((e) => e.name)), top: 'auto', bottom: 0, left: 0, right: 0 },
-    grid: { left: 8, right: 12, top: 10, bottom: split === 'app' ? 4 : entries.length > 3 ? 64 : 44 },
+    grid: { left: 8, right: 12, top: 10, bottom: split === 'app' ? 4 : entries.length > 3 ? 64 : 44, containLabel: true },
     xAxis: { ...timeAxis(t, series.range), boundaryGap: false },
     yAxis: valueAxis(t, 0, (v) => (metric === 'memory' ? bytes(v, 0) : compact(v)), { min: 0 }),
-    series: entries.map((e, i) =>
+    series: withStackGap(entries.map((e, i) =>
       bars
         ? {
             name: e.name,
@@ -421,11 +518,11 @@ export function usageChart(series: UsageSeries, metric: UsageMetric, split: Usag
             stack: metric,
             barMaxWidth: wide > 1 ? 14 : 10,
             barCategoryGap: '25%',
-            data: pts(e.values),
-            itemStyle: { color: e.color, borderColor: t.surface, borderWidth: 0.5, borderRadius: i === entries.length - 1 ? [2, 2, 0, 0] : 0 },
-            emphasis: { focus: 'series' },
+            data: pts(e.values).map((value, k) => ({ value, itemStyle: { borderRadius: stackCorners(usageTops, i, k, 2) } })),
+            itemStyle: { color: e.color, ...e.style },
+            emphasis: { focus: 'series', itemStyle: { opacity: 0.85 } },
           }
         : line(e.name, e.color, pts(e.values), { step: 'end', smooth: false, ...(entries.length === 1 ? area(e.color) : {}) }),
-    ),
+    ), t.surface),
   };
 }

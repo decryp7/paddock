@@ -2,12 +2,11 @@ import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { DashboardPage } from './dashboard-page';
-import { CHART_LOADER } from '../../shared/charts/chart';
 import { ClockService } from '../../core/clock.service';
 import { SettingsStore } from '../../state/settings.store';
 import { ToastStore } from '../../state/toast.store';
 import { WatchesStore } from '../../state/watches.store';
-import { appProviders, byText, fakeChart, flush, makeMock, NOW, settle, text } from '../../../testing/test-helpers';
+import { appProviders, byText, fakeCharts, flush, makeMock, NOW, settle, text } from '../../../testing/test-helpers';
 
 @Component({ template: '' })
 class Stub {}
@@ -112,21 +111,23 @@ describe('DashboardPage', () => {
   });
 
   it('draws the releases chart with a description and redraws for another range', async () => {
-    const charts: ReturnType<typeof fakeChart>[] = [];
+    const { fake, provider } = fakeCharts();
+    const charts = fake.instances;
     const backend = makeMock();
-    TestBed.configureTestingModule({ providers: [...appProviders(backend, routes), { provide: CHART_LOADER, useValue: () => Promise.resolve(() => charts[charts.push(fakeChart()) - 1]!) }] });
+    TestBed.configureTestingModule({ providers: [...appProviders(backend, routes), provider] });
     TestBed.inject(WatchesStore).start();
     const f = TestBed.createComponent(DashboardPage);
     await settle(f);
     expect(text(q(f, '#chart-h'))).toBe('Releases per day');
-    expect(q(f, 'section[aria-labelledby=chart-h] sp-chart [role=img]').getAttribute('aria-label')).toMatch(/^Releases found per day: \d+ in total across \d+ watch/);
+    expect(q(f, 'section[aria-labelledby=chart-h] pd-chart [role=img]').getAttribute('aria-label')).toBe('Releases per day');
+    expect(text(q(f, 'section[aria-labelledby=chart-h] pd-chart .pd-sr'))).toMatch(/^Releases found per day: \d+ in total across \d+ watch/);
     expect(charts.flatMap((c) => c.options as { series?: { name: string }[] }[]).filter((o) => o.series?.[0]?.name === 'Releases').length).toBeGreaterThanOrEqual(1);
     const year = qa(f, '.seg-tabs button').find((b) => text(b) === '1 year')!;
     year.click();
     await settle(f);
     expect(backend.calls).toContain('dashboard');
     expect(text(q(f, '#chart-h'))).toBe('Releases per week');
-    expect(q(f, 'section[aria-labelledby=chart-h] sp-chart [role=img]').getAttribute('aria-label')).toContain('per week');
+    expect(text(q(f, 'section[aria-labelledby=chart-h] pd-chart .pd-sr'))).toContain('per week');
     expect(qa(f, '.seg-tabs button').find((b) => text(b) === '1 year')!.getAttribute('aria-pressed')).toBe('true');
     // Choosing the current range again does not ask again.
     const calls = backend.calls.length;

@@ -1,8 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["vitest/globals"],
-    // Only the specs use the shared test kit (the leak detector); the app build imports nothing from the shared UI.
+    "types": ["vitest/globals", "@angular/localize", "node"],
+    // The specs use the shared test kit, and the app and the specs draw charts with `pd-chart` of the shared UI.
     "paths": {
       "@decryp7/paddock-ui": ["../../../ui/dist/paddock-ui"],
       "@decryp7/paddock-ui/*": ["../../../ui/dist/paddock-ui/*"]

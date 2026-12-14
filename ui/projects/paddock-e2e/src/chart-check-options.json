@@ -1,0 +1,92 @@
+{
+  "policy": "User decision 355 (ER-21; review of round 12, P1-1 and P2-1): every chart check states the options of the tool it runs in full, never a tool default or a config's, and carries a negative control: the smallest change it must catch, shown red. chart-check-options.test.ts reads this register against the checks' real call sites (their source, through the TypeScript parser), the values they export and the tool's own option list (Playwright's types), so an option added by a tool upgrade or a call that stops naming its options fails. An option the tool does not let a caller set is listed under notSettable with what it does. This list only shrinks by a check's deletion; a new check adds its entry (ER-46).",
+  "checks": [
+    {
+      "check": "goldens",
+      "file": "chart-checks.ts",
+      "tool": "Playwright LocatorAssertions.toHaveScreenshot",
+      "call": "toHaveScreenshot",
+      "optionsArgument": 1,
+      "optionsName": "GOLDEN_SCREENSHOT_OPTIONS",
+      "typedOptions": { "file": "playwright/types/test.d.ts", "interface": "LocatorAssertions", "method": "toHaveScreenshot", "parameter": "options", "ignored": ["signal"] },
+      "options": {
+        "animations": "disabled",
+        "caret": "hide",
+        "scale": "device",
+        "omitBackground": false,
+        "mask": [],
+        "maskColor": "#FF00FF",
+        "stylePath": [],
+        "threshold": 0,
+        "maxDiffPixels": 0,
+        "maxDiffPixelRatio": 0,
+        "timeout": 5000
+      },
+      "notSettable": {
+        "includeAA": "pixelmatch skips a pixel it judges anti-aliased; Playwright 1.64 does not pass includeAA. The negative controls measure what it still sees."
+      },
+      "controls": [
+        { "file": "chart-check-options.test.ts", "contains": "decision 355 negative control, goldens: one status recoloured by one grey step fails" },
+        { "file": "chart-check-options.test.ts", "contains": "decision 355 negative control, goldens: one axis label moved by one device pixel fails" },
+        { "file": "chart-check-options.test.ts", "contains": "decision 355 smallest-change control, goldens: one status moved by one RGB level fails only at threshold 0" }
+      ]
+    },
+    {
+      "check": "golden run",
+      "file": "golden-run.ts",
+      "tool": "Playwright test command line",
+      "args": ["--update-snapshots=none", "--retries=0", "--repeat-each=2", "--grep"],
+      "controls": [
+        { "file": "golden-run.test.ts", "contains": "decision 350: the golden run passes only on comparisons Playwright ran" },
+        { "file": "golden-run.test.ts", "contains": "round 12 P2-1: the run refuses through a path with a space and through a symlink" },
+        { "file": "golden-run.test.ts", "contains": "decision 355: the run states its retries" }
+      ]
+    },
+    {
+      "check": "settle wait",
+      "file": "chart-checks.ts",
+      "tool": "Playwright Page.waitForFunction",
+      "call": "waitForFunction",
+      "optionsArgument": 2,
+      "optionsName": "SETTLE_WAIT_OPTIONS",
+      "typedOptions": { "file": "playwright-core/types/types.d.ts", "interface": "PageWaitForFunctionOptions", "ignored": ["signal"] },
+      "options": { "polling": "raf", "timeout": 15000 },
+      "noControl": "A wait, not a verdict: it decides nothing a check reports. Its timeout is a hang detector (ER-12)."
+    },
+    {
+      "check": "layout",
+      "file": "chart-checks.ts",
+      "tool": "none: its own measurement of the drawn layout (ECharts' model, the drawn elements)",
+      "constants": { "MIN_BAR_PX": 4, "STACK_GAP_PX": 1 },
+      "controls": [
+        { "file": "chart-checks.test.ts", "contains": "a bar laid out 3 px wide fails (MIN_BAR_PX), 4 px passes" },
+        { "file": "chart-checks.test.ts", "contains": "N6: a stack drawn twice its raise above its value" },
+        { "file": "chart-checks.test.ts", "contains": "N9: a legend whose second line lies over the top axis label and the plot" }
+      ]
+    },
+    {
+      "check": "status cues",
+      "file": "chart-checks.ts",
+      "tool": "none: reads the drawn pixels of each status segment",
+      "constants": {
+        "SHORT_RHYTHM": { "wide": { "fill": 3, "cut": 2 }, "sparse": { "fill": 2, "cut": 4 }, "fine": { "fill": 1, "cut": 1 } },
+        "SHORT_ROWS": { "fill": 2, "cut": 1 }
+      },
+      "controls": [
+        { "file": "chart-checks.test.ts", "contains": "N1: a 2-on 3-off row is no status" },
+        { "file": "chart-checks.test.ts", "contains": "N3: two statuses drawn alike, 1.07:1 in grey" },
+        { "file": "chart-checks.test.ts", "contains": "one tall comb is not a short look" }
+      ]
+    },
+    {
+      "check": "fonts",
+      "file": "chart-fonts.ts",
+      "tool": "none with options: the page's own canvas and SVG text calls, and the Chrome DevTools Protocol's CSS.getPlatformFontsForNode (no options)",
+      "controls": [
+        { "file": "chart-fonts.test.ts", "contains": "F2: one draw before its face loaded" },
+        { "file": "chart-fonts.test.ts", "contains": "F3: an unbundled family after a bundled one" },
+        { "file": "chart-fonts.test.ts", "contains": "a face whose name only starts like the family" }
+      ]
+    }
+  ]
+}

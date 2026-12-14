@@ -105,14 +105,12 @@ export class WorkspaceStore {
   readonly alwaysShowLifecycle = this.prefs.alwaysShowLifecycle;
   readonly theme = this.prefs.theme;
   readonly scheme = this.prefs.scheme;
-  readonly uiFont = this.prefs.uiFont;
   readonly descending = this.prefs.descending;
   readonly extraColumns = this.prefs.extraColumns;
   readonly setTimezone = this.prefs.setTimezone;
   readonly setAlwaysShowLifecycle = this.prefs.setAlwaysShowLifecycle;
   readonly setTheme = this.prefs.setTheme;
   readonly setScheme = this.prefs.setScheme;
-  readonly setUiFont = this.prefs.setUiFont;
   readonly toggleSort = this.prefs.toggleSort;
   readonly addColumn = this.prefs.addColumn;
   readonly removeColumn = this.prefs.removeColumn;
