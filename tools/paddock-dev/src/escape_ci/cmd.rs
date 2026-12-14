@@ -107,6 +107,40 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
     }
 }
 
+/// The key under which the plan job also keeps its scope line (`plan scope: {json}`) in the record: the log that holds it can be
+/// lost or cut short by the server (run 10253: 7.8 KB of the plan job's log), the artifact is not.
+pub const SCOPE_KEY: &str = "scope";
+
+/// `record` (the JSON [`save_ci`] wrote) with the scope `line` under [`SCOPE_KEY`]; every other field is kept, so [`crate::escape::Record::parse`]
+/// reads it as before.
+pub fn record_with_scope(record: &str, line: &str) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(record).map_err(|e| format!("not JSON: {e}"))?;
+    v.as_object_mut().ok_or("not an object")?.insert(SCOPE_KEY.into(), line.into());
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+/// Adds the plan's scope line to the record [`save_ci`] wrote, so a reader that finds the plan job's log cut short reads the same
+/// declaration from the artifact ([`super::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
+/// the record was not saved) it does nothing, and a record that cannot be rewritten is a `::warning::` (the log line is the other copy).
+pub fn add_scope(line: &str, log: &mut dyn FnMut(&str)) {
+    if !std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+        return;
+    }
+    let Some(file) = std::env::var_os(RECORD_FILE_ENV).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let file = std::path::PathBuf::from(file);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let rewritten = record_with_scope(&text, line).and_then(|t| std::fs::write(&file, t).map_err(|e| format!("{}: {e}", file.display())));
+    if let Err(e) = rewritten {
+        log(&format!(
+            "::warning::the plan's scope line was not added to its record ({e}); a reader that cannot read this job's log cannot read the scope either. Next: nothing; the log line is the other copy."
+        ));
+    }
+}
+
 /// The failures of a nightly's run, from its failed jobs: a job names its project (the run's scope line, or the leg's app) and its OS. A failed
 /// job that cannot be mapped is returned as a line: not measured, never dropped.
 pub fn failures_of(plan: &crate::plan_since::SincePlan) -> (Vec<Failure>, Vec<String>) {
@@ -217,13 +251,13 @@ pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Op
     pick_green(&body, current).ok_or_else(|| NO_GREEN_NIGHTLY.to_string())
 }
 
-/// The head commit of the newest green nightly run in an API answer, apart from `current`.
+/// The head commit of the newest green nightly run in an API answer, apart from the run whose id is `current` (a run id, never a run number: nightly 10242).
 pub fn pick_green(body: &Value, current: u64) -> Option<String> {
     body["workflow_runs"]
         .as_array()?
         .iter()
         .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
-        .filter(|r| r["conclusion"] == "success" && r["run_number"].as_u64() != Some(current) && r["id"].as_u64() != Some(current))
+        .filter(|r| r["conclusion"] == "success" && r["id"].as_u64() != Some(current))
         .find_map(|r| r["head_sha"].as_str().map(str::to_string))
 }
 
@@ -243,7 +277,13 @@ pub fn command(
             "--head" => head = Some(val()?),
             "--since" => since = Some(val()?),
             "--results" => results = Some(PathBuf::from(val()?)),
-            "--run" => run = Some(val()?.parse::<u64>().map_err(|_| "--run needs a run number".to_string())?),
+            "--run" => {
+                run = Some(
+                    val()?
+                        .parse::<u64>()
+                        .map_err(|_| "--run needs a run id (github.run_id, not the run number)".to_string())?,
+                )
+            }
             "--bisect-cmd" => bisect = Some(PathBuf::from(val()?)),
             "--register" => {
                 let id = val()?.parse::<u64>().map_err(|_| "--register needs <run> <date>".to_string())?;
