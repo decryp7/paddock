@@ -298,7 +298,7 @@ test('chart: the donut total is drawn in the middle of the ring, wide, narrow an
   }
 });
 
-// The hang detector of the waits for a theme switch (ER-12, rule 130): set from the measured worst case, not from a wish.
+// The hang detector of the waits for a theme switch (ER-12, rule NEW-e2e-wait-on-page-state): set from the measured worst case, not from a wish.
 // Measured on the Linux WebKit leg (one worker; the page's own clock from the click to the state): with the dev server the switch showed on
 // <html> 3.4 to 6.8 s after the click (25 runs each in trials 10090, 10098 and 10099 of fix/webkit-chart-theme-redraw; the 5 s default failed 23, 10
 // and 0 of 25 and the nightly); the production build, which WebKit legs now serve (paddock-e2e `ngServeArgs`), shows it in 0.19 to 0.74 s (median
@@ -407,7 +407,7 @@ test('chart: switching the theme draws the charts again with the new colours', a
     const surfaceBefore = await chart.evaluate((el) => getComputedStyle(el).getPropertyValue('--pd-surface-1').trim());
     await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio', { name: 'light' }).click();
     // The page's own states, in the order it reaches them, each wait ending at the hang detector THEME_SWITCH_LIMIT_MS (ER-12, rule
-    // 130; the speed is the measurement in docs/benchmarks.md, "Chart theme switch", and a return of the old
+    // NEW-e2e-wait-on-page-state; the speed is the measurement in docs/benchmarks.md, "Chart theme switch", and a return of the old
     // re-creating is caught by the canvas count below): 1. <html> says light, 2. the chart's host reads the light tokens, 3. the first
     // chart drew other pixels than before.
     await expect(page.locator('html'), 'step 1: the click set data-theme=light on <html>').toHaveAttribute('data-theme', 'light', { timeout: THEME_SWITCH_LIMIT_MS });

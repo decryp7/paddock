@@ -180,7 +180,7 @@ answered (user decisions 350-351). Text as handed back below this line; the revi
 ### Pictures and docs
 
 **P3-1. The short-shape names don't describe the drawing.** See question 2.
-- **Where:** `DrawnCue`, `STATUS_CUES`, rules.md 126, design-guide line 310, and the gallery's own comment ("dots on Tue, Fri and Sun", but Fri's is vertical ticks).
+- **Where:** `DrawnCue`, `STATUS_CUES`, rules.md NEW-status-cue-any-size, design-guide line 310, and the gallery's own comment ("dots on Tue, Fri and Sun", but Fri's is vertical ticks).
 - **Fix:** name them by rhythm ("fine cuts 1:1", "even cuts 3:2", "sparse cuts 2:4"), or state that the row is as tall as its segment.
 - **If we skip it:** reviewers and future authors look for dots and dashes and misjudge what they see.
 

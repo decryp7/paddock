@@ -59,7 +59,7 @@ answered (user decisions 344-346). Text as handed back below this line; the revi
   - `@fontsource/inter` is in `apps/pitwall/app/package.json:30` and in the notices, but no style or `@use` in `apps/pitwall` imports it. I grepped the whole app folder.
   - Inter is not installed on this Mac (neither `the user font folder` nor `the system font folder`). So all 28 Pitwall goldens are drawn in the system font.
 - **Why `chartFontReady` does not help:** `document.fonts.check('400 12px Inter, …')` returns true when no `@font-face` names Inter. The wait passes at once.
-- **Text that is now false:** rule 124 says "the fonts the charts name bundled as local `@font-face` assets". The design guide names only Debrief's fonts.
+- **Text that is now false:** rule NEW-pixel-promise-from-pixels says "the fonts the charts name bundled as local `@font-face` assets". The design guide names only Debrief's fonts.
 - **Failure scenario:** on a Mac with Inter installed (a common designer or developer install), every Pitwall chart draws its labels in Inter. All 28 Pitwall goldens fail at `maxDiffPixels: 0`, and the shipped app's chart text depends on the machine. This is the same class as round-9 P2-8.
 - **Fix:** `@use '@fontsource/inter/latin-400'` and `latin-600` in Pitwall's styles, then retake its goldens. Or drop "Inter" from `FONT`.
 - **Also add a check:** a unit test that every family in any chart `FONT` or `fontFamily` constant is either a generic or system name, or has a bundled `@font-face`.
@@ -90,7 +90,7 @@ answered (user decisions 344-346). Text as handed back below this line; the revi
   - **Gallery Fri** (Linux and Mac, light dpr2): the 8 CSS px Failed ends in a 1 device px red sliver at x 545, then 2 device px of white (546-547). Succeeded below spans to 547, so the Failed segment looks 2 device px narrower than its stack.
   - **17 Sat** (Pitcrew, dpr2): the dashes start 3 device px inside the bar's left edge (x 304 against 301).
   - **Pitcrew Insights sparklines** (e.g. `insights-light-dpr2-acme-mobile-app…`): each Failed cap draws a different fragment of two or three red blocks, with white at one or both sides.
-- **The rule this breaks:** 121 ("a patterned (decal) mark always has an edge in its own colour").
+- **The rule this breaks:** NEW-pattern-has-edge ("a patterned (decal) mark always has an edge in its own colour").
 - **Worst case:** on a 4 CSS px bar (`MIN_BAR_PX`), a short Cancelled (2 on, 4 off) can fall wholly in a cut and draw nothing. The check still reads `dots` and passes (finding 6).
 - **Fix:** give the short shape a 1 px border in its fill colour, so the cut row sits inside a frame. Or rule out status series narrower than one period plus 2 px, the way `PATTERN_BAR_PX` does for tall patterns.
 - **If we skip it:** the short shapes look ragged and inconsistent (an amateur look in the main Pitcrew chart), and the narrowest case can still lose its cue.
@@ -189,7 +189,7 @@ Verdict: not yet.
 - **Blocking P1s:** 1 (Pitwall names Inter without bundling it; decision 330) and 2 (Cancelled/Unknown short shapes and ticks have no automated picture check; the gallery should carry all four statuses).
 - **Top P2s:** 7 (CI step green when all tests skip: set `PADDOCK_CHART_GOLDENS=1`), 4 (short shapes edgeless and canvas-phased: ragged sides, possible empty dots), 3 (short Failed and Cancelled touch at ratio 2: 1.09:1 grey), 6 (surviving mutants M4, M6, M8, M13), 8 (lint misses bare `init`).
 
-Recurring: (a) A status cue weakened when small is the fourth round of this class: Cancelled and Failed merge at Sun ratio 2, and the cut rows lose their sides. ER-21 already produced rule 126; its check reads option values, not the drawing, so the class can still pass. (b) A font named but not bundled is the second time after Debrief in round 9, now in Pitwall: the rule needs the unit test proposed in finding 1. (c) A golden or check that skips reads as green is the second time after round-9 P1-3: finding 7.
+Recurring: (a) A status cue weakened when small is the fourth round of this class: Cancelled and Failed merge at Sun ratio 2, and the cut rows lose their sides. ER-21 already produced rule NEW-status-cue-any-size; its check reads option values, not the drawing, so the class can still pass. (b) A font named but not bundled is the second time after Debrief in round 9, now in Pitwall: the rule needs the unit test proposed in finding 1. (c) A golden or check that skips reads as green is the second time after round-9 P1-3: finding 7.
 
 Not checked:
 - I ran no Playwright spec, app build or vitest suite (load was 7 to 17). I did not run the live controls, golden determinism, the ESLint rule over the real tree, or `stack.spec` and `outcome.spec`.
