@@ -534,7 +534,7 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
         Err(e) if e.is_retryable() => None,
         Err(e) => panic!("{e}"),
     });
-    assert_ne!(w.status().pid, Some(pid));
+    paddock_testkit::wait_until("the status to name the new worker", || w.status().pid.is_some_and(|p| p != pid));
     // Importing again completes.
     store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
     let total = store.summary().unwrap().total;
