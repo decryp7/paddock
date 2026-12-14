@@ -1,0 +1,20 @@
+{
+  "reason": "A main that cannot be read: the JavaScript check read it as empty (no call: an error about code it never saw); the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C79"
+    ],
+    "findings": [
+      {
+        "check": "C79",
+        "severity": "warn",
+        "file": "src/main.rs",
+        "line": 1,
+        "message": "does not call the orphan guardian yet (Debrief app: adopts in 1.2)"
+      }
+    ],
+    "errors": 0,
+    "warnings": 1
+  }
+}

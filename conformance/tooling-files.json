@@ -768,21 +768,6 @@
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
     {
-      "path": "conformance/src/checks/C24-reviewed-images.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C34-sidecar-self-test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/src/checks/C79-orphan-guard-hooks.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
       "path": "conformance/src/checks/C85-features-register.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
@@ -1079,21 +1064,6 @@
     },
     {
       "path": "conformance/test/c23-commit-lint.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c24-reviewed-images.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c34-sidecar-self-test.test.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
-    },
-    {
-      "path": "conformance/test/c79-orphan-guard-hooks.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: conformance JS until WP-10 ports it to ./dev"
     },
@@ -1534,16 +1504,6 @@
     },
     {
       "path": "scripts/notices.sh",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/npm-audit.mjs",
-      "site": "tooling file",
-      "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
-    },
-    {
-      "path": "scripts/npm-audit.test.mjs",
       "site": "tooling file",
       "reason": "baseline 2026-11-26: ADR 0022 ports it to ./dev, then the entry goes"
     },
