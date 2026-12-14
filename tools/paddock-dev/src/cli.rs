@@ -3,7 +3,8 @@ use crate::{
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
     input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places,
-    plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    plan_cmd, port, port_retire, pr, pre_push, queue, registrations, release_isolation, rules_number, scaffold, slots, test_cache,
+    test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -33,6 +34,16 @@ enum Command {
     Ci {
         #[command(subcommand)]
         command: CiCommand,
+    },
+    /// Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it.
+    Port {
+        #[command(subcommand)]
+        command: PortCommand,
+    },
+    /// Scaffolding: every registration a new thing needs, written at once through each register's writer (user decision 400).
+    New {
+        #[command(subcommand)]
+        command: NewCommand,
     },
     /// Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops.
     Wait(wait::WaitArgs),
@@ -176,6 +187,101 @@ enum HooksCommand {
 }
 
 #[derive(Subcommand)]
+enum NewCommand {
+    /// A paddock-dev module: its source file, `pub mod` in lib.rs, its layer entry (C178) and its test module with the path rule of C171.
+    Module {
+        /// The module name (lower case, `_`).
+        name: String,
+        /// The layer of tools/paddock-dev/layers.toml it belongs to.
+        #[arg(long, default_value = "repo")]
+        layer: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// A conformance check: reserves its id on origin (`check new-id --reserve`), writes `c<n>.rs` and `tests/it/check_c<n>.rs` stubs and the
+    /// report-only gates.toml entry, then regenerates the lists with `check lists`.
+    Check {
+        /// What the check holds, one line (its title).
+        title: String,
+        /// The ER-21 class or reason, for the gates entry's `owner`.
+        #[arg(long)]
+        owner: String,
+        /// The branch that adds the check (default: the current branch).
+        #[arg(long)]
+        branch: Option<String>,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// A `PADDOCK_*` setting: its row and its constant in the sorted declaration table (C175).
+    Setting {
+        /// `PADDOCK_...`
+        name: String,
+        /// Text, Path, PathList, Number, Switch, Endpoint or Secret (as `Kind` spells it; `Sec` for a secret).
+        #[arg(long, default_value = "Text")]
+        kind: String,
+        /// Machine, Handoff, Repository, TestOnly (`Sc` for a repository secret).
+        #[arg(long, default_value = "Machine")]
+        scope: String,
+        /// The value when it is unset.
+        #[arg(long)]
+        default: Option<String>,
+        /// One sentence: what it controls.
+        #[arg(long)]
+        what: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PortCommand {
+    /// Claim a check id (C06) or an old file for one builder: pushes refs/paddock/ports/<key>, which a second builder cannot create.
+    Claim {
+        /// A check id (`C06`) or the repository-relative path of the old file.
+        what: String,
+        /// Who holds the claim (the worktree owner note).
+        #[arg(long)]
+        owner: Option<String>,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// The push row `port-claims` (decision 402): every JavaScript or shell tooling file the commit range deletes needs a claim on origin
+    /// (`port claim`). Not measured (exit 6) when origin cannot be read; a deleted file with no claim exits 5.
+    Guard {
+        /// The commit range of the push (`<base>..<head>`).
+        #[arg(long)]
+        range: String,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// Everything a port leaves behind, in one pass through each register's own reader (decisions 379, 399): drops the entries of
+    /// the retired files from tooling-files.json, the conformance/c*-allow.json lists and checkout-profiles `mention` lines, lists
+    /// every other register, contract, golden and doc that names them, and adds the golden `mention`; `--drop-claim` also drops the claim.
+    Retire {
+        /// Old files or check ids (`C06`: its module and test).
+        #[arg(required = true)]
+        what: Vec<String>,
+        /// A golden the port wrote (repository-relative); adds the checkout-profiles `mention` it needs.
+        #[arg(long = "golden")]
+        golden: Vec<String>,
+        /// Only list what would change.
+        #[arg(long)]
+        list: bool,
+        /// Drop the claim on origin (the integrator, once the port landed); until then the push row `port guard` needs it.
+        #[arg(long)]
+        drop_claim: bool,
+        /// The repository root (default: the folder containing .git).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum CheckCommand {
     /// The repository checks ported to Rust so far (C39, C53; RT-5): findings, expiring waivers from paddock.waivers.toml, a run
     /// record per check (`not measured` is told from `clean`). The report JSON has the shape of paddock-conformance's, plus `runs`.
@@ -207,6 +313,13 @@ enum CheckCommand {
         /// Reserve on origin (refs/paddock/check-ids/C<n>), then create conformance/reserved/C<n>-<branch-slug> (commit it: the record).
         #[arg(long)]
         reserve: Option<String>,
+        /// The repository root (default: the folder containing .git, found from the current folder).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// What a new module or setting still lacks, in one list (decision 400): C175, C178 and the declaration table's order together,
+    /// each with its writer (`./dev new module|setting`). Exits 1 when something is missing.
+    Registrations {
         /// The repository root (default: the folder containing .git, found from the current folder).
         #[arg(long)]
         root: Option<PathBuf>,
@@ -1212,6 +1325,33 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::NightlyAck(a),
         } => ci_runs::nightly_ack(&a),
+        Command::Port {
+            command: PortCommand::Claim { what, owner, root },
+        } => port::claim_command(&what, owner, root),
+        Command::New {
+            command: NewCommand::Module { name, layer, root },
+        } => scaffold::new_module(root, &name, &layer),
+        Command::New {
+            command: NewCommand::Check { title, owner, branch, root },
+        } => scaffold::new_check(root, &title, &owner, branch),
+        Command::New {
+            command: NewCommand::Setting { name, kind, scope, default, what, root },
+        } => scaffold::new_setting(
+            root,
+            &scaffold::Setting {
+                name: &name,
+                kind: &kind,
+                scope: &scope,
+                default: default.as_deref(),
+                what: &what,
+            },
+        ),
+        Command::Port {
+            command: PortCommand::Guard { range, root },
+        } => port::guard_command(&range, root),
+        Command::Port {
+            command: PortCommand::Retire { what, golden, list, drop_claim, root },
+        } => port_retire::command(&what, &golden, list, drop_claim, root),
         Command::Wait(a) => wait::command(&a),
         Command::Throttle(a) => heavy_cmd::command(&a),
         Command::ThrottleInstall(a) => heavy_install::command(&a),
@@ -1289,6 +1429,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Check {
             command: CheckCommand::NewId { reserve, root },
         } => check_ids::command(root, reserve),
+        Command::Check {
+            command: CheckCommand::Registrations { root },
+        } => registrations::command(root),
         Command::Check {
             command: CheckCommand::Lists { check: only_check, root },
         } => check::lists::command(root, only_check),

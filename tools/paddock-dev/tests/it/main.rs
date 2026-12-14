@@ -62,6 +62,7 @@ mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
 mod plan_reach;
+mod port_retire;
 mod ported;
 mod pr;
 mod pre_push;
