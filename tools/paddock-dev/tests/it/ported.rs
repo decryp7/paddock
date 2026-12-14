@@ -276,22 +276,25 @@ pub(crate) fn blind_run(case: &str, id: &str, root: &Path, app: &str, paddock: O
         opts.config = opts.config.with("paddock", json!(p.display().to_string()));
     }
     let report = run_checks(&opts, &registry()).unwrap().json();
-    let run = &report["runs"][0];
-    assert_eq!(run["status"], "not measured", "{id} on {case}: {run}");
-    assert_eq!(run["completed"], false, "{id} on {case}");
-    // The detail says what could not be read; its wording is the check's (`unless_blind` or `unless_unread`), the outcome is the rule.
-    assert!(
-        run["precondition"]["detail"].as_str().is_some_and(|d| !d.trim().is_empty()),
-        "{id} on {case}: a not-measured run says why: {run}"
-    );
+    // What every blind case shows: a `not-measured` finding of the check. A check that cannot look at all also ends its run not
+    // measured (not completed, with the reason); one that judges file by file (C99) completes and reports the file it could not read.
     assert!(
         report["findings"]
             .as_array()
             .unwrap()
             .iter()
             .any(|f| f["check"] == id && f["outcome"] == "not-measured"),
-        "{id} on {case}: a tree it cannot look at must make the run not measured, got {report}"
+        "{id} on {case}: a tree it cannot look at must give a not-measured finding, got {report}"
     );
+    let run = &report["runs"][0];
+    if run["status"] == "not measured" {
+        assert_eq!(run["completed"], false, "{id} on {case}");
+        // The detail says what could not be read; its wording is the check's (`unless_blind` or `unless_unread`).
+        assert!(
+            run["precondition"]["detail"].as_str().is_some_and(|d| !d.trim().is_empty()),
+            "{id} on {case}: a not-measured run says why: {run}"
+        );
+    }
     let got = crate::recorded::scrub(shared_part(&report));
     let record = crate::recorded::blind_record(case, &got);
     match record.holds {
