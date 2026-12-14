@@ -110,7 +110,7 @@ fn live_c140_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c140_an_unreadable_source_is_not_measured() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c140-blind-source",
         "C140",
         &[(ALLOW, &list(&[])), ("apps/a/app/src/x.ts", "// per-item: one two three\n")],

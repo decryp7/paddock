@@ -61,7 +61,7 @@ fn live_c59_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c59_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c59-blind-source",
         "C59",
         &[("apps/a/src-tauri/src/lib.rs", PITCREW)],

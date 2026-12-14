@@ -179,7 +179,7 @@ fn live_c128_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c128_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c128-blind-source",
         "C128",
         &[(

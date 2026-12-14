@@ -294,7 +294,7 @@ fn live_c13_every_app_of_this_tree_gets_the_javascript_answer() {
 fn c13_an_unreadable_member_or_register_is_not_measured_where_the_javascript_passed_or_crashed() {
     use std::os::unix::fs::PermissionsExt;
     let p = paddock("");
-    crate::ported::blind_in(
+    crate::ported::blind_unreadable_in(
         "c13-blind-member",
         "C13",
         &tree(&files(&[])),

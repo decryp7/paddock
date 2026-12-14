@@ -89,7 +89,7 @@ fn live_c135_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c135_an_unreadable_source_is_not_measured() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c135-blind-source",
         "C135",
         &[

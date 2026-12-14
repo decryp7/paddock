@@ -378,7 +378,7 @@ fn live_c54_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c54_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c54-blind-source",
         "C54",
         &[("src/a_bad.rs", &format!("fn lower() {{\n    {BG}\n}}\n"))],

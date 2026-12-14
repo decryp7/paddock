@@ -105,7 +105,7 @@ fn live_c143_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c143_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c143-blind-source",
         "C143",
         &[("scripts/a.mjs", &format!("{HEAD}spawnSync(join('.', 'dev'));\n"))],

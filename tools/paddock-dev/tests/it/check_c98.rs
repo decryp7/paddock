@@ -78,7 +78,7 @@ fn live_c98_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c98_an_unreadable_source_is_not_measured_where_the_javascript_passed() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c98-blind-source",
         "C98",
         &[(

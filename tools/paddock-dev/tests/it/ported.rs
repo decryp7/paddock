@@ -211,13 +211,13 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
 /// it anyway (a root user). The Rust answer is recorded under `case` as the deliberate difference; there is no live JavaScript run, since
 /// the point is that the two differ.
 #[cfg(unix)]
-pub(crate) fn blind(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str) {
-    blind_in(case, id, &tree_of(files), unreadable, reason, None);
+pub(crate) fn blind_unreadable(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str) {
+    blind_unreadable_in(case, id, &tree_of(files), unreadable, reason, None);
 }
 
-/// [`blind`] over a tree already made, with a Paddock checkout when the check needs one (C13).
+/// [`blind_unreadable`] over a tree already made, with a Paddock checkout when the check needs one (C13).
 #[cfg(unix)]
-pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
+pub(crate) fn blind_unreadable_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
     use std::os::unix::fs::PermissionsExt;
     let path = d.path().join(unreadable);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();

@@ -69,7 +69,7 @@ fn live_c56_tree_run_is_sound() {
 #[cfg(unix)]
 #[test]
 fn c56_an_unreadable_source_is_not_measured_where_the_javascript_passed_over_it() {
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c56-blind-source",
         "C56",
         &[("apps/a/src-tauri/src/lib.rs", "fn f() { AppInfo::new(a, b, c); }\n")],

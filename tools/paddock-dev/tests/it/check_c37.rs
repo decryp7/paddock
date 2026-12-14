@@ -201,7 +201,7 @@ fn live_c37_tree_run_is_sound() {
 fn c37_an_unreadable_manifest_is_not_measured_where_the_javascript_passed_over_it() {
     let files = workspace(&[]);
     let refs: Vec<(&str, &str)> = files.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
-    crate::ported::blind(
+    crate::ported::blind_unreadable(
         "c37-blind-manifest",
         "C37",
         &refs,
