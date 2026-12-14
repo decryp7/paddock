@@ -654,9 +654,15 @@ fn dir_of(name: &str) -> PathBuf {
 
 /// The server of a shape: the recorded files plus the lists the readers ask for (`head_sha=`, `event=workflow_dispatch`).
 fn serve(name: &str) -> Fake {
+    serve_edited(name, &|_| {})
+}
+
+/// [`serve`] with the recorded run list changed by `edit` first (a run taken out, or set back to running).
+fn serve_edited(name: &str, edit: &dyn Fn(&mut Vec<Value>)) -> Fake {
     let mut f = Fake::from_dir(&dir_of(name), "example/paddock");
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
-    let runs = f.take_runs();
+    let mut runs = f.take_runs();
+    edit(&mut runs);
     let mut shas: Vec<String> = runs.iter().filter_map(|r| r["head_sha"].as_str().map(str::to_string)).collect();
     shas.sort();
     shas.dedup();
@@ -789,6 +795,72 @@ fn every_shape_is_answered_as_written_down() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Decision 405: the trial of a branch that reaches only Debrief, whose CI is its own workflow, on the real runs of
+/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (`merge ready-check` dispatches only `debrief.yml` for it).
+/// `running` sets the debrief.yml run back to still running.
+fn debrief_only_trial(running: bool) -> verdict::Trial {
+    let name = "trial-own-workflow-debrief";
+    let mut f = serve_edited(name, &|runs: &mut Vec<Value>| {
+        runs.retain(|r| r["path"].as_str().is_some_and(|p| p.starts_with("debrief.yml@")));
+        if running {
+            for r in runs.iter_mut() {
+                r["status"] = json!("running");
+                r["conclusion"] = Value::Null;
+            }
+        }
+    });
+    let run = run_json(name, 10258);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit: Value =
+        serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
+            .unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(&mut f),
+        "ci.yml",
+        &branch,
+        &member,
+        &["debrief".to_string()],
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| Some(Touched::default()),
+    )
+}
+
+/// A branch that needs only Debrief is answered by its debrief.yml trial: green when that run is green, though no `ci.yml` trial of
+/// the head exists (it would have no Debrief leg); before decision 405 the missing `ci.yml` part made it "no trial run of this head".
+#[test]
+fn a_trial_needing_only_an_app_with_its_own_workflow_is_its_workflow_s_run() {
+    assert_eq!(debrief_only_trial(false), verdict::Trial::Green { run: 10258 });
+}
+
+/// While that debrief.yml run is going, the trial says which run covers Debrief and that it is not measured yet, never "no trial run"
+/// (decision 405); the wire state stays `running`, so `merge ready-check` says `waiting: trial 10258`.
+#[test]
+fn a_running_own_workflow_trial_names_the_run_that_covers_the_app() {
+    let t = debrief_only_trial(true);
+    assert_eq!(
+        t,
+        verdict::Trial::OwnLeg {
+            apps: "debrief".into(),
+            workflow: "debrief.yml".into(),
+            run: Some(10258)
+        }
+    );
+    let report = super::trial_report(&t, "chore/shared-vitest-limits");
+    assert_eq!(report.data["state"], "running");
+    assert_eq!(report.data["run"], 10258);
+    assert!(
+        report
+            .text
+            .contains("not measured: debrief has no ci.yml leg; covered by debrief.yml run 10258"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("no trial run"), "{}", report.text);
 }
 
 /// Run 10212's trial with the log of its dyno e2e job (69281) cut to what a lost log leaves: no Playwright lines. `results` is the

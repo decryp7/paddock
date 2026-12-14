@@ -606,6 +606,27 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             format!("trial of {branch}: not measured: {why}"),
             Exit::NotMeasured,
         ),
+        Trial::OwnLeg {
+            apps,
+            workflow,
+            run: Some(run),
+        } => (
+            "running",
+            Some(*run),
+            format!(
+                "trial of {branch}: not measured: {apps} has no ci.yml leg; covered by {workflow} run {run}, which is still running (not a pass)"
+            ),
+            Exit::NotMeasured,
+        ),
+        Trial::OwnLeg { apps, workflow, run: None } => (
+            "no-run",
+            None,
+            format!(
+                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (`./dev merge ready-check` dispatches it, or `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
+                apps.replace(", ", ",")
+            ),
+            Exit::NotMeasured,
+        ),
     };
     let mut data = serde_json::json!({"state": state, "run": run, "branch": branch});
     // The reason a trial was not measured travels in the JSON too: a caller that reads only the wire (`merge ready-check`) must not be left

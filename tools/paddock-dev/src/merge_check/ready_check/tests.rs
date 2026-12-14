@@ -994,6 +994,8 @@ use std::time::Duration;
 /// A starter of trials that records what it was asked and answers `answer`.
 struct FakeStart {
     calls: Mutex<Vec<(String, Vec<String>)>>,
+    /// The workflow of each call, in order.
+    workflows: Mutex<Vec<String>>,
     answer: Result<u64, String>,
 }
 
@@ -1001,14 +1003,16 @@ impl FakeStart {
     fn answering(answer: Result<u64, String>) -> Self {
         FakeStart {
             calls: Mutex::new(Vec::new()),
+            workflows: Mutex::new(Vec::new()),
             answer,
         }
     }
 }
 
 impl TrialStarter for FakeStart {
-    fn start(&self, _root: &Path, branch: &str, apps: &[String]) -> Result<u64, String> {
+    fn start(&self, _root: &Path, branch: &str, workflow: &str, apps: &[String]) -> Result<u64, String> {
         self.calls.lock().unwrap().push((branch.to_string(), apps.to_vec()));
+        self.workflows.lock().unwrap().push(workflow.to_string());
         self.answer.clone()
     }
 }
@@ -1212,6 +1216,93 @@ fn a_branch_with_no_apps_on_trial_of_its_head_gets_one_dispatched_and_waits_for_
     let line = flat(&report.text);
     assert!(line.contains("not measured: waiting: trial 10120"), "{line}");
     assert!(line.contains("dyno, pitwall"), "{line}");
+}
+
+/// "The planner and the trial reader" for a branch that reaches Debrief, whose whole CI is `debrief.yml` (no `ci.yml` leg), and Dyno,
+/// a `ci.yml` leg: `ci` and `own` are what each workflow's trial of the head says.
+struct OwnLook {
+    ci: fn() -> MemberState,
+    own: fn() -> MemberState,
+}
+
+impl Look for OwnLook {
+    fn required(&self, _root: &Path, _head: &str, _bases: &[String]) -> Result<BTreeSet<String>, String> {
+        Ok(["debrief", "dyno"].iter().map(|a| (*a).to_string()).collect())
+    }
+
+    fn state(&self, _root: &Path, _head: &str, _synced: Option<&str>, _bases: &[String]) -> MemberState {
+        (self.ci)()
+    }
+
+    fn own_workflows(
+        &self,
+        _root: &Path,
+        _head: &str,
+        required: &BTreeSet<String>,
+    ) -> Result<std::collections::BTreeMap<String, BTreeSet<String>>, String> {
+        assert!(required.contains("debrief"), "{required:?}");
+        Ok([("debrief.yml".to_string(), ["debrief".to_string()].into())].into())
+    }
+
+    fn own_state(&self, _root: &Path, branch: &str, _head: &str, apps: &BTreeSet<String>, _bases: &[String]) -> MemberState {
+        assert_eq!(branch, "clean");
+        assert_eq!(apps, &BTreeSet::from(["debrief".to_string()]));
+        (self.own)()
+    }
+}
+
+/// Decision 405: an app with no `ci.yml` leg (Debrief) gets its own workflow dispatched on the branch, through the same starter as the
+/// apps-on `ci.yml` trial (which covers only the `ci.yml` legs), and the branch waits for both.
+#[test]
+fn an_app_with_its_own_workflow_gets_that_workflow_dispatched_beside_the_ci_trial() {
+    let r = repo();
+    let look = OwnLook {
+        ci: || MemberState::Missing(BTreeSet::from(["dyno".to_string()])),
+        own: || MemberState::Missing(BTreeSet::from(["debrief".to_string()])),
+    };
+    let start = FakeStart::answering(Ok(10400));
+    let report = check_with(&r, &["clean"], &look, Some(&start), &Said::default());
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    assert_eq!(
+        start.calls.lock().unwrap().as_slice(),
+        [
+            ("clean".to_string(), vec!["dyno".to_string()]),
+            ("clean".to_string(), vec!["debrief".to_string()])
+        ]
+    );
+    assert_eq!(start.workflows.lock().unwrap().as_slice(), ["ci.yml", "debrief.yml"]);
+    let line = flat(&report.text);
+    assert!(
+        line.contains("waiting: trial 10400 (dyno switched on), trial 10400 (debrief switched on)"),
+        "{line}"
+    );
+}
+
+/// A held `ci.yml` trial does not stand for Debrief: while its `debrief.yml` run is going the branch says `waiting: trial <id>` and
+/// starts nothing; once that run is green the branch is `ok`.
+#[test]
+fn a_branch_waits_for_its_own_workflow_trial_until_it_is_green() {
+    let r = repo();
+    let held = || MemberState::Held {
+        run: Some(10255),
+        required: BTreeSet::new(),
+    };
+    let start = FakeStart::answering(Ok(1));
+    let running = OwnLook {
+        ci: held,
+        own: || MemberState::Running(Some(10258)),
+    };
+    let report = check_with(&r, &["clean"], &running, Some(&start), &Said::default());
+    assert!(
+        flat(&report.text).contains("not measured: waiting: trial 10258 (debrief switched on) is still running"),
+        "{}",
+        report.text
+    );
+    assert!(start.calls.lock().unwrap().is_empty());
+    let green = OwnLook { ci: held, own: held };
+    let report = check_with(&r, &["clean"], &green, Some(&start), &Said::default());
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert!(start.calls.lock().unwrap().is_empty());
 }
 
 /// One dispatch per head: a later ready-check that reads the trial as running says `waiting: trial <id>` and starts nothing; a red or
