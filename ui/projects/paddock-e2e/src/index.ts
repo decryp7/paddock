@@ -15,6 +15,7 @@ export { assertChromeForTesting, browserProblems, isInstalledBrowser, pinnedChro
 export { startServers, ServerNotReady, type ServerSpec, type RunningServers } from './server-ready.ts';
 export { paddockTrace, TRACE_WITHOUT_SCREENSHOTS } from './trace.ts';
 export { ngServeArgs, SERVE_ARGS } from './servers.ts';
+export { E2E_EXPECT_LIMIT_MS } from './limits.ts';
 export { paddockConfig, paddockServers, isOn, SCREENSHOT_SPECS, DOC_SCREEN_VIEWPORT, type PaddockConfigOptions } from './config.ts';
 export {
   captureDocScreens,

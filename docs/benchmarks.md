@@ -4359,6 +4359,25 @@ read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a c
 
 - **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
 
+### 2026-12-13, hang-detector limit of the Playwright expect (chore/e2e-expect-limit, user decision 392)
+
+- **Question:** what limit does a healthy `expect` wait never reach and a hung one reaches soon (ER-12), for every Playwright config?
+- **Method:** read the logs of CI run 10269 (Debrief's end-to-end shards 1 to 4, Linux runner, verbose list reporter, one run) and train bl's
+  Debrief rule-54 run, where `context-actions.e2e.ts:33` was FLAKY (`expect.poll` of the event total after a drop step, 40420 against 40418,
+  Playwright's default `expect` timeout of 5 s, passed on the retry). Nothing was re-run for this; the numbers are the runs' own.
+- **Result:** the whole of that test took 12.3 s (Chromium) and 16.5 s (WebKit) in the passing runs of 10269; the slowest whole test of the four
+  shards took 50.6 s (`dock-panels.e2e.ts:33`, WebKit), the median 5.4 s. The reporter prints a test's total, not one assertion's wait, so the
+  recount after the drop step was **not measured** on its own: all that is known is that it needed more than 5 s on a loaded runner once.
+- **Value:** `E2E_EXPECT_LIMIT_MS` = 15 000 in `ui/projects/paddock-e2e/src/limits.ts` (the measurement is in the comment beside it): three times
+  the default that was too short, as long as the dialog waits already in `dialog-fits.ts`, and a hang still ends in 15 s while the test's own 60 s
+  holds three such waits. Every config takes it (`expect: { timeout: E2E_EXPECT_LIMIT_MS }`), `paddockConfig` sets it and refuses another one
+  from `extend`, and `ui/projects/paddock-e2e/src/limits.test.ts` fails when a config does not. Register class: `e2e-expect`.
+- **The poll:** `context-actions.e2e.ts:33` reads `before` once the total matches a number and then polls `before - removed`. In the failing read the
+  total was still 40420 (`before`), which is the value of the first read, and the expected 40418 is `before - removed`: the number did not
+  change by 2 between reads, the recount after "Add drop step" had not finished within 5 s. No race in the comparison is shown, so no test change.
+- **Not measured:** the duration of the recount alone; a re-measurement belongs with the next run that has a per-assertion trace (the retained
+  traces of a FLAKY test hold it).
+
 ## Rule 54's `./dev` step: before and after WP-C (2026-12-12, decision 383)
 
 Measured from the Actions job logs and step timings through the runs API (`/usr/bin/python3 -I`; the token is read from the environment

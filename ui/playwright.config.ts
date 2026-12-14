@@ -1,5 +1,6 @@
 import { defineConfig, devices } from '@playwright/test';
 import { assertChromeForTesting, e2ePort, isOn, ngServeArgs, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
+import { E2E_EXPECT_LIMIT_MS } from './projects/paddock-e2e/src/limits.ts';
 
 /**
  * Browser checks of the reference apps (`npx playwright test`): the gallery (`ng serve gallery`) and the shell demo
@@ -37,6 +38,8 @@ export default assertChromeForTesting(
     retries: 0,
     reporter: [['list']],
     timeout: 120_000,
+    // The shared hang-detector limit of every expect (ui/projects/paddock-e2e/src/limits.ts).
+    expect: { timeout: E2E_EXPECT_LIMIT_MS },
     use: {
       ...devices['Desktop Chrome'],
       viewport: { width: 1280, height: 900 },
