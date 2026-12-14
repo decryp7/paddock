@@ -273,6 +273,16 @@ fn no_check_is_born_in_rust_and_has_a_javascript_module() {
 #[test]
 fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     let d = copy_of_the_lists();
+    // The checks that must stay are picked from the lists at run time, never typed (user decision 396): a check that only the Rust host
+    // runs, and an entry of `conformance.skip` that the generator keeps.
+    let kept = {
+        let out: std::collections::BTreeMap<_, _> = lists::generate(d.path(), &check::registry()).unwrap().into_iter().collect();
+        let c: serde_json::Value = serde_json::from_str(&out[CONTRACT]).unwrap();
+        let rust_id = c["conformance"]["rust"][0].as_str().unwrap().to_string();
+        let skip_id = c["conformance"]["skip"].as_object().unwrap().keys().next().unwrap().clone();
+        (rust_id, skip_id)
+    };
+    let (rust_id, skip_id) = kept;
     let tooling = d.path().join(TOOLING);
     let mut t: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&tooling).unwrap()).unwrap();
     t["allow"].as_array_mut().unwrap().push(serde_json::json!({
@@ -282,7 +292,7 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     let contract = d.path().join(CONTRACT);
     let mut c: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&contract).unwrap()).unwrap();
     c["conformance"]["skip"]["C998"] = serde_json::json!("see docs/gates.toml [[not_gated]] C998");
-    c["conformance"]["strict"] = serde_json::json!(["C997", "C139"]);
+    c["conformance"]["strict"] = serde_json::json!(["C997", rust_id]);
     std::fs::write(&contract, serde_json::to_string_pretty(&c).unwrap() + "\n").unwrap();
     let out: std::collections::BTreeMap<_, _> = lists::generate(d.path(), &check::registry()).unwrap().into_iter().collect();
     let tooling: serde_json::Value = serde_json::from_str(&out[TOOLING]).unwrap();
@@ -299,10 +309,10 @@ fn a_retired_check_leaves_no_entry_in_the_tooling_list_skip_or_strict() {
     );
     let contract: serde_json::Value = serde_json::from_str(&out[CONTRACT]).unwrap();
     let skip = contract["conformance"]["skip"].as_object().unwrap();
-    assert!(!skip.contains_key("C998") && skip.contains_key("C07"), "{skip:?}");
+    assert!(!skip.contains_key("C998") && skip.contains_key(&skip_id), "{skip:?}");
     assert_eq!(
         contract["conformance"]["strict"],
-        serde_json::json!(["C139"]),
+        serde_json::json!([rust_id]),
         "a strict id no host runs is dropped, a Rust check stays"
     );
 }

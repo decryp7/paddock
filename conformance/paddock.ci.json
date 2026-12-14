@@ -6,10 +6,7 @@
     "skip": {
       "C07": "see docs/gates.toml [[not_gated]] C07",
       "C08": "see docs/gates.toml [[not_gated]] C08",
-      "C50": "see docs/gates.toml [[not_gated]] C50",
-      "C85": "see docs/gates.toml [[not_gated]] C85",
-      "C91": "see docs/gates.toml [[not_gated]] C91",
-      "C99": "runs as its own job (ci.yml c99, the keychain action) and on every release path (ADR 0057)"
+      "C91": "see docs/gates.toml [[not_gated]] C91"
     },
     "only": [
       "C98",
