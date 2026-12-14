@@ -60,3 +60,13 @@ conformance/ci/*.txt text eol=lf
 # an entry deleted beside an append) stays a conflict, because the changelog's entries are corrected in place while a release is prepared. The rules
 # per file are one table (tools/paddock-dev/src/append_driver.rs); `./dev hooks install` sets `merge.append.driver`, shared by every worktree of the clone.
 /CHANGELOG.md merge=append
+
+# The generated check lists take the `lists` driver (`merge=lists`, `./dev merge lists-driver %O %A %B %P`, user decision 404; ER-40).
+# They are written by `./dev check lists` from the checks' own declarations, so two branches that each retire a check conflict on
+# neighbouring lines with nothing to decide. The two JSON lists are merged by value (a removed entry stays removed, an added one is kept);
+# `index.mjs` and the README's two check tables take ours for a conflict hunk inside them, and `./dev gen check` flags what that leaves
+# stale (`./dev check lists` rewrites it). A conflict in the README's prose stays a conflict. `./dev hooks install` sets `merge.lists.driver`.
+/conformance/tooling-files.json merge=lists
+/conformance/paddock.ci.json merge=lists
+/conformance/src/checks/index.mjs merge=lists
+/conformance/README.md merge=lists
