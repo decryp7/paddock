@@ -10,14 +10,8 @@ import { isOn } from './env.ts';
  * compares. A content hash, not mtimes: a rebuild of unchanged sources, a checkout or a touched file never false-fails.
  */
 
-/** The ids of docs/prerequisites.toml that make what the guard checks (`./dev worktree ready --needs <id>`); a test reads the register for both. */
-export const READY_UI_DIST = 'ui-dist';
-/** The register id that builds `ui/dist/paddock-e2e` (`./dev deps ui` does not). */
-export const READY_E2E_DIST = 'ui-e2e-dist';
-/** The file, under ui/, that {@link READY_E2E_DIST} provides and an app's `@decryp7/paddock-e2e` path mapping needs. */
-export const E2E_DIST_ENTRY = 'dist/paddock-e2e/package.json';
-/** The command the failure message names: the worktree tool's register, never a bare npm build (AGENTS.md, "A worktree is made ready from one register"). */
-export const REBUILD_HINT = `rebuild ui: ./dev worktree ready --needs ${READY_UI_DIST}`;
+/** The command the failure message names. */
+export const REBUILD_HINT = 'rebuild ui: npm run build -w ui';
 /** The stamp file inside `css/` and `dist/`. */
 export const STAMP_FILE = '.source-hash';
 /** The css files `npm run build:css` writes. */
@@ -117,12 +111,6 @@ export function appBuildGuardOf(appDir: string): BuildGuard {
 /** The call of an app's playwright.config.ts: guards what the app consumes (`appDir` is the config's `__dirname`, `uiRoot` the repo's ui/ folder). */
 export function appBuildGuard(appDir: string, uiRoot: string, env: Readonly<Record<string, string | undefined>> = process.env): void {
   assertFreshBuilds(uiRoot, appBuildGuardOf(appDir), env);
-  if (isOn(env['PW_SKIP_BUILD_GUARD'])) return;
-  // The specs import @decryp7/paddock-e2e; without ui/dist/paddock-e2e Playwright stops later with a bare "Cannot find module".
-  const tsconfig = join(appDir, 'tsconfig.json');
-  if (existsSync(tsconfig) && /ui\/dist\/paddock-e2e/.test(readFileSync(tsconfig, 'utf8')) && !existsSync(join(uiRoot, E2E_DIST_ENTRY))) {
-    throw new Error(`ui/${E2E_DIST_ENTRY} is missing (the specs import @decryp7/paddock-e2e): ./dev worktree ready --needs ${READY_E2E_DIST}`);
-  }
 }
 
 /** The ui workspace's own load-time check: its webServers run `build:css` first, so the css is checked only when a running server is reused. */

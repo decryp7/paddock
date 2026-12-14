@@ -3,8 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { parse as parseToml } from 'smol-toml';
-import { appBuildGuard, appBuildGuardOf, assertFreshBuilds, CSS_ENTRIES, E2E_DIST_ENTRY, READY_E2E_DIST, READY_UI_DIST, REBUILD_HINT, reuseServer, stampBuild, staleBuilds, uiConfigGuard } from './build-guard.ts';
+import { appBuildGuard, appBuildGuardOf, assertFreshBuilds, CSS_ENTRIES, reuseServer, stampBuild, staleBuilds, uiConfigGuard } from './build-guard.ts';
 
 const put = (file: string, text = 'x') => {
   mkdirSync(join(file, '..'), { recursive: true });
@@ -43,7 +42,7 @@ test('a fresh build passes; a changed source fails with the rebuild hint, an unc
     assert.deepEqual(staleBuilds(ui, 'ui-dist'), []);
     put(join(ui, 'projects', 'paddock-ui', 'scss', '_tokens.scss'), 'b');
     assert.match(staleBuilds(ui, 'ui')[0], /css\/\*\.css was built from older sources/);
-    assert.throws(() => assertFreshBuilds(ui, 'ui', {}), /rebuild ui: \.\/dev worktree ready --needs ui-dist/);
+    assert.throws(() => assertFreshBuilds(ui, 'ui', {}), /rebuild ui: npm run build -w ui/);
     assert.doesNotThrow(() => assertFreshBuilds(ui, 'ui', { PW_SKIP_BUILD_GUARD: '1' }));
     stampBuild(ui, 'css');
     assert.deepEqual(staleBuilds(ui, 'ui'), []);
@@ -135,34 +134,5 @@ test('the ui config checks the css only when a running server is reused (its web
     assert.doesNotThrow(() => uiConfigGuard(ui, { PW_REUSE_SERVER: '1', PW_SKIP_BUILD_GUARD: '1' }));
   } finally {
     rmSync(ui, { recursive: true, force: true });
-  }
-});
-
-// The ids the messages name are the register's (docs/prerequisites.toml, read through its own parser, ER-42): a renamed or removed entry fails here.
-const REGISTER = join(import.meta.dirname, '..', '..', '..', '..', 'docs', 'prerequisites.toml');
-const registered = (parseToml(readFileSync(REGISTER, 'utf8')) as { prerequisite: { id: string; provides: string[]; requires?: string[] }[] }).prerequisite;
-
-test('the ids the guard names are entries of docs/prerequisites.toml, and the e2e one provides the file the guard looks for', () => {
-  const ids = registered.map((p) => p.id);
-  assert.ok(ids.includes(READY_UI_DIST), READY_UI_DIST);
-  const e2e = registered.find((p) => p.id === READY_E2E_DIST);
-  assert.ok(e2e, READY_E2E_DIST);
-  assert.ok(e2e.provides.includes(`ui/${E2E_DIST_ENTRY}`), `${READY_E2E_DIST} provides ${e2e.provides.join(', ')}`);
-  assert.ok(e2e.requires?.includes(READY_UI_DIST));
-  assert.equal(REBUILD_HINT, `rebuild ui: ./dev worktree ready --needs ${READY_UI_DIST}`);
-});
-
-test('an app that maps @decryp7/paddock-e2e to ui/dist fails at config load, naming the register id, when ui/dist/paddock-e2e is not built', () => {
-  const ui = fixture();
-  const app = mkdtempSync(join(tmpdir(), 'build-guard-app-'));
-  try {
-    put(join(app, 'tsconfig.json'), '{"paths": {"@decryp7/paddock-ui": ["../../../ui/dist/paddock-ui"], "@decryp7/paddock-e2e": ["../../../ui/dist/paddock-e2e"]}}');
-    assert.throws(() => appBuildGuard(app, ui, {}), new RegExp(`ready --needs ${READY_E2E_DIST}`));
-    assert.doesNotThrow(() => appBuildGuard(app, ui, { PW_SKIP_BUILD_GUARD: '1' }));
-    put(join(ui, ...E2E_DIST_ENTRY.split("/")));
-    assert.doesNotThrow(() => appBuildGuard(app, ui, {}));
-  } finally {
-    rmSync(ui, { recursive: true, force: true });
-    rmSync(app, { recursive: true, force: true });
   }
 });
