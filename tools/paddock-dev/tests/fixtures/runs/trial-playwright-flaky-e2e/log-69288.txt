@@ -1,0 +1,9 @@
+2026-12-12T08:31:58.3854808Z Job: app
+2026-12-12T08:33:49.6511843Z Running 16 tests using 1 worker, shard 1 of 2
+2026-12-12T08:34:07.5662250Z   16 passed (27.3s)
+2026-12-12T08:34:10.0048881Z Success - Post Angular build cache
+2026-12-12T08:34:10.2720160Z Success - Post npm download cache
+2026-12-12T08:34:10.3086402Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T08:34:10.5851833Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:34:10.5853608Z Cleaning up container for job app spotter (ubuntu-latest, e2e-1)
+2026-12-12T08:34:11.7575422Z Job succeeded

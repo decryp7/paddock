@@ -31,6 +31,8 @@ pub mod record;
 #[cfg(test)]
 mod replay;
 pub mod reservation;
+pub mod results;
+pub mod results_adapt;
 pub mod reuse;
 pub mod rule54;
 pub mod schedule_skip;
@@ -543,6 +545,9 @@ pub struct TrialVerdictArgs {
     /// A green trial that has no leg of one of them is not measured.
     #[arg(long, value_name = "APPS", value_delimiter = ',')]
     needs_apps: Vec<String>,
+    /// Read this run of the trial instead of the newest one (it must be a trial merge of `--member-sha`).
+    #[arg(long, value_name = "RUN")]
+    run: Option<u64>,
     /// The repository.
     #[arg(long, default_value = crate::ci_server::REPO)]
     repo: String,
@@ -566,7 +571,7 @@ pub fn trial_verdict(a: &TrialVerdictArgs) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::trial_needing(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps)
+            verdict::trial_run(&mut client, &a.workflow, &a.branch, &a.member_sha, &a.needs_apps, a.run)
         }
     };
     Ok(trial_report(&t, &a.branch))
@@ -1493,6 +1498,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
             None,
         ) {
             Ok(Ok(_)) => {}
+            Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
+                return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                    .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
+            }
             Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
                 return Err(CliError::failure(format!("not dispatched: {last}."))
                     .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
@@ -1635,6 +1644,10 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
                     .with_hint("Do not dispatch again: find the run in Gitea's Actions list by `[dispatch <id>]` in its title."))
                 }
             }
+        }
+        Ok(dispatch::Dispatched::RunnerOffline { runners }) => {
+            Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."))
         }
         Ok(dispatch::Dispatched::ServiceDown { last }) => Err(CliError::failure(format!("not dispatched: {last}."))
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),

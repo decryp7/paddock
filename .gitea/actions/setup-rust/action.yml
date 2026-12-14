@@ -14,7 +14,7 @@ inputs:
     description: "Install the Linux libraries Tauri needs (webkit2gtk, gtk, rsvg, appindicator); ignored on other systems."
     default: "false"
   sccache-backend:
-    description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release, rule 54 or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
+    description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
     default: ${{ github.event.inputs.sccache_backend || 's3' }}
   sccache-redis-endpoint:
     description: "Shared sccache backend, e.g. redis://host:6379 (no path: sccache ignores it). Used on every OS; empty means sccache's local disk. A caller that chooses Redis passes it from the workflow (the repository variable SCCACHE_REDIS_ENDPOINT): a composite action cannot read `vars`."
@@ -108,7 +108,7 @@ runs:
         if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
     # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs). The steps above stay
     # here: ./dev needs rustc to hash and build itself, and the job's later ./dev calls must see the same compiler.
-    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release or rule 54
+    # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release
     # dispatch, a tag) keeps the shell steps below unchanged; tests/it/setup_rust.rs proves both give the same result.
     - name: Implementation
       id: kit
@@ -118,7 +118,7 @@ runs:
         kit="$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" which)"
         echo "kit=$kit" >> "$GITHUB_OUTPUT"
         # The compile cache's S3 guard asks the release condition itself, never PADDOCK_DEV_DOWNLOAD (the step below sets that one for a job
-        # with no read token as well): true on a release, rule 54 or tag run (conformance/ci/kit.sh release_reason).
+        # with no read token as well): true on a release or tag run (conformance/ci/kit.sh release_reason).
         echo "release=$(bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" release-path)" >> "$GITHUB_OUTPUT"
         echo "setup-rust: compile cache through the $kit implementation"
     # ./dev builds itself from source when no pinned copy exists (cargo, build scripts): that runs here, in a step that holds no S3 key.
@@ -210,7 +210,7 @@ runs:
           exit 0
         fi
         if [ "$BACKEND" = s3 ]; then
-          echo "::notice::sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
+          echo "::notice::sccache-backend s3 is not used by this shell path (a release or tag run); the local disk is used until the release lane runs ./dev ci setup-rust."
           BACKEND=local
         fi
         case "$BACKEND" in auto|redis|local) ;; *) echo "::error::sccache-backend must be auto, redis, local or s3 (got '$BACKEND')"; exit 1 ;; esac

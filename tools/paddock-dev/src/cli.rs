@@ -516,6 +516,8 @@ enum CiCommand {
     /// which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the
     /// server marks a job failed but its log is missing or shows every step passed.
     JobRecord(ci_runs::job_record::JobRecordArgs),
+    /// The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file.
+    TestResults(ci_runs::results_adapt::TestResultsArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
     /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
@@ -1112,6 +1114,11 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::JobRecord(a),
         } => match a.command {
             ci_runs::job_record::JobRecordCommand::Write(w) => ci_runs::job_record::write(&w),
+        },
+        Command::Ci {
+            command: CiCommand::TestResults(a),
+        } => match a.command {
+            ci_runs::results_adapt::TestResultsCommand::Write(w) => ci_runs::results_adapt::write(&w),
         },
         Command::Ci {
             command: CiCommand::DynoLinuxUnits(a),

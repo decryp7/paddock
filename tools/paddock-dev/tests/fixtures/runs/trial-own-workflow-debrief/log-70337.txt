@@ -1,0 +1,7 @@
+2026-12-13T03:39:24.5608338Z Job: app
+2026-12-13T03:55:12.5453901Z Success - Post Angular build cache
+2026-12-13T03:55:12.7363317Z Success - Post npm download cache
+2026-12-13T03:55:12.7674244Z Success - Post ./.gitea/actions/node-caches
+2026-12-13T03:55:12.9399429Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-13T03:55:12.9400337Z Cleaning up container for job app dyno (ubuntu-latest, e2e-1)
+2026-12-13T03:55:13.7793289Z Job succeeded
