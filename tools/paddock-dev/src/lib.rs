@@ -108,6 +108,7 @@ pub mod log_text;
 pub mod merge_check;
 pub mod mutants_gate;
 pub mod nextest_log;
+pub mod npm_allow;
 pub mod os_placement;
 pub mod packages;
 pub mod pathfind;

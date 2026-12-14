@@ -19,6 +19,7 @@
 //! through the project's own lexer).
 
 pub mod gen_check;
+pub mod lanes;
 
 use crate::disk::measure::folder_size;
 use crate::disk::record::{self, Kind, Record};
