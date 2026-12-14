@@ -316,6 +316,15 @@ struct ReadyCheckArgs {
     /// What the branches are merged into.
     #[arg(long, default_value = "origin/main")]
     base: String,
+    /// Who the rows are for: `train` when an integrator runs it (the rows go before normal waiters in the queue; decision 386).
+    #[arg(long, value_enum, default_value_t = crate::priority::Priority::Normal)]
+    priority: crate::priority::Priority,
+    /// The longest a lane is waited for when every one is held by another run (decision 386); the wait always ends.
+    #[arg(long, default_value = "1h", value_name = "DURATION")]
+    max: String,
+    /// The longest the dispatch of a branch's apps-on trial waits for a busy runner (decision 387).
+    #[arg(long, default_value = "30m", value_name = "DURATION")]
+    trial_max: String,
     /// The repository (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
@@ -507,6 +516,8 @@ enum CiCommand {
     /// which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the
     /// server marks a job failed but its log is missing or shows every step passed.
     JobRecord(ci_runs::job_record::JobRecordArgs),
+    /// The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file.
+    TestResults(ci_runs::results_adapt::TestResultsArgs),
     /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
     /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
     DynoLinuxUnits(ci_dyno_linux_units::DynoLinuxUnitsArgs),
@@ -1105,6 +1116,11 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             ci_runs::job_record::JobRecordCommand::Write(w) => ci_runs::job_record::write(&w),
         },
         Command::Ci {
+            command: CiCommand::TestResults(a),
+        } => match a.command {
+            ci_runs::results_adapt::TestResultsCommand::Write(w) => ci_runs::results_adapt::write(&w),
+        },
+        Command::Ci {
             command: CiCommand::DynoLinuxUnits(a),
         } => ci_dyno_linux_units::command(&a),
         Command::Ci {
@@ -1307,6 +1323,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 branches: &a.branches,
                 list: a.list.as_deref(),
                 base: &a.base,
+                priority: a.priority,
+                max: &a.max,
+                trial_max: &a.trial_max,
             },
         ),
         Command::Merge {
