@@ -17,8 +17,8 @@
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
 use super::time::date_of;
-use crate::rfc3339::parse_ms;
 use crate::job_outcome::JobOutcome;
+use crate::rfc3339::parse_ms;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most pages of the run list read (50 runs a page); a window that needs more is reported incomplete.
