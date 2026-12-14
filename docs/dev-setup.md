@@ -296,10 +296,10 @@ shared backend on 2026-10-28 and again on 2026-11-17 (CI keeps its per-slot cach
   secrets `PADDOCK_SCCACHE_S3_ACCESS_KEY_ID` and `PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY` (one key for every runner class, scoped to
   `sccache-paddock/paddock-ci/*`). The key reaches only the `setup-rust` step (each use passes it; conformance C141
   checks that, and that the gates job and the release workflows hold none); the sccache server gets the chain and the key, every
-  later step only the local disk. **A release, rule 54 or tag run never reads the shared store** (any branch could have written to
+  later step only the local disk. **A release or tag run never reads the shared store** (any branch could have written to
   it: cache poisoning): its workflows hold no key (C141), `./dev ci setup-rust` refuses S3 for a tag ref, a tag rehearsal and `PADDOCK_CI_RELEASE=true` (setup-rust sets it from
-  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that release and rule 54
-  workflows set; the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
+  `conformance/ci/kit.sh release-path`, the one definition: tag, rehearsal, or the `PADDOCK_DEV_DOWNLOAD=0` that the release
+  workflows set on a tag (a rule-54 run is a branch run: it reads the shared store and the prebuilt tool, decision 383); the guard never reads that flag itself, since setup-rust sets it for any job without a read token too) with a
   `::notice::` that names the trigger, and the action's shell path takes `s3` as `local`; tests: `the_default_on_a_tag_or_release_run_is_the_plain_local_disk`,
   `the_release_paths_shell_steps_never_use_s3`. A job with no secret passed gets one `::notice::` naming that, and its local disk. A job falls back to its local disk, with a `::warning::`, when the store's HTTP health check
   (`/minio/health/live`, 5 s at most) fails, and a failed S3 write never fails a build. A store that hangs in the middle of a job
@@ -323,7 +323,7 @@ third (branches `ci/dev-ci-tier-writer` and `feat/dev-launcher-ci-tier`); until 
 then a build under the host build lock. The download tries the main store (`PADDOCK_DEV_PACKAGES`, default
 `paddock-build-inputs/generic`, written only by `main`) and then, when `PADDOCK_DEV_CI_PACKAGES` is set, the CI tier
 (`paddock-build-ci/generic`, written only by `train/*` runs). ci.yml sets `PADDOCK_DEV_CI_PACKAGES` on every ref but `main` and tags; a
-job with `PADDOCK_DEV_DOWNLOAD=0` (a release) never downloads at all. The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
+job with `PADDOCK_DEV_DOWNLOAD=0` (a tag's jobs and the publish jobs) never downloads at all; a rule-54 run downloads like any branch run (decision 383). The read token is `BUILD_INPUTS_TOKEN` (its bot can read both
 organisations).
 
 | Variable | Meaning |
