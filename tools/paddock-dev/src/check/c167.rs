@@ -1,6 +1,7 @@
-//! C167 (ER-21 class "a test that needs the git history runs in a one-commit checkout": `scripts/npm-audit.test.mjs`'s ER-46 growth test
-//! measures its allow list against the merge base and fails as `not measured: no merge base` when the job checked out one commit; runs
-//! 8327 and 8807). A workflow job that runs those tests, by `npm run test:scripts` or `npm-audit.test` in a step's `run`, or by `./dev ci
+//! C167 (ER-21 class "a test that needs the git history runs in a one-commit checkout": the ER-46 growth test of the npm audit allow list
+//! (it was `scripts/npm-audit.test.mjs`; since the port to `dev audit npm` it is check C195) measures its allow list against the merge base
+//! and fails as `not measured: no merge base` when the job checked out one commit; runs 8327 and 8807). A workflow job that runs those
+//! tests, by `npm run test:scripts` in a step's `run`, or by `./dev ci
 //! run <project> <phase>` whose phase in the project's `paddock.ci.json` runs them, needs (1) an `actions/checkout` step with
 //! `fetch-depth: 0` and (2) the base ref variable in the job's `env` or the running step's `env`. Workflows are read through the shared
 //! YAML tree (`paddock_ci_config::yaml`) and the contracts through their JSON (ER-42); comment lines of a `run` do not count. A workflow
@@ -27,7 +28,7 @@ use std::sync::LazyLock;
 pub const BASE_REF_VAR: &str = concat!("PADDOCK_", "BASE_REF");
 
 static FILE: LazyLock<Regex> = LazyLock::new(|| rx(r"^\.gitea/workflows/[^/]+\.ya?ml$"));
-static GROWTH_TESTS: LazyLock<Regex> = LazyLock::new(|| rx(r"\bnpm run test:scripts\b|\bnpm-audit\.test\b"));
+static GROWTH_TESTS: LazyLock<Regex> = LazyLock::new(|| rx(r"\bnpm run test:scripts\b"));
 static DEV_CI_RUN: LazyLock<Regex> = LazyLock::new(|| rx(r"(?:^|[\s;&|])\./dev ci run (\S+) (\S+)"));
 static CHECKOUT: LazyLock<Regex> = LazyLock::new(|| rx(r"^actions/checkout(@|$)"));
 static INT: LazyLock<Regex> = LazyLock::new(|| rx(r"^[-+]?[0-9]+$"));
@@ -308,7 +309,7 @@ impl Check for C167 {
                     file,
                     1,
                     format!(
-                        "job `{id}` runs scripts/npm-audit.test.mjs's growth test, which needs the git history, but lacks {}: it fails as \"not measured: no merge base\" (runs 8327, 8807)",
+                        "job `{id}` runs `npm run test:scripts`, tests that may need the git history, but lacks {}: it fails as \"not measured: no merge base\" (runs 8327, 8807)",
                         problems.join(" and ")
                     ),
                     fix(),

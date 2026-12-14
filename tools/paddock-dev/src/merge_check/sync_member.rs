@@ -47,6 +47,33 @@ fn member_name(git: &Git, member: Option<&str>) -> Result<String, String> {
         .map_err(|e| e.explain("HEAD is not on a branch, so the member's name is unknown"))
 }
 
+/// The member's commit through the one resolver (decision 364: origin's pushed head, never a local copy), against what this sync is
+/// built on (`basis`: the member's tip before it merged the train, or HEAD before the merge). One `::warning::` line each when a local
+/// branch of the name differs from origin's, when the sync is not built on origin's head (both commits and the fix), or when the name has
+/// no pushed copy; nothing when the sync is built on origin's head.
+fn member_head_line(git: &Git, name: &str, basis: &str) -> Vec<String> {
+    let member = trial_dispatch::member_key(name);
+    let mut lines = Vec::new();
+    match super::member_commit::resolve(git, member) {
+        Err(why) => lines.push(format!(
+            "::warning::merge sync-member: the member's pushed head is not known: {why}"
+        )),
+        Ok(r) => {
+            if let Some(stale) = r.stale_local {
+                lines.push(format!("::warning::merge sync-member: {stale}"));
+            }
+            if r.sha != basis {
+                lines.push(format!(
+                    "::warning::merge sync-member: this sync is built on {}, but {member}'s pushed head is {}: the train merges origin's head. Next step: merge `origin/{member}` here (or push the member), then run this again.",
+                    short(basis),
+                    short(&r.sha)
+                ));
+            }
+        }
+    }
+    lines
+}
+
 /// The member's tip before it merged the train: the first parent of the oldest merge on HEAD's first-parent line that brought the
 /// train in (the train is an ancestor of its second parent and not of its first). `HEAD` itself when no merge did (a fast-forward).
 fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
@@ -215,6 +242,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             String::new()
         }
     )];
+    text.extend(member_head_line(&git, &name, &basis));
     if !own.is_empty() {
         let lead = if after {
             "The train is merged; re-apply the member's work, oldest first".to_string()

@@ -643,12 +643,17 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         },
         &log,
     );
-    log(&ci_scope(ran, false, need, need_whole)
+    let scope_line = ci_scope(ran, false, need, need_whole)
         .with_expected(expected)
         .with_base(need_base)
         .with_inactive(inactive.clone())
         .with_reused(cache_reused)
-        .line());
+        .line();
+    log(&scope_line);
+    // The same line in the plan record's artifact: the plan job's log can be lost or cut short, the artifact is not.
+    if plan_app.is_none() {
+        crate::escape_ci::cmd::add_scope(&scope_line, &mut |l| log(l));
+    }
     if narrow {
         log("narrowed to the packages the change reaches (a member run; the final head's full run tests the rest)");
     }
