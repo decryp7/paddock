@@ -20,12 +20,14 @@ fn fixture() -> Result<tempfile::TempDir, String> {
             ));
         }
     }
-    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&modules, dir.path().join("node_modules")).map_err(|e| e.to_string())?;
+    {
+        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+        std::os::unix::fs::symlink(&modules, dir.path().join("node_modules")).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
     #[cfg(not(unix))]
-    return Err("the fixture links node_modules with a symlink".into());
-    Ok(dir)
+    Err("the fixture links node_modules with a symlink".into())
 }
 
 fn put(dir: &Path, name: &str, text: &str) {
