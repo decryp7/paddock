@@ -99,7 +99,7 @@ test('extra reporters, window size, timeout and extensions are applied', () => {
 test('buildGuard: none by default; ui and ui-dist need uiRoot and fail fast on a stale or missing build', () => {
   assert.doesNotThrow(() => paddockConfig({ ...base, env: {} }));
   assert.throws(() => paddockConfig({ ...base, buildGuard: 'ui', env: {} }), /needs uiRoot/);
-  assert.throws(() => paddockConfig({ ...base, buildGuard: 'ui', uiRoot: '/nonexistent/ui', env: {} }), /rebuild ui: npm run build -w ui/);
+  assert.throws(() => paddockConfig({ ...base, buildGuard: 'ui', uiRoot: '/nonexistent/ui', env: {} }), /rebuild ui: \.\/dev worktree ready --needs ui-dist/);
   assert.doesNotThrow(() => paddockConfig({ ...base, buildGuard: 'ui', uiRoot: '/nonexistent/ui', env: { PW_SKIP_BUILD_GUARD: '1' } }));
 });
 
