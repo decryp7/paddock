@@ -83,11 +83,23 @@ fn registrations_is_the_first_row_planned_for_every_kind_of_change() {
     ] {
         let planned = plan_gates(&plan(), &change(files), &facts());
         let got = ids(&planned);
-        assert_eq!(got.first().map(String::as_str), Some("registrations"), "first for {files:?}: {got:?}");
-        assert_eq!(got.iter().filter(|g| g.as_str() == "registrations").count(), 1, "planned once: {got:?}");
+        assert_eq!(
+            got.first().map(String::as_str),
+            Some("registrations"),
+            "first for {files:?}: {got:?}"
+        );
+        assert_eq!(
+            got.iter().filter(|g| g.as_str() == "registrations").count(),
+            1,
+            "planned once: {got:?}"
+        );
         let row = run_gates(&planned).into_iter().find(|g| g.id == "registrations").unwrap();
         assert!(!row.heavy && row.rank == 0, "a cheap row: it starts before any build");
-        assert_eq!(row.args, ["check", "registrations"], "it runs the one command that reads the registers");
+        assert_eq!(
+            row.args,
+            ["check", "registrations"],
+            "it runs the one command that reads the registers"
+        );
     }
     // The control: a plan with the row moved to the end is not "first".
     let planned = plan_gates(&plan(), &change(&["crates/paddock-proc/src/lib.rs"]), &facts());
