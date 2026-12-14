@@ -55,6 +55,18 @@ per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
 
 [[entry]]
+id = "ready-check-lane-builds"
+path = "a `merge ready-check` lane's build folders, one per workspace: <dev-targets>/wt/ready-check-lane-<k>/<workspace>/target, and its gen-check workspace folders and `worktree build-dir` folders (entries gen-check and worktree-build, found by their owner records)"
+shared_by = "one lane and one workspace: the branches one `merge ready-check` run checks in that lane, then the next run that takes the lane (user decision 368: only a lane's first build is cold)"
+key = "the lane and the workspace; never shared by the lanes, because cargo judges a path crate fresh by mtimes and `reset --hard` keeps the mtime of a file it does not rewrite, so a folder another lane built could pass for this lane's tree (the gen-check defect, train ai)"
+lock = "the lane's lock (`<git common dir>/paddock/ready-check/lane-<k>.lock`, paddock_proc::InstanceLock), held by the run for the lane's whole use: the reset, the merge, every row's build and use, and the cap; cargo's own lock beneath it"
+owner = "./dev merge ready-check (merge_check/ready_check/scratch.rs)"
+cap = "20 GiB per workspace (scratch::CAP_BYTES, the push gates' kept-folder cap; measured 2026-12-12: crates 9.3 to 20 GiB, tools/paddock-dev 11 to 15 GiB, apps/dyno 7.3 GiB; docs/benchmarks.md, \"ready-check lane build folders\"), applied by Lane::cap_builds when the lane is done, still under its lock: the incremental caches first, then the folder"
+eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); the gen-check cap (gen_check::enforce) takes a lane as one unit, its gen-check folder, its in-tree build folders and its other recorded folders together, only under the lane's lock, never while a run holds it; worktree::expiry::held_reason counts a held lane as held for every eviction"
+per_worktree = false
+sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
+
+[[entry]]
 id = "worktree-ready"
 path = "<git dir of the worktree>/paddock-ready/ (ready.lock, and one <prerequisite id>.key stamp: the content key of that prerequisite's last good setup)"
 shared_by = "one worktree: its `worktree add`, `merge sync-member` and `worktree ready` runs (ADR NEW-worktree-ready, user decision 263)"

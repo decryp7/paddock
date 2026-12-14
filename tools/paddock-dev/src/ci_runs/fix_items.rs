@@ -15,7 +15,11 @@ use crate::gates::register::{self, Ahead, Date};
 use crate::registers::LESSONS;
 use std::path::Path;
 
-const REGISTER: &str = "docs/gates.toml";
+pub(crate) const REGISTER: &str = "docs/gates.toml";
+
+/// A register with one entry whose `review_by` is 2026-12-13: near from 2026-12-06 on (the fixture of the filing tests).
+#[cfg(test)]
+pub(crate) const NEAR_REGISTER: &str = "version = 1\n\n[[not_gated]]\nid = \"C06\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-13\napproved = \"user\"\n";
 
 /// One line a comment gives for each item: workflow, run, job (with its id), test and the job's page.
 pub fn lines(workflow: &str, run: u64, items: &[FixItem]) -> Vec<String> {
@@ -368,8 +372,7 @@ mod tests {
                 .unwrap_err()
                 .contains("not measured")
         );
-        let reg = "version = 1\n\n[[not_gated]]\nid = \"C06\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-13\napproved = \"user\"\n";
-        std::fs::write(dir.path().join(REGISTER), reg).unwrap();
+        std::fs::write(dir.path().join(REGISTER), NEAR_REGISTER).unwrap();
         assert_eq!(
             record_review_ahead(dir.path(), Date::parse("2026-12-05").unwrap()).unwrap(),
             0,

@@ -762,7 +762,8 @@ pub fn failure_is_tests(workflow: &str, key: &str, failed_steps: &[String], log:
     {
         return Ok(());
     }
-    static RUNNER: LazyLock<Regex> = LazyLock::new(|| re(r"^failed \(exit \d+\): (?:\S+ )*?(?:cargo nextest run |playwright test|vitest)"));
+    static RUNNER: LazyLock<Regex> =
+        LazyLock::new(|| re(r"^(?:command )?failed \(exit \d+\): (?:\S+ )*?(?:cargo nextest run |playwright test|vitest)"));
     let errs = composite_annotations(log).map_err(StepProblem::Unknown)?;
     match errs.iter().find(|e| !RUNNER.is_match(e)) {
         Some(e) => Err(StepProblem::Other(e.chars().take(120).collect())),
@@ -1663,6 +1664,34 @@ mod tests {
             classify(&job(33271), Ok(CRATE_MACOS), "debrief.yml", &fixture_expected()).scope,
             Scope::Job(_)
         ));
+    }
+
+    #[test]
+    fn a_playwright_command_the_tool_names_with_command_failed_is_a_test_runner() {
+        // Run 10212: `./dev ci run dyno e2e` annotates `::error::command failed (exit 1): <command> (in <dir>) Next step: ...`, the
+        // shell action's own composite `::error::failed (exit N): <command>`; both name a test runner, a lint is none.
+        let steps = vec!["Run ./.gitea/actions/app-gates".to_string()];
+        let log = |annotation: &str| {
+            format!(
+                "2026-12-12T08:42:14.6444567Z ::error::{annotation}\n2026-12-12T08:42:14.6917920Z ##[error]Process completed with exit code 1.\n2026-12-12T08:42:14.7312781Z ##[error]Process completed with exit code 1.\n"
+            )
+        };
+        for ok in [
+            "command failed (exit 1): PW_PORT=$((4359 + E2E_INDEX)) npx playwright test --project=chromium --workers=1 (in apps/dyno/app) Next step: run it",
+            "failed (exit 1): npx playwright test --project=chromium",
+            "command failed (exit 101): cargo nextest run --workspace (in apps/dyno) Next step: run it",
+        ] {
+            assert_eq!(failure_is_tests("ci.yml", "app", &steps, &log(ok)), Ok(()), "{ok}");
+        }
+        for other in [
+            "command failed (exit 1): npx eslint . (in apps/dyno/app) Next step: run it",
+            "failed (exit 101): cargo test --workspace --doc",
+        ] {
+            assert!(
+                matches!(failure_is_tests("ci.yml", "app", &steps, &log(other)), Err(StepProblem::Other(_))),
+                "{other}"
+            );
+        }
     }
 
     #[test]
