@@ -144,3 +144,30 @@ fn c50_an_unreadable_source_is_not_measured_where_the_javascript_read_it_as_empt
     crate::ported::unreadable_or_skip!(d.path(), "apps/a/app/src-tauri/tests/shell.rs");
     crate::ported::blind("c50-blind-source", "C50", d.path());
 }
+
+/// C50 runs in the apps line only, as its JavaScript twin did not run in CI at all (docs/gates.toml `[[not_gated]]` C50, user approved
+/// 2026-11-23, until Dyno's own window start is fixed, ADR 0029): the port keeps that, and it is not blind there. Run as an app, over
+/// the app's own folder, it still finds an app that opens its own main window (positive control, ER-33); the root line does not run it.
+#[test]
+fn c50_runs_in_the_apps_line_only_and_still_finds_an_app_that_opens_its_own_window() {
+    use paddock_dev::check::tree::Tree;
+    use paddock_dev::check::{CheckScope, registry, run_checks_in};
+    let check = registry().into_iter().find(|c| c.id() == "C50").unwrap();
+    assert_eq!(check.scope(), CheckScope::Apps, "C50 stays out of the root conformance line");
+    let d = crate::ported::tree_of(&[
+        ("app/src-tauri/Cargo.toml", CARGO),
+        (
+            "app/src-tauri/src/lib.rs",
+            "fn run() { paddock_window::tauri::start(app, &launch)?; }\n",
+        ),
+    ]);
+    let tree = Tree::open(d.path());
+    let opts = crate::ported::options("C50", d.path(), "dyno");
+    let report = run_checks_in(&tree, &opts, &registry()).unwrap().json();
+    let own_window = report["findings"].as_array().unwrap().iter().any(|f| {
+        f["severity"] == "error"
+            && f["file"] == "app/src-tauri/Cargo.toml"
+            && f["message"].as_str().unwrap().contains("opens its own main window")
+    });
+    assert!(own_window, "{report}");
+}
