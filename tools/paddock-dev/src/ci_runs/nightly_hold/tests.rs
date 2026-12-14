@@ -282,7 +282,7 @@ fn a_recorded_commit_is_read_back_and_an_old_branch_only_record_still_reads() {
 fn repo() -> (tempfile::TempDir, String, String) {
     let template = paddock_testkit::git_fixture::template("nightly-ack-landed", include_str!("tests.rs"), |build, _ready| {
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git")
+            let out = crate::git_env::git()
                 .args([
                     "-c",
                     "user.name=t",
