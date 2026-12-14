@@ -1274,7 +1274,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         })?;
         let until = if ms < 0.0 { 0 } else { (ms / 1000.0).floor() as u64 };
         let mut probe = UntilProbe { text: text.clone() };
-        wait_until(&mut probe, until, clock, max, interval, log)?
+        wait_until(&mut probe, until, clock, max, interval, log)
     } else {
         return Err(usage(
             "say what to wait for: --plock, --pid, --file with --line, --ci-run, or --until.".into(),
