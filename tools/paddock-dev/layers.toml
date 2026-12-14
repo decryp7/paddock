@@ -27,6 +27,7 @@ modules = [
     "http",
     "input_hash",
     "job_outcome",
+    "light",
     "log_text",
     "nextest_log",
     "npm_allow",
