@@ -66,7 +66,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C43 | sticky table headers stay above their rows | both | gate | all | ported |
 | C45 | Dialog contracts use the dialog_callable markers, never the hidden constructors | both | gate | all | ported |
 | C48 | Apps on the shared shell grant their dialog windows paddock-shell:dialog | both | gate | all | ported |
-| C50 | Every app on the shell lets the shell open its start, and tests it | both | gate | all | ported |
+| C50 | Every app on the shell lets the shell open its start, and tests it | both | report-only | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C54 | Work a person waits for never runs at an OS starvable background level | both | gate | all | ported |
 | C56 | Every app reads the build commit and date under the names build-env sets | both | gate | all | ported |

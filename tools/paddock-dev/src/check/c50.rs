@@ -13,7 +13,7 @@
 use super::finding::Finding;
 use super::jsre::{is_js_space, rx};
 use super::record::Precondition;
-use super::{Check, CheckOutput, Control, Ctx};
+use super::{Check, CheckOutput, Control, Ctx, Mode};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -152,6 +152,12 @@ impl Check for C50 {
 
     fn title(&self) -> &'static str {
         "Every app on the shell lets the shell open its start, and tests it"
+    }
+
+    /// Report-only while Dyno's own window start stands (ADR 0029; docs/gates.toml [[not_gated]] C50, user approved 2026-11-23): the
+    /// JavaScript twin was not on the conformance line for that reason, so the port keeps it from failing a run (ER-41).
+    fn mode(&self) -> Mode {
+        Mode::ReportOnly
     }
 
     fn control(&self) -> Control {

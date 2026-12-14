@@ -215,6 +215,7 @@ jobs:
     env:
       # Only a tag builds the tool from source (ADR 0022); a manual or rule-54 run of this check takes the prebuilt tool (decision 383).
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
