@@ -93,6 +93,12 @@ pub struct FakeLoad(
 );
 
 impl FakeLoad {
+    /// What "idle" means in every test: a 15-minute load of 1.0, far under the cores of the test rig (16) and under every threshold.
+    pub const IDLE: f64 = 1.0;
+    /// What "busy" means in every test: a 15-minute load of 15.0 on the rig's 16 cores, so the cores allow one full slot only; the
+    /// quick lane is admitted by idle CPU and memory, not by this load ([`cheap_admitted`]).
+    pub const BUSY: f64 = 15.0;
+
     /// A load of `one` (the other averages equal it), 100 % idle and 64 GiB of memory available.
     pub fn new(one: f64) -> FakeLoad {
         FakeLoad(

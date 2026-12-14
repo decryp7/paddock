@@ -91,7 +91,7 @@ impl Rig {
             dir: tempfile::tempdir().expect("tempdir"),
             clock,
             procs: Arc::new(FakeProcs::new()),
-            load: Arc::new(FakeLoad::new(1.0)),
+            load: Arc::new(FakeLoad::new(FakeLoad::IDLE)),
             store,
             in_memory,
         }

@@ -45,7 +45,7 @@ fn two_jobs_run_together_at_low_load_and_one_at_a_time_at_high_load() {
 
     // High: the 5-minute load fills the cores: the second waits until the first is done.
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let (a, b) = (rig.agent_with(21, cfg.clone()), rig.agent_with(22, cfg));
     let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
     let mut hb = Acquirer::new(&b.h, req("B")).unwrap();
@@ -131,7 +131,7 @@ fn a_container_run_is_alone_and_nothing_starts_beside_it() {
 #[test]
 fn a_waiter_holds_a_ticket_and_never_a_slot() {
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let (a, b, c) = (
         rig.agent_with(71, cfg.clone()),
         rig.agent_with(72, cfg.clone()),
@@ -154,7 +154,7 @@ fn a_waiter_holds_a_ticket_and_never_a_slot() {
         "the waiters hold tickets"
     );
     // The load drops: the head of the queue takes the second slot at once; the next takes one when a holder ends (at most two).
-    rig.load.set(1.0);
+    rig.load.set(FakeLoad::IDLE);
     assert_eq!(hb.poll(), Poll::Held);
     assert_eq!(hc.poll(), Poll::Waiting);
     ha.release();
@@ -164,7 +164,7 @@ fn a_waiter_holds_a_ticket_and_never_a_slot() {
 #[test]
 fn the_wait_line_names_the_limit() {
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let (a, b) = (rig.agent_with(81, cfg.clone()), rig.agent_with(82, cfg));
     let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
     let mut hb = Acquirer::new(&b.h, req("B")).unwrap();
@@ -312,7 +312,7 @@ fn a_taker_that_finds_more_holders_than_the_load_allows_steps_back_unless_it_is_
     let keep = kept.clone();
     *a.h.faults.after_take.lock().unwrap() = Some(Box::new(move || {
         // The load rose, and an older holder is there beside A.
-        load.set(15.0);
+        load.set(FakeLoad::BUSY);
         let held = planted.plant_slot(
             2,
             &format!(
@@ -332,7 +332,7 @@ fn a_taker_that_finds_more_holders_than_the_load_allows_steps_back_unless_it_is_
     let kept2 = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let keep2 = kept2.clone();
     *b.h.faults.after_take.lock().unwrap() = Some(Box::new(move || {
-        load.set(15.0);
+        load.set(FakeLoad::BUSY);
         let held = planted.plant_slot(2, &format!("96\nstart\nY\n{}\n/w\ncargo test\n", now));
         keep2.lock().unwrap().push(held);
     }));
@@ -498,7 +498,7 @@ fn a_drain_owner_behind_the_head_still_takes_the_machine_when_it_is_free() {
         rig.agent_with(143, cfg),
     );
     // A busy machine (the load keeps it to one step at a time): A runs, the head H and, behind it, a container run C wait.
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
     assert_eq!(ha.poll(), Poll::Held);
     let mut hh = Acquirer::new(&h.h, req("H")).unwrap();
@@ -568,7 +568,7 @@ impl Sim {
         Sim {
             clock,
             procs: Arc::new(FakeProcs::new()),
-            load: Arc::new(FakeLoad::new(1.0)),
+            load: Arc::new(FakeLoad::new(FakeLoad::IDLE)),
             store: Arc::new(Recording {
                 inner,
                 seen: Arc::clone(seen),
@@ -844,7 +844,7 @@ fn a_wait_for_cycle_is_reported_naming_its_members_and_the_drain_owner_withdraws
                 .old_drain_rule
                 .store(old_rule, std::sync::atomic::Ordering::SeqCst);
         }
-        rig.load.set(15.0);
+        rig.load.set(FakeLoad::BUSY);
         let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
         assert_eq!(ha.poll(), Poll::Held);
         let mut hh = Acquirer::new(&h.h, req("H")).unwrap();

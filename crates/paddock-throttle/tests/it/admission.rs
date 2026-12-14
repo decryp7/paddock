@@ -4,8 +4,8 @@
 use crate::helpers::*;
 use paddock_throttle::config::Config;
 use paddock_throttle::gate::{
-    CHEAP_LANE, CHEAP_SECS, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB, MEMORY_RESERVE_MB, Pressure,
-    allowed_slots, cheap_admitted,
+    CHEAP_LANE, CHEAP_SECS, FakeLoad, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB, MEMORY_RESERVE_MB,
+    Pressure, allowed_slots, cheap_admitted,
 };
 use paddock_throttle::history::{History, KEEP_PER_ROW, Line, MAX_LINES, trimmed};
 use paddock_throttle::lock::{Acquirer, Poll, Request};
@@ -150,31 +150,45 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
     );
 }
 
+/// The quick lane's places as a count: every test below derives its numbers from `CHEAP_LANE`, never a literal (the lane went from 2 to 4
+/// and broke tests that had counted two). The tests that run two quick rows at once need a lane of at least two.
+const LANE: usize = CHEAP_LANE as usize;
+const _: () = assert!(LANE >= 2, "the quick-lane tests run two quick rows at once");
+
 #[test]
-fn two_quick_rows_run_together_beside_a_long_step_at_a_high_15_minute_load() {
-    // The load fills the cores (one full slot only), a long step holds it: the quick rows still go.
+fn a_full_quick_lane_of_rows_runs_together_beside_a_long_step_at_a_high_15_minute_load() {
+    // The load fills the cores (one full slot only), a long step holds it: the quick rows still go, as many as the lane has places.
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
-    let ags: Vec<_> = (41..46).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    rig.load.set(FakeLoad::BUSY);
+    let ags: Vec<_> = (41..41 + LANE as u32 + 2)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut q1 = Acquirer::new(&ags[1].h, quick("Q1")).unwrap();
-    let mut q2 = Acquirer::new(&ags[2].h, quick("Q2")).unwrap();
-    let mut q3 = Acquirer::new(&ags[3].h, quick("Q3")).unwrap();
-    assert_eq!(q1.poll(), Poll::Held);
-    assert_eq!(q2.poll(), Poll::Held, "two quick rows at once");
-    assert_eq!(rig.held("throttle-cheap"), CHEAP_LANE as usize);
+    let mut quick_rows: Vec<_> = (1..=LANE + 1)
+        .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
+        .collect();
+    let (lane, over) = quick_rows.split_at_mut(LANE);
+    for (i, q) in lane.iter_mut().enumerate() {
+        assert_eq!(
+            q.poll(),
+            Poll::Held,
+            "quick row {} of {LANE} fits the lane",
+            i + 1
+        );
+    }
+    assert_eq!(rig.held("throttle-cheap"), LANE);
     assert_eq!(
-        q3.poll(),
+        over[0].poll(),
         Poll::Waiting,
         "the quick lane has {CHEAP_LANE} places"
     );
-    q1.release();
-    assert_eq!(q3.poll(), Poll::Held, "a place came free");
+    lane[0].release();
+    assert_eq!(over[0].poll(), Poll::Held, "a place came free");
 
     // Control: the same rows with no history are not quick and wait for the one slot.
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let ags: Vec<_> = (51..55).map(|p| rig.agent_with(p, cfg.clone())).collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
@@ -190,7 +204,7 @@ fn two_quick_rows_run_together_beside_a_long_step_at_a_high_15_minute_load() {
 #[test]
 fn a_quick_row_overtakes_a_queued_long_one() {
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let ags: Vec<_> = (61..66).map(|p| rig.agent_with(p, cfg.clone())).collect();
     let mut holder = Acquirer::new(&ags[0].h, long("H")).unwrap();
     assert_eq!(holder.poll(), Poll::Held);
@@ -215,7 +229,7 @@ fn a_quick_row_overtakes_a_queued_long_one() {
 
     // Control: a row with no history queues behind the long one (position 3 of 3 here: first in, first out).
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     let ags: Vec<_> = (71..75).map(|p| rig.agent_with(p, cfg.clone())).collect();
     let mut holder = Acquirer::new(&ags[0].h, long("H")).unwrap();
     assert_eq!(holder.poll(), Poll::Held);
@@ -239,7 +253,7 @@ fn a_quick_row_is_not_admitted_when_the_memory_or_the_cpu_is_short() {
         (Some(64 * 1024), None),
     ] {
         let (rig, cfg) = rig_with(5);
-        rig.load.set(15.0);
+        rig.load.set(FakeLoad::BUSY);
         rig.load.set_memory_mb(memory);
         rig.load.set_idle(idle);
         let (a, b) = (rig.agent_with(81, cfg.clone()), rig.agent_with(82, cfg));
@@ -292,47 +306,53 @@ fn a_quick_row_never_starts_beside_a_container_run_and_a_container_run_waits_for
 
 #[test]
 fn no_waiter_holds_a_slot_not_even_a_quick_one() {
+    // Two quick rows more than the lane has places for wait, and so does one long step.
+    const WAITING_QUICK: usize = 2;
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
-    let ags: Vec<_> = (101..107).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    rig.load.set(FakeLoad::BUSY);
+    let ags: Vec<_> = (101..101 + (LANE + WAITING_QUICK) as u32 + 2)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut qs: Vec<_> = (1..=4)
+    let mut qs: Vec<_> = (1..=LANE + WAITING_QUICK)
         .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
         .collect();
-    let mut long_waiter = Acquirer::new(&ags[5].h, long("W")).unwrap();
+    let mut long_waiter = Acquirer::new(&ags[LANE + WAITING_QUICK + 1].h, long("W")).unwrap();
     let polls: Vec<_> = qs.iter_mut().map(Acquirer::poll).collect();
-    assert_eq!(
-        polls.iter().filter(|p| **p == Poll::Held).count(),
-        CHEAP_LANE as usize
-    );
+    assert_eq!(polls.iter().filter(|p| **p == Poll::Held).count(), LANE);
     assert_eq!(long_waiter.poll(), Poll::Waiting);
-    // Folders that hold a step: the full slot and the quick lane's places, and nothing for the three that wait.
-    assert_eq!(rig.held("throttle-"), 1 + CHEAP_LANE as usize);
+    // Folders that hold a step: the full slot and the quick lane's places, and nothing for the waiters.
+    assert_eq!(rig.held("throttle-"), 1 + LANE);
     assert_eq!(
         rig.count("pitcrew-heavy.ticket."),
-        2 + 1,
-        "the two quick rows that wait and the long one hold tickets"
+        WAITING_QUICK + 1,
+        "the quick rows that wait and the long one hold tickets"
     );
     // A waiter that is stopped leaves nothing behind.
     drop(long_waiter);
-    assert_eq!(rig.count("pitcrew-heavy.ticket."), 2);
+    assert_eq!(rig.count("pitcrew-heavy.ticket."), WAITING_QUICK);
 }
 
 #[test]
 fn a_quick_row_waits_its_turn_when_the_lane_is_full_and_the_queue_still_moves() {
     // The head of the queue is a long step: it takes the full slot the moment the holder is done, whatever quick rows run.
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
-    let ags: Vec<_> = (111..116).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    rig.load.set(FakeLoad::BUSY);
+    let ags: Vec<_> = (111..111 + LANE as u32 + 3)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut h = Acquirer::new(&ags[0].h, long("H")).unwrap();
     assert_eq!(h.poll(), Poll::Held);
     let mut head = Acquirer::new(&ags[1].h, long("HEAD")).unwrap();
     assert_eq!(head.poll(), Poll::Waiting);
-    let mut q1 = Acquirer::new(&ags[2].h, quick("Q1")).unwrap();
-    let mut q2 = Acquirer::new(&ags[3].h, quick("Q2")).unwrap();
-    assert_eq!(q1.poll(), Poll::Held);
-    assert_eq!(q2.poll(), Poll::Held);
+    // The lane is full: one quick row per place.
+    let mut lane: Vec<_> = (0..LANE)
+        .map(|i| Acquirer::new(&ags[2 + i].h, quick(&format!("Q{i}"))).unwrap())
+        .collect();
+    for q in &mut lane {
+        assert_eq!(q.poll(), Poll::Held);
+    }
     h.release();
     assert_eq!(
         head.poll(),
@@ -344,7 +364,7 @@ fn a_quick_row_waits_its_turn_when_the_lane_is_full_and_the_queue_still_moves() 
 #[test]
 fn the_admission_decision_is_logged_with_what_the_rule_saw() {
     let (rig, cfg) = rig_with(5);
-    rig.load.set(15.0);
+    rig.load.set(FakeLoad::BUSY);
     rig.load.set_memory_mb(Some(9000));
     let (a, b) = (rig.agent_with(121, cfg.clone()), rig.agent_with(122, cfg));
     let mut l = Acquirer::new(&a.h, long("L")).unwrap();
