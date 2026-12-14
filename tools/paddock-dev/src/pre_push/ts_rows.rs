@@ -23,7 +23,7 @@ pub const READY_NODE_MODULES: &str = "node-modules";
 /// One TypeScript project of the push: an Angular workspace the plan reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TsProject {
-    /// `ui` or `apps/<app>`: the row's id suffix, and what [`gates::inactive_app`] reads.
+    /// `ui` or `apps/<app>`: the row's id suffix.
     pub id: String,
     /// The Angular workspace folder, repository-relative (`ui`, `apps/dyno/app`): the rows run in it.
     pub dir: String,
@@ -193,13 +193,8 @@ pub fn rows(change: &Change, facts: &Facts) -> Vec<Planned> {
             format!("eslint {}", p.id),
             format!("playwright-list {}", p.id),
         ];
-        if let Some(app) = gates::inactive_app(facts, &p.id) {
-            out.extend(ids.into_iter().map(|id| Planned::Skip {
-                id,
-                reason: SkipReason::InactiveApp(app.clone()),
-            }));
-            continue;
-        }
+        // An inactive app's rows run too (decision 415, amended): CI runs nothing of it, so this is the only place a type error, a lint
+        // error or a config that does not load is seen before the train (as decisions 218 and 229 did for Clippy).
         if let Some(reason) = &facts.ts.not_ready {
             out.extend(ids.into_iter().map(|id| Planned::NotMeasured {
                 id,

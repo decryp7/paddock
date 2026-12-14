@@ -104,17 +104,29 @@ fn eslint_is_skipped_when_no_typescript_file_of_the_project_changed_but_the_conf
 }
 
 #[test]
-fn an_inactive_app_is_named_and_left_out_never_a_pass() {
+fn a_push_reaching_an_inactive_app_plans_its_three_rows() {
     let mut f = with(vec![project("apps/dyno", "apps/dyno/app"), project("ui", "ui")]);
     f.inactive = Ok(BTreeSet::from(["dyno".to_string()]));
     let rows = ts_rows::rows(&change(&["apps/dyno/app/src/a.ts"]), &f);
     let ids = ids(&rows);
     assert_eq!(
         &ids[..3],
-        ["skip tsc apps/dyno", "skip eslint apps/dyno", "skip playwright-list apps/dyno"]
+        ["run tsc apps/dyno", "run eslint apps/dyno", "run playwright-list apps/dyno"],
+        "decision 415, amended: CI runs nothing of an inactive app, so its rows run here"
     );
     assert!(ids[3].starts_with("run tsc ui"), "{ids:?}");
-    assert!(matches!(&rows[0], Planned::Skip { reason: SkipReason::InactiveApp(a), .. } if a == "dyno"));
+    // Through the whole planner and the row table too, not only the module's own function.
+    let planned = plan_gates(
+        &json!({"apps": ["dyno"], "kinds": {"dyno": ["ui"]}}),
+        &change(&["apps/dyno/app/src/a.ts"]),
+        &f,
+    );
+    for id in ["tsc apps/dyno", "eslint apps/dyno", "playwright-list apps/dyno"] {
+        assert!(
+            planned.iter().any(|p| matches!(p, Planned::Run(g) if g.id == id)),
+            "{id}: {planned:?}"
+        );
+    }
 }
 
 #[test]

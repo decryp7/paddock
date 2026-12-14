@@ -4282,8 +4282,8 @@ Added to the gates: one row, planned only for an inactive app's declared audit, 
 What the three rows cost: `tsc <project>`, `eslint <project>` and `playwright-list <project>`. Method: `./dev check --pre-push --all-apps --only
 tsc,eslint,playwright-list --files <a ui file, a Dyno file>` on the Mac mini, a loaded shared machine (5-minute load 15 to 19, `uptime` before the run),
 one run, every row through throttle; the figures are throttle's `run s` of each row (`pre-push: <row>: queued Q s, ran R s`), never the wall time of the
-push, and queue time is apart. One run, not interleaved, so a guide and not a claim (ER-28). `--all-apps` because only `ui` is an active app
-(docs/ci-active-apps.toml); an inactive app's rows are skipped by name in a normal push.
+push, and queue time is apart. One run, not interleaved, so a guide and not a claim (ER-28). `--all-apps` was passed for this run;
+since 2026-12-15 an inactive app's rows run in a normal push too (only `ui` is active, docs/ci-active-apps.toml; the rows cost seconds).
 
 | project | tsc (tsconfigs) | eslint (1 changed file) | playwright-list (configs) |
 | --- | --- | --- | --- |
