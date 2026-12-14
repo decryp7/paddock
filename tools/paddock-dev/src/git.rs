@@ -64,6 +64,44 @@ pub struct Out {
     pub stderr: String,
 }
 
+/// The git configuration key of the lessons merge driver (`merge=lessons`); `./dev hooks install` sets it in a worktree.
+pub const LESSONS_DRIVER_KEY: &str = "merge.lessons.driver";
+/// The git configuration key of the append merge driver (`merge=append`); `./dev hooks install` sets it in a worktree.
+pub const APPEND_DRIVER_KEY: &str = "merge.append.driver";
+
+/// The arguments of git's own merge of `a` and `b` (`git merge-tree`, `flags` after `merge-tree`): the one definition every merge
+/// reading of the tools uses (decisions 337 and 408: two checks of one merge give one answer): the trial's tree
+/// ([`crate::ci_runs::trial`]), the merge check's preview of a branch and its reading of git's merge of a commit's parents
+/// ([`Git::auto_merge`]).
+///
+/// A clone with no checkout and no configuration reads no `.gitattributes` and knows no merge driver, so a file whose two sides each
+/// appended a section (`docs/benchmarks.md`, `docs/lessons.md`: `merge=lessons`; `CHANGELOG.md`: `merge=append`) would merge another
+/// way than it does in a worktree. `--attr-source` reads the attributes from `a`, the tree the branch is merged onto (the branch
+/// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge lessons-driver`, and
+/// `exe merge append-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
+/// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
+pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    if let Some(exe) = exe {
+        let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
+        args.extend([
+            "-c".to_string(),
+            format!("{LESSONS_DRIVER_KEY}={quoted} merge lessons-driver %O %A %B"),
+            "-c".to_string(),
+            format!("{APPEND_DRIVER_KEY}={quoted} merge append-driver %O %A %B %P"),
+        ]);
+    }
+    args.extend(["--attr-source", a, "merge-tree"].map(String::from));
+    args.extend(flags.iter().map(|f| f.to_string()));
+    args.extend([a.to_string(), b.to_string()]);
+    args
+}
+
+/// The tool's own program for a merge driver: this process's executable, `None` in a test program (see `tool_cache::self_exe`).
+pub fn driver_exe() -> Option<String> {
+    crate::tool_cache::self_exe().ok().and_then(|p| p.to_str().map(String::from))
+}
+
 /// What git's own merge of two parents gives.
 #[derive(Debug, Default)]
 pub struct AutoMerge {
@@ -293,7 +331,8 @@ impl<'a> Git<'a> {
     /// as conflicted (exit status 1 is an answer here). A conflicted path's blob in the tree is not a merge result: for a text
     /// file it holds conflict markers, for a binary file it is parent 1's version.
     pub fn auto_merge(&self, a: &str, b: &str) -> Result<AutoMerge, String> {
-        let out = self.run(&["merge-tree", "--write-tree", "-z", "--no-messages", a, b], true)?;
+        let args = merge_tree_args(driver_exe().as_deref(), a, b, &["--write-tree", "-z", "--no-messages"]);
+        let out = self.run(&args.iter().map(String::as_str).collect::<Vec<_>>(), true)?;
         let text = String::from_utf8_lossy(&out).into_owned();
         let mut tokens = text.split('\0');
         let tree = tokens
