@@ -101,8 +101,9 @@ cmd_key() {
   # `./dev --wrapper-hash` prints the hash and `clean` or `dirty` on standard output (two lines; the inputs line is on standard error).
   # Reading line 2 and 3 here once made every Linux job miss the cache without a word (run 8509). A shape that is not exactly that is
   # an error, never a quiet miss (ER-33): the tool then builds in every job and the cost is invisible.
-  if ! lines="$("${dev[@]}" --wrapper-hash 2>/dev/null)"; then
-    echo "::error::dev-tool-cache: ./dev --wrapper-hash failed (no Rust compiler runs here?). Next step: run the setup-rust action's toolchain step before this one, then ./dev --wrapper-hash in the job to see why."
+  errlog="$(mktemp)"
+  if ! lines="$("${dev[@]}" --wrapper-hash 2>"$errlog")"; then
+    echo "::error::dev-tool-cache: ./dev --wrapper-hash failed (no Rust compiler runs here?): $(tail -n 5 "$errlog" | tr '\n' ' '). Next step: run the setup-rust action's toolchain step before this one, then ./dev --wrapper-hash in the job to see why."
     exit 1
   fi
   hash="$(printf '%s\n' "$lines" | sed -n 1p)"
@@ -127,9 +128,9 @@ cmd_verify() {
   # run of ./dev printed. An earlier step of the job may have built the tool already (run 8576), and a log of "no build" then said "hit".
   local hit="${1:-}" matched="${2:-}" hash log said embedded state save=false outcome
   outcome="$(bash "$here/cache-report.sh" outcome "$hit" "$matched")"
-  hash="$("${dev[@]}" --wrapper-hash 2>/dev/null | sed -n 1p)"
-  [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dev-tool-cache: ./dev gave no hash. Next step: run ./dev --wrapper-hash in the job to see why."; exit 1; }
   log="$(mktemp)"
+  hash="$("${dev[@]}" --wrapper-hash 2>"$log" | sed -n 1p)"
+  [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::dev-tool-cache: ./dev gave no hash: $(tail -n 5 "$log" | tr '\n' ' '). Next step: run ./dev --wrapper-hash in the job to see why."; exit 1; }
   # ./dev runs the binary only when it runs and is for this hash; otherwise it downloads or builds one (and says so).
   said="$("${dev[@]}" self hash --json 2>"$log")" || { cat "$log" >&2; echo "::error::dev-tool-cache: ./dev self hash failed (above). Next step: ./dev cannot build the tool in this job; fix that first."; exit 1; }
   cat "$log" >&2
