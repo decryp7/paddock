@@ -51,6 +51,41 @@ fn subject_target(message: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
+/// The branch a hand-made pull-out names in its subject, `revert: pull <branch> from <train>` (what an integrator writes when a train
+/// takes a member out again, user decision 407): the first line only, and only for a message with no `This reverts commit` line.
+pub(crate) fn pull_subject_branch(message: &str) -> Option<String> {
+    if !trailer_targets(message).is_empty() {
+        return None;
+    }
+    let first = message.lines().next()?.trim();
+    let rest = first.strip_prefix("revert: pull ")?;
+    let (name, _) = rest.split_once(" from ")?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The newest merge on the first-parent line before `from` that brought in `branch` (its `Paddock-Member`, else its subject): the merge a
+/// `revert: pull <branch> from ...` took out.
+fn pulled_merge(git: &Git, from: &str, branch: &str) -> Result<Option<String>, String> {
+    let log = git.text(&[
+        "log",
+        "--first-parent",
+        "--merges",
+        &format!("--format=%H%x00%s%x00{TRAILERS_FORMAT}%x01"),
+        &format!("{from}^"),
+    ])?;
+    for rec in log.split('\u{1}') {
+        let mut f = rec.trim_start().splitn(3, '\0');
+        let (Some(sha), Some(subject), Some(block)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        if merge_member(subject, block).branch == branch {
+            return Ok(Some(sha.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// The commits whose revert is still in force: `(reverted, reverter)` from `edges`, `(reverter, reverted)` pairs of full shas.
 /// A commit is reverted when some reverter of it is itself not reverted; so a revert-of-revert re-lands the work, however deep the
 /// chain. The walk is by memo; a cycle (impossible in a real history) counts as not reverted.
@@ -243,6 +278,17 @@ fn find(git: &Git, target: &str, member: &str) -> Result<Found, String> {
             }
         }
     }
+    for c in &commits {
+        if let Some(name) = pull_subject_branch(&c.message) {
+            match pulled_merge(git, &c.sha, &name)? {
+                Some(full) => edges.push((c.sha.clone(), full)),
+                None => unresolved.push(format!(
+                    "{} pulls {name}, and no merge of it is on the line before it",
+                    short(&c.sha)
+                )),
+            }
+        }
+    }
     let position: HashMap<&str, usize> = commits.iter().enumerate().map(|(i, c)| (c.sha.as_str(), i)).collect();
     let mut reverted = Vec::new();
     // In the order of `member..target` (newest first there), not by sha: the output order is the history's order.
@@ -364,6 +410,21 @@ mod tests {
 
     fn edge(reverter: &str, reverted: &str) -> (String, String) {
         (reverter.to_string(), reverted.to_string())
+    }
+
+    #[test]
+    fn a_pull_subject_names_the_branch_and_only_without_the_trailer() {
+        assert_eq!(
+            pull_subject_branch("revert: pull chore/x from train bl\n\nwhy").as_deref(),
+            Some("chore/x")
+        );
+        assert_eq!(pull_subject_branch("revert: pull chore/x"), None, "no train named");
+        assert_eq!(pull_subject_branch("revert: something else from a"), None);
+        assert_eq!(
+            pull_subject_branch("revert: pull chore/x from t\n\nThis reverts commit abcdef1234567."),
+            None,
+            "git's own line wins"
+        );
     }
 
     #[test]
