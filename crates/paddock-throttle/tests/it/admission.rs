@@ -98,9 +98,11 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
         load15: Some(0.0),
         idle: Some(100.0),
         memory_mb,
+        idle_prev: Some(100.0),
+        recent_steps: 0,
     };
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(64 * 1024)), false),
+        allowed_slots(5, 14, &p(Some(64 * 1024)), 0, false),
         MAX_AUTO_SLOTS
     );
     assert_eq!(
@@ -108,6 +110,7 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB)),
+            0,
             false
         ),
         2
@@ -117,16 +120,17 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB - 1)),
+            0,
             false
         ),
         1
     );
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(0)), false),
+        allowed_slots(5, 14, &p(Some(0)), 0, false),
         1,
         "never below one: the first step runs"
     );
-    assert_eq!(allowed_slots(5, 14, &p(None), false), 1);
+    assert_eq!(allowed_slots(5, 14, &p(None), 0, false), 1);
     // A quick row needs a step's memory above the reserve and an idle CPU; the 15-minute load does not matter.
     assert!(cheap_admitted(14, &p(Some(64 * 1024)), false));
     assert!(!cheap_admitted(14, &p(Some(FEW)), false));
@@ -334,13 +338,16 @@ fn a_quick_row_never_starts_beside_a_container_run_and_a_container_run_waits_for
 fn no_waiter_holds_a_slot_not_even_a_quick_one() {
     let (rig, cfg) = rig_with(5);
     rig.load.set(15.0);
-    let ags: Vec<_> = (101..107).map(|p| rig.agent_with(p, cfg.clone())).collect();
+    let ags: Vec<_> = (101..)
+        .take(CHEAP_LANE as usize + 4)
+        .map(|p| rig.agent_with(p, cfg.clone()))
+        .collect();
     let mut l = Acquirer::new(&ags[0].h, long("L")).unwrap();
     assert_eq!(l.poll(), Poll::Held);
-    let mut qs: Vec<_> = (1..=4)
+    let mut qs: Vec<_> = (1..=CHEAP_LANE as usize + 2)
         .map(|i| Acquirer::new(&ags[i].h, quick(&format!("Q{i}"))).unwrap())
         .collect();
-    let mut long_waiter = Acquirer::new(&ags[5].h, long("W")).unwrap();
+    let mut long_waiter = Acquirer::new(&ags[CHEAP_LANE as usize + 3].h, long("W")).unwrap();
     let polls: Vec<_> = qs.iter_mut().map(Acquirer::poll).collect();
     assert_eq!(
         polls.iter().filter(|p| **p == Poll::Held).count(),

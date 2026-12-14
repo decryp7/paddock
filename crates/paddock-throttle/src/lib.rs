@@ -27,6 +27,7 @@ pub mod places;
 pub mod probe;
 pub mod procs;
 pub mod record;
+pub mod replay;
 pub mod runner;
 pub mod slotfile;
 pub mod status;

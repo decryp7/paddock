@@ -4519,3 +4519,34 @@ ER-24 says to start agents from the 15-minute load, idle CPU and free memory, ne
 4. Measure before changing: replay the day's log (the admit events carry load, idle, memory and waited seconds) against the new rule to count the slot-seconds it would have opened, then one interleaved A/B day on rows per hour (ER-28), since the README's own measurement is that a third slot lowered throughput.
 
 Common practice: make and ninja admit by a load brake (`-l`) with a job count that does not move; Bazel `--local_resources` by a resource budget. Both are budgets, not a trailing average, which matches the counting in item 1. Cost: about 1 agent-day for the rule and its model tests, 1 for the replay and the A/B day. Risk: two builds at 8 cores each while a test run of another agent is just starting; the hysteresis and the reservation are what keep that bounded.
+
+## Free-core admission: replay of 2026-12-14 (feat/throttle-free-core-admission, decision 420)
+
+Rule built (`gate::allowed_slots`, README "Slots follow the load"): the steps running keep their slots; one more opens per `cpus / 2`
+free cores (`cpus x idle`, minus `cpus / 2` for each step admitted less than `RAMP_SECS` = 20 s ago); idle is the lower of two readings a
+poll apart (a first poll opens nothing); a 5-minute load of `LOAD5_BRAKE_SHARE` (2.0) x cores or more opens nothing; memory unchanged;
+unknown readings open nothing and evict nothing. **Deviation from the approved formula `1 + floor(free_cores / CORES_PER_SLOT)`:** the
+step size is `cpus / MAX_AUTO_SLOTS` (7 of 14), not `CORES_PER_SLOT` (2.0). The count is capped at 2 and each of two steps gets 7 threads
+(ER-48), so a second step needs the half of the machine it will use; with 2.0, 2 free cores would open it. The replay compares both.
+
+Tool: `cargo run -p paddock-throttle --example replay -- <log>` (`replay.rs`: the shipped `allowed_slots_with` over the "the lock is held"
+wait lines; tests in the module). Source: `throttle.2026-12-14.log` (copied about 15:20 UTC), 900 runs admitted to a full slot, 552 with
+head-of-queue wait lines.
+
+| step size | runs waited >= 60 s | recorded wait | predicted wait | runs let in earlier | longest |
+|---|---|---|---|---|---|
+| `CORES_PER_SLOT` 2.0 | 649 | 728,016 s | 679,616 s (-6.6%) | 208 | 6,413 s to 5,882 s |
+| `cpus / 2` (7.0, shipped) | 649 | 728,016 s | 688,693 s (-5.4%) | 153 | 6,413 s to 5,946 s |
+
+Reading it: this is a floor, not the gain. A wait line is written once a minute and only while the run is the head of the queue, so a
+run is let in at its second quiet look at the earliest; runs behind others show no looks while they queue; and a run let in earlier frees
+nobody else's queue in the replay (nothing is simulated). Part of the day had a 5-minute load above the brake of 28 (the 1-minute load
+reached 170 while many agents built), where the rule keeps one step by design. So the log supports at least 5 to 7% of the recorded
+queue time; the real effect is measured by the next step.
+
+**Next step: the interleaved A/B day after this lands** (old rule against new, alternating by hour on the same machine, ER-28): queue wait
+per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; recorded here.
+
+Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
+samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
+it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).

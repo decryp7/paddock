@@ -3,7 +3,8 @@
 //! `1/n` of the test threads through its environment, so steps times threads stay within the cores. Fake loads only (ER-14).
 use crate::helpers::*;
 use paddock_throttle::gate::{
-    MAX_AUTO_SLOTS, Pressure, StepThreads, allowed_slots, slot_load_limit, step_env, step_threads,
+    LOAD5_BRAKE_SHARE, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB, MEMORY_RESERVE_MB, Pressure,
+    StepThreads, allowed_slots, step_env, step_threads,
 };
 use paddock_throttle::lock::{Acquirer, Poll};
 use std::time::Duration;
@@ -15,6 +16,8 @@ fn at(load5: f64) -> Pressure {
         load15: Some(load5),
         idle: Some(100.0),
         memory_mb: Some(64 * 1024),
+        idle_prev: Some(100.0),
+        recent_steps: 0,
     }
 }
 
@@ -28,95 +31,197 @@ fn rig_at(cpus: u32, max: u32, load5: f64) -> (Rig, paddock_throttle::config::Co
     (rig, cfg)
 }
 
-/// A load between the limit for `n + 1` slots and the one for `n`: the rule allows exactly `n`.
-fn load_for(cpus: u32, n: u32) -> f64 {
-    let upper = if n == 1 {
-        f64::from(cpus) * 4.0
-    } else {
-        slot_load_limit(cpus, n).expect("a limit for n")
-    };
-    let lower = slot_load_limit(cpus, n + 1).unwrap_or(0.0);
-    (upper + lower) / 2.0
+/// A load of the fake machine (its idle share follows it, `FakeLoad::set`) under which the rule allows exactly `n` steps: an idle
+/// machine for two, a busy one under the brake for one.
+fn load_for(_cpus: u32, n: u32) -> f64 {
+    if n >= 2 { 1.0 } else { 20.0 }
 }
 
 #[test]
-fn the_slot_count_steps_down_as_the_5_minute_load_rises() {
+fn the_slot_count_follows_the_free_cores_now_and_the_5_minute_load_only_brakes() {
     let cpus = 14;
-    let mut last = f64::INFINITY;
-    for n in 2..=MAX_AUTO_SLOTS {
-        let limit =
-            slot_load_limit(cpus, n).expect("every count up to the auto maximum has a limit");
-        assert!(
-            limit < last && limit > 0.0,
-            "{n} slots: limit {limit} must be below the one for fewer slots ({last})"
-        );
-        assert_eq!(
-            allowed_slots(MAX_AUTO_SLOTS, cpus, &at(limit - 0.01), false),
-            n,
-            "just under the limit for {n}"
-        );
-        assert!(
-            allowed_slots(MAX_AUTO_SLOTS, cpus, &at(limit), false) < n,
-            "at the limit for {n}"
-        );
-        last = limit;
-    }
+    let p = |idle: f64| Pressure {
+        idle: Some(idle),
+        idle_prev: Some(idle),
+        ..at(1.0)
+    };
+    // One running: the second opens when half the machine (7 of 14 cores) is free, not before.
+    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &p(100.0), 1, false), 2);
     assert_eq!(
-        slot_load_limit(cpus, MAX_AUTO_SLOTS + 1),
-        None,
-        "no count above the auto maximum"
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(50.0), 1, false),
+        2,
+        "7 cores free is one step more"
     );
     assert_eq!(
-        allowed_slots(MAX_AUTO_SLOTS, cpus, &at(0.0), false),
-        MAX_AUTO_SLOTS
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(49.0), 1, false),
+        1,
+        "under 7 cores free"
     );
+    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &p(0.0), 1, false), 1);
+    // Nothing running and an idle machine: still at most the auto maximum, whatever the setting.
+    assert_eq!(allowed_slots(5, cpus, &p(100.0), 0, false), MAX_AUTO_SLOTS);
+    // The steps running keep their slots when the idle share falls: the count never drops below what runs.
+    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &p(0.0), 2, false), 2);
     assert_eq!(
-        allowed_slots(MAX_AUTO_SLOTS, cpus, &at(f64::from(cpus)), false),
-        1
-    );
-    assert_eq!(
-        allowed_slots(1, cpus, &at(0.0), false),
+        allowed_slots(1, cpus, &p(100.0), 0, false),
         1,
         "a maximum of one is one, always"
     );
     assert_eq!(
-        allowed_slots(MAX_AUTO_SLOTS, cpus, &at(0.0), true),
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(100.0), 1, true),
         1,
         "a container run is alone"
     );
 }
 
+/// The brake (user decision 420): a 5-minute load of twice the cores or more opens nothing, however idle one reading says the machine is;
+/// just under it the free cores decide. The control: the same readings with the load under the brake open the slot.
 #[test]
-fn only_the_5_minute_load_decides_and_unknown_is_one() {
+fn the_5_minute_load_brake_closes_the_second_slot_whatever_the_idle_share() {
     let cpus = 14;
-    let idle = load_for(cpus, MAX_AUTO_SLOTS);
-    // A 1-minute burst, a high 15-minute average or a busy idle reading do not change the count: the 5-minute load does.
-    let p = Pressure {
-        load1: Some(40.0),
-        load15: Some(40.0),
-        idle: Some(5.0),
-        ..at(idle)
+    let brake = LOAD5_BRAKE_SHARE * f64::from(cpus);
+    let idle = |load5: f64| Pressure {
+        load5: Some(load5),
+        idle: Some(95.0),
+        idle_prev: Some(95.0),
+        ..at(1.0)
     };
     assert_eq!(
-        allowed_slots(MAX_AUTO_SLOTS, cpus, &p, false),
-        MAX_AUTO_SLOTS
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &idle(brake - 0.1), 1, false),
+        2,
+        "control: under the brake"
     );
-    let unknown = Pressure {
-        load5: None,
-        ..at(idle)
-    };
     assert_eq!(
-        allowed_slots(MAX_AUTO_SLOTS, cpus, &unknown, false),
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &idle(brake), 1, false),
         1,
-        "an unknown load is not a guess in favour of more"
+        "at the brake"
     );
-    let no_memory = Pressure {
-        memory_mb: None,
-        ..at(idle)
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &idle(200.0), 1, false),
+        1
+    );
+    // The 1-minute load, the 15-minute load and a burst do not decide.
+    let p = Pressure {
+        load1: Some(80.0),
+        load15: Some(80.0),
+        ..idle(1.0)
     };
-    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &no_memory, false), 1);
-    let nan = at(f64::NAN);
-    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &nan, false), 1);
+    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &p, 1, false), 2);
+}
+
+/// The hysteresis: a second slot opens only when this reading and the one a poll earlier both say so; a quiet sample after a busy one, and
+/// a first poll with no earlier reading, open nothing. The control: two quiet samples open it.
+#[test]
+fn two_idle_samples_a_poll_apart_open_the_second_slot_and_one_does_not() {
+    let cpus = 14;
+    let p = |now: f64, prev: Option<f64>| Pressure {
+        idle: Some(now),
+        idle_prev: prev,
+        ..at(1.0)
+    };
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(90.0, Some(90.0)), 1, false),
+        2,
+        "control: two quiet samples"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(90.0, Some(10.0)), 1, false),
+        1,
+        "quiet after busy"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(10.0, Some(90.0)), 1, false),
+        1,
+        "busy after quiet"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(90.0, None), 1, false),
+        1,
+        "no earlier reading"
+    );
+}
+
+/// The reservation: a step admitted less than `RAMP_SECS` ago has not loaded the CPU yet, so its cores stay reserved and two big starts
+/// one poll apart do not both see an idle machine. The control: with no recent step the same idle share opens the slot.
+#[test]
+fn a_step_just_started_reserves_its_cores_so_two_big_starts_do_not_both_see_an_idle_machine() {
+    let cpus = 14;
+    let p = |idle: f64, recent: u32| Pressure {
+        idle: Some(idle),
+        idle_prev: Some(idle),
+        recent_steps: recent,
+        ..at(1.0)
+    };
+    // 60 % idle is 8.4 free cores. One step that started a moment ago will take 7 of them.
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(60.0, 0), 1, false),
+        2,
+        "control: the running step already shows in the idle share"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(60.0, 1), 1, false),
+        1,
+        "its cores are reserved"
+    );
+    // An idle machine is still idle enough for a step beside a fresh one.
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &p(100.0, 1), 1, false),
+        2
+    );
+    // The reservation never takes a running step's slot.
+    assert_eq!(allowed_slots(MAX_AUTO_SLOTS, cpus, &p(0.0, 2), 2, false), 2);
+}
+
+/// Memory as before: the steps that fit after the reserve, whatever the cores say; unknown readings open nothing and take nothing away.
+#[test]
+fn memory_still_limits_and_an_unknown_reading_opens_nothing_and_evicts_nothing() {
+    let cpus = 14;
+    let open = |memory_mb: Option<u64>| Pressure {
+        memory_mb,
+        idle: Some(100.0),
+        idle_prev: Some(100.0),
+        ..at(1.0)
+    };
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &open(Some(64 * 1024)), 1, false),
+        2,
+        "control"
+    );
+    assert_eq!(
+        allowed_slots(
+            MAX_AUTO_SLOTS,
+            cpus,
+            &open(Some(MEMORY_RESERVE_MB + MEMORY_PER_SLOT_MB - 1)),
+            1,
+            false
+        ),
+        1,
+        "a step more does not fit"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &open(None), 1, false),
+        1,
+        "unknown memory"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &open(None), 2, false),
+        2,
+        "and the running steps keep theirs"
+    );
+    let no_idle = Pressure {
+        idle: None,
+        ..open(Some(64 * 1024))
+    };
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &no_idle, 1, false),
+        1,
+        "unknown idle share"
+    );
+    assert_eq!(
+        allowed_slots(MAX_AUTO_SLOTS, cpus, &at(f64::NAN), 1, false),
+        1,
+        "a load that is not a number"
+    );
 }
 
 #[test]
