@@ -12,6 +12,7 @@
 use super::check::TARGET_USED_PERCENT;
 use super::config::{CommonArgs, Settings};
 use super::index::Index;
+use paddock_ci_config::settings::PADDOCK_DF;
 use std::path::{Path, PathBuf};
 
 /// A clean is due when the last finished one is this old: seven days.
@@ -218,7 +219,7 @@ pub fn on_heavy_step(root: &Path, env: &std::collections::HashMap<String, String
             "the dev-targets folder cannot be derived ({why})"
         ))));
     };
-    let df = get("PADDOCK_DF").filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
+    let df = get(PADDOCK_DF.name).filter(|v| !v.is_empty()).unwrap_or_else(|| "df".to_string());
     let disk_path = s
         .roots
         .iter()
