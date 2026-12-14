@@ -528,15 +528,12 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
         Err(e) => assert!(e.is_retryable(), "{e}"),
     }
     // The store reopens on the new worker, with whatever the import had committed (or nothing).
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let summary = loop {
-        match store.summary() {
-            Ok(s) => break s,
-            // conformance: hang-guard: a retry poll of the restart, bounded by the 30 s deadline
-            Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => panic!("{e}"),
-        }
-    };
+    // The store answers again once the supervisor started the new worker: poll on that state (a retryable error is "not yet").
+    let summary = paddock_testkit::wait_for("the store to reopen on the new worker", || match store.summary() {
+        Ok(s) => Some(s),
+        Err(e) if e.is_retryable() => None,
+        Err(e) => panic!("{e}"),
+    });
     assert_ne!(w.status().pid, Some(pid));
     // Importing again completes.
     store.open(std::slice::from_ref(&logs.0)).unwrap().wait().unwrap();
@@ -557,18 +554,12 @@ fn a_worker_killed_mid_import_or_mid_query_fails_the_call_and_recovers() {
         Ok(()) => {}
         Err(e) => assert!(e.is_retryable(), "{e}"),
     }
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        match store.summary() {
-            Ok(s) => {
-                assert_eq!(s.total, total, "nothing lost");
-                break;
-            }
-            // conformance: hang-guard: a retry poll of the restart, bounded by the 30 s deadline
-            Err(e) if e.is_retryable() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => panic!("{e}"),
-        }
-    }
+    let reopened = paddock_testkit::wait_for("the store to reopen on the new worker", || match store.summary() {
+        Ok(s) => Some(s),
+        Err(e) if e.is_retryable() => None,
+        Err(e) => panic!("{e}"),
+    });
+    assert_eq!(reopened.total, total, "nothing lost");
     w.shutdown();
 }
 
