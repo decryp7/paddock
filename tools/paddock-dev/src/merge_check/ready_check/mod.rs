@@ -129,8 +129,11 @@ pub struct Item {
     /// The trials this run starts for it, each a workflow and the apps it switches on (decision 387; decision 405: an app whose whole
     /// CI is its own workflow has its trial there): set only for a branch that reaches release apps and has no trial of its head in
     /// that workflow at all.
-    pub start_trial: Option<Vec<(String, Vec<String>)>>,
+    pub start_trial: Option<Starts>,
 }
+
+/// The trials to start for a branch: each a workflow and the apps it switches on (decision 405).
+pub type Starts = Vec<(String, Vec<String>)>;
 
 /// Starts the apps-on trial of a pushed branch (decision 387): the one function `merge sync-member` dispatches its trial through
 /// ([`super::trial_dispatch::start`]), so a trial made here and one made there are the same command.
@@ -704,7 +707,7 @@ fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdic
 /// With a starter (decision 387) a branch that has no trial of its head at all is handed back with the apps to start it for, and a
 /// trial that is running is `waiting: trial <id>`; neither is `ok`. An app whose whole CI is its own workflow (Debrief) is its own part,
 /// whose trial is that workflow's run on the branch (decision 405): started, waited for and read the same way.
-fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Verdict, Option<Vec<(String, Vec<String>)>>) {
+fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Verdict, Option<Starts>) {
     if !matches!(verdict, Verdict::Ok { already_in_base: false }) {
         return (verdict, None);
     }
