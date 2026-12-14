@@ -31,6 +31,8 @@ regex = "1"
 sha2 = "0.10"
 # escape_ci/artifact: the zip an Actions artifact download is (one stored or deflated entry): inflate only, no archive library.
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+# ci_runs/results: the JUnit XML nextest writes (ER-42: a test report is read through a parser, never a regex).
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 # The repository graph's TypeScript and JavaScript import edges (repo_model/ts.rs, ADR 0117 §10): oxc's parser and resolver resolve
 # tsconfig paths and package exports, which a text scan cannot. They live here, not in paddock-repo-graph: as optional crate deps
 # they changed paddock-workspace-hack, and oxc_resolver turns on serde_json's preserve_order, which --all-features unified into
