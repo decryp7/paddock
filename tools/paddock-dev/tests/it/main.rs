@@ -75,6 +75,7 @@ mod slots;
 mod sparse;
 mod state_folders;
 mod test_features;
+mod test_markers;
 mod tree;
 mod wait_worktree;
 mod workflow_steps;
