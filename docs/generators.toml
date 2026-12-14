@@ -432,11 +432,11 @@ requires = ["node_modules/.package-lock.json"]   # the modules are imported to c
 
 [[generator]]
 id = "rust-check-lists"
-what = "`conformance.rust` of conformance/paddock.ci.json (the registry's checks that have no JavaScript module) and the table of Rust checks in conformance/README.md (between its `rust-checks:` markers), from each check's own `impl Check` in tools/paddock-dev/src/check/c<n>.rs (user decision 2026-11-28: a check declares itself once); a new, removed or retitled check leaves them stale. The registry and the test module lines are written by build.rs into OUT_DIR and can never be stale"
+what = "`conformance.rust` of conformance/paddock.ci.json (the registry's checks that have no JavaScript module) and the table of Rust checks in conformance/README.md (between its `rust-checks:` markers), from each check's own `impl Check` in tools/paddock-dev/src/check/c<n>.rs (user decision 2026-11-28: a check declares itself once); a new, removed or retitled check leaves them stale. Since user decision 404 it also writes conformance/tooling-files.json (entries of a file that is gone), the `skip` and `strict` lists of conformance/paddock.ci.json (ids with no check or no host) and, through conformance/bin/paddock-check-lists.mjs, conformance/src/checks/index.mjs, `conformance.only` and the README table of JavaScript checks; the `lists` merge driver (.gitattributes, `./dev merge lists-driver`) settles a conflict in them. The registry and the test module lines are written by build.rs into OUT_DIR and can never be stale"
 check = ["./dev", "check", "lists", "--check"]
 regenerate = "./dev check lists   # then commit what it rewrites (it prints each changed line)"
-paths = ["tools/paddock-dev/src/check/c*.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/scan.rs", "tools/paddock-dev/build.rs", "conformance/paddock.ci.json", "conformance/README.md", "conformance/src/checks/*"]
-outputs = ["conformance/paddock.ci.json", "conformance/README.md"]   # in part: `conformance.rust` and the README's table of Rust checks
+paths = ["tools/paddock-dev/src/check/c*.rs", "tools/paddock-dev/src/check/lists.rs", "tools/paddock-dev/src/check/scan.rs", "tools/paddock-dev/build.rs", "tools/paddock-dev/src/lists_driver.rs", "conformance/paddock.ci.json", "conformance/tooling-files.json", "conformance/README.md", "conformance/src/checks/*"]
+outputs = ["conformance/paddock.ci.json", "conformance/tooling-files.json", "conformance/README.md"]   # in part: `conformance.rust` and the README's table of Rust checks
 cost = "fast"
 
 [[generator]]
