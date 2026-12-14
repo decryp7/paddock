@@ -162,15 +162,21 @@ pub fn claims(exec: &dyn Exec, root: &Path) -> Result<Vec<String>, CliError> {
         .collect())
 }
 
-/// Whether the push row `port-claims` blocks. Report-only first (ER-41; the coordinator, 2026-12-13): about ten port branches deleted
-/// JavaScript before the claim existed, and a blocking row would fail their train pushes. Flip it after the first green run on a real push
-/// is recorded here and in docs/gates.toml (review by 2026-12-27).
-pub const BLOCKING: bool = false;
+/// `a..b` as `a...b`: the change from the merge base of `a` and `b` to `b`, the branch's own diff. A range already written with three dots
+/// is kept.
+pub fn own_range(range: &str) -> String {
+    match range.split_once("..") {
+        Some((a, b)) if !b.starts_with('.') => format!("{a}...{b}"),
+        _ => range.to_string(),
+    }
+}
 
-/// The push row: every tooling file `range` deletes has a claim on origin. Without [`BLOCKING`] a missing claim is a `::warning::` naming
-/// `./dev port claim <key>` and the row passes; an unreadable origin is still not measured.
+/// The push row: every tooling file `range` deletes has a claim on origin. A missing claim fails the row (decisions 375 and 402: a check lands at zero findings, no report-only phase). It judges only the
+/// branch's own change: the range is read against its merge base (`a...b`), so a deletion already on main is never this branch's.
+/// An unreadable origin is not measured (ER-33), never a pass.
 pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliError> {
-    let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", range], root, None)?;
+    let own = own_range(range);
+    let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", &own], root, None)?;
     let files: Vec<String> = out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
     let candidates: Vec<(String, String)> = files.iter().filter_map(|f| Some((key_of_deleted(f)?, f.clone()))).collect();
     if candidates.is_empty() {
@@ -186,26 +192,12 @@ pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliErr
             format!("{} deleted tooling file(s), each claimed", candidates.len()),
         ));
     }
-    if BLOCKING {
-        let lines: Vec<String> = missing
-            .iter()
-            .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
-            .collect();
-        return Err(CliError::refused(lines.join("\n"))
-            .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."));
-    }
     let lines: Vec<String> = missing
         .iter()
-        .map(|(k, p)| {
-            format!(
-                "::warning::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Next step: ./dev port claim {k}"
-            )
-        })
+        .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
         .collect();
-    Ok(Report::new(
-        json!({ "deleted": candidates.len(), "unclaimed": missing.iter().map(|(k, _)| k).collect::<Vec<_>>() }),
-        lines.join("\n"),
-    ))
+    Err(CliError::refused(lines.join("\n"))
+        .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."))
 }
 
 /// `./dev port guard`.
@@ -339,6 +331,28 @@ mod tests {
 
     /// The guard through a fake git: a deletion with no claim is refused; with the claim it passes; an unreadable origin is not measured.
     #[test]
+    fn own_range_reads_the_branchs_own_change_not_what_main_deleted() {
+        assert_eq!(own_range("origin/main..HEAD"), "origin/main...HEAD");
+        assert_eq!(own_range("a...b"), "a...b");
+        assert_eq!(own_range("abc123"), "abc123");
+    }
+
+    #[test]
+    fn the_guard_diffs_from_the_merge_base() {
+        use std::cell::RefCell;
+        struct Seen(RefCell<Vec<String>>);
+        impl Exec for Seen {
+            fn run(&self, _p: &str, args: &[&str], _c: &Path, _s: Option<&[u8]>) -> Result<String, CliError> {
+                self.0.borrow_mut().push(args.join(" "));
+                Ok(String::new())
+            }
+        }
+        let s = Seen(RefCell::new(vec![]));
+        guard(&s, Path::new("."), "origin/main..HEAD").unwrap();
+        assert!(s.0.borrow()[0].ends_with("origin/main...HEAD"), "{:?}", s.0.borrow());
+    }
+
+    #[test]
     fn the_guard_refuses_an_unclaimed_deletion_and_is_not_measured_without_origin() {
         struct G {
             deleted: &'static str,
@@ -355,8 +369,8 @@ mod tests {
         }
         let d = Path::new(".");
         let del = "scripts/old.mjs\0docs/a.md\0";
-        // Report-only: an unclaimed deletion warns with the next step and does not fail (the row passes).
-        let w = guard(
+        // Red: an unclaimed deletion fails the row and names the claim to make.
+        let e = guard(
             &G {
                 deleted: del,
                 claims: Some(""),
@@ -364,14 +378,10 @@ mod tests {
             d,
             "a..b",
         )
+        .err()
         .unwrap();
-        assert!(
-            w.text.contains("::warning::") && w.text.contains("./dev port claim scripts-old.mjs"),
-            "{}",
-            w.text
-        );
-        assert_eq!(w.json()["unclaimed"][0], "scripts-old.mjs");
-        assert_eq!(w.exit, paddock_cli::Exit::Ok);
+        assert_eq!(e.exit, paddock_cli::Exit::Refused);
+        assert!(format!("{e:?}{e}").contains("scripts-old.mjs has no claim"));
         let ok = guard(
             &G {
                 deleted: del,
