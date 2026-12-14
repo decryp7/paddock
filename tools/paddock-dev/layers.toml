@@ -29,6 +29,7 @@ modules = [
     "job_outcome",
     "log_text",
     "nextest_log",
+    "npm_allow",
     "pathfind",
     "plan_cargo_lock",
     "priority",

@@ -45,6 +45,7 @@ mod hunks;
 pub mod join_rows;
 mod lost_tests;
 pub mod member;
+pub mod member_commit;
 pub mod member_rule54;
 pub mod member_slow;
 mod member_trial;
@@ -61,6 +62,7 @@ pub mod trial_dispatch;
 mod whole_file;
 
 use crate::git::{AutoMerge, Git, short};
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_CARGO;
 use paddock_cli::outcome::{Sha, TreeId};
 use paddock_cli::{CheckId, CliError, Exit, Outcome, Reason, Report, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use serde_json::json;
@@ -323,7 +325,7 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
 
 /// The program that runs `hakari`: `cargo`, or `PADDOCK_MERGE_CHECK_CARGO` (tests point it at a stand-in).
 fn hakari_program() -> String {
-    std::env::var("PADDOCK_MERGE_CHECK_CARGO").unwrap_or_else(|_| "cargo".into())
+    std::env::var(PADDOCK_MERGE_CHECK_CARGO.name).unwrap_or_else(|_| "cargo".into())
 }
 
 fn diff_of(git: &Git, from: &str, to: &str) -> Result<Vec<crate::git_diff::FileDiff>, String> {

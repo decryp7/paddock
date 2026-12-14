@@ -19,6 +19,7 @@ use crate::http::Http;
 use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, TreeMaker};
 use crate::pr::gitea::{Api, Pull, approved_at};
 use crate::pr::labels::{self, LabelSpec};
+use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
 use paddock_cli::{CliError, Report};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -459,7 +460,7 @@ impl GitTrain {
         scrub(&mut c, &parent);
         if let (Child::Authed, Some(t)) = (kind, &self.token) {
             c.env("GIT_ASKPASS", self.scratch.join("askpass.sh"))
-                .env("PADDOCK_QUEUE_PUSH_TOKEN", t);
+                .env(PADDOCK_QUEUE_PUSH_TOKEN.name, t);
         }
         c
     }
@@ -1172,6 +1173,7 @@ pub fn dispatch_held(
     match sent {
         dispatch::Dispatched::Yes { .. } => {}
         dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Sent::Busy(last)),
+        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Sent::Busy(format!("runner offline: {runners}"))),
     }
     Ok(
         match dispatch::find_run(http, &d.target, workflow, &id, clock, d.find_max, d.find_interval, log) {

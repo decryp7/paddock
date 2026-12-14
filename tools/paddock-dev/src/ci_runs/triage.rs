@@ -119,7 +119,7 @@ pub enum Status {
     Unknown(String),
     /// The job failed because of the infrastructure, not the code ([`super::infra::classify`]: an upload timeout or the runner's
     /// teardown stall, user decision 289): rerun its failed jobs once. Its tests are not judged.
-    Infra(&'static str),
+    Infra(Fault),
 }
 
 /// Flake evidence by test name: runs listed, runs examined.
@@ -326,18 +326,18 @@ impl Report {
         for w in why {
             out.push_str(&format!("unknown: {w}\n"));
         }
-        let infra: BTreeSet<&str> = self
+        // One line per distinct fault, worded by the one place that knows what is rerun (`Fault::next_step`).
+        let infra: BTreeSet<String> = self
             .rows
             .iter()
             .filter_map(|r| match &r.status {
-                Status::Infra(w) => Some(*w),
+                Status::Infra(f) => f.next_step(),
                 _ => None,
             })
             .collect();
-        for w in infra {
-            out.push_str(&format!(
-                "infra: {w}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)\n"
-            ));
+        for line in infra {
+            out.push_str(&line);
+            out.push('\n');
         }
         for g in &self.gaps {
             out.push_str(&format!("note: {g}\n"));
@@ -389,7 +389,7 @@ impl Report {
                 }
                 match (&r.status, &r.test) {
                     (Status::Unknown(w), _) | (_, Test::Unread(w)) => v["why"] = json!(w),
-                    (Status::Infra(w), _) => v["why"] = json!(w),
+                    (Status::Infra(f), _) => v["why"] = json!(f.to_string()),
                     _ => {}
                 }
                 v
@@ -428,15 +428,20 @@ fn retried_ok(f: &logfind::Findings) -> BTreeSet<String> {
 
 /// A failed job's tests: the names, `WholeJob` when the log has none, or why it cannot be said.
 fn read_job(client: &mut Client, job: &TimedJob) -> Result<BTreeSet<String>, String> {
-    read_job_ends(client, job).map(|(names, _, _)| names)
+    // A baseline job's fault is not used: a fresh classifier asks the runners only for the rare job cut short with no record.
+    read_job_ends(client, &mut infra::Classifier::default(), job).map(|(names, _, _)| names)
 }
 
 /// A failed job's tests, of them those that passed on a retry in this run (the runner marked them flaky), and whether the job failed
-/// because of the infrastructure ([`infra::classify`] over the same log).
-fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
+/// because of the infrastructure ([`infra::Classifier`] over the same log).
+fn read_job_ends(
+    client: &mut Client,
+    classifier: &mut infra::Classifier,
+    job: &TimedJob,
+) -> Result<(BTreeSet<String>, BTreeSet<String>, Fault), String> {
     match client.log(job.id) {
         Ok(Some(t)) if !t.trim().is_empty() => {
-            let fault = infra::classify(job, Some(&t));
+            let fault = classifier.classify(client, job, Some(&t));
             let f = logfind::read(&t);
             match f.broken {
                 Some(_) if fault != Fault::Real => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
@@ -444,7 +449,12 @@ fn read_job_ends(client: &mut Client, job: &TimedJob) -> Result<(BTreeSet<String
                 None => Ok((names_of(&f), retried_ok(&f), fault)),
             }
         }
-        Ok(_) => Err(format!("job \"{}\": the server has no log for it", job.name)),
+        // No log at all: the job's own records may still say it never ran (user decision 388, run 10144), which is infra.
+        Ok(None) => match classifier.classify(client, job, None) {
+            Fault::Real => Err(format!("job \"{}\": the server has no log for it", job.name)),
+            fault => Ok((BTreeSet::new(), BTreeSet::new(), fault)),
+        },
+        Ok(Some(_)) => Err(format!("job \"{}\": the server has no log for it", job.name)),
         Err(e) => Err(format!("job \"{}\": its log could not be read ({e})", job.name)),
     }
 }
@@ -649,6 +659,7 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         .timed_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut skipped_jobs = 0;
+    let mut classifier = infra::Classifier::default();
     let mut failed: Vec<FailedJob<'_>> = Vec::new();
     // The jobs to triage: failures, cancels, jobs that never finished or ended in an unknown word. A pass and a skip have
     // nothing to triage.
@@ -657,12 +668,21 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         JobOutcome::Passed | JobOutcome::Skipped => false,
     };
     for j in jobs.iter().filter(|j| to_triage(&j.outcome)) {
-        if j.is_caller() || j.never_ran() {
+        if j.is_caller() {
             skipped_jobs += 1;
             continue;
         }
+        if j.never_ran() {
+            // A job marked failed that never ran is Gitea's state disagreeing with the log when it has none (user decision 388, run
+            // 10144): one INFRA row. Any other job that never ran has nothing to triage.
+            match (j.outcome == JobOutcome::Failed).then(|| read_job_ends(client, &mut classifier, j)) {
+                Some(Ok((n, r, f))) if f.is_infra() => failed.push((j, Ok(n), r, f)),
+                _ => skipped_jobs += 1,
+            }
+            continue;
+        }
         log(&format!("run {} job {} \"{}\": reading the log", run.id, j.id, j.name));
-        let (names, retried, fault) = match read_job_ends(client, j) {
+        let (names, retried, fault) = match read_job_ends(client, &mut classifier, j) {
             Ok((n, r, f)) => (Ok(n), r, f),
             Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
@@ -745,11 +765,11 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
     let mut rows = Vec::new();
     for (j, tests, retried, fault) in &failed {
         // An infra fault is one row for the job: its tests are not judged, the job is rerun.
-        if let Fault::Infra(what) = fault {
+        if fault.is_infra() {
             rows.push(Row {
                 job: j.name.clone(),
                 test: Test::WholeJob,
-                status: Status::Infra(what),
+                status: Status::Infra(fault.clone()),
             });
             continue;
         }
@@ -1267,12 +1287,65 @@ mod tests {
         );
         let r = triage_with(f, 9837, None);
         assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
-        assert_eq!(r.rows[0].status, Status::Infra(super::infra::TEARDOWN_STALL_WHAT), "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::TEARDOWN_STALL_WHAT)),
+            "{:?}",
+            r.rows
+        );
         assert!(r.rows[0].job.starts_with("ui ("), "{:?}", r.rows);
         let text = r.text();
         assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
         assert!(text.contains("rerun the run's failed jobs once"), "{text}");
         assert_eq!(r.json()["counts"]["infra"], 1);
+    }
+
+    /// User decision 388: run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, no step that ran) is one INFRA row, never NEW, and the
+    /// report says to rerun that job alone. Recorded with `./dev ci record-fixture 10144 --name gitea-state-no-log`.
+    #[test]
+    fn a_gitea_state_mismatch_is_one_infra_row_never_new_and_says_to_rerun_that_job_alone() {
+        let f = Fake::from_dir(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/gitea-state-no-log"),
+            "example/paddock",
+        );
+        let r = triage_with(f, 10144, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::Infra(super::infra::STATE_MISMATCH_WHAT)),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: Gitea state disagrees with the log; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
+    }
+
+    /// User decision 393 (one mechanism with 388): run 10237's `app spotter (windows-latest)` lost its runner (no end line, no result
+    /// record, the runners API lists it offline). Triage reports it as one INFRA row, never NEW, like every other reader, and says to
+    /// rerun that job alone.
+    #[test]
+    fn a_job_that_lost_its_runner_is_one_infra_row_never_new() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+        let r = triage_with(Fake::from_dir(&dir, "example/paddock"), 10237, None);
+        assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+        assert_eq!(
+            r.rows[0].status,
+            Status::Infra(Fault::RunnerLost("runner-3".into())),
+            "{:?}",
+            r.rows
+        );
+        let text = r.text();
+        assert!(text.contains("0 new") && text.contains("1 infra"), "{text}");
+        assert!(
+            text.contains("infra: runner runner-3 lost; next step: rerun that job alone once"),
+            "{text}"
+        );
+        assert!(!text.contains("infra: infra:"), "{text}");
     }
 
     // Nightly 9021 against main (recorded: runs 9021, 8658, 8331, 8284 and 8226 of nightly.yml). The last finished main nightly,
