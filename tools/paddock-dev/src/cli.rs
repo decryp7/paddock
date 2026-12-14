@@ -2,8 +2,8 @@ use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
-    input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, pr,
-    pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places,
+    plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -275,6 +275,11 @@ enum MergeCommand {
     /// the merge in progress and the message prepared; it resolves nothing. After the merge it runs `merge check` on the new commit, then the join rows (conformance, decision 333) on it; a finding stops with the merge in place.
     /// Take a train merge by this command, never by hand (user decision 100, 2026-11-27).
     Member(MemberArgs),
+    /// Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the
+    /// reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and
+    /// its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and
+    /// named; nothing is pushed. "Nothing to re-land" when the base holds no live revert of the branch.
+    Reland(RelandArgs),
     /// Report-only (ER-41): warn when a merge in a pushed range brings in the revert of a merge its own branch held (a branch merged
     /// two fixes, then merged main, which had reverted them: the merge took the work out). One `::warning::` per lost merge, exit 0;
     /// the `merged-revert-intake` row of `check --pre-push` runs it over the pushed ranges.
@@ -294,6 +299,20 @@ enum MergeCommand {
     /// Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is
     /// written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused.
     AppendDriver {
+        /// The merge base (%O).
+        base: PathBuf,
+        /// Our version (%A); receives the result.
+        ours: PathBuf,
+        /// Their version (%B).
+        theirs: PathBuf,
+        /// The repository path of the file (%P).
+        path: String,
+    },
+    /// Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`.
+    /// Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list
+    /// (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1
+    /// when a conflict is left. A path with no rule in `lists_driver::RULES` is refused. `./dev check lists` writes what ours left stale.
+    ListsDriver {
         /// The merge base (%O).
         base: PathBuf,
         /// Our version (%A); receives the result.
@@ -354,6 +373,18 @@ struct MemberArgs {
     /// Emergency override of the old-base block, handed to the merge check (see `merge check --old-base-anyway`).
     #[arg(long, value_name = "REASON")]
     old_base_anyway: Option<String>,
+}
+
+#[derive(Args)]
+struct RelandArgs {
+    /// The branch the train pulled; it must be checked out in the worktree.
+    branch: String,
+    /// The target that holds the revert (default: origin/main).
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// The branch's worktree (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
 }
 
 #[derive(Args)]
@@ -1339,6 +1370,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             },
         ),
         Command::Merge {
+            command: MergeCommand::Reland(a),
+        } => merge_check::reland_branch::command(a.root.as_deref(), &a.branch, &a.base),
+        Command::Merge {
             command: MergeCommand::IntakeReverts(a),
         } => merge_check::merged_intake::command(a.root.as_deref(), &a.range),
         Command::Merge {
@@ -1347,6 +1381,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Merge {
             command: MergeCommand::AppendDriver { base, ours, theirs, path },
         } => append_driver::command(&base, &ours, &theirs, &path),
+        Command::Merge {
+            command: MergeCommand::ListsDriver { base, ours, theirs, path },
+        } => lists_driver::command(&base, &ours, &theirs, &path),
         Command::Gen {
             command: GenCommand::Check(a),
         } => generators::command(&generators::CheckArgs {
