@@ -563,6 +563,40 @@ disk and are signed for when they do touch the volume; add `chrome-headless-shel
 path and the path holds Playwright's revision), and for `pitcrew-service` (CI runs it only as a child of the runner).
 **Rotating the certificate** (it is valid for 10 years) means: move the keychain away, `create`, then steps 2 and 3 again.
 
+## Runner health alert (user decision 412)
+
+A runner that is down says nothing, so the probe runs off the runners: a LaunchAgent on this Mac. Every 5 minutes it runs
+`./dev ci runner-health --once` (`tools/paddock-dev/src/ci_runner_health.rs`). That reads each runner's status from the Gitea API
+(`GET /api/v1/repos/decryp7/paddock/actions/runners`, Gitea 1.24 or later) and sends one macOS notification when a runner has been
+offline for more than 10 minutes, and one when it is back. It also says so when it cannot read the API itself for that long. It keeps
+when each runner was first seen offline in `~/Library/Application Support/paddock-runner-health/state.json` (a corrupt file starts
+afresh). Exit 0: all well; 5: a runner is offline past the limit; 6: not measured (no token). The token is never printed or stored.
+
+Nothing here is installed by an agent. To install it yourself:
+
+1. **The token.** `GITEA_TOKEN` must be exported in `~/.zshenv` (the same read token `./dev wait --ci-run` uses; it needs read access
+   to this repository's Actions runners). The LaunchAgent starts `/bin/zsh -c`, which reads `~/.zshenv` itself, so the plist holds
+   no token.
+2. **Try it once by hand** from the checkout whose `./dev` you keep (the main checkout): `./dev ci runner-health --once`. It prints one
+   `runner <name>: online|offline` line per runner and exits 0.
+3. **Make the plist** (the two placeholders are your checkout and a log folder; `$PWD` is that checkout):
+   ```sh
+   mkdir -p ~/Library/Logs/paddock-runner-health
+   sed -e "s|__PADDOCK_CHECKOUT__|$PWD|" -e "s|__LOG_FOLDER__|$HOME/Library/Logs/paddock-runner-health|" \
+     templates/launchd/net.decryptology.paddock.runner-health.plist.template \
+     > ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist
+   plutil -lint ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist
+   ```
+4. **Load it:** `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist`. It runs at
+   once (`RunAtLoad`) and then every 300 s. macOS may ask once to allow notifications from Script Editor (osascript): allow them.
+5. **Check later:** `launchctl print gui/$(id -u)/net.decryptology.paddock.runner-health` and
+   `tail ~/Library/Logs/paddock-runner-health/runner-health.log`.
+6. **Remove:** `launchctl bootout gui/$(id -u)/net.decryptology.paddock.runner-health`, then delete the plist and, if you want, the
+   state folder.
+
+`./dev` of that checkout starts the probe, so keep the checkout on a commit whose `./dev` is already built (a `./dev` whose inputs
+changed builds first, which a 5-minute schedule should not wait for): update it by hand now and then.
+
 ## Things that cost time when forgotten
 
 - Don't run macOS tests under `nice`: it is SIP-protected and strips `DYLD_*` variables, so libraries are not found.

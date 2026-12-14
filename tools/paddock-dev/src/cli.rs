@@ -1,9 +1,9 @@
 use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
-    ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
-    ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
-    input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places,
-    plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
+    ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runner_health, ci_runs, ci_rust_pin, ci_s3_guard,
+    ci_setup_rust, ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install,
+    hook, input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate,
+    places, plan_cmd, pr, pre_push, queue, release_isolation, rules_number, slots, test_cache, test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -606,6 +606,10 @@ enum CiCommand {
     /// over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5);
     /// 6 when no whole nextest run of paddock-dev was read.
     TestCost(ci_runs::TestCostArgs),
+    /// The runner health probe (user decision 412), run every 5 minutes by a LaunchAgent on the developer's Mac (docs/dev-setup.md,
+    /// "Runner health alert"): reads each runner's status from the Gitea API (`GITEA_TOKEN`, never printed) and sends a macOS
+    /// notification when a runner has been offline more than `--offline-minutes`. Exit 0 well, 5 a runner offline past the limit, 6 not measured.
+    RunnerHealth(ci_runner_health::RunnerHealthArgs),
     /// Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A
     /// cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured.
     Cancel(ci_runs::CancelArgs),
@@ -1169,6 +1173,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Ci {
             command: CiCommand::Cancel(a),
         } => ci_runs::cancel_cmd(&a),
+        Command::Ci {
+            command: CiCommand::RunnerHealth(a),
+        } => ci_runner_health::command(&a),
         Command::Ci {
             command: CiCommand::LandingHeld(a),
         } => pre_push::landing_held::landing_held(&a),
