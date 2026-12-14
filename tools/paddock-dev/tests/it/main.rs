@@ -58,6 +58,7 @@ mod locks;
 mod locks_guard;
 mod member_audits;
 mod merge_check;
+mod merge_reland;
 mod merged_intake;
 mod os_scoped;
 mod os_watch_class;
