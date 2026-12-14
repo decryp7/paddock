@@ -88,10 +88,13 @@ fn target_named(app: &str) -> Target {
 #[test]
 fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     let targets = vec![target_named("dyno"), target_named("pitcrew")];
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno"])), ["pitcrew"]);
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno", "pitcrew"])), Vec::<String>::new());
+    assert_eq!(no_gates_refused(&targets, &required(&["dyno"]), &required(&[])), ["pitcrew"]);
     assert_eq!(
-        no_gates_refused(&targets, &required(&[])),
+        no_gates_refused(&targets, &required(&["dyno", "pitcrew"]), &required(&[])),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        no_gates_refused(&targets, &required(&[]), &required(&[])),
         ["dyno", "pitcrew"],
         "the repository's set is empty"
     );
