@@ -197,8 +197,8 @@ jobs:
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
     env:
-      # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag builds the tool from source (ADR 0022); a manual or rule-54 run of this check takes the prebuilt tool (decision 383).
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
