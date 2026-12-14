@@ -34,7 +34,7 @@ function unitTestTargets(): Target[] {
 describe('the register of test time limits', () => {
   it('gives every class its value and the measurement it rests on', () => {
     const classes = Object.entries(limitRegister());
-    expect(classes.map(([name]) => name).sort()).toEqual(['script-phase', 'stand-in-tool', 'unit-spec']);
+    expect(classes.map(([name]) => name).sort()).toEqual(['e2e-expect', 'script-phase', 'stand-in-tool', 'unit-spec']);
     for (const [name, c] of classes) {
       expect(c.ms, name).toBeGreaterThan(5000);
       expect(c.measured, name).not.toBe('');
