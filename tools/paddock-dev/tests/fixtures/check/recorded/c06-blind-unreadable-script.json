@@ -1,0 +1,27 @@
+{
+  "reason": "A script a step runs that cannot be read: the JavaScript check took it for an empty script; the port says not measured.",
+  "js": {
+    "app": "fixture",
+    "checks": [
+      "C06"
+    ],
+    "findings": [
+      {
+        "check": "C06",
+        "severity": "error",
+        "file": ".gitea/workflows/build.yml",
+        "line": 6,
+        "message": "step \"Build installers\" passes TAURI_SIGNING_PRIVATE_KEY to the build without stripping whitespace"
+      },
+      {
+        "check": "C06",
+        "severity": "error",
+        "file": ".gitea/workflows/build.yml",
+        "line": 6,
+        "message": "step \"Build installers\" passes TAURI_UPDATER_PUBKEY to the build without stripping whitespace"
+      }
+    ],
+    "errors": 2,
+    "warnings": 0
+  }
+}

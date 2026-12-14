@@ -2218,8 +2218,7 @@ and the merge-base diff (`tools/paddock-dev`) and hands in text and sets.
   warning on a branch and an error at landing; Mismatch is always an error. `judge_entries` applies it to a whole register against the
   target branch's. `Stage::or_strictest(None)` is landing.
 - The kinds that carry one word are judged by the same `Claim::verdict` (user decision 125: one crate judges every approval kind): an npm
-  audit exception's `approvedBy` (`tools/paddock-dev/src/audit/allow.rs`; `scripts/npm-audit.mjs` keeps its copy, and the shared
-  `scripts/npm-audit-fixtures.json` make both answer alike), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
+  audit exception's `approvedBy` (`tools/paddock-dev/src/npm_allow.rs`, the one reader since `scripts/npm-audit.mjs` was ported to `./dev audit npm`), the active apps' `by` (`active_apps.rs`) and the `Gates-date:` trailers
   (`date_move_claim`, over the trailer block git's own parser gives: `%(trailers:only,unfold)`, never the message). A `Copies-date:` trailer
   and a `[[date_move]]` record have no reader: the first is only a comment in docs/known-copies.toml (the copies check was never built), the second is
   ADR 0075, which the user dropped on 2026-11-11.
