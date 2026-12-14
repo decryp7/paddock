@@ -589,6 +589,20 @@ fn a_hunk_moved_inside_the_file_is_not_dropped() {
     assert!(!out.contains("[dropped-hunk]"), "{out}");
 }
 
+/// The shape of train bm's merge d2262e848 (green.rs): a side's lines reappear one block deeper, so only their indentation changed. They are
+/// moved, not dropped, and need no `Hunks-dropped:` trailer; lines that are really gone still are flagged (the control, ER-33).
+#[test]
+fn lines_that_reappear_one_block_deeper_are_moved_not_dropped() {
+    let base = lines(30, "a");
+    let main = format!("let alpha = one();\nlet beta = two();\n{base}");
+    let branch = format!("{base}branch tail one\n");
+    let make = |top: &str| evil_file_merge("f.txt", &base, &main, &branch, &format!("{top}{base}branch tail one\n"), "Merge");
+    let (_, out) = make("if ready {\n    let alpha = one();\n    let beta = two();\n}\n").check(&["HEAD"]);
+    assert!(!out.contains("[dropped-hunk]"), "re-indented lines are not dropped: {out}");
+    let (_, out) = make("if ready {\n    let gamma = three();\n    let delta = four();\n}\n").check(&["HEAD"]);
+    assert!(out.contains("[dropped-hunk] f.txt"), "lines that are gone are still flagged: {out}");
+}
+
 #[test]
 fn a_folder_reason_needs_its_trailing_slash() {
     let base = lines(30, "a");

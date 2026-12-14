@@ -12,7 +12,7 @@ import { executableIn, platformId } from '../ci/install-test-browser.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { PADDOCK, testLimitClass } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -841,12 +841,6 @@ test('stable-workspace keeps a clone at the stable path at the checkout\'s commi
   assert.equal(git(stable, 'rev-parse', 'HEAD'), git(ws, 'rev-parse', 'HEAD'));
   assert.ok(!existsSync(join(stable, 'left-over.rs')));
 });
-
-// The register of the repository's test time limits (docs/test-time-limits.json), read through its JSON.
-function testLimitClass(name) {
-  const register = JSON.parse(readFileSync(new URL('../../docs/test-time-limits.json', import.meta.url), 'utf8'));
-  return register.classes[name];
-}
 
 // CI run 7467 (spotter, Windows): the step printed nothing for over an hour and blocked the runner. Every phase is bounded now:
 // a hang ends in one ::error:: line that names the phase, and every phase logs its duration (ER-27).
@@ -1783,8 +1777,8 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 });
 
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
-  // Exempt, with the reason: a job that checks nothing out and writes no file.
-  const exempt = new Map([['debrief-runner-check.yml:host', 'prints the host tools\' versions; no checkout, no files']]);
+  // Exempt, with the reason: a job that checks nothing out and writes no file (none now).
+  const exempt = new Map();
   // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
   // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
   // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
