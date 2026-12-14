@@ -3,7 +3,8 @@ use crate::{
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
     input_hash, ipc_endpoints, lessons_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, plan_cmd, port,
-    port_retire, pr, pre_push, queue, release_isolation, rules_number, scaffold, slots, test_cache, test_features, wait, worktree,
+    port_retire, pr, pre_push, queue, registrations, release_isolation, rules_number, scaffold, slots, test_cache, test_features, wait,
+    worktree,
 };
 use clap::{Args, Parser, Subcommand};
 use paddock_cli::{CliError, Exit, Format, Report, finish};
@@ -312,6 +313,13 @@ enum CheckCommand {
         /// Reserve on origin (refs/paddock/check-ids/C<n>), then create conformance/reserved/C<n>-<branch-slug> (commit it: the record).
         #[arg(long)]
         reserve: Option<String>,
+        /// The repository root (default: the folder containing .git, found from the current folder).
+        #[arg(long)]
+        root: Option<PathBuf>,
+    },
+    /// What a new module or setting still lacks, in one list (decision 400): C175, C178 and the declaration table's order together,
+    /// each with its writer (`./dev new module|setting`). Exits 1 when something is missing.
+    Registrations {
         /// The repository root (default: the folder containing .git, found from the current folder).
         #[arg(long)]
         root: Option<PathBuf>,
@@ -1367,6 +1375,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Check {
             command: CheckCommand::NewId { reserve, root },
         } => check_ids::command(root, reserve),
+        Command::Check {
+            command: CheckCommand::Registrations { root },
+        } => registrations::command(root),
         Command::Check {
             command: CheckCommand::Lists { check: only_check, root },
         } => check::lists::command(root, only_check),

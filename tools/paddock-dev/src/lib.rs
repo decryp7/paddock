@@ -129,6 +129,7 @@ pub mod priority;
 pub mod process_env;
 pub mod queue;
 pub mod registers;
+pub mod registrations;
 pub mod release_isolation;
 pub mod repo_inputs;
 pub mod repo_model;

@@ -162,7 +162,13 @@ pub fn claims(exec: &dyn Exec, root: &Path) -> Result<Vec<String>, CliError> {
         .collect())
 }
 
-/// The push row: every tooling file `range` deletes has a claim on origin.
+/// Whether the push row `port-claims` blocks. Report-only first (ER-41; the coordinator, 2026-12-13): about ten port branches deleted
+/// JavaScript before the claim existed, and a blocking row would fail their train pushes. Flip it after the first green run on a real push
+/// is recorded here and in docs/gates.toml (review by 2026-12-27).
+pub const BLOCKING: bool = false;
+
+/// The push row: every tooling file `range` deletes has a claim on origin. Without [`BLOCKING`] a missing claim is a `::warning::` naming
+/// `./dev port claim <key>` and the row passes; an unreadable origin is still not measured.
 pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliError> {
     let out = exec.run("git", &["diff", "--diff-filter=D", "--name-only", "-z", range], root, None)?;
     let files: Vec<String> = out.split('\0').filter(|f| !f.is_empty()).map(String::from).collect();
@@ -180,12 +186,26 @@ pub fn guard(exec: &dyn Exec, root: &Path, range: &str) -> Result<Report, CliErr
             format!("{} deleted tooling file(s), each claimed", candidates.len()),
         ));
     }
+    if BLOCKING {
+        let lines: Vec<String> = missing
+            .iter()
+            .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
+            .collect();
+        return Err(CliError::refused(lines.join("\n"))
+            .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."));
+    }
     let lines: Vec<String> = missing
         .iter()
-        .map(|(k, p)| format!("::error::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k})."))
+        .map(|(k, p)| {
+            format!(
+                "::warning::port guard: {p} is deleted but {k} has no claim on origin ({CLAIM_REFS}/{k}). Next step: ./dev port claim {k}"
+            )
+        })
         .collect();
-    Err(CliError::refused(lines.join("\n"))
-        .with_hint("Run `./dev port claim <id or file>` first (one builder ports one file), then push again."))
+    Ok(Report::new(
+        json!({ "deleted": candidates.len(), "unclaimed": missing.iter().map(|(k, _)| k).collect::<Vec<_>>() }),
+        lines.join("\n"),
+    ))
 }
 
 /// `./dev port guard`.
@@ -335,7 +355,8 @@ mod tests {
         }
         let d = Path::new(".");
         let del = "scripts/old.mjs\0docs/a.md\0";
-        let e = guard(
+        // Report-only: an unclaimed deletion warns with the next step and does not fail (the row passes).
+        let w = guard(
             &G {
                 deleted: del,
                 claims: Some(""),
@@ -343,9 +364,14 @@ mod tests {
             d,
             "a..b",
         )
-        .err()
         .unwrap();
-        assert!(format!("{e:?}{e}").contains("scripts-old.mjs has no claim"));
+        assert!(
+            w.text.contains("::warning::") && w.text.contains("./dev port claim scripts-old.mjs"),
+            "{}",
+            w.text
+        );
+        assert_eq!(w.json()["unclaimed"][0], "scripts-old.mjs");
+        assert_eq!(w.exit, paddock_cli::Exit::Ok);
         let ok = guard(
             &G {
                 deleted: del,
