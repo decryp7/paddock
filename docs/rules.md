@@ -801,7 +801,7 @@ A check for it (user decisions 358 and 363; not built yet) follows once the rema
 (rule 118, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
 21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.
 
-120. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
+NEW-e2e-wait-on-page-state. **An e2e test waits on a state the page exposes (an attribute, a count, an event's effect), never on a rendering update: no
 animation-frame count, no fixed number of ticks; the wait ends at a hang detector set from the leg's measured worst case, written next to it with its
 runs, workers and engine (ER-12); and every e2e leg, Chromium and WebKit, serves the production build, without hot reload** (user decisions 366, 2026-12-11, for WebKit, and 389,
 2026-12-12, for every leg; ER-12, ER-28, ER-44; C71 refuses the frame wait in a spec). The one place is `@decryp7/paddock-e2e`'s `ngServeArgs` (`servers.ts`): every

@@ -106,7 +106,7 @@ uses it, results in
   | CPU time (user + sys), pair 2 | 916 s (788.6 + 127.7) | 614 s (525.8 + 88.4) | 33% less |
 
 - **CI reference (before only):** run 10161, job 68019 (`app dyno (ubuntu-latest, e2e-1)`, the same shard, the dev server), the Playwright phase 20:50:32 to 21:03:52, 13 min 20 s; one test (`flows.spec.ts:54`, the tray route) took 8.6 s on its first try and 0.5 s on its retry. The CI figure after needs a trial, which waits for train bk (the runners are the bottleneck).
-- **Notes:** the production build is compiled as a whole, where the dev server compiles a route's modules when a test first asks for it (the first-request wait the flake showed; this measurement shows the leg-level effect, not the per-request one). The e2e server printed \"ready after 4.9 s\" in both modes, so that line is not the build time. One server start per run is included in both columns. Not measured: Spotter, Pitcrew and the ui reference apps, the WebKit legs (decision 366's own numbers are in the rule 120), a Linux runner.
+- **Notes:** the production build is compiled as a whole, where the dev server compiles a route's modules when a test first asks for it (the first-request wait the flake showed; this measurement shows the leg-level effect, not the per-request one). The e2e server printed \"ready after 4.9 s\" in both modes, so that line is not the build time. One server start per run is included in both columns. Not measured: Spotter, Pitcrew and the ui reference apps, the WebKit legs (decision 366's own numbers are in the rule NEW-e2e-wait-on-page-state), a Linux runner.
 
 ### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
 
