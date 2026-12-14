@@ -1146,8 +1146,9 @@ pub fn verdict(a: &VerdictArgs) -> Result<Report, CliError> {
 }
 
 /// `ci fix-items`: records the fix items of the landing verdict ([`verdict::verdict_landing_at`], the reader `ci landing-held` and the
-/// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). A plain green has none; a
-/// red or partial verdict or one that is not measured is reported with its exit code and writes nothing.
+/// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). It writes
+/// those fix items and nothing else (user decision 406). A plain green has none; a red or partial verdict or one that is not measured is
+/// reported with its exit code and writes nothing.
 pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
     if a.nightly {
         return nightly_fix_items(a);
@@ -1171,22 +1172,13 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
             verdict::verdict_landing_at(&mut client, workflow, sha, &root)
         }
     };
-    record_landing(&root, workflow, sha, crate::gates::register::Date::today(), v)
+    record_landing(&root, workflow, sha, v)
 }
 
-/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: for a green one the fix items and the
-/// gates-register review dates near `today` ([`file_review_dates`]); for a red or not-measured one nothing.
-fn record_landing(
-    root: &std::path::Path,
-    workflow: &str,
-    sha: &str,
-    today: crate::gates::register::Date,
-    v: verdict::Verdict,
-) -> Result<Report, CliError> {
-    // ER-45 and the doc above: a red or not-measured verdict writes nothing, the review dates included.
-    if v.counting_run().is_some() {
-        file_review_dates(root, today);
-    }
+/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: the fix items of a green one with fix
+/// items, and nothing else (user decision 406: the gates-register review dates are `./dev gates review-ahead --file`, a land-train step
+/// of its own; ER-45).
+fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict) -> Result<Report, CliError> {
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
             let done = fix_items::record(root, workflow, run, sha, &items).map_err(|e| {
@@ -1217,21 +1209,6 @@ fn record_landing(
         }
         verdict::Verdict::NotMeasured(why) => {
             Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
-        }
-    }
-}
-
-/// User decision 298: the landing step files the gates-register review dates a week or less away (once per entry and date); push
-/// gates and the nightly only warn. Called only for a green landing verdict.
-fn file_review_dates(root: &std::path::Path, today: crate::gates::register::Date) {
-    match fix_items::record_review_ahead(root, today) {
-        Ok(0) => {}
-        Ok(n) => eprintln!(
-            "{n} gates-register review date(s) near their end added to {}",
-            crate::registers::LESSONS
-        ),
-        Err(e) => {
-            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
         }
     }
 }
@@ -1867,17 +1844,21 @@ pub fn triage(a: &TriageArgs) -> Result<Report, CliError> {
 mod tests {
     use super::*;
 
-    /// `ci fix-items` writes nothing for a red or not-measured landing verdict, as its doc says (ER-45): the gates-register review
-    /// dates (user decision 298) are filed only with a green one. Positive control: the same checkout with a green verdict files them.
+    /// `ci fix-items` records only the FLAKY fix items of a green landing (user decision 406, ER-45): never the gates-register review
+    /// dates, which `./dev gates review-ahead --file` files as a land-train step of its own, and nothing for a red or not-measured
+    /// verdict. Each case starts from a register with a date near its end, so a filing would show.
     #[test]
-    fn fix_items_writes_nothing_for_a_red_or_unmeasured_verdict() {
-        let today = crate::gates::register::Date::parse("2026-12-07").unwrap();
+    fn fix_items_writes_only_the_fix_items_of_a_green_landing() {
         let sha = "b3c254a2d0000000000000000000000000000000";
         let checkout = || {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("docs")).unwrap();
             std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
-            std::fs::write(dir.path().join(fix_items::REGISTER), fix_items::NEAR_REGISTER).unwrap();
+            std::fs::write(
+                dir.path().join(crate::gates::review_ahead::REGISTER),
+                crate::gates::review_ahead::NEAR_REGISTER,
+            )
+            .unwrap();
             dir
         };
         let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
@@ -1887,19 +1868,34 @@ mod tests {
                 reason: "job x failed".into(),
             },
             verdict::Verdict::NotMeasured("the run list cannot be read".into()),
+            verdict::Verdict::Green { run: 10272 },
         ] {
             let dir = checkout();
             let shown = format!("{v:?}");
-            record_landing(dir.path(), "ci.yml", sha, today, v).unwrap();
+            record_landing(dir.path(), "ci.yml", sha, v).unwrap();
             assert_eq!(lessons(&dir), "# Lessons\n", "{shown} wrote to the lessons file");
         }
+        // Positive control: a green landing with fix items records them, and only them.
         let dir = checkout();
-        record_landing(dir.path(), "ci.yml", sha, today, verdict::Verdict::Green { run: 10272 }).unwrap();
-        assert!(
-            lessons(&dir).contains("review_by 2026-12-13"),
-            "a green landing files the near review date: {}",
-            lessons(&dir)
-        );
+        let item = green::FixItem {
+            job: "crate (windows-latest)".into(),
+            job_id: 44761,
+            test: "paddock-chromium::it real_browser::a_test".into(),
+            url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+        };
+        record_landing(
+            dir.path(),
+            "ci.yml",
+            sha,
+            verdict::Verdict::GreenWithFixItems {
+                run: 10272,
+                items: vec![item],
+            },
+        )
+        .unwrap();
+        let text = lessons(&dir);
+        assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
+        assert!(!text.contains("review_by"), "a review date was filed: {text}");
     }
 
     fn run(args: &[&str]) -> (i32, String, String) {
