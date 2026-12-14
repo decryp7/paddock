@@ -748,6 +748,24 @@ mod tests {
     }
 
     #[test]
+    fn a_landing_run_with_extra_app_legs_is_still_complete_and_lands() {
+        // User decision 382: a train's landing run switches on the inactive apps the diff reaches, so its `ran` has app legs the push to
+        // main's `need` does not: the run covers the need and a push to main can reuse it (ER-49).
+        let mut d = declared(true, &["", ""]);
+        let before = d.ran.apps.len();
+        d.ran.apps.insert("pitcrew@ubuntu-latest".into());
+        d.ran.apps.insert("pitcrew@ubuntu-latest:e2e".into());
+        assert_eq!(d.ran.apps.len(), before + 2, "the control: the run has two legs the need lacks");
+        assert!(!d.need.apps.contains("pitcrew@ubuntu-latest"));
+        assert_eq!(d.complete(), Ok(()), "{}", d.line());
+        assert_eq!(d.lands(), Ok(()));
+        // Positive control: dropping a leg the need has still breaks it.
+        let mut short = d.clone();
+        short.ran.apps.remove("dyno@ubuntu-latest:e2e-webkit");
+        assert!(short.complete().is_err());
+    }
+
+    #[test]
     fn an_os_only_run_is_never_complete_even_when_its_scope_covers_the_need() {
         let d = declared(true, &[]).with_os(Some("linux"));
         assert_eq!(d.ran, d.need, "the control: nothing but the os flag differs from a complete run");

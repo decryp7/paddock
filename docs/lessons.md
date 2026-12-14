@@ -5335,6 +5335,16 @@ text before its font has loaded; seen twice (flame graph, pd-chart), so every ca
 - **Class (ER-21).** A failed question read as an answer: four instances in one branch (above); earlier cousins are the skipped unreadable lines of
   rule 111 and the `not measured` of ER-33.
 
+## A `./dev` call with its stderr discarded built the tool in a CI step and logged nothing (2026-12-13, fix/fleet-load-no-build, ER-27, ER-21, decision 394)
+
+- **What happened.** The shell `build-jobs` step read the fleet layout with `bash ./dev ci fleet 2>/dev/null`. On the Mac and Windows legs, which have no built tool, that built it from source
+  inside the step: 59 s and 158 s (run 10233), with no line in the log. The same class as the first-`./dev` build WP-C found (175 to 245 s), so the second hidden build of the tool.
+- **Cause.** The call was written as a read of a file's contents; that it can start a build is not visible in the line, and the discarded stderr removed the only trace.
+- **Fix.** The script reads `docs/ci-fleet.toml` itself (`fleet_read`, equal to the Rust reader by a parity test) and logs what it read and how long it took.
+  C194 (rule 116, a gate, zero findings) fails any `./dev` call in `.gitea/` or `conformance/ci` that discards its stderr.
+- **Rule of thumb.** A call of the tool keeps its stderr in the log, or the step does not call the tool.
+- **Class (ER-21).** A hidden build or failure of the tool behind a quiet redirect: two instances (WP-C's first build, this one); C191's probe class is the near cousin.
+
 ## A FLAKY test outside the change blocked the local gates (2026-12-07, fix/flaky-outside-reach-not-blocking, ER-12, ER-22, decision 292)
 - **What happened.** ER-12 and rule 5 (4) let a FLAKY test (failed once, passed its one retry) block only a change that reaches its package,
   and CI graded it that way (`ci_runs::green::grade_flaky`). The push gate and the member sync and gate ran the host tests with
@@ -5479,6 +5489,16 @@ only Ubuntu legs by their contract: the activation was right, and `ci trial-verd
   `[[ignored]] crates/paddock-setup/tests/vm/windows.rs` review_by 2026-12-13.
   Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision.
 
+## ready-check measured a stale local branch (2026-12-10, fix/member-commit-resolver, ER-21, ER-22, ER-33, decision 364)
+
+In trains bh and bi `merge ready-check` reported `chore/gates-review-deletions` as a conflict; the integrator's `git merge-tree` of origin's
+head was clean. The tool looked the name up as a local branch first, and the main checkout still had the branch at e88784ad7, two days
+behind origin's a4fbfd272 (before it merged main for decision 339), whose old head does conflict. `merge member` and sync-member each had
+their own lookup too (train ak's wrong `Paddock-Member` from a flat local branch was the first instance of the class). **Rule:** a member's
+commit is read in one place, as origin's pushed head; a differing local copy is named with both commits and the fix, and a name with no
+pushed copy is not measured. Tests: `a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both` (the replay,
+red on the old resolver with `conflict`) and `the_three_tools_resolve_a_member_only_through_this_module`.
+
 ## A test that meets the real clock (2026-12-10; user decision 358)
 Nightly 10023 started `ci_runs::rule54::tests::the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only` at 21:08 UTC. The code under test asks the
 clock whether it is inside the nightly's quiet window (20:30 to 22:30 UTC) and refused the rerun, in both tries; the same test passed all day. It
@@ -5546,6 +5566,20 @@ must never share comes from a counter or a create-new, never from a clock readin
 - **Fix (user decision 333, option 2).** `./dev merge member` runs the rows the row table marks `join` (conformance) on the new train
   commit right after its merge check (`merge_check/join_rows.rs`); a finding stops the join with the merge in place and names the
   member, the row and its log, and a row that did not answer is NOT MEASURED, never a pass.
+
+## A job whose runner went away read as an unknown red or "not measured", and a dispatch waited silently for an offline runner (2026-12-13)
+
+- **What happened.** Run 10237 (a train's full run) lost the Windows runner in the middle of `app spotter (windows-latest)`: the log stops
+  inside the test step, every later step is `failure`, no result record was uploaded. The readers could say only "not a test step" or "log
+  cannot be read", the train tools did not rerun it, and the next dispatches waited behind the queued Windows jobs for hours with nothing
+  naming the offline runner.
+- **Fix (user decision 393).** `infra::runner_lost` (the one classifier, ER-22): a failed job with a runner, no end line, no result record
+  and a runner the server lists as offline is `infra: runner <name> lost` (`Fault::RunnerLost`); the verdict reader's red says so and
+  `ci rule54` reruns the failed job once, never counting it as a pass without that rerun. The runners come from the read-only
+  `GET /api/v1/admin/actions/runners` (the repository's own list is empty on this server; the answer has the status now, no time of the
+  last contact, so a runner that came back reads as an unknown red, ER-33). `./dev ci dispatch` asks the same list up front and ends with
+  `runner offline: <name>`, sending nothing, when every runner of a class the workflow needs is offline. Replay shape `runner-lost`
+  (run 10237, with `runners.json` as the fake API).
 
 ## Gitea's state disagreed with the job's log, and one such job had been ruled a real failure (2026-12-12, fix/ci-gitea-state-mismatch, ER-33, user decision 388 over 137)
 

@@ -234,6 +234,12 @@ name = "os-removals"
 files = ["docs/os-removals.toml"]
 reaches = ["project:paddock-dev"]
 
+# The register of test time limits (user decision 392): ui/vitest-preset.mts and a conformance test read it.
+[[input]]
+name = "test-time-limits"
+files = ["docs/test-time-limits.json"]
+reaches = ["project:conformance", "project:ui"]
+
 [[input]]
 name = "design-docs"
 files = ["docs/design-guide.md", "docs/benchmarks.md", "docs/benchmarks/**"]

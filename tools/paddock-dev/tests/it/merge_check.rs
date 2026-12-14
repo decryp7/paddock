@@ -3739,6 +3739,10 @@ mod merge_member {
     /// `(exit code, output)` of `dev merge member <args>` in `r`. The join rows (decision 333) answer through a stand-in that says
     /// conformance passed: these tests are about the merge, not about conformance.
     fn member(r: &Repo, args: &[&str]) -> (i32, String) {
+        // Every member is pushed: the member's commit is origin's head (decision 364). The fixture's branches stand for pushed ones.
+        for b in r.git(&["for-each-ref", "--format=%(refname:short)", "refs/heads"]).lines() {
+            r.git(&["update-ref", &format!("refs/remotes/origin/{b}"), &format!("refs/heads/{b}")]);
+        }
         let rows = tempfile::tempdir().unwrap();
         StandIn::new(rows.path(), "rows")
             .answers(Actions::new().stdout(r#"{"ok":true,"gates":[{"id":"conformance","verdict":"passed"}]}"#))
