@@ -54,8 +54,10 @@ The Rust checks (generated from each check's `impl Check`):
 | C13 | Rust lint preset: workspace lints, member opt-in and disallowed methods | apps | gate | rust | ported |
 | C15 | No installed Chrome in tests; the pinned test browser is required in CI | both | gate | all | ported |
 | C16 | No test or mock hard-codes the current app version | both | gate | all | ported |
+| C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all | ported |
 | C30 | Rust tests do not assert on the wall clock | root | gate | all | ported |
 | C31 | ADR and rule numbers are unique | root | gate | all | ported |
+| C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust | ported |
 | C35 | Untimed calls are declared job-starting or user-waiting commands | both | gate | all | ported |
 | C36 | Parser crates have a fuzz target or a never-panics test | both | report-only | all | ported |
 | C37 | One integration-test binary per crate; every workspace member tested in CI and on the workspace hack | root | gate | all | ported |
@@ -70,6 +72,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C57 | No tracked file is a symlink | root | gate | all | ported |
 | C59 | Every app that wires the shared updater says how it installs | both | gate | all | ported |
 | C71 | Tests do not settle on real time | both | gate | all | ported |
+| C79 | Binaries that start supervised children call the orphan guardian | root | gate | all | ported |
 | C85 | Every feature has a row with its real-engine test and VM steps (features.toml, report-only) | apps | report-only | all | ported |
 | C99 | No shipped process uses the macOS Keychain (rule 72) | root | gate | all | ported |
 | C112 | Markdown tables render as tables | root | gate | all | ported |
@@ -110,6 +113,8 @@ The Rust checks (generated from each check's `impl Check`):
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
 | C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
+| C194 | a ./dev call in CI keeps its stderr: a hidden build or failure of the tool leaves a line in the log (decision 394) | root | gate | all | born in Rust |
+| C195 | the npm audit exceptions (scripts/npm-audit-allow.json) only shrink | root | gate | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):
@@ -120,9 +125,6 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C07 | Release consistency and tag preflight | apps | gate | rust |
 | C08 | Shared release scripts used; release artifacts consistent | apps | gate | rust |
 | C23 | Commit messages: Conventional Commits, no co-author or AI attribution | apps | gate | all |
-| C24 | Documentation images are reviewed, and the review matches the current image | both | gate | all |
-| C34 | Sidecars implement --self-test and CI starts them from the bundle | apps | gate | rust |
-| C79 | Binaries that start supervised children call the orphan guardian | root | gate | all |
 | C91 | Per-machine installers use the shared include | apps | gate | rust |
 | C98 | temporary opt-outs of the read retry end on time | root | gate | all |
 | C104 | Relative links in rules and docs resolve | root | gate | all |

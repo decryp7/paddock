@@ -150,14 +150,10 @@ fn live_c48_tree_run_is_sound() {
 #[test]
 fn c48_an_unreadable_capability_is_not_measured_where_the_javascript_called_it_invalid() {
     let full = cap(json!(["core:event:default", "paddock-shell:dialog"]), "windows", &["d-*"]);
-    crate::ported::blind(
-        "c48-blind-capability",
-        "C48",
-        &[
-            ("apps/a/src-tauri/Cargo.toml", SHELL),
-            ("apps/a/src-tauri/capabilities/dialog.json", &full),
-        ],
-        "apps/a/src-tauri/capabilities/dialog.json",
-        "JS: ctx.read is null, read as '', an error that the capability is not valid JSON",
-    );
+    let d = crate::ported::tree_of(&[
+        ("apps/a/src-tauri/Cargo.toml", SHELL),
+        ("apps/a/src-tauri/capabilities/dialog.json", &full),
+    ]);
+    crate::ported::unreadable_or_skip!(d.path(), "apps/a/src-tauri/capabilities/dialog.json");
+    crate::ported::blind("c48-blind-capability", "C48", d.path());
 }

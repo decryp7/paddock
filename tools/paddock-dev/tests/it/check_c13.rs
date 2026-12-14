@@ -294,14 +294,9 @@ fn live_c13_every_app_of_this_tree_gets_the_javascript_answer() {
 fn c13_an_unreadable_member_or_register_is_not_measured_where_the_javascript_passed_or_crashed() {
     use std::os::unix::fs::PermissionsExt;
     let p = paddock("");
-    crate::ported::blind_in(
-        "c13-blind-member",
-        "C13",
-        &tree(&files(&[])),
-        "crates/a-core/Cargo.toml",
-        "JS: empty text, member skipped, clean",
-        Some(p.path()),
-    );
+    let d = tree(&files(&[]));
+    crate::ported::unreadable_or_skip!(d.path(), "crates/a-core/Cargo.toml");
+    crate::ported::blind_run("c13-blind-member", "C13", d.path(), "fixture", Some(p.path()));
     let p = paddock("");
     let register = p.path().join("docs/gates.toml");
     std::fs::set_permissions(&register, std::fs::Permissions::from_mode(0o000)).unwrap();

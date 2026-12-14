@@ -5,8 +5,8 @@
 
 use std::path::Path;
 
-/// The numbers of the files `<prefix><n>.rs` in `dir` as the file names write them (`06` for `c06.rs`: the check id `C06` keeps its
-/// leading zero, so its module is `c06` and its struct `C06`), ascending by value; an unreadable folder is an error that names it.
+/// The numbers of the files `<prefix><n>.rs` in `dir`, as written in the file name (`06` keeps its zero: the id of a check ported from
+/// the JavaScript host is `C06`), ascending by value; an unreadable folder is an error that names it.
 pub fn numbered(dir: &Path, prefix: &str) -> Result<Vec<String>, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut out: Vec<(u32, String)> = rd

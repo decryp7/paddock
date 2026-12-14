@@ -81,16 +81,12 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             "commit them in a branch of their own, then run this again; a train merge starts from a clean tree",
         ));
     }
-    // The member: the name as given, else the remote's.
-    let sha = match at(member)? {
-        Some(s) => s,
-        None => at(&format!("origin/{member}"))?.ok_or_else(|| {
-            step(
-                format!("no branch or ref named {member}"),
-                "run `git fetch origin` and give the member's branch or its `sync/<member>/<sha>` ref",
-            )
-        })?,
-    };
+    // The member: origin's pushed head, through the one resolver (decision 364); a `sync/<member>/<sha>` ref stays as given.
+    let resolved = super::member_commit::resolve(&git, member).map_err(|e| CliError::failure(format!("::error::merge member: {e}")))?;
+    if let Some(line) = &resolved.stale_local {
+        eprintln!("::warning::merge member: {line}");
+    }
+    let sha = resolved.sha;
     let who = trailers::named(member);
     let mut relands = Vec::new();
     let mut reland_lines = Vec::new();
@@ -322,6 +318,17 @@ mod tests {
                 git_in(build, &["commit", "-q", "-m", &format!("feat: {file}")]);
             }
             git_in(build, &["checkout", "-q", "main"]);
+            // Every member is pushed: its commit is origin's head (decision 364); the fixture's branches stand for pushed ones.
+            for branch in ["feat/flagged", "feat/flip"] {
+                git_in(
+                    build,
+                    &[
+                        "update-ref",
+                        &format!("refs/remotes/origin/{branch}"),
+                        &format!("refs/heads/{branch}"),
+                    ],
+                );
+            }
         });
         let d = tempfile::tempdir().unwrap();
         paddock_testkit::git_fixture::copy_tree(&t, d.path());

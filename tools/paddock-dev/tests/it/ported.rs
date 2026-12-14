@@ -147,6 +147,28 @@ pub(crate) fn hold_set(case: &str, id: &str, root: &Path, js: &Value, rust: &[(&
     assert_eq!(got, want, "{id} on {case}");
 }
 
+/// Makes `rel` of the tree unreadable (mode 000) and says whether it now is: a root user (a CI container) still reads it. The tree is a
+/// temporary folder, removed by its guard.
+#[cfg(unix)]
+pub(crate) fn make_unreadable(root: &Path, rel: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(root.join(rel), std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::read(root.join(rel)).is_err()
+}
+
+/// Makes `rel` of the tree `root` unreadable; where the user can read it anyway (root in a CI container) the test is `not measured`
+/// (rule 109), never a pass.
+#[cfg(unix)]
+macro_rules! unreadable_or_skip {
+    ($root:expr, $rel:expr) => {
+        if !$crate::ported::make_unreadable($root, $rel) {
+            paddock_testkit::not_measured!("this user reads a mode 000 file (root), so the file cannot be made unreadable here");
+        }
+    };
+}
+#[cfg(unix)]
+pub(crate) use unreadable_or_skip;
+
 /// The run of check `id` over this working tree is sound: it ran, looked, passed its control and found no error.
 pub(crate) fn live_tree_sound(id: &str) {
     let root = repo_root();
@@ -239,52 +261,52 @@ pub(crate) fn git(root: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// A deliberate difference from the JavaScript check (ER-33, the coordinator's change to the port method after batch 3): a listed file the
-/// check cannot read. `reason` says what the JavaScript check did (it passed over the file, or crashed); the port reports "not measured".
-/// The tree is `files` with `unreadable` made unreadable (mode 000), so the test skips itself where the file system lets the owner read
-/// it anyway (a root user). The Rust answer is recorded under `case` as the deliberate difference; there is no live JavaScript run, since
-/// the point is that the two differ.
+/// A tree the check cannot look at (a file it cannot read, text that does not parse), made by the caller at `root` (with
+/// [`tree_of`] and [`unreadable_or_skip`]): the port reports `not measured`, never a pass (ER-33). The one helper of a blind case; its
+/// record, `recorded/<case>.json`, is a deliberate difference from the JavaScript check and says which side's answer it holds and why:
+/// `holds` is `rust` (the port's answer, compared on every run and rewritten by the bless) or `javascript` (what the JavaScript check
+/// said on the same tree: a pass, an empty list, a verdict on text it never saw or a crash, written when the port was made), and
+/// `reason` says what the JavaScript check did and why the port differs.
 #[cfg(unix)]
-pub(crate) fn blind(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str) {
-    blind_in(case, id, &tree_of(files), unreadable, reason, None);
+pub(crate) fn blind(case: &str, id: &str, root: &Path) {
+    blind_run(case, id, root, "fixture", None);
 }
 
-/// [`blind`] run as `app` (a check that reads only Paddock's own tree).
+/// [`blind`] run as `app`, with a Paddock checkout when the check needs one (C13).
 #[cfg(unix)]
-pub(crate) fn blind_as(case: &str, id: &str, files: &[(&str, &str)], unreadable: &str, reason: &str, app: &str) {
-    blind_with(case, id, &tree_of(files), unreadable, reason, None, app);
-}
-
-/// [`blind`] over a tree already made, with a Paddock checkout when the check needs one (C13).
-#[cfg(unix)]
-pub(crate) fn blind_in(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>) {
-    blind_with(case, id, d, unreadable, reason, paddock, "fixture");
-}
-
-#[cfg(unix)]
-fn blind_with(case: &str, id: &str, d: &tempfile::TempDir, unreadable: &str, reason: &str, paddock: Option<&Path>, app: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let path = d.path().join(unreadable);
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&path).is_ok() {
-        eprintln!("{case}: this user reads a mode 000 file, so the blind case cannot be made here");
-        return;
-    }
-    let mut opts = options(id, d.path(), app);
+pub(crate) fn blind_run(case: &str, id: &str, root: &Path, app: &str, paddock: Option<&Path>) {
+    let mut opts = options(id, root, app);
     if let Some(p) = paddock {
         opts.config = opts.config.with("paddock", json!(p.display().to_string()));
     }
     let report = run_checks(&opts, &registry()).unwrap().json();
-    let measured = report["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["check"] == id && f["outcome"] == "not-measured");
+    // What every blind case shows: a `not-measured` finding of the check. A check that cannot look at all also ends its run not
+    // measured (not completed, with the reason); one that judges file by file (C99) completes and reports the file it could not read.
     assert!(
-        measured,
-        "{id} on {case} ({reason}): a file it cannot read must make the run not measured, got {report}"
+        report["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["check"] == id && f["outcome"] == "not-measured"),
+        "{id} on {case}: a tree it cannot look at must give a not-measured finding, got {report}"
     );
+    let run = &report["runs"][0];
+    if run["status"] == "not measured" {
+        assert_eq!(run["completed"], false, "{id} on {case}");
+        // The detail says what could not be read; its wording is the check's (`unless_blind` or `unless_unread`).
+        assert!(
+            run["precondition"]["detail"].as_str().is_some_and(|d| !d.trim().is_empty()),
+            "{id} on {case}: a not-measured run says why: {run}"
+        );
+    }
     let got = crate::recorded::scrub(shared_part(&report));
-    let want = crate::recorded::expect(case, &got);
-    assert_eq!(got, want, "{id} on {case}");
+    let record = crate::recorded::blind_record(case, &got);
+    match record.holds {
+        crate::recorded::Holds::JavaScript => assert!(
+            record.answer["checks"] == json!([id]),
+            "{case}: the recorded JavaScript answer is of another check: {}",
+            record.answer
+        ),
+        crate::recorded::Holds::Rust => assert_eq!(got, record.answer, "{id} on {case}"),
+    }
 }
