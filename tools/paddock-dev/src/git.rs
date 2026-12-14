@@ -68,6 +68,8 @@ pub struct Out {
 pub const LESSONS_DRIVER_KEY: &str = "merge.lessons.driver";
 /// The git configuration key of the append merge driver (`merge=append`); `./dev hooks install` sets it in a worktree.
 pub const APPEND_DRIVER_KEY: &str = "merge.append.driver";
+/// The git configuration key of the lists merge driver (`merge=lists`); `./dev hooks install` sets it in a worktree.
+pub const LISTS_DRIVER_KEY: &str = "merge.lists.driver";
 
 /// The arguments of git's own merge of `a` and `b` (`git merge-tree`, `flags` after `merge-tree`): the one definition every merge
 /// reading of the tools uses (decisions 337 and 408: two checks of one merge give one answer): the trial's tree
@@ -78,7 +80,7 @@ pub const APPEND_DRIVER_KEY: &str = "merge.append.driver";
 /// appended a section (`docs/benchmarks.md`, `docs/lessons.md`: `merge=lessons`; `CHANGELOG.md`: `merge=append`) would merge another
 /// way than it does in a worktree. `--attr-source` reads the attributes from `a`, the tree the branch is merged onto (the branch
 /// cannot choose its own drivers), and `-c merge.<name>.driver` names the tool's own driver (`exe merge lessons-driver`, and
-/// `exe merge append-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
+/// `exe merge append-driver` and `exe merge lists-driver`, the ones `./dev hooks install` sets in a worktree) for the names the attributes use. Without a known
 /// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
 pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
@@ -89,6 +91,8 @@ pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> V
             format!("{LESSONS_DRIVER_KEY}={quoted} merge lessons-driver %O %A %B"),
             "-c".to_string(),
             format!("{APPEND_DRIVER_KEY}={quoted} merge append-driver %O %A %B %P"),
+            "-c".to_string(),
+            format!("{LISTS_DRIVER_KEY}={quoted} merge lists-driver %O %A %B %P"),
         ]);
     }
     args.extend(["--attr-source", a, "merge-tree"].map(String::from));
