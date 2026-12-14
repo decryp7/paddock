@@ -1,0 +1,33 @@
+{
+  "$comment": "The register of test time limits (user decision 392, ER-12). A limit here is a hang detector set from a measured time with a wide margin, never a speed limit, and no test asserts elapsed time. A class is added with its measurement (basis) in the same change; docs/benchmarks.md, 'hang-detector limits', holds the numbers. 'reads' names what takes the value from this file; a class kept as a constant says where, and a test beside it holds the two together.",
+  "classes": {
+    "unit-spec": {
+      "ms": 30000,
+      "applies": "vitest specs of the Angular unit-test targets (jsdom, mock backend, no process, no network): testTimeout and hookTimeout",
+      "measured": "slowest normal test 0.6 to 1.9 s, 4.9 s with coverage; 5.05 to 5.83 s on a loaded runner (runs 10210, 10207)",
+      "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
+      "reads": "ui/vitest-preset.mts"
+    },
+    "script-phase": {
+      "ms": 20000,
+      "applies": "the limit a conformance node:test gives a step it makes hang on purpose (PADDOCK_STABLE_WORKSPACE_TIMEOUT of stable-workspace.sh, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH of kept-clone, SIDECAR_TIMEOUT of macos-verify-bundle.sh): a limit bounds every phase, so it must stay above the slowest healthy one; read through conformance/test/helpers.mjs, and ui/projects/paddock-e2e/src/limits.test.ts fails on a literal number",
+      "measured": "healthy phases of the fixture logged 0 to 1 s (whole seconds) on a loaded Mac, and a 2 s limit ended a healthy phase on a busy runner (train bl)",
+      "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
+      "reads": "conformance/test/ci-actions.test.mjs"
+    },
+    "stand-in-tool": {
+      "ms": 30000,
+      "applies": "a tool run (the stand-in smartctl) inside a dyno-platform test; the product's TOOL_TIMEOUT stays 10 s",
+      "measured": "one 12 s stall of the Windows host ended four healthy tests; the same tests take 0.3 to 0.7 s (run 10218)",
+      "basis": "docs/benchmarks.md, 2026-12-12, hang-detector limits",
+      "constant": "apps/dyno/crates/dyno-platform/src/hardware.rs TEST_TOOL_TIMEOUT, held to 30 s by its test"
+    },
+    "e2e-expect": {
+      "ms": 15000,
+      "applies": "the auto-retrying expect (toHaveText, toBeVisible, expect.poll) of every Playwright config of the repository (the app configs, ui's, the screenshot tools')",
+      "measured": "Playwright's default 5 s ended a healthy wait once (Debrief context-actions.e2e.ts:33, expect.poll of the total after a drop step, 40420 against 40418, FLAKY); the whole test took 12.3 s (Chromium) and 16.5 s (WebKit) in the passing runs and the slowest whole test 50.6 s (run 10269)",
+      "basis": "docs/benchmarks.md, 2026-12-13, hang-detector limits of the Playwright expect",
+      "constant": "ui/projects/paddock-e2e/src/limits.ts E2E_EXPECT_LIMIT_MS, held to this value by ui/projects/paddock-e2e/src/limits.test.ts"
+    }
+  }
+}

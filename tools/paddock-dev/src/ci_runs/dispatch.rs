@@ -54,6 +54,30 @@ impl RunnerClass {
     }
 }
 
+/// The first runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393).
+/// A runner list that cannot be read, or a class no runner serves, is "not known": nothing stops (ER-33 reads it the other way for a pass).
+fn offline_class(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Option<(RunnerClass, String)> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let runners = Client::new(http, target.server, target.repo, target.token)
+        .runners()
+        .ok()
+        .flatten()?;
+    wanted.iter().find_map(|class| {
+        let key = match class {
+            RunnerClass::Macos => "macos",
+            RunnerClass::Windows => "windows",
+        };
+        let of: Vec<_> = runners
+            .iter()
+            .filter(|r| r.labels.iter().any(|l| l.to_ascii_lowercase().contains(key)))
+            .collect();
+        (!of.is_empty() && of.iter().all(|r| r.offline()))
+            .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
+    })
+}
+
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
 pub type ReadWorkflow<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -403,6 +427,11 @@ pub enum Dispatched {
         /// The run that held it at the end.
         last: String,
     },
+    /// A runner class the workflow needs has no runner online (user decision 393): nothing was dispatched and nothing waited for.
+    RunnerOffline {
+        /// The offline runners of that class, by name.
+        runners: String,
+    },
     /// Gitea stayed down for `--max` ([`crate::health`]); nothing was dispatched.
     ServiceDown {
         /// What was down at the end, with the cause.
@@ -451,6 +480,15 @@ pub fn run(
             Outcome::Failed { detail, .. } => return Err(detail),
             _ => {}
         }
+    }
+    if let Some((class, runners)) = offline_class(http, target, &wanted) {
+        let _ = writeln!(
+            log,
+            "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
+            req.workflow,
+            class.name()
+        );
+        return Ok(Dispatched::RunnerOffline { runners });
     }
     if !goes_first(&req.git_ref) {
         match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
@@ -1106,6 +1144,8 @@ mod tests {
         branch_seq: VecDeque<String>,
         /// `GET .../runs/<id>/jobs`: the job lists in order per run (the last one repeats).
         jobs: Vec<(u64, VecDeque<Value>)>,
+        /// `GET /api/v1/admin/actions/runners`: the runners the server lists; `None`: the server does not answer it (404).
+        runners: Option<Value>,
     }
 
     impl Script {
@@ -1120,6 +1160,7 @@ mod tests {
                 branch_sha: String::new(),
                 branch_seq: VecDeque::new(),
                 jobs: Vec::new(),
+                runners: None,
             }
         }
     }
@@ -1147,6 +1188,9 @@ mod tests {
                 return Ok(
                     json!({"id": id, "path": path, "status": "in_progress", "event": "workflow_dispatch", "head_sha": self.own_sha}),
                 );
+            }
+            if url.contains("/admin/actions/runners") {
+                return self.runners.clone().ok_or_else(|| "HTTP 404".to_string());
             }
             if url.contains("/branches/") {
                 if self.branch_seq.len() > 1 {
@@ -1347,6 +1391,53 @@ mod tests {
         assert!(e.contains("Gitea") && e.contains("typo.invalid") && e.contains("--server"), "{e}");
         assert_eq!(t, Duration::ZERO, "no hold");
         assert!(http.posts.is_empty());
+    }
+
+    /// The runners the fake server lists: the Windows one with `windows_status`, a Mac and a Linux one online.
+    fn runners_listing(windows_status: &str) -> Value {
+        json!({"total_count": 3, "runners": [
+            {"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
+            {"id": 33, "name": "win-1", "status": windows_status, "labels": [{"name": "windows-latest"}]},
+            {"id": 34, "name": "mac-1", "status": "online", "labels": [{"name": "macos-latest"}]},
+        ]})
+    }
+
+    /// User decision 393: a workflow that needs a runner class whose runners are all offline says so up front, naming the runner, and
+    /// sends nothing, instead of waiting behind queued jobs.
+    #[test]
+    fn a_dispatch_for_a_runner_class_that_is_offline_names_the_runner_and_sends_nothing() {
+        let mut http = Script::new(vec![runs(&[])]);
+        http.runners = Some(runners_listing("offline"));
+        let (r, log, t) = go(&mut http, "matrix.yml", "10m");
+        assert_eq!(r.unwrap(), Dispatched::RunnerOffline { runners: "win-1".into() }, "{log}");
+        assert!(log.contains("runner offline: win-1") && log.contains("Windows"), "{log}");
+        assert!(!log.contains("secret-token"));
+        assert!(http.posts.is_empty() && t == Duration::ZERO, "nothing sent, nothing waited: {log}");
+        // A Mac workflow is unaffected by the Windows runner.
+        let mut mac = Script::new(vec![runs(&[]), runs(&[])]);
+        mac.runners = Some(runners_listing("offline"));
+        assert!(matches!(go(&mut mac, "mac.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+    }
+
+    /// Positive control (ER-33): an online runner, a runner list that cannot be read and a class with no runner at all never stop a
+    /// dispatch; only a runner the server lists as offline does.
+    #[test]
+    fn a_runner_that_is_online_or_unknown_never_stops_a_dispatch() {
+        let mut online = Script::new(vec![runs(&[]), runs(&[])]);
+        online.runners = Some(runners_listing("online"));
+        assert!(matches!(go(&mut online, "matrix.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+        let mut unreadable = Script::new(vec![runs(&[]), runs(&[])]);
+        assert!(matches!(
+            go(&mut unreadable, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
+        let mut no_windows = Script::new(vec![runs(&[]), runs(&[])]);
+        no_windows.runners =
+            Some(json!({"runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}));
+        assert!(matches!(
+            go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
     }
 
     #[test]

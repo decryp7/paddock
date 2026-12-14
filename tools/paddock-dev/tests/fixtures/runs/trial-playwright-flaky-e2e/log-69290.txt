@@ -1,0 +1,74 @@
+2026-12-12T08:34:13.5412851Z Job: app
+2026-12-12T08:37:41.5543873Z [32;1m    Starting[0m [1m543[0m tests across [1m23[0m binaries ([1m1[0m test [33;1mskipped[0m)
+2026-12-12T08:39:03.0456803Z [32;1m     Summary[0m [  81.492s] [1m543[0m tests run: [1m543[0m [32;1mpassed[0m ([1m2[0m [33;1mslow[0m), [1m1[0m [33;1mskipped[0m
+2026-12-12T08:39:54.3354924Z [1m[30m[46m RUN [49m[39m[22m [36mv5.0.5 [39m[90m/workspace/***/paddock/apps/spotter/app[39m
+2026-12-12T08:39:57.9468005Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/pattern-helper.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[33m 1536[2mms[22m[39m
+2026-12-12T08:39:59.1471998Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/settings-page.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 1092[2mms[22m[39m
+2026-12-12T08:39:59.6736002Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/context-menus.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 3273[2mms[22m[39m
+2026-12-12T08:39:59.7903139Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/editor-page.spec.ts [2m([22m[2m20 tests[22m[2m)[22m[33m 3337[2mms[22m[39m
+2026-12-12T08:40:00.3750750Z  [32m✓[39m [30m[43m app [49m[39m src/app/layout/operations.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 1146[2mms[22m[39m
+2026-12-12T08:40:00.7945785Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/dashboard-page.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[33m 4364[2mms[22m[39m
+2026-12-12T08:40:00.9847743Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/dashboard-outcome-charts.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[33m 1109[2mms[22m[39m
+2026-12-12T08:40:01.0273198Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-page.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 546[2mms[22m[39m
+2026-12-12T08:40:01.1758334Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/watches/watches-page.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 1435[2mms[22m[39m
+2026-12-12T08:40:01.4748781Z  [32m✓[39m [30m[43m app [49m[39m src/app/app.config.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[33m 421[2mms[22m[39m
+2026-12-12T08:40:01.5186453Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/settings/mail-settings.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 659[2mms[22m[39m
+2026-12-12T08:40:01.5798174Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/chart.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 462[2mms[22m[39m
+2026-12-12T08:40:01.7391052Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/whats-new.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[33m 484[2mms[22m[39m
+2026-12-12T08:40:01.8344079Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/jobs.store.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 203[2mms[22m[39m
+2026-12-12T08:40:01.9584573Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/watches.store.spec.ts [2m([22m[2m14 tests[22m[2m)[22m[33m 387[2mms[22m[39m
+2026-12-12T08:40:01.9642614Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/schedule-editor.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[33m 340[2mms[22m[39m
+2026-12-12T08:40:02.0034094Z  [32m✓[39m [30m[43m app [49m[39m src/app/app.spec.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 195[2mms[22m[39m
+2026-12-12T08:40:02.0772911Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/preview-panel.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 192[2mms[22m[39m
+2026-12-12T08:40:02.1312519Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/editor.store.spec.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 116[2mms[22m[39m
+2026-12-12T08:40:02.1694337Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/tray/tray-fit.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 114[2mms[22m[39m
+2026-12-12T08:40:02.1767750Z  [32m✓[39m [30m[43m app [49m[39m src/app/layout/layout.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 172[2mms[22m[39m
+2026-12-12T08:40:02.2242485Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/ui-identity.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 102[2mms[22m[39m
+2026-12-12T08:40:02.2871837Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/mock-backend.spec.ts [2m([22m[2m42 tests[22m[2m)[22m[32m 69[2mms[22m[39m
+2026-12-12T08:40:02.3060687Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/ui-components.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 111[2mms[22m[39m
+2026-12-12T08:40:02.3336841Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/extraction-panel.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 119[2mms[22m[39m
+2026-12-12T08:40:02.3545103Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/row-nav.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 87[2mms[22m[39m
+2026-12-12T08:40:02.3771611Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/native-feel.spec.ts [2m([22m[2m19 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-12T08:40:02.4038395Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/dashboard/cadence-cards.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 55[2mms[22m[39m
+2026-12-12T08:40:02.4044363Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/avatar-image.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-12T08:40:02.4279984Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/dashboard.store.spec.ts [2m([22m[2m8 tests[22m[2m)[22m[32m 35[2mms[22m[39m
+2026-12-12T08:40:02.4499735Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/extension-chips.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 33[2mms[22m[39m
+2026-12-12T08:40:02.4629136Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/avatars.store.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 23[2mms[22m[39m
+2026-12-12T08:40:02.4803988Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/watch-detail/watch-detail.store.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+2026-12-12T08:40:02.4902213Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/settings.store.spec.ts [2m([22m[2m15 tests[22m[2m)[22m[32m 48[2mms[22m[39m
+2026-12-12T08:40:02.4992772Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/copy-menu.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 13[2mms[22m[39m
+2026-12-12T08:40:02.5087250Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/call-timeout.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 15[2mms[22m[39m
+2026-12-12T08:40:02.5283830Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/theme.service.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 12[2mms[22m[39m
+2026-12-12T08:40:02.5288591Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/mock-extraction.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 7[2mms[22m[39m
+2026-12-12T08:40:02.5394597Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/toast.store.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 8[2mms[22m[39m
+2026-12-12T08:40:02.5507311Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/tauri-backend.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 11[2mms[22m[39m
+2026-12-12T08:40:02.5670065Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/draft-utils.spec.ts [2m([22m[2m10 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+2026-12-12T08:40:02.5706230Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/icons.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-12T08:40:02.5732435Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/outcome-options.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-12T08:40:02.5867900Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/clipboard.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-12T08:40:02.6021356Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/identity.spec.ts [2m([22m[2m17 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-12T08:40:02.6067081Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/observe-height.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.6108174Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/schedule.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.6171166Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/day-groups.spec.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.6377255Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/clock.service.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-12T08:40:02.6398275Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/ui/ago.pipe.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-12T08:40:02.6488949Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/format.spec.ts [2m([22m[2m9 tests[22m[2m)[22m[32m 4[2mms[22m[39m
+2026-12-12T08:40:02.6501518Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/charts/chart-options.spec.ts [2m([22m[2m6 tests[22m[2m)[22m[32m 3[2mms[22m[39m
+2026-12-12T08:40:02.6697720Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/mock/mock-jobs.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.6715404Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/cadence.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-12T08:40:02.6807919Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/labels.spec.ts [2m([22m[2m5 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.6808908Z  [32m✓[39m [30m[43m app [49m[39m src/app/state/loadable.spec.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.7024457Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/command-error.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-12T08:40:02.7091424Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/storage.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.7145975Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/editor/highlight.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:02.7154724Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/draft.spec.ts [2m([22m[2m2 tests[22m[2m)[22m[32m 1[2mms[22m[39m
+2026-12-12T08:40:02.7421340Z  [32m✓[39m [30m[43m app [49m[39m src/app/shared/job-text.spec.ts [2m([22m[2m3 tests[22m[2m)[22m[32m 5[2mms[22m[39m
+2026-12-12T08:40:02.7432793Z  [32m✓[39m [30m[43m app [49m[39m src/app/core/window-chrome.spec.ts [2m([22m[2m1 test[22m[2m)[22m[32m 2[2mms[22m[39m
+2026-12-12T08:40:03.6602956Z  [32m✓[39m [30m[43m app [49m[39m src/app/features/watch-detail/watch-detail-page.spec.ts [2m([22m[2m28 tests[22m[2m)[22m[33m 7274[2mms[22m[39m
+2026-12-12T08:40:04.0600789Z [2m Test Files [22m [1m[32m63 passed[39m[22m[90m (63)[39m
+2026-12-12T08:40:06.2927869Z Success - Post Angular build cache
+2026-12-12T08:40:06.4993078Z Success - Post npm download cache
+2026-12-12T08:40:06.5249194Z Success - Post ./.gitea/actions/node-caches
+2026-12-12T08:40:06.8485154Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-12T08:40:06.8486266Z Cleaning up container for job app spotter (ubuntu-latest)
+2026-12-12T08:40:10.0460665Z Job succeeded
