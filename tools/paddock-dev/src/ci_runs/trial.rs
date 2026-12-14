@@ -47,7 +47,7 @@ pub fn valid_branch(name: &str) -> bool {
 /// `.gitattributes` and know no merge driver, and a file whose two sides each appended a section (`docs/benchmarks.md`,
 /// `docs/lessons.md`; CHANGELOG.md's entries for the append driver) would conflict although a merge in a worktree keeps both. `--attr-source` reads the attributes from the tree the
 /// branch is merged onto (the branch cannot choose its own drivers), and `-c merge.lessons.driver` names the tool's own driver
-/// (`exe merge lessons-driver`, and `exe merge append-driver` for `merge=append`, the ones `./dev hooks install` sets in a worktree) for
+/// (`exe merge lessons-driver`, `exe merge append-driver` for `merge=append` and `exe merge lists-driver` for `merge=lists`, the ones `./dev hooks install` sets in a worktree) for
 /// the names the attributes use. Without a known
 /// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
 pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) -> Vec<String> {
@@ -59,6 +59,8 @@ pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) ->
             format!("{}={quoted} merge lessons-driver %O %A %B", crate::hook::install::LESSONS_DRIVER.0),
             "-c".to_string(),
             format!("{}={quoted} merge append-driver %O %A %B %P", crate::hook::install::APPEND_DRIVER.0),
+            "-c".to_string(),
+            format!("{}={quoted} merge lists-driver %O %A %B %P", crate::hook::install::LISTS_DRIVER.0),
         ]);
     }
     args.extend(
