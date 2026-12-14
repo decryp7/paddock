@@ -55,6 +55,25 @@ fn c178_reports_an_upward_reference_as_an_error() {
     assert_eq!((r.errors(), r.warnings()), (1, 0));
 }
 
+/// A back-edge names the lowest layer the referenced helper may live in and the move to make (decision 400): the lowest layer the
+/// referring module may use, and a module of it to put the helper in.
+#[test]
+fn c178_fix_names_the_lowest_layer_and_the_move() {
+    let tree = tree_of(&[
+        (LAYERS, TABLE),
+        ("tools/paddock-dev/src/lib.rs", LIB),
+        ("tools/paddock-dev/src/a.rs", "pub fn f() {\n    crate::b::g();\n}\n"),
+        ("tools/paddock-dev/src/b.rs", "pub fn g() {}\n"),
+    ]);
+    let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
+    let fix = &r.findings[0].fix;
+    assert!(fix.contains("lowest layer `low`"), "the lowest layer `a` may use is named: {fix}");
+    assert!(
+        fix.contains("Move the helper out of `crate::b` into `crate::a`"),
+        "the move is named: {fix}"
+    );
+}
+
 /// A module the table does not list, and an entry with no module, are reported; a tree with no upward reference is otherwise green.
 #[test]
 fn c178_reports_a_module_the_table_misses_and_a_stale_entry() {

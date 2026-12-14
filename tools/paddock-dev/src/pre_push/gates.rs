@@ -372,6 +372,8 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     let mut out = Vec::new();
     let own = own_workspaces(plan, &change.files);
     let mut dependents = Vec::new();
+    // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
+    out.push(registrations(facts));
     for ws in workspaces(plan) {
         let all_features = ws == "crates";
         out.push(Planned::Run(gate(
@@ -1260,6 +1262,26 @@ fn job_model(facts: &Facts) -> Planned {
                 &[],
                 1,
                 "read the warning it printed: ci.yml's job layout broke a convention or two legs render one name (ADR 0123 section 7); fix ci.yml, docs/repo-graph.toml [ci.jobs] or the planner".into(),
+            )
+        },
+    )
+}
+
+/// User decision 400: the registrations a module or setting needs (C175 settings declaration, C178 layers.toml, the declaration table's
+/// order), read together in seconds and planned before every build, so a layer-rule break (C178 caught one builder's branches three
+/// times) fails first. The conformance row still runs the same checks on the whole tree.
+fn registrations(facts: &Facts) -> Planned {
+    dev_run(
+        facts,
+        Gate {
+            args: strs(&["check", "registrations"]),
+            ..gate(
+                "registrations".into(),
+                "",
+                "",
+                &[],
+                0,
+                "read the list it printed: each line names the register, the place and the writer (`./dev new module <path>`, `./dev new setting <NAME>`) or the layer move to make".into(),
             )
         },
     )
