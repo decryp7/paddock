@@ -4438,3 +4438,35 @@ from the runs API; the run before the change is 10233 (head 075ebd160, which car
 Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
+
+## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
+
+What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
+idle. Every run now measures its longest stretch with no output and no CPU change (`HangWatch::measuring`; CPU read at most once a second
+while the output is quiet; "not measured" when it cannot be read) and writes it with its class into the end record of its log
+(`quiet_max_secs`, `class`). `throttle quiet-report` prints the longest per class. The default limit of a class is read from one table,
+`DEFAULT_SECS` in `crates/paddock-throttle/src/quiet.rs`. `THROTTLE_STALL=0` or `--stall 0` turns the detector off.
+
+Existing run logs hold no per-line times and no `row-timings.tsv` exists under `<dev-targets>/runs`, so a quiet gap could not be read
+from them; the measure is new and these are its first figures.
+
+Result, **provisional** (16 runs of 8 commands, 2 rounds, a debug build of the throttle binary, taken on 2026-12-15 on the shared Mac
+mini under its normal agent load, warm build folder; reproduce with the commands below):
+
+| class | runs | longest quiet gap | default limit |
+| --- | --- | --- | --- |
+| cargo-build (`cargo check`, `cargo metadata`) | 4 | 0.5 s | 1800 s |
+| cargo-test (`cargo nextest run`) | 2 | 1.0 s | 1800 s |
+| cargo (`cargo --version`) | 2 | 0.0 s | 1800 s |
+| npm (`npm ls`) | 2 | 1.0 s | 1800 s |
+| playwright | 0 | not measured | 1800 s |
+| git (`git status`, `git fetch`) | 4 | 0.2 s | 1800 s |
+| other (`./dev plan`) | 2 | 1.0 s | 1800 s |
+
+The sample is small and the builds were warm, so it understates the worst gap (a cold compile behind sccache, a build-folder lock wait,
+a test waiting on a container). The limits are therefore not 10 times these figures but the floor: **10 times the measured maximum, at
+least 30 minutes (1800 s), for every class**, labelled provisional in `quiet.rs` (`PROVISIONAL`, `BASIS`) and in the line of a run the
+detector ends. They are tightened from `throttle quiet-report` once the logs of real pre-push and train runs have filled it; at that
+point `PROVISIONAL` goes and the table gets its own figures. Commands (from a worktree, with `PADDOCK_DEV_TARGETS` pointing at an empty
+folder): `throttle run --no-gate M -- cargo check ...`, `... cargo nextest run -p paddock-throttle`, `... cargo metadata --no-deps`,
+`... git fetch origin`, `... npm ls --depth 0`, `... ./dev plan origin/main`, then `throttle quiet-report`.
