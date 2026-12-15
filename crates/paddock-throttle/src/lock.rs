@@ -147,13 +147,19 @@ pub struct Request {
     pub expected_secs: Option<f64>,
     /// The row's key in the history (`THROTTLE_ROW`: the caller's name for the row plus its workspace); `None`: no history is read or kept.
     pub row: Option<String>,
+    /// The caller declared the command light (`--light`, user decision 418): it takes a place in the quick lane like a row the history
+    /// says is quick, with no history needed.
+    pub light: bool,
 }
 
 impl Request {
-    /// Whether this row is expected to be quick: it has a history and the history says under `CHEAP_SECS`. A container run never is.
+    /// Whether this row may take a place in the quick lane: it is declared light, or it has a history that says under `CHEAP_SECS`.
+    /// A container run never is.
     pub fn is_quick(&self) -> bool {
-        self.expected_secs
-            .is_some_and(|s| s < crate::gate::CHEAP_SECS)
+        (self.light
+            || self
+                .expected_secs
+                .is_some_and(|s| s < crate::gate::CHEAP_SECS))
             && !is_container_command(&self.cmdline)
     }
 }
