@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { e2ePort, e2ePortOrCiDefault, e2eWorkers, PORT_BLOCKS, PORT_RANGE_START, repoRoot, worktreePort } from './env.ts';
+import { e2ePort, e2ePortOrCiDefault, e2eWorkers, PORT_BLOCKS, PORT_RANGE_START, repoRoot, resultsReporters, worktreePort } from './env.ts';
 
 test('the port comes from the environment, else the local default', () => {
   assert.equal(e2ePort('PW_PORT', 4300, { PW_PORT: '4601' }), 4601);
@@ -54,4 +54,11 @@ test('the layout caps a config\'s workers and warns naming both numbers; unset i
   assert.equal(lines.length, 1);
   assert.match(lines[0]!, /::warning::.*asks for 8 .*gives 4/);
   for (const bad of ['x', '0', '2.5']) assert.throws(() => e2eWorkers(1, { PADDOCK_E2E_WORKERS: bad }, warn), /not a whole number/);
+});
+
+test('the JSON results reporter writes into the job temp folder in CI and is off locally (user decision 398)', () => {
+  assert.deepEqual(resultsReporters({}), [], 'no job temp folder: no extra reporter');
+  const [[name, options]] = resultsReporters({ PADDOCK_JOB_TEMP: '/job/tmp' });
+  assert.equal(name, 'json');
+  assert.match(options.outputFile, /^\/job\/tmp\/test-results\/playwright-\d+\.json$/, 'the folder and name the job-record action collects');
 });
