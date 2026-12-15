@@ -111,7 +111,7 @@ lock = "one lock file per build folder (build-locks/), taken for the whole row, 
 owner = "./dev check --pre-push (pre_push/kept.rs)"
 cap = "20 GiB per folder (kept::CAP_GB, the CI host runners' cap_folder: incremental caches first, then the folder)"
 eviction = "after a gate run, at most once an hour: incremental folders not written for 3 days, then the cap; a folder a build holds is skipped and said"
-sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates.rs"]
+sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates/clippy.rs"]
 
 [[entry]]
 id = "pre-push-trees"

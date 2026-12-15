@@ -13,7 +13,7 @@
 //!
 //! **Report-only (ER-41).** [`BLOCKING`] is `false`: a finding is a `::warning::` and the exit is 0. It becomes `true` after the first
 //! green run on the real tree, recorded in [`BLOCKING_RECORD`]; the review date is [`REVIEW_BY`]. Two places run it: a step of ci.yml's
-//! plan job and the member gate's `job-model` row (`pre_push/gates.rs`); a test fails when either is removed (ER-33).
+//! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
 use crate::plan_gitea::CI_JOBS;
