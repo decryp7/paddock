@@ -210,7 +210,7 @@ fn real_main() -> i32 {
                 // The flag wins over THROTTLE_STALL; with neither, the class default of the command applies (decision 411).
                 stall: paddock_throttle::quiet::resolve(
                     match r.stall {
-                        Some(s) if s == 0.0 => paddock_throttle::quiet::Stall::Off,
+                        Some(0.0) => paddock_throttle::quiet::Stall::Off,
                         Some(s) => paddock_throttle::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
                         None => h.cfg.stall,
                     },

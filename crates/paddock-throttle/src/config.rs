@@ -200,7 +200,7 @@ impl Config {
             stall: match first(get, &["THROTTLE_STALL"]) {
                 None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {
-                    Ok(x) if x == 0.0 => crate::quiet::Stall::Off,
+                    Ok(0.0) => crate::quiet::Stall::Off,
                     Ok(x) if x.is_finite() && x > 0.0 => {
                         crate::quiet::Stall::After(Duration::from_secs_f64(x))
                     }
