@@ -44,8 +44,10 @@ pub fn check(ctx: &Ctx, folders: &[&str]) -> R<()> {
 mod tests {
     use super::super::testkit::ctx;
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(unix)]
     fn unreadable(dir: &Path) -> bool {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o000)).expect("chmod");
         // A user who can read it anyway (root) cannot show the failure: the test is then not measured, never a pass (ER-33).

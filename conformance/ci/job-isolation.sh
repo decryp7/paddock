@@ -400,7 +400,7 @@ cmd_acquire() {
   local out="${GITHUB_ENV:?GITHUB_ENV is not set}" temp home max said code=0 slot token tries=0 wait floor free key_args
   temp="$(job_temp)"
   # First of all, before any message about a missing folder: a lost volume grant makes folders look missing (the home is checked again below).
-  volume_check "${GITHUB_WORKSPACE:-}" "$temp" "${PADDOCK_CI_HOME:-}"
+  volume_check "${GITHUB_WORKSPACE:-}" "$temp" "${PADDOCK_CI_HOME-}"
   [ -d "$temp" ] || die "the runner's per-job temp folder $temp does not exist"
   max="$(max_slots)"
   if [[ "${PADDOCK_CI_SLOT:-}" =~ ^s[1-9][0-9]*$ ]]; then echo "job-isolation: this job already holds $PADDOCK_CI_SLOT" >&2; return 0; fi
