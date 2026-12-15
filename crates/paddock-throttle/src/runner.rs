@@ -548,6 +548,12 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
     (h.say)(&summary);
     if let Some(l) = &run_log {
         l.note(&format!("throttle: {summary}"));
+        // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
+        l.finish(&crate::capture::RunEnd {
+            exit: code,
+            seconds: t_run.elapsed().as_secs_f64(),
+            hung,
+        });
     }
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
