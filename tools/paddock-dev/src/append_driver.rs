@@ -22,11 +22,18 @@ pub struct Rule {
     pub entry_start: &'static str,
 }
 
-/// Every file with the append driver. CHANGELOG.md: entries are `### ` blocks under `## Unreleased`, newest first.
-pub const RULES: &[Rule] = &[Rule {
-    path: "CHANGELOG.md",
-    entry_start: "### ",
-}];
+/// Every file with the append driver. CHANGELOG.md: entries are `### ` blocks under `## Unreleased`, newest first. docs/rules.md: a
+/// new rule is a `## ` section at the end, written with `NEW-<slug>.` for its number until a train numbers it (user decision 417).
+pub const RULES: &[Rule] = &[
+    Rule {
+        path: "CHANGELOG.md",
+        entry_start: "### ",
+    },
+    Rule {
+        path: "docs/rules.md",
+        entry_start: "## ",
+    },
+];
 
 /// The rule of `path`, if the driver knows the file.
 pub fn rule_for(path: &str) -> Option<&'static Rule> {
