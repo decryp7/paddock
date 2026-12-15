@@ -21,7 +21,7 @@
 
 use super::client::Client;
 use super::job_record;
-use super::logfind;
+use super::results;
 use super::verdict::{self, Verdict};
 use crate::job_outcome::JobOutcome;
 
@@ -85,7 +85,14 @@ fn clean_of_flaky(client: &mut Client, run: u64) -> Result<usize, String> {
         match client.log(job.id) {
             Ok(Some(log)) => {
                 read += 1;
-                let f = logfind::read(&log);
+                // per-item: one named artifact lookup a job (the server has no bulk call by job); a run has a few dozen jobs.
+                let f = results::of_job(client, run, attempt, &job.name, &log).findings;
+                if let Some(why) = &f.broken {
+                    return Err(format!(
+                        "run {run}: not measured (the test results of job {:?} cannot be read: {why})",
+                        job.name
+                    ));
+                }
                 if let Some(t) = f.flaky.iter().next() {
                     return Err(format!(
                         "job {:?} of run {run} has a FLAKY test ({t}), and tag.yml needs a run without one",
@@ -350,6 +357,26 @@ mod tests {
             "{r:?}"
         );
         assert!(!r.skip());
+    }
+
+    /// User decision 398: the job's own results file is the reading; its log is only the fallback. A job whose log shows nothing (it was
+    /// lost or cut) but whose results file has a flaky test is a run `tag.yml` cannot use, and a file with no flaky test is reused.
+    #[test]
+    fn a_flaky_test_in_a_jobs_results_file_blocks_the_reuse_whatever_its_log_shows() {
+        let flaky = "{\"v\":1,\"kind\":\"test\",\"tool\":\"playwright\",\"id\":\"[chromium] › a.spec.ts:1:1 › t\",\"outcome\":\"flaky\"}\n\
+                     {\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":1}\n";
+        let clean = "{\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":0}\n";
+        for (results, blocked) in [(flaky, true), (clean, false)] {
+            let mut f = server(
+                vec![run(7, "workflow_dispatch", "train/x", "success")],
+                &[7],
+                7,
+                &[(72, Some("ok\n"))],
+            );
+            crate::ci_runs::testutil::serve_results(&mut f, API, 7, "job 72", 990_072, results);
+            let r = ask(&mut f, Some(9));
+            assert_eq!(matches!(&r, Reuse::Run(why) if why.contains("FLAKY")), blocked, "{r:?}");
+        }
     }
 
     #[test]

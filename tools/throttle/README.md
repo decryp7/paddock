@@ -7,7 +7,7 @@ real ports (user decision 77, 2026-11-26). Everything else is the shared crate `
 are there, as are the fake-world tests `tests/it/{ported,slots,priority,share,admission,logging,filelock}.rs`).
 
 ```sh
-throttle run [--high] [--no-gate] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
+throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
 throttle status
 ```
 
@@ -81,7 +81,7 @@ and the "child still runs" line (measured: docs/benchmarks.md, "Slot locks on ke
 ```text
 <lock folder>/throttle-slotN.lock      slot N: the file that is locked (never deleted; empty)
 <lock folder>/throttle-slotN.info      who holds it: the 6-line owner record, written by the holder after it took the lock, removed before release
-<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 2)
+<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 4: `CHEAP_LANE`)
 <lock folder>/pitcrew-heavy.ticket.<016 microseconds>-<pid>   FIFO queue tickets (4 lines)
 <lock folder>/pitcrew-heavy.high.<pid>-<name>               high markers (3 lines)
 <lock folder>/pitcrew-heavy.drain.<pid>-<name>              drain markers of a container run
@@ -145,10 +145,20 @@ row with `THROTTLE_ROW` (its step plus its workspace, for example `clippy apps/d
 throttle keeps how long each row took when it passed (`heavy-history.tsv` in the lock folder, written only by throttle): the expected time is the slowest of
 its last 3 runs. A row expected under 10 s (`CHEAP_SECS`) is **quick**: when the machine has the idle CPU (15 %), the memory for a step more (the reserve
 stays) and a 1-minute load under twice the cores (`cheap_admitted`; the 15-minute load does not decide it), it takes a place in the **quick lane**
-(`throttle-cheapN.lock`, at most 2 at once) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
+(`throttle-cheapN.lock`, at most 4 at once, `CHEAP_LANE`) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
 lane does not count against their slots) and a container run waits for the lane to empty and starts nothing beside it. No history, an unreadable history,
 a row at or over 10 s, or unknown readings: the row queues like any other (ER-33). A quick row that cannot get a place keeps its ticket and its place in
 the FIFO queue; a waiter holds a ticket, never a slot (ER-43).
+
+**Declared light commands (user decision 418, 2026-12-14).** The quick lane also takes a command its caller declares light, with no history: `throttle run --light`
+(a config load, `playwright test --list`, one project's `tsc --noEmit`, an eslint of explicit files, a `command -v` probe: about a CPU-minute at most).
+The commands are declared in ONE table, `tools/paddock-dev/src/light.rs`, read by `./dev throttle` and by a CI line `./dev ci run` starts; throttle itself
+only honours the flag, so another caller can use it too. The lane has `CHEAP_LANE` (4) places, shared by history-quick rows and declared light ones, and the
+same admission brake (idle CPU, memory, a 1-minute load under twice the cores): a light command that cannot get a place keeps its ticket and queues like any
+other (ER-33). A light command is never a container run. **A light command that runs over its class limit (`LIGHT_LIMIT_SECS`, 120 s) is reported**:
+`::warning::throttle: <name> was declared light (class limit 120 s) and ran N s` on stderr and a `throttle.light-over` event in the log, with the next step;
+it is not ended (a hang is the `--stall` detector's), but it is never silent. Measured costs per kind, and the wait before and after:
+docs/benchmarks.md, "Throttle: nested `./dev` entries and the light lane".
 
 The history is bounded (ER-51): at most 5 lines a row and 512 in all, oldest first; a file over 256 KiB is read as no history. A failed run is not
 recorded. It is a hint: a writer that loses a race loses a line.

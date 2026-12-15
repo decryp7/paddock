@@ -372,6 +372,8 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     let mut out = Vec::new();
     let own = own_workspaces(plan, &change.files);
     let mut dependents = Vec::new();
+    // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
+    out.push(registrations(facts));
     for ws in workspaces(plan) {
         let all_features = ws == "crates";
         out.push(Planned::Run(gate(
@@ -436,6 +438,7 @@ fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     out.push(conformance(facts));
     out.push(conformance_tests(plan, facts));
     out.extend(commit_lint(change));
+    out.extend(port_claims(change, facts));
     out.push(member_audits(change, facts));
     out.push(job_model(facts));
     out.push(goldens(facts));
@@ -1262,6 +1265,62 @@ fn job_model(facts: &Facts) -> Planned {
             )
         },
     )
+}
+
+/// User decision 400: the registrations a module or setting needs (C175 settings declaration, C178 layers.toml, the declaration table's
+/// order), read together in seconds and planned before every build, so a layer-rule break (C178 caught one builder's branches three
+/// times) fails first. The conformance row still runs the same checks on the whole tree.
+fn registrations(facts: &Facts) -> Planned {
+    dev_run(
+        facts,
+        Gate {
+            args: strs(&["check", "registrations"]),
+            ..gate(
+                "registrations".into(),
+                "",
+                "",
+                &[],
+                0,
+                "read the list it printed: each line names the register, the place and the writer (`./dev new module <path>`, `./dev new setting <NAME>`) or the layer move to make".into(),
+            )
+        },
+    )
+}
+
+/// Decision 402: a push that deletes a JavaScript or shell tooling file needs a claim on origin for it (`./dev port guard`). One row
+/// per pushed range; nothing deleted is a pass with no network use. An unreadable origin is not measured (the command exits 6).
+fn port_claims(change: &Change, facts: &Facts) -> Vec<Planned> {
+    if change.ranges.is_empty() {
+        return vec![Planned::Skip {
+            id: "port-claims".into(),
+            reason: SkipReason::Untouched(Untouched::OwnCommits),
+        }];
+    }
+    change
+        .ranges
+        .iter()
+        .map(|range| {
+            let id = if change.ranges.len() == 1 {
+                "port-claims".to_string()
+            } else {
+                format!("port-claims {range}")
+            };
+            dev_run(
+                facts,
+                Gate {
+                    args: strs(&["port", "guard", "--range", range]),
+                    ..gate(
+                        id,
+                        "",
+                        "",
+                        &[],
+                        0,
+                        "claim the port first: `./dev port claim <check id or file>` (one builder ports one file), then push again".into(),
+                    )
+                },
+            )
+        })
+        .collect()
 }
 
 fn commit_lint(change: &Change) -> Vec<Planned> {
