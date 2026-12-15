@@ -61,6 +61,20 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Notes:** noise, anomalies, what is not measured, where the raw output is kept
 ```
 
+## build-env git limit
+
+### 2026-12-15, `git rev-parse HEAD` limit of `build-env` (fix/build-env-test-no-git-race)
+
+- **What:** the time `dev ci build-env` and `conformance/ci/build-env.mjs` give `git rev-parse HEAD` when `GITHUB_SHA` is not a sha.
+- **Before:** 5 s in both. On a loaded Windows runner one side answered and the other timed out: the two printed different commits
+  (a sha against `unknown`) in run 10212 and run 10373 (`build_env::the_rust_command_and_the_script_append_and_print_the_same`; the whole
+  test took 9 s in run 10212, two git starts and two node/dev starts).
+- **Measured here (macOS, idle host):** `git rev-parse HEAD` under 10 ms, five runs. The Windows runner's git start time under load is
+  **not measured here** (no Windows host, CI cannot be dispatched while the NAS is down); the only Windows figure is the 9 s above.
+- **Limit set:** 120 s, more than 10 times the largest figure seen, as a hang detector (ER-12). A real hang still ends the step; a slow
+  git no longer makes a build stamp `unknown`. The release workflows pass `GITHUB_SHA` to the step explicitly, so the fallback is for local builds.
+- **Test:** `tests/it/build_env.rs`: a git stand-in that answers after 6 s gives the commit in both; the two constants are equal.
+
 ## Timing benchmarks on a busy host
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
