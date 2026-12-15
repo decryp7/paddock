@@ -580,7 +580,7 @@ mod tests {
             return;
         }
         let me = std::env::current_exe().expect("exe");
-        let out = std::process::Command::new(me)
+        let out = crate::command::command(me)
             .args([
                 "--exact",
                 "detach::tests::a_descriptor_the_process_opened_itself_survives_close_inherited",
