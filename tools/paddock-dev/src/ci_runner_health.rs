@@ -137,7 +137,10 @@ impl Notice {
                 "Paddock: dev disk access lost".into(),
                 format!("dev disk access lost: re-grant in Privacy & Security ({dir}: {cause})."),
             ),
-            Notice::DiskBack { dir } => ("Paddock: dev disk access back".into(), format!("The dev disk is readable and writable again ({dir}).")),
+            Notice::DiskBack { dir } => (
+                "Paddock: dev disk access back".into(),
+                format!("The dev disk is readable and writable again ({dir})."),
+            ),
             Notice::Offline { name, minutes } if name == API => (
                 "Paddock: Gitea not readable".into(),
                 format!(
@@ -254,9 +257,9 @@ pub fn read_runners(http: &mut dyn Http, server: &str, token: &str) -> Result<Ve
     let mut all = Vec::new();
     // per-item: one request per page of the runner list (50 runners a page, at most MAX_PAGES pages)
     for page in 1..=MAX_PAGES {
-        let v = http.get_json(&format!("{base}?limit={PAGE}&page={page}"), token).map_err(|e| {
-            format!("{e} (needs a Gitea with the runner API, 1.24 or later, and a token with the read:admin scope)")
-        })?;
+        let v = http
+            .get_json(&format!("{base}?limit={PAGE}&page={page}"), token)
+            .map_err(|e| format!("{e} (needs a Gitea with the runner API, 1.24 or later, and a token with the read:admin scope)"))?;
         let list = v["runners"].as_array().ok_or("the answer has no `runners` list")?;
         for r in list {
             let name = r["name"].as_str().filter(|n| !n.is_empty()).ok_or("a runner has no name")?;

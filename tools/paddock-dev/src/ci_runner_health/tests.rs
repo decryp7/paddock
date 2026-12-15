@@ -347,7 +347,7 @@ impl DiskPort for FakeDisk {
 fn probe_disk(dir: &Path, disk: &mut FakeDisk, n: &mut FakeNotifier, now: u64) -> Outcome {
     let mut api = FakeApi::one(json!([runner("mac", "idle")]));
     let path = dir.join("state.json");
-    let root = Path::new("/dev-disk-example");
+    let root = dir.join("dev-disk-example");
     Probe {
         http: &mut api,
         notifier: n,
@@ -356,7 +356,7 @@ fn probe_disk(dir: &Path, disk: &mut FakeDisk, n: &mut FakeNotifier, now: u64) -
         state_path: &path,
         now,
         threshold_secs: LIMIT,
-        disk: Some(DiskWatch { port: disk, dir: root }),
+        disk: Some(DiskWatch { port: disk, dir: &root }),
     }
     .run()
     .expect("probe")
@@ -369,12 +369,16 @@ fn a_lost_dev_disk_is_announced_once_and_its_return_once() {
     let mut disk = FakeDisk::default();
     let out = probe_disk(tmp.path(), &mut disk, &mut n, 0);
     assert!(n.sent.is_empty() && out.down.is_empty(), "a healthy disk is silent");
-    assert_eq!(disk.probed, [PathBuf::from("/dev-disk-example")]);
+    assert_eq!(disk.probed, [tmp.path().join("dev-disk-example")]);
 
     disk.fail = Some("Operation not permitted (os error 1)".into());
     let out = probe_disk(tmp.path(), &mut disk, &mut n, 300);
     assert_eq!(n.sent.len(), 1, "{:?}", n.sent);
-    assert!(n.sent[0].1.starts_with("dev disk access lost: re-grant in Privacy & Security"), "{:?}", n.sent);
+    assert!(
+        n.sent[0].1.starts_with("dev disk access lost: re-grant in Privacy & Security"),
+        "{:?}",
+        n.sent
+    );
     assert_eq!(out.down, [DISK]);
     probe_disk(tmp.path(), &mut disk, &mut n, 600);
     assert_eq!(n.sent.len(), 1, "still lost: no second notice");
@@ -458,7 +462,10 @@ fn the_launch_agent_tells_the_user_itself_when_it_cannot_enter_the_checkout() {
         "/../../templates/launchd/net.decryptology.paddock.runner-health.plist.template"
     ))
     .expect("the template");
-    assert!(text.contains("dev disk access lost: re-grant in Privacy &amp; Security"), "the shell's own notice");
+    assert!(
+        text.contains("dev disk access lost: re-grant in Privacy &amp; Security"),
+        "the shell's own notice"
+    );
     assert!(text.contains(DISK_MARKER), "the marker the probe clears");
 }
 

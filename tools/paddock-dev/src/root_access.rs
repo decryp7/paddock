@@ -6,6 +6,7 @@
 //! `ci runner-health` is exempt: it is the program that tells the user the disk is lost.
 
 use crate::worktree::git::Repo;
+use paddock_ci_config::settings::PADDOCK_WORKTREE_ROOT;
 use paddock_cli::{CliError, Exit};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -30,7 +31,7 @@ pub fn read_root(root: &Path) -> std::io::Result<()> {
 
 /// The configured worktree root of the repository at `from`: the variable first (no process), then git config.
 pub fn configured_root(from: &Path, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    if let Some(v) = env("PADDOCK_WORKTREE_ROOT").filter(|v| !v.trim().is_empty()) {
+    if let Some(v) = env(PADDOCK_WORKTREE_ROOT.name).filter(|v| !v.trim().is_empty()) {
         return Some(PathBuf::from(v.trim()));
     }
     let repo = Repo::discover(from).ok()?;
@@ -66,10 +67,15 @@ mod tests {
     #[test]
     fn a_denied_root_stops_with_the_cause_and_the_fix_on_one_line() {
         let denied = |_: &Path| Err(std::io::Error::from(ErrorKind::PermissionDenied));
-        let e = check_with(Some(PathBuf::from("/disk/wt")), &denied).expect_err("denied");
+        let root = std::env::temp_dir().join("disk").join("wt");
+        let e = check_with(Some(root.clone()), &denied).expect_err("denied");
         assert_eq!(e.exit, Exit::NotMeasured);
         assert!(!e.message.contains('\n'), "{}", e.message);
-        assert!(e.message.contains("/disk/wt") && e.message.contains("permission denied") && e.message.contains("Privacy & Security"));
+        assert!(
+            e.message.contains(&root.display().to_string())
+                && e.message.contains("permission denied")
+                && e.message.contains("Privacy & Security")
+        );
     }
 
     #[cfg(unix)]
@@ -90,7 +96,9 @@ mod tests {
 
     #[test]
     fn the_variable_names_the_root_without_starting_git() {
-        let env = |k: &str| (k == "PADDOCK_WORKTREE_ROOT").then(|| "/from/env".to_string());
-        assert_eq!(configured_root(Path::new("/nonexistent"), &env), Some(PathBuf::from("/from/env")));
+        let named = std::env::temp_dir().join("from-env");
+        let value = named.display().to_string();
+        let env = |k: &str| (k == PADDOCK_WORKTREE_ROOT.name).then(|| value.clone());
+        assert_eq!(configured_root(&std::env::temp_dir().join("not-a-repo"), &env), Some(named));
     }
 }

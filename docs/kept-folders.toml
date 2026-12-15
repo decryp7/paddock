@@ -315,3 +315,11 @@ why = "hands the dev-targets folder to throttle (which keeps its runs there: ent
 [[derivation]]
 file = "tools/paddock-dev/src/disk/config.rs"
 why = "the roots `./dev disk` tracks and cleans; it creates nothing"
+
+[[derivation]]
+file = "tools/paddock-dev/src/ci_runner_health.rs"
+why = "the runner health probe writes one small probe file in the dev-targets folder to see whether the disk is still readable and writable, reads it back and removes it at once (user decision 421); it keeps no folder"
+
+[[derivation]]
+file = "tools/paddock-dev/src/root_access.rs"
+why = "`./dev` reads the configured worktree root once at its start to see that it can be read (user decision 421); it creates nothing"
