@@ -50,7 +50,7 @@ impl Evidence {
             Evidence::CiRun { .. } => "ci_run",
         }
     }
-    fn id(&self) -> String {
+    pub fn id(&self) -> String {
         match self {
             Evidence::Record { id, .. } => id.clone(),
             Evidence::CiRun { run, .. } => run.to_string(),

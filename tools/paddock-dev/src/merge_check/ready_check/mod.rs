@@ -33,6 +33,7 @@ pub mod scratch;
 #[cfg(test)]
 mod tests;
 
+use super::branches_open;
 use super::member_rule54::{self, Look, Reach};
 use super::short;
 use super::static_rows::{self, StaticGates, Step};
@@ -43,7 +44,7 @@ use crate::worktree::git::Repo;
 use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
 use scratch::Lane;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -305,6 +306,38 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
         },
     )
     .map(|(report, _)| report)
+    .map(|mut report| {
+        // The train's cut-off (user decision 423): the finished branches no train named are offered, the stale ones get a keep-or-drop line.
+        // Read once, after the run; a list that cannot be read is said, never skipped silently (ER-33). Branches named on this run are
+        // already offered.
+        let at = |names: &[String]| {
+            let real = branches_open::Real {
+                root: &repo_root,
+                trials: false,
+            };
+            branches_open::open_branches(&real, opts.base, crate::worktree::note::now_secs(), false)
+                .map(|o| o.into_iter().filter(|b| !names.contains(&b.name)).collect::<Vec<_>>())
+        };
+        match at(&names) {
+            Ok(open) => {
+                let lines = branches_open::cutoff_lines(&open);
+                if !lines.is_empty() {
+                    report.text.push_str("\nOpen branches no train has (`./dev branches open`):\n");
+                    report.text.push_str(&lines.join("\n"));
+                }
+                if let Value::Object(o) = &mut report.data {
+                    o.insert(
+                        "openBranches".into(),
+                        json!(open.iter().map(branches_open::line).collect::<Vec<_>>()),
+                    );
+                }
+            }
+            Err(e) => report
+                .text
+                .push_str(&format!("\n::warning::merge ready-check: the open branches NOT MEASURED: {e}")),
+        }
+        report
+    })
 }
 
 /// [`run_with`] with no starter, no wait and no lines: the behaviour before decisions 386 and 387.

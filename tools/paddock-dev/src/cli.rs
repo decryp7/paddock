@@ -143,6 +143,11 @@ enum Command {
         #[command(subcommand)]
         command: MergeCommand,
     },
+    /// Pushed branches (user decision 423).
+    Branches {
+        #[command(subcommand)]
+        command: BranchesCommand,
+    },
     /// Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares.
     Gen {
         #[command(subcommand)]
@@ -322,6 +327,28 @@ enum MergeCommand {
         /// The repository path of the file (%P).
         path: String,
     },
+}
+
+#[derive(Subcommand)]
+enum BranchesCommand {
+    /// Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note)
+    /// and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one
+    /// `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the
+    /// finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off.
+    Open(BranchesOpenArgs),
+}
+
+#[derive(Args)]
+struct BranchesOpenArgs {
+    /// The repository root (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// What "in main" means.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// Also ask for a green trial of each branch without a pass record (one request per branch; needs the CI server).
+    #[arg(long)]
+    trials: bool,
 }
 
 #[derive(Args)]
@@ -1346,6 +1373,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 relands: &a.reland,
             },
         ),
+        Command::Branches {
+            command: BranchesCommand::Open(a),
+        } => merge_check::branches_open::command(a.root.as_deref(), &a.base, a.trials),
         Command::Merge {
             command: MergeCommand::ReadyCheck(a),
         } => merge_check::ready_check::command(
