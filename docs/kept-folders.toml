@@ -28,7 +28,7 @@ owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
 eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
+sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
 id = "gen-check"
@@ -64,7 +64,7 @@ owner = "./dev merge ready-check (merge_check/ready_check/scratch.rs)"
 cap = "20 GiB per workspace (scratch::CAP_BYTES, the push gates' kept-folder cap; measured 2026-12-12: crates 9.3 to 20 GiB, tools/paddock-dev 11 to 15 GiB, apps/dyno 7.3 GiB; docs/benchmarks.md, \"ready-check lane build folders\"), applied by Lane::cap_builds when the lane is done, still under its lock: the incremental caches first, then the folder"
 eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); the gen-check cap (gen_check::enforce) takes a lane as one unit, its gen-check folder, its in-tree build folders and its other recorded folders together, only under the lane's lock, never while a run holds it; worktree::expiry::held_reason counts a held lane as held for every eviction"
 per_worktree = false
-sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
+sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
 id = "worktree-ready"
