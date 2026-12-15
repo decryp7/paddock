@@ -1,3 +1,4 @@
+// ci-runs-reader: tests of the nightly hold: scripted run records (status, conclusion) to pick the monitor run that follows a night, no verdict of any run
 use super::*;
 
 fn red(run: u64) -> Nightly {
