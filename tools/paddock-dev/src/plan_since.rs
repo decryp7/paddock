@@ -2441,6 +2441,21 @@ mod tests {
         assert_eq!(JobOutcome::from_api("in_progress"), JobOutcome::Unfinished);
     }
 
+    /// Decision 427: the monitor reads a run with `since_run` (not `running`): a run Gitea says is `in_progress` is refused, with the
+    /// word the server really uses, and its jobs are never read.
+    #[test]
+    fn a_run_in_progress_is_refused_by_the_reader_the_monitor_uses() {
+        let mut http = Fake {
+            answers: vec![("/runs/7".into(), Ok(json!({"id": 7, "status": "in_progress"})))],
+            texts: vec![],
+            urls: vec![],
+        };
+        let mut runs = GiteaRuns::new(&mut http, "https://example.invalid", "o/r", String::new());
+        let e = since_run(&mut runs, 7, &|_| None, &mut |_| {}).unwrap_err();
+        assert!(e.contains("run 7 is in_progress: wait until it finishes"), "{e}");
+        assert!(http.urls.iter().all(|u| !u.contains("/jobs")), "{:?}", http.urls);
+    }
+
     #[test]
     fn the_run_is_read_page_by_page_and_an_unfinished_run_is_refused() {
         let all = jobs();
