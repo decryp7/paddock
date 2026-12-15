@@ -41,15 +41,9 @@ class StepTimes {
     }
   }
   async attach(testInfo: { attach: (name: string, o: { body: string; contentType: string }) => Promise<void> }): Promise<void> {
-    await testInfo.attach('live-tail-step-times.json', { body: JSON.stringify({ liveOffFirst: LIVE_OFF_FIRST, steps: this.rows }, null, 2), contentType: 'application/json' });
+    await testInfo.attach('live-tail-step-times.json', { body: JSON.stringify({ steps: this.rows }, null, 2), contentType: 'application/json' });
   }
 }
-
-/**
- * The A/B control of the Linux WebKit stress trial of the alerts test (ER-28): the new order (live off before the scans) unless
- * `DEBRIEF_E2E_LIVE_OFF_AFTER_SCANS=1` brings back the old one, so one run measures both on the same runner.
- */
-const LIVE_OFF_FIRST = process.env['DEBRIEF_E2E_LIVE_OFF_AFTER_SCANS'] !== '1';
 
 /*
  * Live ticks are expensive in CI's headless WebKit (Linux): each tick of the mock live tail (every 250 ms) costs the page about a
@@ -214,9 +208,8 @@ test.describe('live tail: alerts', () => {
       // The panel has what the scans need: no further tick helps, and each costs the page about a second of main-thread time on the
       // Linux WebKit runner (run 10369: the click after the scans found the button still pressed 15 s later). Live tail goes off
       // first, and the test waits on what the page exposes (the backend's setLive calls), not on how soon it renders.
-      if (LIVE_OFF_FIRST) await timing.step('live off before the scans: click until the mock backend has the call', () => liveOff(page));
+      await timing.step('live off before the scans: click until the mock backend has the call', () => liveOff(page));
       await timing.step('axe scan of the alerts panel', () => expectNoSeriousViolations(page, testInfo, 'alerts-panel', 'debrief-alerts-view'));
-      if (!LIVE_OFF_FIRST) await timing.step('live off after the scans (the old order)', () => liveOff(page));
     } finally {
       await timing.attach(testInfo);
     }
