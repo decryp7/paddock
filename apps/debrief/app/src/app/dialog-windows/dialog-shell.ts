@@ -264,7 +264,9 @@ export class DialogShell {
         // measure does that); then the fit waits for what it requested, and for what the first drawn frame asks for in turn (fontsSettled). Content that arrives later grows the window
         // (grow-only), it never shrinks.
         this.neededHeight();
-        void fontsSettled(document.fonts, nextFrame).then(fit, fit);
+        void fontsSettled(document.fonts, nextFrame, (frames) =>
+          this.logger.warn('ui.dialog', 'Dialog fit went ahead with a font still loading', { Dialog: this.route.id, Frames: frames }),
+        ).then(fit, fit);
         const content = this.body().nativeElement.firstElementChild;
         if (content && typeof ResizeObserver !== 'undefined') {
           const observer = new ResizeObserver(schedule);

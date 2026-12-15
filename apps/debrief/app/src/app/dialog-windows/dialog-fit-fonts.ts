@@ -17,13 +17,15 @@ const MAX_FRAMES = 5;
  * when a frame draws that layout, so the fit ran at 406 px and again at 434 (job 71893 of train bn's full run). Each round waits for
  * `ready`, lets one frame draw, and is done when no font is loading after it.
  */
-export async function fontsSettled(fonts: FontSetLike | undefined, nextFrame: () => Promise<void>): Promise<void> {
+export async function fontsSettled(fonts: FontSetLike | undefined, nextFrame: () => Promise<void>, onGaveUp?: (frames: number) => void): Promise<void> {
   if (!fonts) return;
   for (let frame = 0; frame < MAX_FRAMES; frame++) {
     await fonts.ready;
     await nextFrame();
     if (fonts.status !== 'loading') return;
   }
+  // The fit goes ahead with a font still loading: the window may be fitted again when it arrives. Say so (ER-27).
+  onGaveUp?.(MAX_FRAMES);
 }
 
 /** The next drawn frame. A window that draws none (hidden) is not held up for ever: the timer is a hang detector, not the wait. */

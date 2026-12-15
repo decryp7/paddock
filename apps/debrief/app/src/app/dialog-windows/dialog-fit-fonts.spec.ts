@@ -49,9 +49,21 @@ describe('fontsSettled', () => {
   it('gives up after a bounded number of frames when fonts keep arriving', async () => {
     let frames = 0;
     const set = { status: 'loading', ready: Promise.resolve() as Promise<unknown> };
-    await fontsSettled(set, async () => void frames++);
+    const gaveUp: number[] = [];
+    await fontsSettled(set, async () => void frames++, (n) => gaveUp.push(n));
     expect(frames).toBeGreaterThan(0);
     expect(frames).toBeLessThanOrEqual(8);
+    expect(gaveUp, 'giving up is reported, with the frames waited, so a real hang is visible').toEqual([frames]);
+  });
+
+  it('does not report a wait that ended with the fonts in', async () => {
+    const f = lateFonts();
+    const gaveUp: number[] = [];
+    const done = fontsSettled(f.set, f.frame, (n) => gaveUp.push(n));
+    await vi.waitFor(() => expect(f.set.status).toBe('loading'));
+    f.arrive();
+    await done;
+    expect(gaveUp).toEqual([]);
   });
 });
 
