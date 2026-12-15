@@ -390,6 +390,17 @@ impl Probe for RunEndProbe<'_> {
         let Some(len) = len else {
             return Ok(Poll::Pending(format!("{} does not exist yet", self.path.display())));
         };
+        // A log an older throttle wrote has no header and never gets a record: stop at once with the way out (fail fast).
+        let head = self
+            .files
+            .read_from(&self.path, 0, 256.min(len))
+            .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
+        if paddock_throttle::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
+            return Ok(Poll::Failed(format!(
+                "this log has no run record ({} was written by a throttle that writes none): use --file --line",
+                self.path.display()
+            )));
+        }
         let from = len.saturating_sub(paddock_throttle::capture::END_TAIL_BYTES);
         let bytes = self
             .files
@@ -2131,9 +2142,10 @@ mod tests {
         let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
         let text = log_path.to_string_lossy().into_owned();
         let chatter = format!(
-            "throttle: pre-push waiting 62s: waiting behind train work\n\
+            "{}\nthrottle: pre-push waiting 62s: waiting behind train work\n\
              throttle: pre-push summary: exit 0, 20.9 s, ran; log {text}\n\
-             throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n"
+             throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n",
+            paddock_throttle::capture::LOG_HEADER
         );
         let mut http = FakeHttp {
             answers: vec![],
@@ -2164,6 +2176,34 @@ mod tests {
         // A log that does not exist yet is pending, not an error.
         let (r, _) = run(&a, &FakeFiles::default(), &mut http, &[]);
         assert!(r.unwrap_err().message.contains("does not exist yet"));
+    }
+
+    /// A log an older throttle wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
+    /// that is still empty (just created) is only pending.
+    #[test]
+    fn a_run_wait_on_a_log_without_the_header_stops_at_once_and_an_empty_log_is_pending() {
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let a = args(&["--run", "/old.log", "--max", "5s", "--interval", "1s"]);
+        let files = FakeFiles::default();
+        files.put("/old.log", "throttle: pre-push summary: exit 0, 1.0 s, ran; log /old.log\n");
+        let (r, log) = run(&a, &files, &mut http, &[]);
+        let e = r.unwrap_err();
+        assert!(
+            e.message.contains("this log has no run record") && e.message.contains("use --file --line"),
+            "{}",
+            e.message
+        );
+        assert!(!log.contains("gave up after"), "it must not run to --max: {log}");
+        // Control: the same log with the header (and no record yet) goes on to its limit; an empty log too.
+        files.put("/old.log", &format!("{}\nstill running\n", paddock_throttle::capture::LOG_HEADER));
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
+        files.put("/old.log", "");
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
     }
 
     #[test]

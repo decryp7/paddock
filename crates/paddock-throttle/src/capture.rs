@@ -160,6 +160,17 @@ pub fn prune(runs: &Path, agent: &str, keep: usize, max_age: Duration, now: Syst
 const END_KIND: &str = "run-end";
 /// The record's schema version.
 const END_VERSION: u64 = 1;
+/// The first line of every run log from this version on: it says the log ends with a [`RunEnd`] record, so a reader can tell such a log
+/// from one an older throttle wrote (which never gets one) at once, instead of waiting for a record that will not come.
+pub const LOG_HEADER: &str = "throttle: run-log v1; the last line is the run's end record";
+
+/// Whether the log whose first bytes are `head` was written by a throttle that writes the end record: `None` while the log is empty (it
+/// cannot be told yet), `Some(true)` with the header as its first line, `Some(false)` with anything else first.
+pub fn writes_end_record(head: &str) -> Option<bool> {
+    let first = head.lines().next()?;
+    Some(first.trim_end() == LOG_HEADER)
+}
+
 /// How much of a log's end [`read_end`] needs: the record is one short line, the last of the file.
 pub const END_TAIL_BYTES: u64 = 4096;
 
@@ -244,7 +255,9 @@ impl RunLog {
             };
             let path = dir.join(name);
             match File::options().write(true).create_new(true).open(&path) {
-                Ok(file) => {
+                Ok(mut file) => {
+                    // The header is the log's first line (not counted against `max`: a log is never empty of it).
+                    let _ = writeln!(file, "{LOG_HEADER}");
                     return Ok(RunLog {
                         path,
                         file: Mutex::new(file),
@@ -355,6 +368,32 @@ mod tests {
     }
 
     #[test]
+    fn the_header_tells_a_log_with_end_records_from_an_older_one() {
+        assert_eq!(
+            writes_end_record(""),
+            None,
+            "an empty log cannot be told yet"
+        );
+        assert_eq!(
+            writes_end_record(&format!("{LOG_HEADER}\nmore\n")),
+            Some(true)
+        );
+        assert_eq!(writes_end_record("cargo: compiling\n"), Some(false));
+        assert_eq!(
+            writes_end_record("throttle: pre-push waiting 62s\n"),
+            Some(false)
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let log =
+            RunLog::create(dir.path(), "agent", "20261215T000000.000Z", "h", 1 << 20).unwrap();
+        assert_eq!(
+            writes_end_record(&std::fs::read_to_string(log.path()).unwrap()),
+            Some(true),
+            "a new log has the header from its creation"
+        );
+    }
+
+    #[test]
     fn a_run_log_ends_with_its_record_after_throttles_own_notes() {
         let dir = tempfile::tempdir().unwrap();
         let log =
@@ -448,7 +487,9 @@ mod tests {
         log.write(b"more");
         let text = std::fs::read_to_string(log.path()).unwrap();
         assert!(
-            text.starts_with("0123456789\n[throttle: this log stops at 10 bytes"),
+            text.starts_with(&format!(
+                "{LOG_HEADER}\n0123456789\n[throttle: this log stops at 10 bytes"
+            )),
             "{text}"
         );
         assert!(!text.contains("abc") && !text.contains("more"));
