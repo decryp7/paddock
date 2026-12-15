@@ -4,14 +4,6 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
-### Every e2e leg serves the production build; `./dev ci trace` fetches a failed try's trace (user decision 389)
-- `@decryp7/paddock-e2e`: `ngServeArgs()` gives `--configuration production --no-hmr --no-live-reload` on every run, Chromium too (decision 366 did it
-  for WebKit only); `WEBKIT_SERVE_ARGS` is now `SERVE_ARGS`, `isWebkitRun` is gone. Pitcrew's e2e config joins Dyno, Spotter and the ui reference apps
-  (Debrief and Pitwall already build and serve static files). No module is compiled on the first request any more.
-- New `./dev ci trace <run> <test> --out <folder>`: downloads the run's results artifacts (`<app>-<leg>-results-<n>`, `e2e-webkit-results`; read-only,
-  the token is never printed) and writes the trace and error context of the failed tries of the test whose title it names, with the
-  `npx playwright show-trace` line. An expired artifact, a run with no results artifact and a title no folder matches are said (exit 6).
-
 ### C175 blocks (decision 373)
 - C175 (a `PADDOCK_` variable is named by its declaration in paddock-ci-config, never by a string literal in tools/paddock-dev) is a gate. The 187 literal names were migrated to `declared::PADDOCK_*.name` in five branches; `set_in_child` names a declared variable for a child process; `input_hash` takes the embedded hash from a file `build.rs` writes to OUT_DIR (`option_env!` takes only a literal). First green run: ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12).
 

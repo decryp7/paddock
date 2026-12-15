@@ -1,5 +1,5 @@
 import { defineConfig, devices } from '@playwright/test';
-import { assertChromeForTesting, e2ePort, isOn, ngServeArgs, paddockServers, paddockTrace, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
+import { assertChromeForTesting, e2ePort, isOn, paddockServers, paddockTrace, resultsReporters, reuseServer, SCREENSHOT_SPECS, uiConfigGuard } from './projects/paddock-e2e/src/index.ts';
 import { E2E_EXPECT_LIMIT_MS } from './projects/paddock-e2e/src/limits.ts';
 
 /**
@@ -36,7 +36,7 @@ export default assertChromeForTesting(
     workers: 1,
     // A flake is fixed, not retried (rule 5, ER-12): a retry hides it and runs the test twice on every CI failure.
     retries: 0,
-    reporter: [['list']],
+    reporter: [['list'], ...resultsReporters()],
     timeout: 120_000,
     // The shared hang-detector limit of every expect (ui/projects/paddock-e2e/src/limits.ts).
     expect: { timeout: E2E_EXPECT_LIMIT_MS },
@@ -68,8 +68,7 @@ export default assertChromeForTesting(
           ['workbench-demo', WORKBENCH_DEMO_PORT],
         ] as const
       ).map(([app, port]) => ({
-        // Every run serves the production build without hot reload (paddock-e2e `ngServeArgs`, rule NEW-e2e-wait-on-page-state).
-        command: `npm run build:css && npx ng serve ${app} --port ${port}${ngServeArgs()}`,
+        command: `npm run build:css && npx ng serve ${app} --port ${port}`,
         url: `http://localhost:${port}`,
         reuseExisting: reuseServer(),
         // The former Playwright webServer timeout, carried over unchanged (no new limit).

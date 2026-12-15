@@ -102,6 +102,18 @@ pub fn with_priority(prefix: &[String], train: bool) -> Vec<String> {
     out
 }
 
+/// `prefix` (our `throttle run <agent> --`) with `--light` when the command is declared light ([`crate::light`], user decision 418): it
+/// takes a place in the quick lane beside the full slots. Anything else (not our `throttle`, or a heavy command) is returned unchanged.
+pub fn with_light(prefix: &[String], light: bool) -> Vec<String> {
+    if !light || !is_ours(prefix) {
+        return prefix.to_vec();
+    }
+    let mut out = prefix[..2].to_vec();
+    out.push("--light".into());
+    out.extend_from_slice(&prefix[2..]);
+    out
+}
+
 /// `prefix` (the `throttle run <agent> --` command) with the priority lane and the limits (`hang`: throttle's `--stall`, for a long row).
 /// Only our own `throttle` has them: a `PADDOCK_THROTTLE` of someone else's, or `heavy.sh`, is returned unchanged.
 pub fn with_throttle_flags(
@@ -132,6 +144,19 @@ pub fn with_throttle_flags(
     out.extend(flags);
     out.extend_from_slice(&prefix[2..]);
     out
+}
+
+/// THE builder of a bounded queued command (user decision 391, ER-12, ER-43): `prefix` (the throttle command, or empty) with `run` as its run
+/// time, and the timeout to give the whole call. Behind our own `throttle` the run limit counts from the slot taken (`--run-max`) and the wait
+/// is bounded apart (`--queue-stall`), so the process timeout is only the backstop of both and a slow queue never reads as a hung command.
+/// Any other prefix, or none, is bounded by `run` from its start. The member audit `queued_wait_lint` fails a function that bounds a
+/// throttle command by its own timeout without this or [`with_throttle_flags`].
+pub fn run_time_only(prefix: &[String], run: Duration) -> (Vec<String>, Duration) {
+    if prefix.is_empty() || !is_ours(prefix) {
+        return (prefix.to_vec(), run);
+    }
+    let flagged = with_throttle_flags(prefix, false, WAIT_BACKSTOP, run, None);
+    (flagged, run + WAIT_BACKSTOP + Duration::from_secs(60))
 }
 
 /// A limit as `throttle` takes it: whole seconds, at least 1.
@@ -189,6 +214,31 @@ pub fn slot_wait(log: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_queued_command_counts_its_run_from_the_slot_and_the_process_timeout_is_only_the_backstop() {
+        let ours: Vec<String> = ["throttle", "run", "agent", "--"].iter().map(|s| s.to_string()).collect();
+        let (cmd, limit) = run_time_only(&ours, Duration::from_secs(600));
+        assert!(cmd.join(" ").contains("--run-max 600"), "{cmd:?}");
+        assert!(cmd.join(" ").contains("--queue-stall"), "{cmd:?}");
+        assert!(limit > Duration::from_secs(600) + WAIT_BACKSTOP, "{limit:?}");
+        // No slot, or another tool's wrapper: bounded by its run from its start, unchanged.
+        assert_eq!(run_time_only(&[], Duration::from_secs(600)), (Vec::new(), Duration::from_secs(600)));
+        let other = vec!["my-heavy".to_string(), "--x".to_string()];
+        assert_eq!(
+            run_time_only(&other, Duration::from_secs(5)),
+            (other.clone(), Duration::from_secs(5))
+        );
+    }
+
+    #[test]
+    fn the_light_flag_goes_only_into_our_own_prefix_and_only_when_asked() {
+        let ours: Vec<String> = ["throttle", "run", "a", "--"].map(String::from).to_vec();
+        assert_eq!(with_light(&ours, true), ["throttle", "run", "--light", "a", "--"]);
+        assert_eq!(with_light(&ours, false), ours, "control: not light, no flag");
+        let theirs: Vec<String> = ["my-heavy", "--x"].map(String::from).to_vec();
+        assert_eq!(with_light(&theirs, true), theirs);
+    }
 
     #[test]
     fn heavy_is_found_when_the_variable_is_not_set() {

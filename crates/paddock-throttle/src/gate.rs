@@ -168,8 +168,18 @@ pub const MEMORY_PER_SLOT_MB: u64 = 3072;
 /// Memory that must stay available after a step is admitted, in MiB. On 2026-11-22 free memory fell to about 1 GB with 16 GB compressed
 /// while load and CPU still looked acceptable (ER-24): twice that is kept back for the rest of the machine.
 pub const MEMORY_RESERVE_MB: u64 = 2048;
-/// The most rows expected to be quick (see [`CHEAP_SECS`]) that run beside the full slots at once.
-pub const CHEAP_LANE: u32 = 2;
+/// The most quick rows that run beside the full slots at once: rows the history says take under [`CHEAP_SECS`] and commands the caller
+/// declares light (`--light`, user decision 418; [`LIGHT_LIMIT_SECS`]).
+pub const CHEAP_LANE: u32 = 4;
+/// The class limit of a declared light command, in seconds of wall time (about one CPU-minute for a command that uses one core). A light
+/// command that runs longer is reported (`::warning::`, `throttle.light-over`), never silently let through: its declaration is wrong or
+/// its cost grew, and it is taking a place that quick rows need.
+pub const LIGHT_LIMIT_SECS: f64 = 120.0;
+
+/// Whether a declared light command that ran `ran_secs` is over its class limit ([`LIGHT_LIMIT_SECS`]).
+pub fn light_over(light: bool, ran_secs: f64) -> bool {
+    light && ran_secs > LIGHT_LIMIT_SECS
+}
 /// A row whose measured run time is under this many seconds goes first: it does not wait behind long steps.
 pub const CHEAP_SECS: f64 = 10.0;
 /// A quick row is admitted beside the full slots only while the CPU has at least this idle share: it adds `CORES_PER_SLOT` cores for
