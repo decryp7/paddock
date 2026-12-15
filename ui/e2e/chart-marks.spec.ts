@@ -36,23 +36,19 @@ test('the settle wait holds for a chart that has not drawn yet and ends once it 
   const waiting = waitChartsSettled(page).then(() => {
     done = true;
   });
-  const frames = () =>
-    page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          let n = 0;
-          const tick = () => (++n >= 60 ? resolve() : requestAnimationFrame(tick));
-          requestAnimationFrame(tick);
-        }),
-    );
-  await frames();
+  // The wait's own count of evaluations (not a number of frames or a time): it has looked 30 more times and is still waiting.
+  const looked = async () => {
+    const from = await page.evaluate(() => (window as unknown as { __pdSettle: { looks: number } }).__pdSettle.looks);
+    await page.waitForFunction((n) => (window as unknown as { __pdSettle: { looks: number } }).__pdSettle.looks >= n, from + 30);
+  };
+  await looked();
   expect(done, 'no instance yet: the library is still loading').toBe(false);
   await page.evaluate(() => {
     const surface = document.querySelector('.pd-surface');
     surface?.append(document.createElement('canvas'));
     Object.defineProperty(surface, 'pdEcharts', { value: { getOption: () => undefined }, configurable: true });
   });
-  await frames();
+  await looked();
   expect(done, 'an instance with no option applied is a blank canvas, not a settled chart').toBe(false);
   await page.evaluate(() => {
     Object.defineProperty(document.querySelector('.pd-surface'), 'pdEcharts', { value: { getOption: () => ({ series: [] }) }, configurable: true });

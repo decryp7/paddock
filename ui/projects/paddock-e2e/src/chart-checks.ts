@@ -614,7 +614,7 @@ export const SETTLE_WAIT_OPTIONS = { polling: 'raf' as const, timeout: 15_000 };
  */
 export async function waitChartsSettled(page: Page, selector = 'pd-chart'): Promise<void> {
   await page.evaluate(() => {
-    (window as unknown as { __pdSettle?: { sig: string; same: number } }).__pdSettle = { sig: '', same: 0 };
+    (window as unknown as { __pdSettle?: { sig: string; same: number; looks: number } }).__pdSettle = { sig: '', same: 0, looks: 0 };
   });
   await page.waitForFunction(
     (sel) => {
@@ -675,7 +675,9 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart'): Prom
           return `s${n}`;
         })
         .join(',');
-      const w = window as unknown as { __pdSettle: { sig: string; same: number } };
+      const w = window as unknown as { __pdSettle: { sig: string; same: number; looks: number } };
+      // `looks` counts the evaluations of this wait (its own progress, read by the positive control of the wait).
+      w.__pdSettle.looks += 1;
       w.__pdSettle.same = !pending && w.__pdSettle.sig === sig ? w.__pdSettle.same + 1 : 0;
       w.__pdSettle.sig = sig;
       return w.__pdSettle.same >= 12;
