@@ -35,7 +35,13 @@ reduced to `[A-Za-z0-9._-]`). It prints `<agent> run log <path>` when the comman
 find it (docs/dev-setup.md, "Where things live"): `PADDOCK_DEV_TARGETS`, else the parent of `git config paddock.worktreeRoot`, else of
 `PADDOCK_WORKTREE_ROOT` (`capture::dev_targets_of`, a registered copy of `tools/paddock-dev/src/places.rs`; `./dev throttle` passes
 the folder it derives). With none, the logs go to `<lock folder>/runs`. A log that cannot be written is said, and the run goes on with the
-terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run, nothing parsed.
+terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run.
+
+**The final record (user decision 422).** When the command ends, throttle writes one JSON line as the very last line of the log, once:
+`{"throttle":"run-end","v":1,"exit":<code>,"seconds":<s>,"state":"ran|hung","log":"<this log's path>"}`
+(`capture::RunEnd`). `capture::read_end(tail, log)` is its one reader: only the last non-empty line counts, and only a version-1 record that
+names this very log, so queue lines that look like an ending and a nested run's record copied into the log are never an end. `./dev wait
+--run <log>` waits for it.
 
 The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** at most 128 MiB
 a log (the rest still reaches the terminal, and the log says where it stopped) and the newest 20 logs per agent; **eviction** at the
