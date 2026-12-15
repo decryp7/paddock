@@ -2193,6 +2193,34 @@ exit $rc
             assert_eq!(decide(&other, &ex, &test_subject()).kind(), Kind::Passed);
         }
 
+        /// ER-43 (user decision 418): a push gate started inside a `throttle` slot (`./dev throttle -- ./dev check --pre-push`) hands every row the
+        /// holder marker, so a row's own `throttle run` runs inside the slot its parent holds instead of queueing behind it. The marker
+        /// reached the rows only through the legacy `HEAVY_*` pattern; it is named by its own name now, in the PASS list and in CI's job
+        /// environment. The control: a variable the lists do not name (a stray `THROTTLE_OTHER`) does not reach a PASS row.
+        #[test]
+        fn a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in() {
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = real(d.path(), &d.path().join("lock"));
+            ex.env.insert("THROTTLE_HELD".into(), "run1:4242".into());
+            ex.env.insert("THROTTLE_OTHER".into(), "x".into());
+            let pass = Gate {
+                heavy: false,
+                ..gate(
+                    "clippy crates",
+                    r#"test "$THROTTLE_HELD" = run1:4242 && test -z "${THROTTLE_OTHER:-}""#,
+                )
+            };
+            let row = decide(&pass, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+            let ci = Gate {
+                heavy: false,
+                ci_env: true,
+                ..gate("tests crates", r#"test "$THROTTLE_HELD" = run1:4242"#)
+            };
+            let row = decide(&ci, &ex, &test_subject());
+            assert_eq!(row.kind(), Kind::Passed, "{}", row.reason());
+        }
+
         /// Rule 55: the member rows' environment is CI's job environment less the secrets, variable for variable, for the same caller.
         #[test]
         fn the_member_rows_environment_is_cis_job_environment_less_the_secrets() {

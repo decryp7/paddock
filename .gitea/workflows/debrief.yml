@@ -617,7 +617,7 @@ jobs:
 
       - name: Third-party notices are up to date
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-weight.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -701,15 +701,13 @@ jobs:
         if: needs.plan.outputs.frontend_include == ''
         run: npx ng build --stats-json
 
-      # Paddock rule 35: the JS the main window loads before first paint (static closure of main, bootstrap, app and
-      # app.config) stays under its budget (measured + 10%, docs/performance.md); pop-out and dialog are reported, the
-      # About dialog window is bounded too.
+      # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
+      # app.config) stays under its budget (measured + 10%, docs/performance.md). The windows and their budgets are
+      # `windowWeight` in apps/debrief/paddock.conformance.json, the one place (no number here: scripts/window-budgets.test.mjs
+      # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
-        run: |
-          node scripts/window-weight.mjs main --max 1355
-          node scripts/window-weight.mjs popout
-          node scripts/window-weight.mjs about --max 480
+        run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
