@@ -122,10 +122,10 @@ describe('historyOption', () => {
     expect(option.xAxis[0]).toMatchObject({ min: 1000, max: 4000 });
     // Markers are shapes on a lane under the plot, never rules through the bars.
     expect(option.series.some((x) => x.markLine)).toBe(false);
-    const lane = option.series.find((x) => x.type === 'scatter');
-    expect(lane?.data).toHaveLength(2);
-    // The anomaly band is on the lane, never a tint behind the bars (a bar on it lost its 3:1).
-    expect((lane as { markArea?: { data: unknown[] } } | undefined)?.markArea?.data).toHaveLength(1);
+    const lanes = option.series.filter((x) => x.type === 'scatter');
+    expect(lanes.reduce((n, x) => n + x.data.length, 0)).toBe(2);
+    // The anomaly band is on the lane, never a tint behind the bars (a bar on it lost its 3:1): on its first series, once.
+    expect(lanes.flatMap((x) => (x as { markArea?: { data: unknown[] } }).markArea?.data ?? [])).toHaveLength(1);
     expect(bars.some((x) => x.markArea)).toBe(false);
     // Bucket centres on the x axis.
     // A zero is empty data: the outline of a quiet level would draw a zero-height bar as a line.
@@ -147,7 +147,7 @@ describe('historyOption', () => {
 
   it('edges the markers on their lane in the chart surface, so a marker never merges with a bar of its colour', () => {
     const option = historyOption(summary(), TOKENS, 'utc', labels) as unknown as { series: { type: string; itemStyle?: { borderColor?: string; borderWidth?: number } }[] };
-    expect(option.series.find((x) => x.type === 'scatter')!.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
+    for (const lane of option.series.filter((x) => x.type === 'scatter')) expect(lane.itemStyle).toMatchObject({ borderColor: TOKENS.surface, borderWidth: 1 });
   });
 
   it('separates the level segments with a 1 px border in the chart surface, ECharts\' own (user decisions 267 and 269)', () => {
@@ -188,5 +188,38 @@ describe('feedItems', () => {
     const crumbs = Array.from({ length: 20 }, (_, i) => crumb('a.b', 'ok', i % 10));
     expect(feedItems(crumbs, (c) => c.operation)).toHaveLength(8);
     expect(feedItems(crumbs, (c) => c.operation, 3)).toHaveLength(3);
+  });
+});
+
+describe('the markers lane draws the same stack whatever was drawn before', () => {
+  /** Draws `options` in turn on one ECharts instance (server-side SVG: no DOM) and reads the marker symbols' stacking order, bottom first. */
+  async function stackAfter(options: Record<string, unknown>[]): Promise<string[]> {
+    const core = await import('echarts/core');
+    const [charts, components, renderers] = await Promise.all([import('echarts/charts'), import('echarts/components'), import('echarts/renderers')]);
+    core.use([charts.BarChart, charts.ScatterChart, components.GridComponent, renderers.SVGRenderer]);
+    const chart = core.init(null, undefined, { renderer: 'svg', ssr: true, width: 600, height: 240 });
+    try {
+      for (const option of options) chart.setOption(option, { notMerge: true });
+      const shapes = (chart.getZr().storage.getDisplayList(true) as { z: number; type: string; style?: { fill?: string } }[]).filter((e) => e.z === 4);
+      return shapes.filter((e) => e.type === 'path').map((e) => e.style?.fill ?? '');
+    } finally {
+      chart.dispose();
+    }
+  }
+
+  // ECharts keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so with every
+  // symbol at the same z2 the overlap of neighbours followed the history: a chart drawn after the placeholder (or after another time
+  // range) stacked its markers differently from the same data drawn first. 2026-12-15, Debrief home goldens under lazy ECharts.
+  it('draws markers over each other in one order, drawn first or after other data', async () => {
+    const kinds = ['start', 'warn', 'crash', 'other'];
+    const markers = (n: number, shift: number) => Array.from({ length: n }, (_, i) => ({ kind: kinds[(i + shift) % kinds.length]!, ts: 1000 + i * 40, count: 1 }));
+    const colours = { ...TOKENS, markers: { start: '#s', warn: '#w', crash: '#c' } };
+    const draw = (m: HomeSummary['markers']) => historyOption(summary({ markers: m, anomalies: [] }), colours, 'utc', labels) as Record<string, unknown>;
+    const fresh = await stackAfter([draw(markers(24, 0))]);
+    // Before: the same markers but every third one of another shape, so some symbols are kept and some are made again.
+    const before = markers(30, 0).map((m, i) => (i % 3 === 0 ? { ...m, kind: 'crash' } : m));
+    const afterOther = await stackAfter([draw(before), draw(markers(24, 0))]);
+    expect(fresh.length).toBeGreaterThan(0);
+    expect(afterOther).toEqual(fresh);
   });
 });

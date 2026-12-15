@@ -51,6 +51,9 @@ export function bucketAt(summary: Pick<HomeSummary, 'from' | 'bucketMs' | 'histo
 /** Height of the marker lane under the history plot, in px. */
 const MARKER_LANE = 14;
 
+/** The marker shapes in the order they are stacked on the lane, first at the bottom. */
+const MARKER_SHAPES = ['circle', 'rect', 'triangle', 'diamond'] as const;
+
 /** Shape of a marker on the lane: shape tells the kind apart besides colour. */
 function markerSymbol(kind: string): string {
   if (/crash|fatal|exception/i.test(kind)) return 'diamond';
@@ -113,25 +116,32 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
   }));
-  // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars.
-  const markers = {
+  // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars. One series per shape, in a fixed order:
+  // ECharts keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so one series of
+  // mixed shapes stacked overlapping neighbours by the history of what was drawn before; a symbol never changes shape inside its series,
+  // and a series' place in the stack is its order here (a test draws after other data and expects the same stack).
+  const markerSeries = (shape: string, index: number) => ({
     name: labels.markerLane,
     type: 'scatter',
     xAxisIndex: 1,
     yAxisIndex: 1,
+    symbol: shape,
     symbolSize: 9,
     // A 1 px edge in the chart surface keeps touching markers apart (the paddock theme used to supply it).
     itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
-    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272).
-    markArea: summary.anomalies.length ? markArea : undefined,
-    data: summary.markers.map((m) => ({
-      value: [m.ts, 0],
-      symbol: markerSymbol(m.kind),
-      itemStyle: { color: t.markers[m.kind] ?? t.muted },
-      tooltip: { formatter: `${labels.marker(m.kind)} · ${formatDateTime(m.ts, tz)}${m.count > 1 ? ` ×${m.count}` : ''}` },
-    })),
-  };
+    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272). The first
+    // series carries it (it is drawn once); every shape has its series even without markers, so a series keeps its index between draws.
+    markArea: index === 0 && summary.anomalies.length ? markArea : undefined,
+    data: summary.markers
+      .filter((m) => markerSymbol(m.kind) === shape)
+      .map((m) => ({
+        value: [m.ts, 0],
+        itemStyle: { color: t.markers[m.kind] ?? t.muted },
+        tooltip: { formatter: `${labels.marker(m.kind)} · ${formatDateTime(m.ts, tz)}${m.count > 1 ? ` ×${m.count}` : ''}` },
+      })),
+  });
+  const markers = MARKER_SHAPES.map(markerSeries);
   const laneH = summary.markers.length || summary.anomalies.length ? MARKER_LANE : 0;
   return {
     animation: false,
@@ -170,7 +180,7 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     brush: { xAxisIndex: [0, 1], brushType: 'lineX', brushMode: 'single', throttleType: 'debounce', brushStyle: { color: t.accentSoft, borderColor: t.accent, borderWidth: 1 }, outOfBrush: { colorAlpha: 1 } },
     toolbox: { show: false },
     // The level segments never touch: a 1 px border in the chart surface on each (withStackGap, user decisions 267 and 269).
-    series: [...withStackGap(series, t.surface), ...(laneH ? [markers] : [])],
+    series: [...withStackGap(series, t.surface), ...(laneH ? markers : [])],
   };
 }
 
