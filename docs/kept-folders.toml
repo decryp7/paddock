@@ -305,6 +305,10 @@ file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/pre_push/open_records.rs"
+why = "reads the pass-record store in the state folder for `./dev branches open`; it creates nothing"
+
+[[derivation]]
 file = "tools/paddock-dev/src/setup.rs"
 why = "`./dev setup` sets `git config paddock.worktreeRoot` from the folder the caller names and checks it is writable with one probe file it removes at once; it keeps no folder"
 
