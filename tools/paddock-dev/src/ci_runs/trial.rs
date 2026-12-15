@@ -43,40 +43,10 @@ pub fn valid_branch(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || "._-/".contains(c))
 }
 
-/// The arguments of the trial's `git merge-tree`. The tool's clone has no checkout and no configuration, so git would read no
-/// `.gitattributes` and know no merge driver, and a file whose two sides each appended a section (`docs/benchmarks.md`,
-/// `docs/lessons.md`; CHANGELOG.md's entries for the append driver) would conflict although a merge in a worktree keeps both. `--attr-source` reads the attributes from the tree the
-/// branch is merged onto (the branch cannot choose its own drivers), and `-c merge.lessons.driver` names the tool's own driver
-/// (`exe merge lessons-driver`, `exe merge append-driver` for `merge=append` and `exe merge lists-driver` for `merge=lists`, the ones `./dev hooks install` sets in a worktree) for
-/// the names the attributes use. Without a known
-/// `exe` the driver is left out: the file conflicts, loud, never a silent drop.
+/// The arguments of the trial's `git merge-tree`: [`crate::git::merge_tree_args`], the one definition the merge check reads git's own
+/// merge through too (so the trial and the check judge one merge, decisions 337 and 408).
 pub fn merge_tree_args(exe: Option<&str>, target_sha: &str, branch_sha: &str) -> Vec<String> {
-    let mut args: Vec<String> = Vec::new();
-    if let Some(exe) = exe {
-        let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
-        args.extend([
-            "-c".to_string(),
-            format!("{}={quoted} merge lessons-driver %O %A %B", crate::hook::install::LESSONS_DRIVER.0),
-            "-c".to_string(),
-            format!("{}={quoted} merge append-driver %O %A %B %P", crate::hook::install::APPEND_DRIVER.0),
-            "-c".to_string(),
-            format!("{}={quoted} merge lists-driver %O %A %B %P", crate::hook::install::LISTS_DRIVER.0),
-        ]);
-    }
-    args.extend(
-        [
-            "--attr-source",
-            target_sha,
-            "merge-tree",
-            "--write-tree",
-            "--name-only",
-            "--no-messages",
-            target_sha,
-            branch_sha,
-        ]
-        .map(String::from),
-    );
-    args
+    crate::git::merge_tree_args(exe, target_sha, branch_sha, &["--write-tree", "--name-only", "--no-messages"])
 }
 
 fn git(g: &GitTrain, kind: Child, args: &[&str]) -> Result<String, String> {
@@ -230,8 +200,8 @@ pub fn prepare_with(g: &GitTrain, t: &Trial) -> Result<Outcome, String> {
     .to_string();
     // Git's own merge, in memory: exit 1 is a conflict and lists the files.
     // This program as a child may start it (`tool_cache::self_exe`: its own hold, never a test program); none known: no driver, a loud conflict.
-    let exe = crate::tool_cache::self_exe().ok();
-    let args = merge_tree_args(exe.as_deref().and_then(Path::to_str), &target_sha, &branch_sha);
+    let exe = crate::git::driver_exe();
+    let args = merge_tree_args(exe.as_deref(), &target_sha, &branch_sha);
     let (clean, out) = g.run_git(Child::Local, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
     if !clean {
         let files: Vec<String> = out

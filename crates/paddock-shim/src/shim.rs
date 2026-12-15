@@ -169,6 +169,7 @@ fn supervised(
         high: train,
         expected_secs: None,
         row: None,
+        light: false,
     };
     let opts = RunOpts {
         gate: true,

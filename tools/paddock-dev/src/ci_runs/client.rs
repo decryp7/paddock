@@ -10,7 +10,7 @@ use crate::plan_since::GiteaRuns;
 use serde_json::Value;
 
 /// One run of the list (`GET .../actions/runs`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct RunInfo {
     /// The run's id.
     pub id: u64,
