@@ -841,6 +841,27 @@ Review fixes, re-measured the same way on the fix head: main 1139.5 kB in 146 ch
 about dialog 456.3 kB. The increase is the status bar's Retry slot for an item whose code failed to load (`src/app/shell`
 +2.0 kB) and the `gated` flags of 80 command stubs (spread over the registration files).
 
+## 2026-12-15, ECharts and zrender load on demand (decision 416, part 2; branch perf/debrief-echarts-lazy)
+
+The charts work (`chore/charts-attempt-records`, reverted from trains bl and bn, relanded here by reverting 819e46a765) put `pd-chart`'s
+ECharts into the main window's static closure: `provideDebriefEcharts` in `app.config.ts` imported `echarts-init`, which registers every
+chart type. The provider now lives in `metrics/echarts-provider.ts` and loads `echarts-init` with a dynamic import the first time a
+chart asks; the main window starts that load when it is idle (`SHELL_IDLE`, after the first paint), a dialog or pop-out when its first
+chart asks. Measured with `npx ng build --stats-json`, then `node scripts/window-weight.mjs <window>` (production build, Mac mini, one
+build per row). `window-weight --forbid echarts,zrender` (new) fails when a window's static closure carries either package.
+
+| Tree | Main window | About dialog | Pop-out |
+|---|---|---|---|
+| origin/main (38de556e2, without the charts work) | 1229.0 kB, 159 chunks | 458.0 kB | not measured |
+| charts work relanded, ECharts static | 2393.0 kB, 162 chunks (echarts 1108.0, zrender 269.6) | not measured | not measured |
+| charts work relanded, ECharts on demand | 1304.9 kB, 152 chunks (budget 1355) | 458.4 kB, 33 chunks | 1183.5 kB, 136 chunks (reported) |
+
+Goldens: the home view's 16 chart goldens (Chromium, macOS) were run 3 times each (48 runs) in parallel on every tree. Static import: 48
+passed. A pure on-demand import: 7 of 16, 8 of 16, then 2 of 48 and 11 of 48 failed by 480 to 1990 pixels (the mark strip under the
+plot) while the shared settle wait was made stricter (a chart is not settled before its instance has an option); loading ECharts when
+the main window is idle: 48 passed. The first-draw difference of the pure on-demand import was not root-caused; the idle load removes
+it for the main window, whose charts open after the first paint.
+
 ## 2026-11-12, contributions in the shell's registry (Debrief 1.2 M1, branch feat/debrief-m1-contributions)
 
 M1 moves every Debrief contribution (commands and their keys, views, activity items, inspector sections, field

@@ -651,6 +651,14 @@ export async function waitChartsSettled(page: Page, selector = 'pd-chart'): Prom
       const sig = hosts
         .map((h) => {
           const cv = h.querySelector('canvas');
+          // A pd-chart that has not drawn has not settled, however quiet it is: its library may still be loading (an app may load ECharts
+          // on demand, decision 416) or its instance may exist with no option applied yet (a blank canvas, an unchanged signature). The
+          // surface carries the instance (`pdEcharts`, set when it is created); `getOption()` is empty until the first option is applied.
+          const surface = h.querySelector('.pd-surface');
+          if (surface && !surface.hasAttribute('hidden')) {
+            const inst = (surface as unknown as { pdEcharts?: { getOption?: () => unknown } }).pdEcharts;
+            if (!inst || !inst.getOption?.()) pending = true;
+          }
           // A chart not shown (a closed tab) has a canvas of no size: drawing it throws, and it has nothing to settle.
           if (cv && (cv.width === 0 || cv.height === 0)) return 'hidden';
           if (cv && sctx) {

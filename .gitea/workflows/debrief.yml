@@ -707,9 +707,9 @@ jobs:
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
         run: |
-          node scripts/window-weight.mjs main --max 1355
+          node scripts/window-weight.mjs main --max 1355 --forbid echarts,zrender
           node scripts/window-weight.mjs popout
-          node scripts/window-weight.mjs about --max 480
+          node scripts/window-weight.mjs about --max 480 --forbid echarts,zrender
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)

@@ -26,3 +26,37 @@ defineChartChecks({
     },
   ],
 });
+
+// Positive control (ER-33): a chart that has not drawn is not settled, however many quiet frames pass: first while its library loads
+// (no instance), then while its instance exists with no option applied (a blank canvas). It settles once an option is applied. Without
+// this, a golden is read while the chart is still to draw and animate (Debrief loads ECharts on demand, decision 416).
+test('the settle wait holds for a chart that has not drawn yet and ends once it has', async ({ page }) => {
+  await page.setContent('<pd-chart><div class="pd-surface" role="img"></div></pd-chart>');
+  let done = false;
+  const waiting = waitChartsSettled(page).then(() => {
+    done = true;
+  });
+  const frames = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          let n = 0;
+          const tick = () => (++n >= 60 ? resolve() : requestAnimationFrame(tick));
+          requestAnimationFrame(tick);
+        }),
+    );
+  await frames();
+  expect(done, 'no instance yet: the library is still loading').toBe(false);
+  await page.evaluate(() => {
+    const surface = document.querySelector('.pd-surface');
+    surface?.append(document.createElement('canvas'));
+    Object.defineProperty(surface, 'pdEcharts', { value: { getOption: () => undefined }, configurable: true });
+  });
+  await frames();
+  expect(done, 'an instance with no option applied is a blank canvas, not a settled chart').toBe(false);
+  await page.evaluate(() => {
+    Object.defineProperty(document.querySelector('.pd-surface'), 'pdEcharts', { value: { getOption: () => ({ series: [] }) }, configurable: true });
+  });
+  await waiting;
+  expect(done).toBe(true);
+});

@@ -6,6 +6,7 @@
 //   node scripts/window-weight.mjs popout            # a pop-out panel window: main -> bootstrap -> pop-out shell + app.config
 //   node scripts/window-weight.mjs about             # a dialog window (`src/app/<name>/<name>-dialog.ts`)
 //   node scripts/window-weight.mjs main --max 1100   # also fail when the total exceeds 1100 kB
+//   node scripts/window-weight.mjs main --forbid echarts,zrender   # also fail when the closure carries code of those npm packages
 //
 // The walk follows static imports from the window's entry chunks (dynamic imports are the lazy chunks the window
 // opens on demand and are not counted). It prints the heaviest chunks and the heaviest source packages (the
@@ -82,9 +83,27 @@ export function measure(outputs, kind) {
   return { kind, total, count: loaded.size, chunks, packages, files: loaded };
 }
 
+/**
+ * The code of the named npm packages that a window's static closure carries: `[{ file, pkg, bytes }]`, empty when none.
+ * A window that does not draw a chart must not load ECharts or zrender before first paint (decision 416, part 2).
+ */
+export function forbiddenIn(outputs, files, packages) {
+  const byFile = indexOutputs(outputs);
+  const found = [];
+  for (const f of files) {
+    for (const [src, i] of Object.entries(byFile.get(f)?.inputs ?? {})) {
+      const nm = src.match(/node_modules\/((?:@[^/]+\/)?[^/]+)/)?.[1];
+      if (nm && packages.includes(nm) && i.bytesInOutput > 0) found.push({ file: f, pkg: nm, bytes: i.bytesInOutput });
+    }
+  }
+  return found;
+}
+
 function main() {
   const args = process.argv.slice(2);
-  const kind = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--max') ?? 'main';
+  const kind = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--max' && args[i - 1] !== '--forbid') ?? 'main';
+  const forbidIdx = args.indexOf('--forbid');
+  const forbid = forbidIdx >= 0 ? String(args[forbidIdx + 1]).split(',').filter(Boolean) : [];
   const maxIdx = args.indexOf('--max');
   const maxKb = maxIdx >= 0 ? Number(args[maxIdx + 1]) : null;
   const statsPath = resolve(process.env.STATS_JSON ?? 'dist/app/browser-stats.json');
@@ -94,10 +113,17 @@ function main() {
     console.error(`could not find the "${kind}" window's entry chunks in ${statsPath}; is the build current?`);
     process.exit(2);
   }
+  const forbidden = (names) => (names.length ? forbiddenIn(outputs, m.files, names) : []);
   console.log(`JS the "${kind}" window loads before first paint (static closure of its entry chunks): ${(m.total / 1024).toFixed(1)} kB in ${m.count} chunks`);
   for (const r of m.chunks.slice(0, 15)) console.log(`  ${(r.bytes / 1024).toFixed(1).padStart(8)} kB  ${r.file}  (${r.src ?? ''})`);
   console.log('  heaviest packages:');
   for (const p of m.packages.slice(0, 15)) console.log(`  ${(p.bytes / 1024).toFixed(1).padStart(8)} kB  ${p.name}`);
+  const carried = forbidden(forbid);
+  if (carried.length) {
+    for (const c of carried) console.error(`  ${(c.bytes / 1024).toFixed(1).padStart(8)} kB  ${c.pkg} in ${c.file}`);
+    console.error(`FAIL: the "${kind}" window loads ${[...new Set(carried.map((c) => c.pkg))].join(', ')} before first paint; load it with a dynamic import`);
+    process.exit(1);
+  }
   if (maxKb !== null && m.total / 1024 > maxKb) {
     console.error(`FAIL: ${(m.total / 1024).toFixed(1)} kB exceeds the ${maxKb} kB budget for the "${kind}" window`);
     process.exit(1);

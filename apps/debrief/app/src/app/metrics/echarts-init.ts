@@ -1,4 +1,4 @@
-import { type PdChartInstance, type PdEchartsLib, PD_ECHARTS } from '@decryp7/paddock-ui/chart';
+import type { PdChartInstance, PdEchartsLib } from '@decryp7/paddock-ui/chart';
 import { BarChart, LineChart, ScatterChart } from 'echarts/charts';
 import { BrushComponent, DataZoomComponent, GraphicComponent, GridComponent, LegendComponent, MarkAreaComponent, MarkLineComponent, ToolboxComponent, TooltipComponent } from 'echarts/components';
 import { init, registerTheme, use } from 'echarts/core';
@@ -7,11 +7,10 @@ import { CanvasRenderer } from 'echarts/renderers';
 // Brushing always adds a toolbox to the option (ECharts' brush preprocessor), so it must be registered; charts hide it.
 use([LineChart, BarChart, ScatterChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, GraphicComponent, MarkLineComponent, MarkAreaComponent, BrushComponent, ToolboxComponent, CanvasRenderer]);
 
-/** What `pd-chart` draws with: ECharts with the chart types Debrief uses registered (the off-screen export imports this module too). */
+/**
+ * What `pd-chart` draws with (loaded on demand by {@link provideDebriefEcharts}; never import this module statically from code the
+ * first paint reaches: it carries ECharts and zrender, and `window-weight --forbid echarts,zrender` fails the build): ECharts with the chart types Debrief uses registered (the off-screen export imports this module too). */
 export function loadEcharts(): Promise<PdEchartsLib> {
   // canvas-font: pd-chart calls this init only after its awaited chartFontReady (paddock-ui chart.ts, start())
   return Promise.resolve({ init: (el, theme, opts) => init(el, theme, { renderer: 'canvas', ...(opts as object) }) as unknown as PdChartInstance, registerTheme });
 }
-
-/** Provider for the app: `pd-chart` draws with {@link loadEcharts}. Specs provide `FakeECharts` through `PD_ECHARTS` instead of `vi.mock('echarts/core')`, which is unreliable when spec files share one module graph (Vitest `isolate: false`). */
-export const provideDebriefEcharts = () => ({ provide: PD_ECHARTS, useValue: loadEcharts });

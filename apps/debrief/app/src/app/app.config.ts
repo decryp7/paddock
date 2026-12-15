@@ -53,7 +53,7 @@ import { provideStartupTimings } from './core/startup/startup-timings';
 import { provideRecovery } from './lifecycle/recovery';
 import { provideDebriefStatusItems } from './shell/status/status-items.contributions';
 import { provideDebriefMenus } from './shell/menu/menu.contributions';
-import { provideDebriefEcharts } from './metrics/echarts-init';
+import { provideDebriefEcharts } from './metrics/echarts-provider';
 import { provideDebriefThemes } from './theme/themes.contributions';
 import { provideDebriefSharedState } from './popout/shared-state.contributions';
 

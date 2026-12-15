@@ -1,5 +1,7 @@
 import { RovingTabindex } from './shared/roving-tabindex';
 import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { SHELL_IDLE } from '@decryp7/paddock-ui/shell/contributions';
+import { loadDebriefEcharts } from './metrics/echarts-provider';
 import { WorkspaceStore } from './core/workspace.store';
 import { ActivityBar } from './shell/activity-bar';
 import { Sidebar } from './shell/sidebar';
@@ -109,5 +111,8 @@ export class App {
 
   constructor() {
     inject(NarrowWindow).start();
+    // The main window draws charts (the home view): ECharts loads once it is idle, after the first paint and off its static closure, so
+    // the first chart does not wait for a download (a dialog or pop-out loads it when its first chart asks).
+    inject(SHELL_IDLE)(() => void loadDebriefEcharts().catch(() => undefined));
   }
 }
