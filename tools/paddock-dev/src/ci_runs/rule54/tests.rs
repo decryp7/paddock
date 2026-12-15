@@ -1636,3 +1636,49 @@ fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
         .collect();
     assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
 }
+
+/// User decision 421, run 10366 (Debrief's real-app smoke on the macOS runner): the runner lost its disk access, so the job's own files
+/// under the runner's work root answered `Operation not permitted`. The one failed job is an infra fault that is rerun alone, once.
+/// Control: the same recording with the EPERM lines taken out of the log is an unknown red, never rerun.
+#[test]
+fn a_runner_that_lost_its_disk_access_is_an_infra_fault_that_is_rerunnable_alone() {
+    let read = read_recorded("runner-lost-disk-access", 10366);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "real-app smoke (macos-latest)");
+    assert_eq!(read.failed[0].fault, Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT));
+    assert!(read.failed[0].fault.reruns_alone());
+    assert!(infra_only(&read, "debrief", &register()));
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost-disk-access");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let log = std::fs::read_to_string(dir.join("log-72493.txt")).expect("the recorded log");
+    let hidden: String = log
+        .lines()
+        .filter(|l| !l.to_ascii_lowercase().contains("not permitted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fake.log(72493, &hidden);
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10366).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "debrief", &register()));
+}
+
+#[test]
+fn a_job_that_lost_its_disk_access_is_rerun_alone_once_and_the_second_attempt_decides() {
+    let lost = Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 62 }]),
+        reads: VecDeque::from([
+            read_of(62, 1, "failure", vec![failed("real-app smoke (macos-latest)", lost.clone())], false),
+            read_of(62, 2, "failure", vec![failed("real-app smoke (macos-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["debrief"]);
+    assert!(
+        matches!(s.reruns.as_slice(), [(62, 1, Some(_))]),
+        "once, that job alone: {:?}",
+        s.reruns
+    );
+    assert!(matches!(rows[0].verdict, Verdict::Red { .. }), "{:?}", rows[0]);
+}
