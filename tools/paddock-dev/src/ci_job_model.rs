@@ -380,6 +380,49 @@ fn record_action(actions: &BTreeMap<String, String>, out: &mut Vec<Finding>) {
             out.push(finding(Part::Record,None, format!("the `job-record` action's step `uses: {uses}` must have a `timeout-minutes`: a dead artifact service must cost seconds, not minutes")));
         }
     }
+    results_upload(steps, out);
+}
+
+/// Every test step's results reach the artifact (user decision 398): the `job-record` action, the last step of every graded job, writes the
+/// job's test results (`./dev ci test-results write`) and uploads the file it names as `test-results-<job>-a<attempt>`, for the days
+/// [`results::RETENTION_DAYS`](crate::ci_runs::results::RETENTION_DAYS) says. The job-record check above already makes every graded job
+/// end with this action, so a test step in any job is covered by it.
+fn results_upload(steps: &[paddock_ci_config::yaml::Node], out: &mut Vec<Finding>) {
+    let writes = steps
+        .iter()
+        .any(|s| s.get_text("id") == Some("results") && s.get_text("run").is_some_and(|r| r.contains("ci test-results write")));
+    if !writes {
+        out.push(finding(
+            Part::Record,
+            None,
+            "the `job-record` action has no step `id: results` that runs `./dev ci test-results write`: the job's test results would not be written (user decision 398)",
+        ));
+    }
+    let upload = steps.iter().find(|s| {
+        s.get("with")
+            .and_then(|w| w.get_text("name"))
+            .is_some_and(|n| n.contains("steps.results.outputs.name"))
+    });
+    match upload {
+        None => out.push(finding(
+            Part::Record,
+            None,
+            "the `job-record` action has no upload step named `${{ steps.results.outputs.name }}`: the test results would not reach the artifact (user decision 398)",
+        )),
+        Some(u) => {
+            let days = u.get("with").and_then(|w| w.get_text("retention-days")).and_then(|d| d.parse::<u32>().ok());
+            if days != Some(crate::ci_runs::results::RETENTION_DAYS) {
+                out.push(finding(
+                    Part::Record,
+                    None,
+                    format!(
+                        "the test results upload keeps {days:?} days; ci_runs::results::RETENTION_DAYS says {}: change both",
+                        crate::ci_runs::results::RETENTION_DAYS
+                    ),
+                ));
+            }
+        }
+    }
 }
 
 /// While `CI_JOBS` exists: the model's projects of every job equal it.
@@ -498,7 +541,7 @@ mod tests {
     const RESTORE: &str = "runs:\n  using: composite\n  steps:\n    - run: echo restore\n";
 
     /// The result-record action in the shape of the real one: its upload step is non-fatal and bounded.
-    const RECORD: &str = "runs:\n  using: composite\n  steps:\n    - id: write\n      run: echo write\n    - id: upload\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n    - if: steps.upload.outcome == 'failure'\n      run: echo warn\n";
+    const RECORD: &str = "runs:\n  using: composite\n  steps:\n    - id: write\n      run: echo write\n    - id: upload\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n    - id: results\n      run: ./dev ci test-results write --dir x\n    - id: upload-results\n      uses: ChristopherHX/gitea-upload-artifact@abc\n      continue-on-error: true\n      timeout-minutes: 1\n      with:\n        name: ${{ steps.results.outputs.name }}\n        retention-days: 14\n    - if: steps.upload.outcome == 'failure'\n      run: echo warn\n";
 
     fn actions() -> BTreeMap<String, String> {
         BTreeMap::from([
@@ -642,6 +685,26 @@ mod tests {
                 .any(|f| f.message.contains("job-record") && f.message.contains("action file")),
             "{found:?}"
         );
+    }
+
+    /// User decision 398: every test step's results reach the artifact, because the `job-record` action every graded job ends with writes
+    /// and uploads them. Each part, taken away, is a finding (the positive controls of the check).
+    #[test]
+    fn a_job_record_action_that_does_not_write_and_upload_the_test_results_is_found() {
+        let with = |action: &str| {
+            let mut files = actions();
+            files.insert("job-record".into(), action.into());
+            findings(&good(), INPUTS, &files)
+                .into_iter()
+                .filter(|f| f.part != Part::Bridge)
+                .collect::<Vec<Finding>>()
+        };
+        let found = with(&RECORD.replace("test-results write", "echo nothing"));
+        assert!(found.iter().any(|f| f.message.contains("test-results write")), "{found:?}");
+        let found = with(&RECORD.replace("steps.results.outputs.name", "steps.other.outputs.name"));
+        assert!(found.iter().any(|f| f.message.contains("no upload step")), "{found:?}");
+        let found = with(&RECORD.replace("retention-days: 14", "retention-days: 3"));
+        assert!(found.iter().any(|f| f.message.contains("RETENTION_DAYS")), "{found:?}");
     }
 
     /// An optional job (`continue-on-error: true` on the job) is not graded and needs no record.

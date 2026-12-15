@@ -1045,10 +1045,15 @@ fn plan_text(train: &str, tip: &str, git_ref: &str, targets: &[Target], skipped:
     out
 }
 
-/// The apps `--no-gates` may not be used for: the ones `active` (the tip's `docs/ci-active-apps.toml`) does not name, because no
-/// `ci.yml` run of the tip runs their gates (rule 54 (a3)).
-pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>) -> Vec<String> {
-    targets.iter().filter(|t| !active.contains(&t.app)).map(|t| t.app.clone()).collect()
+/// The apps `--no-gates` may not be used for: the ones neither `active` (the tip's `docs/ci-active-apps.toml`) nor `tested` (the apps
+/// the tip's counting `ci.yml` run tested, user decision 382, the same set [`gates_on`] reads), because no `ci.yml` run of the tip runs
+/// their gates (rule 54 (a3)). The one place that judges it; the command never unions the sets itself.
+pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>, tested: &BTreeSet<String>) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|t| !active.contains(&t.app) && !tested.contains(&t.app))
+        .map(|t| t.app.clone())
+        .collect()
 }
 
 /// Whether the run dispatches with the gates on (user decision 382): `--gates` forces them on, `--no-gates` off; by default they are on
@@ -1141,8 +1146,7 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
             .unwrap_or_default()
     };
     if a.no_gates {
-        let active: BTreeSet<String> = active.union(&tested).cloned().collect();
-        let inactive = no_gates_refused(&targets, &active);
+        let inactive = no_gates_refused(&targets, &active, &tested);
         if !inactive.is_empty() {
             return Err(usage(format!(
                 "--no-gates is refused for {}: not active in {} at the tip, so no ci.yml run of it runs their gates (rule 54 (a3)).",
