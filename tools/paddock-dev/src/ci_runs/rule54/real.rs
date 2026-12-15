@@ -22,8 +22,8 @@ const INTERVAL: Duration = Duration::from_secs(30);
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
 /// Today as `YYYY-MM-DD` (UTC), what a register's review date is compared with.
-pub fn today() -> String {
-    jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string()
+pub fn today(clock: &dyn paddock_env::clock::Clock) -> String {
+    crate::ci_runs::time::date_of(i64::try_from(clock.unix_secs()).unwrap_or(0))
 }
 
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
@@ -254,17 +254,13 @@ impl Ports for HttpPorts<'_> {
         Ok(window::refusal((self.now)(), expected))
     }
 
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64) -> Result<(), String> {
+    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
         // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
         if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
-        let url = format!(
-            "{}/api/v1/repos/{}/actions/runs/{run}/rerun-failed-jobs",
-            self.server.trim_end_matches('/'),
-            self.repo
-        );
+        let url = super::super::rerun_url(self.server, self.repo, run, job);
         self.http.post_json(&url, self.token, &json!({}))?;
         let mut client = Client::new(self.http, self.server, self.repo, self.token);
         let mut probe = AttemptProbe {
@@ -366,7 +362,16 @@ pub fn run(
         now: window::now_utc,
         started: std::time::Instant::now(),
     };
-    let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &today(), &mut std::io::stderr());
+    let mut rows = execute(
+        targets,
+        git_ref,
+        gates,
+        max,
+        &mut ports,
+        register,
+        &today(&paddock_env::clock::SystemClock),
+        &mut std::io::stderr(),
+    );
     rows.extend(skipped);
     if let Err(e) = super::record::finish(&state, tip, &rows) {
         eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");

@@ -23,6 +23,7 @@
           "options": {
             "tsConfig": "projects/paddock-ui/tsconfig.spec.json",
             "runner": "vitest",
+            "runnerConfig": "vitest-base.config.mts",
             "coverageReporters": ["text-summary", "text", "lcov"],
             "coverageExclude": ["**/*.spec.ts", "**/test-setup.ts", "**/public-api.ts"],
             "setupFiles": ["projects/paddock-ui/src/test-setup.ts"]
@@ -134,7 +135,7 @@
         },
         "test": {
           "builder": "@angular/build:unit-test",
-          "options": { "tsConfig": "projects/workbench-demo/tsconfig.spec.json", "runner": "vitest", "setupFiles": ["projects/workbench-demo/src/test-setup.ts"] }
+          "options": { "tsConfig": "projects/workbench-demo/tsconfig.spec.json", "runner": "vitest", "runnerConfig": "vitest-base.config.mts", "setupFiles": ["projects/workbench-demo/src/test-setup.ts"] }
         }
       }
     }

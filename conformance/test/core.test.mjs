@@ -8,7 +8,7 @@ import { runChecks } from '../src/runner.mjs';
 import { parseJobs, parseSteps } from '../src/util/workflows.mjs';
 import { applyWaivers, parseWaivers } from '../src/util/waivers.mjs';
 import { pathMatches } from '../src/util/fs.mjs';
-import { makeApp } from './helpers.mjs';
+import { makeApp, STAND_IN } from './helpers.mjs';
 
 const WF = `name: x
 on: push
@@ -73,17 +73,18 @@ test('waivers: an expired waiver fails the build and waives nothing; a missing r
 
 const app = {
   'app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.0.0' }),
-  'app/src/a.spec.ts': "expect(appInfo.version).toBe('1.0.0');\n",
+  'app/src/a.spec.ts': "expect(FLAGGED).toBe('1.0.0');\n",
 };
+const registry = [STAND_IN];
 
 test('runner: a waiver in the app removes the finding; an expired one brings it back with W001', async () => {
-  const live = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C16"\npath = "app/src/*"\nreason = "known"\nexpires = "2099-01-01"\n' });
-  const r = await runChecks({ root: live, app: 'demo', only: ['C16'] });
+  const live = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\nexpires = "2099-01-01"\n' });
+  const r = await runChecks({ root: live, app: 'demo', only: ['C998'], registry });
   assert.equal(r.errors, 0);
   assert.equal(r.waived.length, 1);
-  const dead = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C16"\npath = "app/src/*"\nreason = "known"\nexpires = "2020-01-01"\n' });
-  const d = await runChecks({ root: dead, app: 'demo', only: ['C16'] });
-  assert.deepEqual(d.findings.map((f) => f.check).sort(), ['C16', 'W001']);
+  const dead = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\nexpires = "2020-01-01"\n' });
+  const d = await runChecks({ root: dead, app: 'demo', only: ['C998'], registry });
+  assert.deepEqual(d.findings.map((f) => f.check).sort(), ['C998', 'W001']);
 });
 
 test('runner: a check that throws is an error finding, unknown ids are refused, the app name is required', async () => {
@@ -110,10 +111,10 @@ test('runner: a crash or an incomplete result is never waived, even by a path "*
 });
 
 test('report: markdown table with the fix, and the passed form', async () => {
-  const r = await runChecks({ root: makeApp(app), app: 'demo', only: ['C16'] });
+  const r = await runChecks({ root: makeApp(app), app: 'demo', only: ['C998'], registry });
   const md = formatMarkdown(r);
   assert.match(md, /^## Conformance: demo/);
-  assert.match(md, /\| error \| C16 \| 6 \| `app\/src\/a\.spec\.ts:1` \|/);
+  assert.match(md, /\| error \| C998 \| 1 \| `app\/src\/a\.spec\.ts:1` \|/);
   assert.match(formatMarkdown({ app: 'x', checks: ['C06'], findings: [], waived: [], errors: 0, warnings: 0 }), /All checks passed/);
 });
 
@@ -123,13 +124,13 @@ test('cli: exit status, json, out file, job summary file, only, list, usage', as
   const summaryEnv = join(root, 'step-summary.md');
   writeFileSync(summaryEnv, '');
   const lines = [];
-  const io = { log: (l) => lines.push(l), err: (l) => lines.push(l), env: { GITHUB_STEP_SUMMARY: summaryEnv } };
-  assert.equal(await main(['--app', 'demo', '--root', root, '--only', 'c16', '--json', '--out', out], io), 1);
+  const io = { log: (l) => lines.push(l), err: (l) => lines.push(l), env: { GITHUB_STEP_SUMMARY: summaryEnv }, registry };
+  assert.equal(await main(['--app', 'demo', '--root', root, '--only', 'c998', '--json', '--out', out], io), 1);
   assert.equal(JSON.parse(readFileSync(out, 'utf8')).errors, 1);
   assert.match(readFileSync(summaryEnv, 'utf8'), /Conformance: demo/);
   assert.equal(JSON.parse(lines[0]).app, 'demo');
   const clean = makeApp({ 'app/src-tauri/tauri.conf.json': JSON.stringify({ version: '1.0.0' }) });
-  assert.equal(await main(['--app', 'demo', '--root', clean, '--only', 'C16'], io), 0);
+  assert.equal(await main(['--app', 'demo', '--root', clean, '--only', 'C998'], io), 0);
   assert.equal(await main(['list'], io), 0);
   assert.equal(await main([], io), 2);
   assert.equal(await main(['--bogus'], io), 2);

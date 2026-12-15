@@ -33,6 +33,9 @@ they are used.
    Gaps). When a result shows RSS, label it RSS.
 7. **Record the run** with the [results template](#results-template) in the app's `docs/performance.md`, newest first.
    Do this even when the run first appears in an ADR, a research note or a pull request.
+8. **A before/after record names the commit it measured.** Before writing "after", check
+   `git merge-base --is-ancestor <change> <run head>` for the run you read: a run on a head that does not contain the change measures
+   something else (ER-33; the WP-C record of 2026-12-12 first read train bk's runs as "after" while they carried none of the change).
 
 ## Results template
 
@@ -83,6 +86,39 @@ uses it, results in
   (`pre_push/exec.rs`).
 
 ## Results of shared tooling
+
+### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
+
+- **Question:** what limit does a healthy test never reach and a hung one reaches soon (ER-12), per test-cost class: the jsdom unit specs of
+  the seven Angular unit-test targets, and the four dyno-platform tests that start a stand-in `smartctl`.
+- **Method:** read the logs of CI trial 10210 (Linux runner, one vitest job per app, job ids 69210 dyno, 69214 pitwall, 69211 pitcrew,
+  69217 spotter; verbose reporter, tests listed with their time) and the failed run 10207 (dyno and pitwall specs under load) and run 10218
+  (job 69479, `crate (windows-latest)` of dyno). Nothing was re-run for this; the numbers are the runs' own.
+- **`unit-spec` (vitest, jsdom, mock backend):** the slowest single test with coverage off is 0.63 s (spotter), 1.46 s (pitwall), 1.25 to
+  1.44 s (dyno), 1.85 s (pitcrew); the median test is 0.2 to 0.4 s. In the coverage pass (dyno 69141, pitwall 69145) the slowest tests are
+  1.7 s (dyno) and 4.9 s (pitwall, a settings-page test that mounts the whole page). On a busy runner (run 10207) five healthy dyno and
+  pitwall tests took 5.05 to 5.83 s and were stopped by vitest's default 5 s. Debrief's own 20 s (its `vitest-base.config.mts`, written for
+  multi-step store tests with coverage on small runners) is replaced by the shared value; its specs were not in these runs (not measured).
+- **Value:** `UNIT_SPEC_LIMIT_MS` = 30 000 in `ui/vitest-preset.mts` (the measurement is in the comment beside it): six times the slowest
+  test measured, five times the slowest loaded one; a real hang still ends in half a minute. `hookTimeout` is the same value. Every target
+  names `vitest-base.config.mts` as its `runnerConfig`; `ui/test/limits/vitest-limits.spec.ts` fails when one does not.
+  Probe: a spec that waits 6.5 s passes under `ng test paddock-ui` with the preset (the 5 s default stopped such a test before).
+- **`stand-in` (Rust, dyno-platform, a stand-in `smartctl` started through `crate::process`):** on the Windows runner (run 10218) the four
+  tests `an_unreadable_usb_drive_...`, `a_copy_installed_after_...`, `a_drive_that_prints_nothing_...` and `apple_silicon_scan_...` all ended
+  at 11.87 to 11.92 s on their first try (the product's 10 s `TOOL_TIMEOUT` plus the kill), at the same moment as `fakes_answer_what_they_
+  were_given` (11.8 s, passed): one stall of the host of about 12 s, not four slow tests. The retry of each took 0.26, 0.32, 0.42 and 0.69 s;
+  the slowest other stand-in test of the run took 2.3 s.
+- **Value:** `TEST_TOOL_TIMEOUT` = 30 s in `dyno-platform::hardware` (compiled only for tests; the product's `TOOL_TIMEOUT` stays 10 s and a
+  test asserts both): 2.5 times the 12 s stall seen, 13 times the slowest normal run.
+- **`script-phase` (conformance, `stable-workspace.sh` under a fake `mv` that never returns):** the test set `PADDOCK_STABLE_WORKSPACE_TIMEOUT` to
+  2 s, which bounds every phase, not only the hung one; the phases before it logged `done in 0 s` and `1 s` (whole seconds, so up to just
+  under 2 s) in three local runs on the loaded Mac, and a busy runner ended one of them first (train bl). The limit is now 20 s from the
+  register, ten times the slowest healthy phase seen; the test no longer asserts elapsed time (the one `::error::` line naming the
+  phase proves the step ended by its limit).
+- **Register:** `docs/test-time-limits.json` lists the classes (`unit-spec`, `script-phase`, `stand-in-tool`) with value, what it applies to,
+  the measurement and where it is read; `ui/vitest-preset.mts` and the conformance test read it, and a spec fails when a class lacks its
+  value or basis. The next limit adds a class there with its measurement here.
+- **Not measured:** Debrief's vitest times; a Windows run of the four tests with the new value (Windows tests are CI's; this change's trial shows whether the stall repeats).
 
 ### 2026-12-05, the first TestCommand of a test process on Windows (exp/testcommand-first-cost, fix/testkit-toolchain-lookup-once)
 
@@ -178,6 +214,37 @@ uses it, results in
   ratio is a measurement of one busy afternoon, not a constant. The earlier pid-named scratch worktrees (every run cold) took 3 h 30 min for
   13 branches (one `debrief-app` generator build alone ran 40 minutes cold). Not measured: a warm run when `main` has moved (the lane resets
   to the new base; folders are kept, so only what changed rebuilds).
+
+### 2026-12-12, ready-check lane build folders, cold against warm (`./dev merge ready-check`, user decision 368)
+
+- **Commit:** `fix/ready-check-warm-scratch` (its tip is in the hand-off), base origin/main 161cc4ea6; the tool ran from that worktree's `./dev`,
+  so the cap and the lane hold were live.
+- **Sizes (the cap):** `du -sh` of each lane's folders on the Mac mini, read-only, 2026-12-12, before the run: in-tree `crates/target` 9.3, 20, 9.3
+  and 15 GiB (lanes 0 to 3); `tools/paddock-dev/target` 12, 15, 11 and 11 GiB; `tools/throttle/target` 0.6 to 1.0 GiB; lane 3 also `apps/debrief`
+  2.5, `apps/dyno` 7.3, `apps/pitcrew` 1.2 GiB; lane 3's gen-check folder 23 GiB in all; after the runs below lane 0's gen-check
+  `tools-paddock-dev` folder is 2.8 GiB. 20 GiB per workspace (`scratch::CAP_BYTES`, the push gates' `kept::CAP_GB`) is above every workspace
+  folder but the largest `crates` (20 GiB, at the cap), so it removes runaway growth, incremental caches first.
+- **What ran:** `./dev merge ready-check chore/agents-md-slim --base origin/main` twice in a row; one branch, so one lane (lane 0). Cold: lane 0's
+  in-tree build folders were moved aside first and it had no gen-check folder (none existed for lanes 0 to 2), so every build folder of the lane
+  started empty (sccache's machine-wide cache was on in both runs). Warm: the folders the cold run left. Lane 0's moved-aside folders were put
+  back afterwards.
+- **Machine:** the shared Mac mini (Apple M4 Pro, 14 cores, 64 GiB), other agents' gates in the same throttle queue throughout. 1-minute load:
+  23.4 at the cold start, 32.5 at its end; 10.1 at the warm start, 17.1 at its end.
+- **Result (one run each; the row table, `row-timings.tsv` of each run):**
+
+  | row | cold: queued s | cold: run s | warm: queued s | warm: run s |
+  |---|---|---|---|---|
+  | goldens (builds in the lane's gen-check folder) | 1873.6 | 130.0 | 1044.5 | 60.0 |
+  | conformance | - | 49.4 | - | 0.0 (pass record) |
+  | gates-register | - | 15.2 | - | 0.0 (pass record) |
+  | clippy, clippy-windows tools/paddock-dev | - | 0.0 (pass record) | - | 0.0 (pass record) |
+
+  Wall clock: cold 2093 s, warm 1129 s; both `ok`, exit 0.
+- **Reading it:** the build that ran, goldens, took 2.2 times less in a warm lane (130.0 s against 60.0 s). The wall clock is mostly time queued in
+  throttle behind other agents' steps (89% cold, 93% warm), so it says little about the folders. Not measured: Clippy in a cold against a warm
+  in-tree folder (the branch's tree on this base already had pass records from its author's push, so both runs reused them; a branch with
+  no record would build them), and a warm run after `main` has moved (the lane resets to the new base and only what changed rebuilds). One
+  run each on a busy machine: a guide, not a claim (ER-28).
 
 ### 2026-12-04, `incremental = false` for the test builds of `crates` (perf/fseventsd-churn, WP-3 of docs/research/fseventsd-growth-2026-11-30.md, user decision 185)
 
@@ -4270,3 +4337,104 @@ read-only, one run, 2026-12-11; sizes are on-disk blocks, so a guide and not a c
   | Debrief | 177.2 | 12.7 |
 
 - **Notes:** Dyno's earlier cold run was 139.9 s (2026-12-02 entry above). Both rows are heavy rows that run beside the others (rank 3), so a push adds about the warm figure, and the cold figure once per worktree. Findings raised by the first Clippy of all four apps with all targets on the current tree: none (exit 0 for Pitcrew, Dyno, Debrief and Pitwall).
+
+### 2026-12-13, hang-detector limit of the Playwright expect (chore/e2e-expect-limit, user decision 392)
+
+- **Question:** what limit does a healthy `expect` wait never reach and a hung one reaches soon (ER-12), for every Playwright config?
+- **Method:** read the logs of CI run 10269 (Debrief's end-to-end shards 1 to 4, Linux runner, verbose list reporter, one run) and train bl's
+  Debrief rule-54 run, where `context-actions.e2e.ts:33` was FLAKY (`expect.poll` of the event total after a drop step, 40420 against 40418,
+  Playwright's default `expect` timeout of 5 s, passed on the retry). Nothing was re-run for this; the numbers are the runs' own.
+- **Result:** the whole of that test took 12.3 s (Chromium) and 16.5 s (WebKit) in the passing runs of 10269; the slowest whole test of the four
+  shards took 50.6 s (`dock-panels.e2e.ts:33`, WebKit), the median 5.4 s. The reporter prints a test's total, not one assertion's wait, so the
+  recount after the drop step was **not measured** on its own: all that is known is that it needed more than 5 s on a loaded runner once.
+- **Value:** `E2E_EXPECT_LIMIT_MS` = 15 000 in `ui/projects/paddock-e2e/src/limits.ts` (the measurement is in the comment beside it): three times
+  the default that was too short, as long as the dialog waits already in `dialog-fits.ts`, and a hang still ends in 15 s while the test's own 60 s
+  holds three such waits. Every config takes it (`expect: { timeout: E2E_EXPECT_LIMIT_MS }`), `paddockConfig` sets it and refuses another one
+  from `extend`, and `ui/projects/paddock-e2e/src/limits.test.ts` fails when a config does not. Register class: `e2e-expect`.
+- **The poll:** `context-actions.e2e.ts:33` reads `before` once the total matches a number and then polls `before - removed`. In the failing read the
+  total was still 40420 (`before`), which is the value of the first read, and the expected 40418 is `before - removed`: the number did not
+  change by 2 between reads, the recount after "Add drop step" had not finished within 5 s. No race in the comparison is shown, so no test change.
+- **Not measured:** the duration of the recount alone; a re-measurement belongs with the next run that has a per-assertion trace (the retained
+  traces of a FLAKY test hold it).
+
+## Rule 54's `./dev` step: before and after WP-C (2026-12-12, decision 383)
+
+Measured from the Actions job logs and step timings through the runs API (`/usr/bin/python3 -I`; the token is read from the environment
+and printed nowhere). The step is "Run ./.gitea/actions/build-jobs": it runs `dev-tool-cache`, then `kit.sh`, which gets `./dev` for the job
+(a composite step, so its time includes making the tool). Runner `d-gtr9` (Linux), the Mac and Windows runners.
+
+**The train bk measurement (median 195 s over 21 Linux jobs, no gain over the old 175 s) was taken on code without WP-C.**
+`ci/rule54-not-a-release` (299d15ea8, d1d7dc01e) was moved to train bl and is not in `origin/main` (a9648be8e; `git merge-base
+--is-ancestor` says no), so the seven rule-54 runs of bk (10189, 10194, 10201, 10209, 10217, 10219, 10220, tree = bk's tip plus the
+activation commit) ran the pre-WP-C workflows. 26 of the 32 Linux jobs that run the step (all but Debrief's six non-bundle jobs) log
+`kit: shell (PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run))` and `dev-tool-cache: this job builds ./dev from source (PADDOCK_DEV_DOWNLOAD=0 ...)`,
+and the compile cache was off: `sccache-backend s3 is not used by this shell path (a release, rule 54 or tag run)`, sccache stats of
+the bundle, quick-check and app jobs 0 to 2 hits in 643 to 1494 compile requests (0.00 to 0.31 %).
+
+**What the prebuilt tool does and does not do.** A rule-54 run tests a train tip before it lands, and `paddock-dev` is published to the main
+store only from `main` after a landing. For a train tip the store answers `HTTP 404` (`paddock-dev-x86_64-unknown-linux-gnu.sha256`, also for
+macOS and Windows), so the tool is never fetched in a rule-54 run; the gain comes from the runner's compile cache of the self-build
+(`/sccache/paddock-dev-build-cache`) and the runner's tool store, not from a download.
+
+Same-run evidence of that path in bk's Debrief run 10189 (its non-bundle jobs were not forced to `0`): `dev: built paddock-dev ... in 25 s (not
+downloaded)` with `compile cache of the self-build: 325 hits, 0 misses`, then the other jobs of the run 9 to 15 s; the step 10 to 41 s. In an
+ordinary ci.yml run (10164, the train's own full run) the step is 0 to 3 s because `dev-tool-cache` restores the tool.
+
+**After: one dispatch of `workbench-demo-release.yml` on `ci/rule54-not-a-release` itself (run 10226, green, 16 min)**, not a throwaway ref and not a
+train tip (the branch's base is older: rustc 1.99.1 where main has 1.100.0), against the same workflow in bk's run 10219:
+
+| job | step before (10219) | step after (10226) | whole job before | whole job after |
+|---|---|---|---|---|
+| gates (Linux, first job of the run) | 179 s | 87 s (built in 84 s, 6 hits, 319 misses: another compiler than the cache holds) | 450 s | 363 s |
+| bundle (Linux) | 147 s | 9 s (built in 7 s, 325 hits, 0 misses) | 463 s | 352 s |
+| bundle (macOS) | 0 s | 70 s (built in 68 s) | 287 s | 409 s |
+| bundle (Windows) | 4 s | 177 s (built in 163 s) | 485 s | 618 s |
+
+So WP-C does take effect: the Linux jobs stop building the tool from source (-90 to -110 s a job here; 195 s to about 10 s once the cache has
+the compiler's objects, 80 s when it has not). **But it makes the macOS and Windows installer jobs slower**: their `build-jobs` step was 0 and 4 s
+because the shell path never made `./dev` there, and now builds it (68 s, 163 s) on the two single-machine runners that rule 54 waits for
+(12.5 h in bk, almost all of it waiting for runners). Whole job +122 s and +133 s. One run each; no repeat, so these are single readings (load not
+controlled; nothing else ran on those runners in 10226).
+
+**After 2: the same workflow on the take-over branch (run 10233, green, 16 min; head 075ebd160, which contains 299d15ea8 and d1d7dc01e: checked with
+`git merge-base --is-ancestor`; base merged with origin/main a9648be8e, so rustc 1.100.0 like the runners' compile cache).** The macOS and Windows
+bundle legs keep `PADDOCK_DEV_DOWNLOAD: '0'` (`matrix.os != 'ubuntu-latest'`; their logs say `kit: shell (PADDOCK_DEV_DOWNLOAD=0 ...)`), only Linux drops it:
+
+| job | step before WP-C (10219) | step, WP-C for all legs (10226) | step, WP-C Linux only (10233) | whole job before / 10226 / 10233 |
+|---|---|---|---|---|
+| gates (Linux) | 179 s | 87 s | 52 s | 450 / 363 / 367 s |
+| bundle (Linux) | 147 s | 9 s | 11 s | 463 / 352 / 332 s |
+| bundle (macOS) | 0 s | 70 s | 59 s | 287 / 409 / 329 s |
+| bundle (Windows) | 4 s | 177 s | 158 s | 485 / 618 / 593 s |
+
+Linux keeps the gain (-95 to -127 s a job in the step) with a matching compiler. **The shell path no longer gives 0 s on macOS and Windows, and this is not
+WP-C.** In 10233 the macOS step's 59 s sit between `build-jobs: this host: ...` and `build-jobs: CARGO_BUILD_JOBS=...` (0.4 s in 10219). That gap is
+`fleet_load` in `conformance/ci/build-jobs.sh`, which runs `bash ./dev ci fleet` with stderr hidden: on a runner without a built tool it builds `./dev`
+from source before the layout is read. `fleet_load` came with main's 529dac3a6 and 3ed9a4716 (the shell build-jobs route), after train bk's runs. So on main
+a release or tag run pays about 60 s (macOS) and 160 s (Windows) too; the old 0 s and 4 s cannot come back by keeping `'0'`. One run each; load not controlled.
+
+Not measured: a rule-54 dispatch of a train tip with WP-C (`./dev ci rule54 --member ...`), and the macOS and Windows cost over repeats. Next step (outside this
+branch): let the shell route read the fleet layout without building the tool (a plain file read of docs/ci-fleet.toml, or the prebuilt tool), or cache the build.
+
+## The build-jobs step on the Mac and Windows release legs: `fleet_load` no longer builds `./dev` (2026-12-13)
+
+Found while measuring rule 54's `./dev` step ("Rule 54's `./dev` step: before and after WP-C", on `ci/rule54-not-a-release`): the shell route of
+`conformance/ci/build-jobs.sh` read the fleet layout with `bash ./dev ci fleet` and its error stream discarded, which builds the tool from source on a host
+that has none (the Mac and Windows legs on the shell path): 59 s on the Mac and 158 s on Windows in run 10233, with no log line.
+Fix: `fleet_read` in the same script reads `docs/ci-fleet.toml` directly, logs what it read and how long it took, and names the cause when it cannot;
+`tests/it/ci_fleet.rs` holds it equal to `dev ci fleet` for every class.
+
+Measured by one dispatch of `workbench-demo-release.yml` on `fix/fleet-load-no-build` (run 10241, green; head 9f2b787bd; ancestry checked with
+`git merge-base --is-ancestor 9f2b787bd origin/fix/fleet-load-no-build`: the change is in the run's head). The step is "Run ./.gitea/actions/build-jobs",
+from the runs API; the run before the change is 10233 (head 075ebd160, which carries `fleet_load` as it was):
+
+| leg | step before (10233) | step after (10241) | log line of the read |
+|---|---|---|---|
+| bundle (macOS) | 59 s | 0 s | `fleet layout of class macOS read from ... in 0 s (not through ./dev ...)`, then `CARGO_BUILD_JOBS=3` |
+| bundle (Windows) | 158 s | 2 s | `fleet layout of class Windows read ... in 0 s`, then `CARGO_BUILD_JOBS=5` |
+| bundle (Linux) | 11 s | 0 s | |
+| gates (Linux) | 52 s | 0 s | |
+
+Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
+bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
+not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).

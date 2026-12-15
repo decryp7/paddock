@@ -88,10 +88,13 @@ fn target_named(app: &str) -> Target {
 #[test]
 fn no_gates_is_refused_for_every_app_the_tips_active_set_does_not_name() {
     let targets = vec![target_named("dyno"), target_named("pitcrew")];
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno"])), ["pitcrew"]);
-    assert_eq!(no_gates_refused(&targets, &required(&["dyno", "pitcrew"])), Vec::<String>::new());
+    assert_eq!(no_gates_refused(&targets, &required(&["dyno"]), &required(&[])), ["pitcrew"]);
     assert_eq!(
-        no_gates_refused(&targets, &required(&[])),
+        no_gates_refused(&targets, &required(&["dyno", "pitcrew"]), &required(&[])),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        no_gates_refused(&targets, &required(&[]), &required(&[])),
         ["dyno", "pitcrew"],
         "the repository's set is empty"
     );
@@ -282,9 +285,28 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         now: || 12 * 60,
         started: std::time::Instant::now(),
     };
-    let e = ports.rerun_failed(77, 1).unwrap_err();
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
+}
+
+/// The day a register's review date is compared with comes from the clock port, so a test sets it (user decision 358).
+#[test]
+fn today_is_the_utc_day_of_the_clock_it_is_given() {
+    use paddock_env::clock::ManualClock;
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800)),
+        "2025-12-10"
+    );
+    // 23:59:59 UTC is still the same day, one second later is the next.
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800 + 86_399)),
+        "2025-12-10"
+    );
+    assert_eq!(
+        crate::ci_runs::rule54::real::today(&ManualClock::at_unix(1_765_324_800 + 86_400)),
+        "2025-12-11"
+    );
 }
 
 /// Nightly 10023 started the rerun test at 21:08 UTC and the window refused it: the clock is a port, so the same call at 21:08 is
@@ -304,7 +326,7 @@ fn a_rerun_asks_the_injected_clock_not_the_real_one() {
         now: || 21 * 60 + 8,
         started: std::time::Instant::now(),
     };
-    let e = ports.rerun_failed(77, 1).unwrap_err();
+    let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
     assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
     ports.now = || 22 * 60 + 30;
@@ -673,7 +695,7 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         TODAY,
         &mut Vec::new(),
     );
-    assert_eq!(s.reruns, [(9859, 1)]);
+    assert_eq!(s.reruns, [(9859, 1, None)]);
     assert!(rows[0].reran.is_some(), "{}", rows[0].line());
 }
 
@@ -745,6 +767,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
     record::finish(dir.path(), &tip, &[row("pitcrew", Verdict::Green)]).unwrap();
     let hist = |between: &'static (dyn Fn(&str, &str) -> Result<serde_json::Value, String> + 'static)| History {
         earlier: vec![early.clone()],
+        tested: BTreeSet::new(),
         between,
     };
     let none_reached: &'static dyn Fn(&str, &str) -> Result<serde_json::Value, String> =

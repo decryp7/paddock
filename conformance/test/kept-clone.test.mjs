@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { parseSteps } from '../src/util/workflows.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { PADDOCK, testLimitClass } from './helpers.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 const SCRIPT = join(PADDOCK, 'conformance', 'ci', 'kept-clone.sh');
@@ -340,9 +340,10 @@ test('kept-clone: a phase that hangs does not fail the job (the doc says it neve
   const real = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
   writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 30;; esac\nexec '${real}' "$@"\n`);
   chmodSync(join(bin, 'git'), 0o755);
-  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: '1' } }); // only the hanging phase has the short limit: a slow clone under load meets none
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = job(fx, sha, { env: { PATH: `${bin}:${process.env.PATH}`, PADDOCK_KEPT_CLONE_TIMEOUT_FETCH: String(limit) } }); // only the hanging phase has this limit; it is the register's class "script-phase" (decision 392)
   assert.equal(r.status, 0, r.out);
-  assert.match(r.out, /::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within 1 s/);
+  assert.match(r.out, new RegExp(`::warning::kept-clone: 'fetch [0-9a-f]+' did not finish within ${limit} s`));
   assert.match(r.out, /::warning::kept-clone: [^\n]*building from the work folder/);
   assert.ok(!lstatSync(r.ws).isSymbolicLink());
   assert.doesNotMatch(r.out, /::error::/);
@@ -603,7 +604,7 @@ test('the profile cross-check flags a bundle profile that leaves out a path the 
 function assertBundleJob(text) {
   const job = jobBlock(text, 'bundle');
   const steps = parseSteps(job);
-  assert.match(job, /PADDOCK_DEV_DOWNLOAD: "0"/, 'a release job builds the tool from source (ADR 0022)');
+  assert.match(job, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}/, 'a tag (or its rehearsal) builds the tool from source (ADR 0022), and so does every macOS or Windows leg; a rule-54 run of the Linux leg does not (decision 383)');
   assert.ok(!/actions\/stable-workspace/.test(job), 'the kept clone replaces stable-workspace');
   assert.ok(!/path: \.paddock|repository: decryp7\/paddock|\.paddock\//.test(job), 'no second checkout of the tree under .paddock: the kit is this commit');
   const checkouts = steps.filter((s) => /uses: actions\/checkout@[0-9a-f]{40}( # v[0-9.]+)?/.test(s.text));
@@ -646,7 +647,7 @@ test('the bundle job check rejects a full actions/checkout of the hosts, a .padd
     'stable-workspace instead of the clone': good.replace('./.gitea/actions/kept-clone', './.gitea/actions/stable-workspace'),
     'the lean profile': good.replace('profile: bundle', 'profile: lean'),
     'no profile name': good.replace('profile: bundle', 'profile: full'),
-    'a download allowed': good.replace(/PADDOCK_DEV_DOWNLOAD: "0"/, 'PADDOCK_DEV_DOWNLOAD: ""'),
+    'a download allowed on a tag': good.replace(/PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith[^\n]*/, 'PADDOCK_DEV_DOWNLOAD: ""'),
   };
   for (const [what, text] of Object.entries(mutations)) {
     assert.notEqual(text, good, `the mutation "${what}" changed the workflow`);
