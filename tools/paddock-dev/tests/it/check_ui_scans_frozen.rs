@@ -51,7 +51,10 @@ fn the_frozen_real_tree_of_the_ui_scans_answers_as_the_javascript_host_did() {
             ci: Some(false),
         };
         let got = normal(&shared_part(&run_checks(&opts, &registry()).unwrap().json()));
-        let want = normal(&shared_part(&run["js"]));
+        let mut want = normal(&shared_part(&run["js"]));
+        if app == "paddock" {
+            drop_apps_check(&mut want, "C50");
+        }
         assert_eq!(
             got["findings"], want["findings"],
             "{} as {app}: the Rust checks differ from the JavaScript answer",
@@ -61,4 +64,17 @@ fn the_frozen_real_tree_of_the_ui_scans_answers_as_the_javascript_host_did() {
         findings += want["findings"].as_array().unwrap().len();
     }
     assert!(findings > 0, "the golden holds the real findings ({findings})");
+}
+
+/// C50 has scope `apps` (decision: C50 not gated, user approved 2026-11-23): Paddock's own root run leaves it out, where the JavaScript
+/// host's frozen root answer ran it and found Dyno's window start. The root answer keeps the check's id in its list (the run names it, the engine leaves it out) and loses its findings and their counts;
+/// the nine app runs keep it.
+fn drop_apps_check(answer: &mut Value, id: &str) {
+    let findings = answer["findings"].as_array_mut().unwrap();
+    let (gone, kept): (Vec<Value>, Vec<Value>) = findings.drain(..).partition(|f| f["check"] == id);
+    *findings = kept;
+    for f in gone {
+        let key = if f["severity"] == "error" { "errors" } else { "warnings" };
+        answer[key] = (answer[key].as_u64().unwrap() - 1).into();
+    }
 }

@@ -77,7 +77,8 @@ approved = "coordinator"
 
 [[not_gated]]
 id = "C50"
-reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
+apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sighter", "spotter", "workbench-demo"]
+reason = "scope Apps (as C34 and C91): no CI line runs it for the apps; it fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
 since = 2026-11-08
 review_by = 2027-01-07
