@@ -67,7 +67,8 @@ mod tests {
     #[test]
     fn a_denied_root_stops_with_the_cause_and_the_fix_on_one_line() {
         let denied = |_: &Path| Err(std::io::Error::from(ErrorKind::PermissionDenied));
-        let root = std::env::temp_dir().join("disk").join("wt");
+        let scratch = tempfile::tempdir().expect("tmp");
+        let root = scratch.path().join("disk").join("wt");
         let e = check_with(Some(root.clone()), &denied).expect_err("denied");
         assert_eq!(e.exit, Exit::NotMeasured);
         assert!(!e.message.contains('\n'), "{}", e.message);
@@ -96,9 +97,10 @@ mod tests {
 
     #[test]
     fn the_variable_names_the_root_without_starting_git() {
-        let named = std::env::temp_dir().join("from-env");
+        let scratch = tempfile::tempdir().expect("tmp");
+        let named = scratch.path().join("from-env");
         let value = named.display().to_string();
         let env = |k: &str| (k == PADDOCK_WORKTREE_ROOT.name).then(|| value.clone());
-        assert_eq!(configured_root(&std::env::temp_dir().join("not-a-repo"), &env), Some(named));
+        assert_eq!(configured_root(&scratch.path().join("not-a-repo"), &env), Some(named));
     }
 }
