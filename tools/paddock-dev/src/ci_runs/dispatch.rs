@@ -796,9 +796,6 @@ pub fn is_train(git_ref: &str) -> bool {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("train/")
 }
 
-/// The throwaway ref of `./dev ci rule54` (`throwaway/rule54-<train>-<sha>-<set>`).
-const RULE54_PREFIX: &str = "throwaway/rule54-";
-
 /// Whether a run on this ref goes first (user decision 390): a train's, or the throwaway ref of a rule 54 dispatch (the release gate of
 /// the train's apps, one app after another). Everything else (a builder's trial, a member, a manual run) yields to it.
 pub fn goes_first(git_ref: &str) -> bool {
