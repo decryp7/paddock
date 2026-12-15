@@ -94,13 +94,6 @@ impl ConsoleState {
 }
 
 impl DuckStore {
-    /// Whether a console statement holds the sandbox right now (a read-only look for tests that must know a run has started
-    /// before they act; DuckDB reports no progress for every statement, so this is the event).
-    #[doc(hidden)]
-    pub fn sql_running(&self) -> bool {
-        self.inner.console.sandbox.try_lock().is_err()
-    }
-
     /// Shortens the SQL console's time limit (tests of the limit; the app keeps [`SQL_TIME_LIMIT`]).
     pub fn set_sql_time_limit(&self, limit: Duration) {
         self.inner

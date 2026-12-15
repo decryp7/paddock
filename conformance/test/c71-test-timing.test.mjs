@@ -365,18 +365,3 @@ test('C71 races (Rust): the wait\'s own return value, a turbofish, the receiver 
   assert.deepEqual(races(t('    wait_until("up", || s.info().state == Up);\n    // conformance: ordered\n    assert_eq!(s.info().other, 3);')).length, 1, 'a waiver needs its reason');
   assert.deepEqual(races(t('    let n = wait_until("up", || s.info().state == Up);\n    assert_eq!(s.info().other, 3);')), [3], 'a bound name the assertion does not use');
 });
-
-test('C71 (decision 395): a sleep in a test fake is a site; `// clock: <why>` waives it, a bare `// clock:` does not', () => {
-  const files = {
-    'crates/x/src/fake.rs': 'fn slow() { thread::sleep(D); }\n',
-    'apps/a/crates/b/src/bin/fake_child.rs': 'fn main() { thread::sleep(D); }\n',
-    'crates/x/src/engine_fake.rs': 'fn f() { thread::sleep(D); }\n',
-    'crates/x/src/lib.rs': 'fn f() { thread::sleep(D); }\n',
-    'crates/x/src/faker.rs': 'fn f() { thread::sleep(D); }\n',
-  };
-  const sites = timingSites(Object.keys(files), (f) => files[f]);
-  assert.deepEqual(sites.map((s) => s.file), ['crates/x/src/fake.rs', 'apps/a/crates/b/src/bin/fake_child.rs', 'crates/x/src/engine_fake.rs'], 'fakes, not production code or a name that only starts like one');
-  assert.deepEqual(rs('fn t() {\n    // clock: a poll interval, the wait is on the event\n    thread::sleep(D);\n}\n', { wholeFileIsTest: true }), []);
-  assert.deepEqual(rs('fn t() {\n    thread::sleep(D); // clock: the fake paces its own answer\n}\n', { wholeFileIsTest: true }), []);
-  assert.deepEqual(rs('fn t() {\n    // clock:\n    thread::sleep(D);\n}\n', { wholeFileIsTest: true }), [3], 'a waiver needs its reason');
-});

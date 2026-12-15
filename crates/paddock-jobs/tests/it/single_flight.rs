@@ -409,7 +409,6 @@ fn a_request_made_between_the_last_pass_and_the_end_is_served() {
                     "the loop has not ended: it serves the request"
                 );
             });
-            // conformance: hang-guard — the requester thread is joined above; the bound only keeps a broken run from hanging
             assert!(
                 started.elapsed().as_secs() < 60,
                 "a hang guard, never a timing assertion"

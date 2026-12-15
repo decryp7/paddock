@@ -84,8 +84,6 @@ fn the_first_progress_is_finding_and_the_found_count_only_grows() {
             let snap = progress.snapshot();
             assert_eq!(snap.phase, ImportPhase::Finding);
             counts.push((started.elapsed(), snap.done, snap.bytes_total));
-            // clock: a sampler of "the count never went down"; a starved sampler takes fewer samples and passes vacuously
-            // (no observer hook on `ImportProgress`); the checks after the join are deterministic
             std::thread::sleep(Duration::from_millis(1));
         }
         walk.join().unwrap()

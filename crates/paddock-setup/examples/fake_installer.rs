@@ -38,7 +38,6 @@ fn main() {
             .ok()
             .and_then(|s| s.parse().ok())
             .unwrap_or(4);
-        // clock: the fake's scripted run time, set by the test
         std::thread::sleep(std::time::Duration::from_secs(seconds));
     }
 }

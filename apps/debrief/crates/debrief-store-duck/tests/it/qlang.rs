@@ -117,21 +117,12 @@ fn programs_run_like_the_workspace() {
     assert_eq!(p.duck.run_query_with(&all, &control), Err(StoreError::Cancelled));
     // A cancel while the statement runs interrupts it (the hook fires on another thread).
     let control = QueryControl::new();
-    // The cancel is sent once the store has put its interrupt in place (or the run is already over): an event, not a sleep.
-    // The sample data ends in milliseconds, so both outcomes are accepted; the deterministic mid-statement cancel is
-    // progress.rs and worker.rs `the_store_pane_reaches_the_worker`.
-    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let canceller = {
-        let (c2, over, watched) = (control.clone(), over.clone(), control.clone());
-        std::thread::spawn(move || {
-            paddock_testkit::wait_until("the interrupt hook to be registered or the run to end", || {
-                watched.hooks_registered() > 0 || over.load(std::sync::atomic::Ordering::SeqCst)
-            });
-            c2.cancel();
-        })
-    };
+    let c2 = control.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        c2.cancel();
+    });
     let outcome = p.duck.run_query_with(&all, &control);
-    over.store(true, std::sync::atomic::Ordering::SeqCst);
     canceller.join().unwrap();
     assert!(matches!(outcome, Ok(_) | Err(StoreError::Cancelled)), "{outcome:?}");
 }

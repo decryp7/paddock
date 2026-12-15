@@ -423,14 +423,10 @@ pub(crate) mod tests {
         let w = windows.clone();
         let slow = std::thread::spawn(move || w.get_or_create("slow").map(|s| s.label().to_string()));
         paddock_testkit::recv("the slow window to be building", &building);
-        // The lookups run on a helper thread and the test waits for their answer: with the registry lock held across the
-        // factory they would block until the release below, and the wait would end at the hang guard.
-        let (looked_tx, looked) = std::sync::mpsc::channel();
-        let w = windows.clone();
-        std::thread::spawn(move || {
-            let _ = looked_tx.send((w.get(MAIN).is_some(), w.all().len()));
-        });
-        assert_eq!(paddock_testkit::recv("the lookups while a window is built", &looked), (true, 1));
+        let started = std::time::Instant::now();
+        assert!(windows.get(MAIN).is_some());
+        assert_eq!(windows.all().len(), 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "the registry lock was free");
         release.send(()).unwrap();
         assert_eq!(slow.join().unwrap().unwrap(), "slow");
         assert!(Arc::ptr_eq(&windows.get("slow").unwrap(), &windows.get_or_create("slow").unwrap()));

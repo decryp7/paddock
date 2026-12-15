@@ -409,8 +409,12 @@ mod tests {
         let mut cmd = paddock_proc::command("sleep");
         cmd.arg("20");
         let mut child = r.spawn(&mut cmd).expect("sleep starts");
-        // The wait ends at its bound while the child (a 20 s sleep) still runs: `Bound` is the proof, with no stopwatch.
+        let began = Instant::now();
         assert_eq!(r.wait(Duration::from_millis(100)), Waited::Bound);
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "ends at the bound"
+        );
         let ended = r.end().clone();
         assert_eq!(ended.len(), 1);
         assert_eq!(ended[0].how, "child");

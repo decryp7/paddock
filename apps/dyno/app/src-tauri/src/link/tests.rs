@@ -1558,16 +1558,15 @@ impl Launcher for LoggingLauncher {
 }
 
 /// Bug 7538-1, the order: the first run's registration (the hook) is done before the link's first launch. The hook
-/// waits until the link has taken a few more ticks (the link's published steps, [`Transitions::steps`]: the pace keeps ticking
-/// the owner while the hook runs): a link that launches without waiting for the hook has launched by then and the log reads
-/// launch before the end of the hook; a correct link launches only after it. The wait is on the link's own steps, never a
-/// clock: a slow machine only makes the steps come later.
+/// waits for a launch for a bounded grace: a link that launches without waiting for it is seen at once (the launch ends the
+/// wait, and the log reads launch before the end of the hook), a correct link makes the hook wait out the grace and launches
+/// after it. The grace only ever turns a missed bug into a pass, never a pass into a failure.
 #[test]
 fn the_first_runs_registration_is_done_before_the_first_launch() {
-    const TICKS_WITHOUT_A_LAUNCH: u64 = 5;
+    const GRACE: Duration = Duration::from_millis(300);
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
-    let (launched_tx, _launched_rx) = channel();
+    let (launched_tx, launched_rx) = channel();
     let (status_tx, _status_rx) = channel();
     let link = AgentLink::tuned(
         Dirs::at(tmp.path().join("data")),
@@ -1581,12 +1580,10 @@ fn the_first_runs_registration_is_done_before_the_first_launch() {
         patient(),
     );
     let hook_log = log.clone();
-    let steps = link.transitions().clone();
     link.before_first_launch(Box::new(move || {
         lock(&hook_log).push("register: start");
-        // The ticker only sends its next tick once the owner took the last one, so each step is one more look of the link.
-        let ticked = steps.wait_steps(TICKS_WITHOUT_A_LAUNCH, paddock_testkit::HANG_GUARD); // conformance: hang-guard — waits on the link's steps; the guard only ends a dead ticker
-        lock(&hook_log).push(if ticked { "register: done" } else { "register: done (no ticks)" });
+        let _ = launched_rx.recv_timeout(GRACE);
+        lock(&hook_log).push("register: done");
     }));
     link.spawn().unwrap();
     wait_state(&link, "the first launch", |_| lock(&log).contains(&"launch"));

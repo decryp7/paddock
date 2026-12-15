@@ -692,6 +692,7 @@ mod tests {
         let door = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let entered = Arc::new(AtomicBool::new(false));
         let (d, e, l) = (door.clone(), entered.clone(), live.clone());
+        let started = std::time::Instant::now();
         let out = Run::new().job(|ctx| {
             let token = ctx.cancel_token().clone();
             let watcher = e.clone();
@@ -712,7 +713,7 @@ mod tests {
             })
         });
         assert!(matches!(out, Err(JobError::Cancelled(_))), "{out:?}");
-        // Returning at all proves Cancel did not wait: the door below opens only after `out` is back.
+        assert!(started.elapsed() < Duration::from_secs(5), "Cancel waited for the stuck call");
         assert_eq!(
             live.count(),
             3,
@@ -720,10 +721,13 @@ mod tests {
         );
         *door.0.lock().unwrap() = true;
         door.1.notify_all();
-        assert!(
-            paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || live.count() == 0),
-            "the threads never left the count"
-        );
+        for _ in 0..500 {
+            if live.count() == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the threads never left the count");
     }
 
     #[test]

@@ -323,8 +323,7 @@ mod tests {
             bytes: 3,
         });
         let started = std::time::Instant::now();
-        // The read limit is a hang guard, not a window: the drip's gaps are 40 ms, and a limit near them failed a loaded machine.
-        let (got, _) = ask(&s, Duration::from_secs(10));
+        let (got, _) = ask(&s, Duration::from_millis(500));
         let text = String::from_utf8_lossy(&got).to_string();
         assert!(
             text.starts_with("HTTP/1.1 200 OK") && text.ends_with("xxx"),

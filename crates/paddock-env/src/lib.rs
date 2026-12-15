@@ -24,8 +24,6 @@
 //! - [`lifeline`]: the variable that names the test process whose life bounds a helper a tested program leaves running (ER-51).
 //! - [`file_time`]: `set_modified`, a folder's or file's modification time set the same way on every OS (a plain `File::open` cannot
 //!   open a folder on Windows); behind the test kit's `set_folder_time` and the tool caches' "used now" marks.
-//! - [`in_flight`]: the read-only "operation in flight" signal every long-running port implements (`InFlight`, `InFlightCount`), which a test waits on
-//!   instead of sleeping for a guessed time (user decision 397).
 //! - [`not_measured`]: the channel a test that could not look uses to tell its gate (`PADDOCK_NOT_MEASURED_FILE`), so the run never counts as
 //!   a pass (ER-33); written by `paddock_testkit::not_measured`, read by the push gate and `ci test-cache run`.
 //! - [`program_file`]: the one way to put a program file in place to run it (a copy on macOS, else a hard link).
@@ -47,7 +45,6 @@ pub mod file_identity;
 pub mod file_time;
 mod folder;
 pub mod home_guard;
-pub mod in_flight;
 pub mod lifeline;
 pub mod not_measured;
 pub mod private;

@@ -318,11 +318,8 @@ impl ProcessLauncher {
         ProcessLauncher { timeout }
     }
 
-    /// Starts `invocation`; the returned handle ends when the child exited or was stopped and says which (callers may ignore it).
-    pub fn spawn(
-        &self,
-        invocation: &Invocation,
-    ) -> std::io::Result<std::thread::JoinHandle<Reaped>> {
+    /// Starts `invocation`; the returned handle ends when the child exited or was stopped (callers may ignore it).
+    pub fn spawn(&self, invocation: &Invocation) -> std::io::Result<std::thread::JoinHandle<()>> {
         spawn_detached(invocation.command(), self.timeout)
     }
 }
@@ -333,21 +330,12 @@ impl Launcher for ProcessLauncher {
     }
 }
 
-/// How a child started by [`spawn_detached`] ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reaped {
-    /// It ended by itself before the timeout (with any status).
-    Exited,
-    /// It was still running at the timeout and the reaper killed it.
-    Stopped,
-}
-
 /// Starts `cmd` without blocking the caller. Its output is discarded; a background thread reaps it and stops it if it is still
 /// running after `timeout`. Fails only when the process cannot be started or the thread cannot be created.
 pub fn spawn_detached(
     mut cmd: std::process::Command,
     timeout: Duration,
-) -> std::io::Result<std::thread::JoinHandle<Reaped>> {
+) -> std::io::Result<std::thread::JoinHandle<()>> {
     use std::process::Stdio;
     let mut child = cmd
         .stdin(Stdio::null())
@@ -364,14 +352,14 @@ pub fn spawn_detached(
                         if !status.success() {
                             log::debug!(Status = i64::from(status.code().unwrap_or(-1)); "Opener helper exited with an error");
                         }
-                        return Reaped::Exited;
+                        return;
                     }
                     Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL),
                     _ => {
                         log::warn!("Opener helper timed out; stopping it");
                         let _ = child.kill();
                         let _ = child.wait();
-                        return Reaped::Stopped;
+                        return;
                     }
                 }
             }
@@ -606,15 +594,16 @@ mod tests {
     #[test]
     fn a_finished_child_is_reaped_and_a_hung_one_is_stopped() {
         let quick = ProcessLauncher::default().spawn(&shell("exit 0")).unwrap();
-        assert_eq!(quick.join().unwrap(), Reaped::Exited);
+        quick.join().unwrap();
         let failing = ProcessLauncher::default().spawn(&shell("exit 3")).unwrap();
-        assert_eq!(failing.join().unwrap(), Reaped::Exited);
+        failing.join().unwrap();
+        let started = Instant::now();
         let hung = ProcessLauncher::with_timeout(Duration::from_millis(60))
             .spawn(&shell("exec sleep 30"))
             .unwrap();
-        assert_eq!(
-            hung.join().unwrap(),
-            Reaped::Stopped,
+        hung.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
             "the reaper stopped the child at its timeout"
         );
         assert!(ProcessLauncher::default().start(&shell("exit 0")).is_ok());

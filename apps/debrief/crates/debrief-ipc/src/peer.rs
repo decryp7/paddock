@@ -86,9 +86,6 @@ pub struct PeerOptions {
     /// The protocol the host serves on this connection, checked against the child's in the handshake
     /// ([`frame::ProtocolVersion::accepts`]); [`frame::ProtocolVersion::UNVERSIONED`] by default.
     pub protocol: frame::ProtocolVersion,
-    /// How long a callee has to answer a cancel before the call counts as hung ([`CANCEL_GRACE`] by default; a test sets a
-    /// long one so "the callee answered the cancel" is shown by the outcome, never by a stopwatch).
-    pub cancel_grace: Duration,
 }
 
 impl PeerOptions {
@@ -98,7 +95,6 @@ impl PeerOptions {
             max_frame: frame::DEFAULT_MAX_FRAME,
             max_concurrent_calls: 64,
             protocol: frame::ProtocolVersion::UNVERSIONED,
-            cancel_grace: CANCEL_GRACE,
         }
     }
 }
@@ -163,16 +159,6 @@ pub struct Peer {
 impl std::fmt::Debug for Peer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Peer").field("label", &self.inner.opts.label).finish()
-    }
-}
-
-impl paddock_env::in_flight::InFlight for Peer {
-    fn in_flight(&self) -> usize {
-        self.pending_calls()
-    }
-
-    fn begun(&self) -> usize {
-        usize::try_from(self.inner.next.load(Ordering::Relaxed) - 1).unwrap_or(usize::MAX)
     }
 }
 
@@ -278,11 +264,6 @@ impl Peer {
         })
     }
 
-    /// The calls this side sent that have no answer yet (streams included).
-    pub fn pending_calls(&self) -> usize {
-        lock(&self.inner.pending).len()
-    }
-
     fn begin(&self, body: Vec<u8>, credit: u32) -> Result<(u64, std_mpsc::Receiver<Event>), IpcError> {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = std_mpsc::channel();
@@ -318,7 +299,7 @@ impl Peer {
             Ok(e) => e,
             Err(std_mpsc::RecvTimeoutError::Timeout) => {
                 self.cancel(id);
-                let late = rx.recv_timeout(self.inner.opts.cancel_grace);
+                let late = rx.recv_timeout(CANCEL_GRACE);
                 lock(&self.inner.pending).remove(&id);
                 return match late {
                     Ok(Event::Reply(b)) => Ok(b),
@@ -607,7 +588,7 @@ impl CallStream {
     /// Cancels and waits up to [`CANCEL_GRACE`] for the callee to end the call; `Err(Timeout)` if it did not.
     pub fn cancel_and_wait(&mut self) -> Result<(), IpcError> {
         self.cancel();
-        let deadline = Instant::now() + self.peer.inner.opts.cancel_grace;
+        let deadline = Instant::now() + CANCEL_GRACE;
         while !self.done {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {

@@ -454,10 +454,12 @@ fn a_rescan_waits_for_the_scheduled_read_instead_of_answering_with_the_old_state
         },
     )
     .unwrap();
-    paddock_testkit::wait_until(
-        "the rescan waits",
-        || matches!(&status(&peer, waiting.id).state, WireState::Running(Some(p)) if p.id == "waiting"),
-    );
+    for _ in 0..400 {
+        if matches!(&status(&peer, waiting.id).state, WireState::Running(Some(p)) if p.id == "waiting") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let WireState::Running(Some(p)) = status(&peer, waiting.id).state else {
         panic!("running")
     };
@@ -614,10 +616,8 @@ fn a_rescan_that_loses_the_race_to_the_scheduled_read_waits_for_it_instead_of_an
     let scheduled: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
     let (s, g, sched) = (shared.clone(), gate.clone(), scheduled.clone());
     let (tx, rx) = std::sync::mpsc::channel();
-    let waiting = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let seen = waiting.clone();
     std::thread::spawn(move || {
-        let ctx = cancelled_job_open(&seen);
+        let ctx = cancelled_job_open();
         // The scheduled read starts after the first look found none running and before this rescan claimed it.
         let out = s.issues.scan_with(&s, Some(&ctx), &|| {
             let s2 = s.clone();
@@ -628,35 +628,26 @@ fn a_rescan_that_loses_the_race_to_the_scheduled_read_waits_for_it_instead_of_an
         });
         let _ = tx.send(out.map_err(|e| e.to_string()));
     });
-    // The rescan reports its "waiting" phase before it waits on the running read (an event, not a delay): from then on the gate
-    // is closed, so an answer now would be the bug.
-    paddock_testkit::wait_until("the rescan waits for the running read", || {
-        waiting.load(std::sync::atomic::Ordering::SeqCst)
-    });
     assert!(
-        rx.try_recv().is_err(),
+        rx.recv_timeout(Duration::from_millis(400)).is_err(),
         "the rescan answered while the scheduled read was still running"
     );
     gate.open();
     assert_eq!(
-        rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(),
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
         Ok(false),
         "and answers once that read has ended"
     );
     scheduled.lock().unwrap().take().unwrap().join().unwrap();
 }
 
-/// A job that is not cancelled; `waiting` is set once it reports the "waiting" phase.
-fn cancelled_job_open(waiting: &Arc<std::sync::atomic::AtomicBool>) -> paddock_jobs::JobContext {
-    struct Watch(Arc<std::sync::atomic::AtomicBool>);
-    impl paddock_jobs::EventSink for Watch {
-        fn emit(&self, snapshot: &paddock_jobs::JobSnapshot) {
-            if matches!(&snapshot.state, paddock_jobs::JobState::Running { phase: Some(p) } if p.phase.id == "waiting") {
-                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
+/// A job that is not cancelled.
+fn cancelled_job_open() -> paddock_jobs::JobContext {
+    struct Quiet;
+    impl paddock_jobs::EventSink for Quiet {
+        fn emit(&self, _: &paddock_jobs::JobSnapshot) {}
     }
-    paddock_jobs::JobRegistry::new(Arc::new(Watch(waiting.clone()))).register("rescan-issues", "Reading system logs", None)
+    paddock_jobs::JobRegistry::new(Arc::new(Quiet)).register("rescan-issues", "Reading system logs", None)
 }
 
 /// The thread name and QoS class of each read.

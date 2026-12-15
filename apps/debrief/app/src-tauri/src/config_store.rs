@@ -357,18 +357,13 @@ mod tests {
 
         let written = Arc::new(Mutex::new(Vec::new()));
         let w = written.clone();
-        // The burst runs on a delay no run reaches (an hour), so only the flush can write: with the real 50 ms a test thread that is
-        // not scheduled for 50 ms between two `schedule` calls let the timer write an older snapshot first ([1, 5], not [5]).
-        let debounced = Debounced::new(Duration::from_secs(3600), move |n: u32| w.lock().unwrap().push(n));
+        let debounced = Debounced::new(Duration::from_millis(50), move |n: u32| w.lock().unwrap().push(n));
         for n in 1..=5 {
             debounced.schedule(n);
         }
         debounced.flush(Duration::from_secs(10));
         assert_eq!(*written.lock().unwrap(), [5], "one write with the newest snapshot");
-        // The timer path on its own: one snapshot, the delay short, the wait on the write itself (a hang guard, not a window).
-        let w = written.clone();
-        let timed = Debounced::new(Duration::from_millis(50), move |n: u32| w.lock().unwrap().push(n));
-        timed.schedule(6);
+        debounced.schedule(6);
         paddock_testkit::wait_until("the delayed write", || written.lock().unwrap().len() >= 2);
         assert_eq!(*written.lock().unwrap(), [5, 6], "written after the delay without a flush");
     }

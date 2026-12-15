@@ -45,7 +45,7 @@ pub struct Resp {
     pub cut_after: Option<usize>,
     /// Send this many body bytes, then hold the connection open without sending anything (until the server is dropped).
     pub stall_after: Option<usize>,
-    /// Wait this long before the status line; `Duration::MAX` never answers (until the server is dropped).
+    /// Wait this long before the status line.
     pub delay: Duration,
     /// Send the body at about this many bytes per second.
     pub rate_bps: Option<u64>,
@@ -266,10 +266,9 @@ fn serve(
     let _ = s.shutdown(Shutdown::Both);
 }
 
-/// Waits `d` (`Duration::MAX` is "until the server is dropped"); false when the server was dropped first.
 fn nap(d: Duration, stop: &AtomicBool) -> bool {
-    let until = Instant::now().checked_add(d);
-    while until.is_none_or(|u| Instant::now() < u) {
+    let until = Instant::now() + d;
+    while Instant::now() < until {
         if stop.load(Ordering::Relaxed) {
             return false;
         }

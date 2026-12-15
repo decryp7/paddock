@@ -266,29 +266,17 @@ pub fn in_process(scenario: Scenario) -> Result<(Observed, Expect), String> {
 }
 
 /// Runs `run` and puts the process's log lines of the run into [`Observed::log`], after the end line (if one is expected)
-/// arrived and no further one followed for [`SETTLE`]. The rig fails, not passes, when the log cannot be captured.
+/// arrived. The rig fails, not passes, when the log cannot be captured.
 pub fn logged<E: std::fmt::Display>(
     run: impl FnOnce() -> Result<(Observed, Expect), E>,
-) -> Result<(Observed, Expect), String> {
-    logged_closed_by(run, |capture, from, ends| {
-        capture.wait_settled(from, ends, GUARD, SETTLE)
-    })
-}
-
-/// [`logged`] with its own `close`: `close(capture, from, ends)` is called after `run`, with the index of the run's first
-/// log line and the number of end lines it expects, and says how the window ended. The return is [`Settled::NeverQuiet`] to
-/// fail the rig, [`Settled::Quiet`] or [`Settled::TooFew`] (the judge reports the missing line) otherwise. A test that must
-/// hold the window open for a given event waits for that event in `close` instead of racing a quiet spell.
-pub fn logged_closed_by<E: std::fmt::Display>(
-    run: impl FnOnce() -> Result<(Observed, Expect), E>,
-    close: impl FnOnce(&super::log::LogCapture, usize, usize) -> super::log::Settled,
 ) -> Result<(Observed, Expect), String> {
     let capture = super::log::process_capture()?;
     let from = capture.len();
     let (mut observed, expect) = run().map_err(|e| e.to_string())?;
     if expect.end_line {
         // A missing line is the judge's finding (`no-end-line`); an endpoint that never stops ending connections is the rig's.
-        if close(&capture, from, expect.ends) == super::log::Settled::NeverQuiet {
+        if capture.wait_settled(from, expect.ends, GUARD, SETTLE) == super::log::Settled::NeverQuiet
+        {
             return Err(format!(
                 "the endpoint kept logging end lines for {} s and never went quiet; the scenario's window cannot be closed",
                 GUARD.as_secs()
@@ -593,44 +581,4 @@ fn peer_scenario(scenario: Scenario) -> Result<(Observed, Expect), &'static str>
 pub fn read_connection(conn: &mut Connection) -> super::raw::RawEnd {
     let stream: &mut dyn RawStream = conn.stream_mut();
     read_to_end(stream, READ_GUARD)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::log::{END_MARKER, Settled};
-    use super::*;
-
-    fn run_with_one_end_line() -> Result<(Observed, Expect), String> {
-        super::super::log::process_capture()?.push(format!("INFO {END_MARKER} id=own drain=eof"));
-        Ok((Observed::default(), Expect::reason(&["x"])))
-    }
-
-    #[test]
-    fn the_close_decides_the_window_and_gets_the_runs_start_and_expected_ends() {
-        let seen = std::cell::Cell::new(None);
-        let (observed, _) = logged_closed_by(run_with_one_end_line, |capture, from, ends| {
-            seen.set(Some((from, ends)));
-            capture.push(format!("INFO {END_MARKER} id=late drain=eof"));
-            Settled::Quiet
-        })
-        .unwrap();
-        let (_, ends) = seen.get().expect("the close ran");
-        assert_eq!(ends, 1);
-        assert_eq!(
-            observed
-                .log
-                .iter()
-                .filter(|l| l.contains(END_MARKER))
-                .count(),
-            2,
-            "{:?}",
-            observed.log
-        );
-    }
-
-    #[test]
-    fn a_close_that_says_never_quiet_fails_the_rig() {
-        let e = logged_closed_by(run_with_one_end_line, |_, _, _| Settled::NeverQuiet).unwrap_err();
-        assert!(e.contains("never went quiet"), "{e}");
-    }
 }

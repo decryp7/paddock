@@ -698,7 +698,6 @@ dependencies = [
  "landlock",
  "libc",
  "log",
- "paddock-env",
  "paddock-proc",
  "postcard",
  "serde",

@@ -1341,13 +1341,12 @@ mod tests {
             s.spawn(move || {
                 let _ = tx.send(p.evaluate_within("1", Duration::from_millis(300)));
             });
-            // The verdict is in the error text (the caller's 300ms, the command named); the old fixed path says 10 s and
-            // "a command". The wait is a hang guard, not a bound on how late the 0.3 s deadline fires.
-            let r = paddock_testkit::recv("the look to end with the caller's time", &rx);
+            // The old fixed deadline is 10 s.
+            let r = rx.recv_timeout(Duration::from_secs(5)); // conformance: expiry-under-test — the caller's 0.3 s must end the look long before the old fixed 10 s
             fake.act(crate::fake::UserAction::ReleaseAnswers).unwrap();
             r
         });
-        let e = r.expect_err("no answer").to_string();
+        let e = r.expect("the look ends with the caller's time").expect_err("no answer").to_string();
         assert!(e.contains("Runtime.evaluate") && e.contains("300ms"), "{e}");
     }
 

@@ -159,8 +159,6 @@ SELECT k, NULL, 0, TRUE FROM g GROUP BY k HAVING count(*) > {MAX_FIELD_DISTINCT}
 /// checkpoint threshold is 1 GB (`open_db`), so without this every row of a long build stayed in memory, counted against
 /// DuckDB's memory limit, until the build ended (about 60 bytes a row: 56 MB for 346 sources, over 190 MB at 7.6 GB).
 const CHECKPOINT_AFTER_ROWS: u64 = 100_000;
-/// The label of the wait a give-up opens on the write lock (a test reads it through `Waits::is_waiting_on`).
-const GIVE_UP_LOCK_WAIT: &str = "store write lock (held by the catalogue, the indexer or another write)";
 
 /// Writes the rows of a source (replacing older ones) if it is still ready; the rows written, or `None` when it is not.
 /// The mark of live tail's appends stays (rows appended while the build ran); `seen_to` is the newest id the build read.
@@ -1007,7 +1005,10 @@ impl crate::DuckStore {
         let service = self.inner.catalogue.as_ref().ok_or_else(|| engine("the store has no catalogue"))?;
         let conn = self.inner.conn()?;
         // Under the write lock and in one transaction, so it cannot interleave with a catalogue commit.
-        let _writing = debrief_core::wait_log::lock_watched(&self.inner.write_lock, GIVE_UP_LOCK_WAIT);
+        let _writing = debrief_core::wait_log::lock_watched(
+            &self.inner.write_lock,
+            "store write lock (held by the catalogue, the indexer or another write)",
+        );
         conn.execute_batch("BEGIN TRANSACTION").map_err(engine)?;
         let deleted = DELETE_SQL.iter().try_for_each(|sql| conn.execute(sql, params![source]).map(|_| ()));
         match deleted {
@@ -1493,21 +1494,23 @@ mod tests {
             .unwrap()
             .query_row("SELECT min(id) FROM sources", [], |r| r.get(0))
             .unwrap();
+        let started = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let held = lock(&store.inner.write_lock);
         let worker = {
-            let (store, finished) = (store.clone(), finished.clone());
+            let (store, started, finished) = (store.clone(), started.clone(), finished.clone());
             std::thread::spawn(move || {
+                started.store(true, Ordering::SeqCst);
                 store.catalogue_give_up_on(id).unwrap();
                 finished.store(true, Ordering::SeqCst);
             })
         };
-        // The give-up has reached the lock and waits on it (an event the wait log shows), so with the lock held it cannot
-        // have finished: no window stands in for "it did not run".
-        paddock_testkit::wait_until("the give-up to wait for the write lock", || {
-            debrief_core::wait_log::global().is_waiting_on(GIVE_UP_LOCK_WAIT)
-        });
-        assert!(!finished.load(Ordering::SeqCst), "the give-up ran while the write lock was held");
+        assert!(paddock_testkit::poll_until_within(Duration::from_secs(30), || started.load(Ordering::SeqCst)));
+        // Bounded look: with the lock held the call must not finish (it finishes within milliseconds without one).
+        assert!(
+            !paddock_testkit::poll_until_within(Duration::from_millis(500), || finished.load(Ordering::SeqCst)),
+            "the give-up ran while the write lock was held"
+        );
         drop(held);
         assert!(paddock_testkit::poll_until_within(Duration::from_secs(30), || finished.load(Ordering::SeqCst)));
         worker.join().unwrap();

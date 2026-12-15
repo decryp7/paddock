@@ -298,7 +298,6 @@ pub fn serve_if_requested() {
             if should_exit(parent_pid(), owner) {
                 std::process::exit(0);
             }
-            // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
             std::thread::sleep(TICK);
         }
     });
@@ -420,7 +419,6 @@ fn ready_for_polling(ws: &tungstenite::WebSocket<std::net::TcpStream>) {
 
 /// Nothing to read: wait one tick, and write what a send left queued (a send on a non-blocking socket may only queue).
 fn idle(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) {
-    // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
     std::thread::sleep(TICK);
     let _ = ws.flush();
 }
@@ -674,7 +672,6 @@ fn hold_if_asked(ws: &tungstenite::WebSocket<std::net::TcpStream>, method: &str)
             }
             std::process::exit(3);
         }
-        // clock: the fake's own pacing (a poll tick or a scripted delay), not a wait the verdict depends on
         std::thread::sleep(TICK);
         apply_control();
     }

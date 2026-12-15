@@ -120,20 +120,18 @@ mod tests {
             ))
         });
         held_rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
-        // Each line is taken by its kind and its label, never by the first match: how many extra "still open" lines
-        // (queued or running, warn or info) the watchdog writes before the test thread looks depends on scheduling.
-        let next = |wanted: &dyn Fn(&str) -> bool| loop {
+        let next = |needle: &str| loop {
             let (level, text) = lines.recv_timeout(paddock_testkit::HANG_GUARD).expect("the line never came");
-            if wanted(&text) {
+            if text.contains(needle) {
                 break (level, text);
             }
         };
-        let (level, text) = next(&|t| t.contains(" is still open after ") && t.contains(": running (request #"));
+        let (level, text) = next("still open");
         assert_eq!(level, log::Level::Info, "{text}");
         assert!(text.contains("reading the parsers of the sources: running (request #"), "{text}");
         release_tx.send(()).unwrap();
         assert_eq!(request.join().unwrap().unwrap(), 1);
-        let (level, text) = next(&|t| t.contains(" ended after ") && t.contains(": running (request #"));
+        let (level, text) = next("running (request #");
         assert_eq!(level, log::Level::Debug, "{text}");
         assert!(text.contains("ended after"), "{text}");
     }

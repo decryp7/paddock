@@ -153,13 +153,6 @@ impl QueryControl {
         HookGuard { control: self.clone(), id }
     }
 
-    /// How many cancel hooks are registered now (a read-only look for tests that must know a store has put its interrupt in
-    /// place before they cancel).
-    #[doc(hidden)]
-    pub fn hooks_registered(&self) -> usize {
-        self.0.hooks.lock().unwrap_or_else(|p| p.into_inner()).len()
-    }
-
     pub fn is_cancelled(&self) -> bool {
         self.0.cancelled.load(Ordering::Relaxed)
     }

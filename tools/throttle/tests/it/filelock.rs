@@ -37,7 +37,6 @@ mod real {
         let t = Instant::now();
         let (code, _, e) = heavy_out(&w, &echo_args("B", out), &[]);
         assert_eq!(code, 0, "{e}");
-        // conformance: hang-guard — A's command waits for a flag nobody sets until `release`, so a B that waited for it would wait for ever
         assert!(
             t.elapsed() < Duration::from_secs(10),
             "B took {:?}: it waited for A's command",
@@ -78,7 +77,6 @@ mod real {
         let t = Instant::now();
         let (code, _, e) = heavy_out(&w, &["run", "--no-gate", "Q", "--", "true"], &[]);
         assert_eq!(code, 0, "{e}");
-        // conformance: hang-guard — the background loop waits for a flag nobody sets until `release`, so a Q that waited for it would wait for ever
         assert!(
             t.elapsed() < Duration::from_secs(10),
             "Q waited {:?} for the background process",

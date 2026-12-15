@@ -189,19 +189,19 @@ fn module_probe_detects_the_framework_and_native_processes() {
     let exe = compile(&csc, dir.path());
     let child = Kill(
         debrief_core::process::quiet_command(&exe)
-            // Its own exit is far beyond any wait here (`Kill` ends it on drop): it is not part of the verdict.
-            .arg("600")
+            .arg("20")
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
     );
     let pid = child.0.id();
-    // The child needs a moment to load the CLR: wait on the condition, bounded by the hang guard.
     let mut found = None;
-    let _reached = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
+    for _ in 0..50 {
         found = opened.source.runtime(pid);
-        found.is_some()
-    });
-    // `found` is asserted next, which says more than the flag.
+        if found.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     assert_eq!(found, Some(Runtime::Framework));
 }

@@ -8,8 +8,7 @@
 //   Rust test code (`tests/`, `benches/`, `tests.rs`, `*_tests.rs`, and the `#[cfg(test)]` items): `thread::sleep` and
 //     `tokio::time::sleep` (a settle: wait on the event, a channel or the FakeClock).
 // Exemptions are per call (ADR 0041 §4): `// conformance: hang-guard — <why>` on the line or the line above, and the reason names a
-// bound of at least 10 s (a generous limit that only stops a hung test; `real-wait` is not an exemption), or `// clock: <why>` there (user
-// decision 395: a poll interval, a fake's pacing, a negative window with no event); a TypeScript call under
+// bound of at least 10 s (a generous limit that only stops a hung test; `real-wait` is not an exemption); a TypeScript call under
 // `useTestClock()` / `frozenClock(` (installed in an enclosing scope before the call); a Rust call that takes a `FakeClock`,
 // `ManualPace` or `TestSeams` as an argument. A file that merely mentions a fake clock exempts nothing. `paddock-testkit` owns real
 // time and is skipped.
@@ -51,10 +50,6 @@ const TS_CLOCK = /\b(?:useTestClock|frozenClock)\s*\(/;
 const TS_TEST = /(?:\.(?:spec|test)\.(?:ts|mts|cts|js|mjs|cjs)$|(?:^|\/)(?:e2e|selftest)\/.+\.(?:ts|mjs|js)$)/;
 const SKIP_PATH = /^conformance\/test\/|(?:^|\/)(?:node_modules|dist|target|fixtures)\/|^apps\/[^/]+\/vendor\/|(?:^|\/)crates\/paddock-testkit(?:-start)?\//;
 export const RUST_TEST_FILE = /(?:^|\/)(?:tests|benches)\/.+\.rs$|(?:^|\/)tests\.rs$|_tests?\.rs$/;
-// Test fakes count as test code for the sleep rule (user decision 395): a `thread::sleep` in a fake (`fake.rs`, `*_fake.rs`, `fake_*.rs`, `mock*.rs`,
-// `testutil*.rs`) is the same settle one step removed from the test that depends on it (pitwall `fake.rs` delayed its answer with a real sleep).
-// The fixed-budget rule below keeps the narrower RUST_TEST_FILE.
-export const RUST_FAKE_FILE = /(?:^|\/)(?:fakes?|mocks?|testutil\w*)\.rs$|_(?:fake|mock)s?\.rs$|(?:^|\/)(?:fake|mock)_\w+\.rs$/;
 const SLEEP_FN = /\b(?:std::)?thread::sleep\s*\(|\b(?:tokio::)?time::sleep\s*\(/;
 
 /** Hash of a line's text with whitespace collapsed, so a site is known by what it says and survives moving. */
@@ -75,11 +70,7 @@ const waiverOk = (line) => {
   const m = WAIVER.exec(line ?? '');
   return m !== null && boundSeconds(m[1]) >= 10;
 };
-// `// clock: <why>` (user decision 395): the sleep is a poll interval, a fake's own pacing or a negative window with no event to show it; the
-// reason is read in review, any bound.
-const CLOCK_WAIVER = /\/\/\s*clock:\s*\S.{2,}/;
-const waived = (lines, i) =>
-  waiverOk(lines[i]) || waiverOk(lines[i - 1]) || CLOCK_WAIVER.test(lines[i] ?? '') || CLOCK_WAIVER.test(lines[i - 1] ?? '');
+const waived = (lines, i) => waiverOk(lines[i]) || waiverOk(lines[i - 1]);
 
 /**
  * `text` with comments and the contents of strings, template text and regular expressions blanked (same length, newlines kept), so
@@ -450,7 +441,7 @@ export function timingSites(files, read) {
       if (text) found = tsTimingSites(text);
     } else if (file.endsWith('.rs')) {
       const text = read(file);
-      if (text) found = rustTimingSites(text, { wholeFileIsTest: RUST_TEST_FILE.test(file) || RUST_FAKE_FILE.test(file) });
+      if (text) found = rustTimingSites(text, { wholeFileIsTest: RUST_TEST_FILE.test(file) });
     }
     if (!found?.length) continue;
     const lines = read(file).split('\n');

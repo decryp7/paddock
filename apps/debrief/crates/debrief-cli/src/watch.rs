@@ -9,13 +9,12 @@ use debrief_core::ports::Store;
 use debrief_core::profile::CompiledProfile;
 use debrief_core::watch::{scan_folder, FileStamp, Skipped, WatchConfig, WatchState};
 use debrief_core::Profile;
-use paddock_env::clock::{Clock, SystemClock};
 use serde_json::json;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What to watch and how.
 pub struct WatchOptions {
@@ -52,21 +51,6 @@ fn emit(out: &mut dyn Write, json_mode: bool, value: serde_json::Value, line: St
 
 /// Runs until `stop` (or, with `once`, until nothing is waiting). Returns the number of known issues announced.
 pub fn watch(store: &dyn Store, opts: &WatchOptions, stop: &AtomicBool, out: &mut dyn Write, err: &mut dyn Write) -> Result<usize, String> {
-    watch_with(&SystemClock, &|step| std::thread::sleep(step), store, opts, stop, out, err)
-}
-
-/// [`watch`] on a given clock and a given pause (a test seam: the debounce and the polling sleep are then scripted, so a test
-/// moves the clock itself and acts between two scans). The pause is called in steps of at most 50 ms until the clock passes the
-/// next scan time; the real one sleeps.
-pub fn watch_with(
-    clock: &dyn Clock,
-    pause: &dyn Fn(Duration),
-    store: &dyn Store,
-    opts: &WatchOptions,
-    stop: &AtomicBool,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-) -> Result<usize, String> {
     if !opts.dir.is_dir() {
         return Err(format!("{} is not a folder", opts.dir.display()));
     }
@@ -77,11 +61,11 @@ pub fn watch_with(
         debounce_ms: opts.debounce_ms,
         ..WatchConfig::default()
     });
-    let started = clock.instant();
+    let started = Instant::now();
     let mut announced = 0usize;
     let mut warned_cut = false;
     loop {
-        let now = clock.instant().saturating_duration_since(started).as_millis() as u64;
+        let now = started.elapsed().as_millis() as u64;
         let (scan, cut) = scan_folder(&root, &|rel: &Path| {
             compiled.include.is_match(rel) && !compiled.exclude.is_match(rel)
         });
@@ -161,14 +145,14 @@ pub fn watch_with(
             return Ok(announced);
         }
         // Sleep in short steps so Ctrl+C is prompt.
-        let until = clock.instant()
+        let until = Instant::now()
             + Duration::from_millis(if opts.once {
                 opts.debounce_ms.min(opts.interval_ms)
             } else {
                 opts.interval_ms
             });
-        while clock.instant() < until && !stop.load(Ordering::Relaxed) {
-            pause(Duration::from_millis(50));
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }

@@ -13,14 +13,6 @@ fn pair(a: Arc<dyn Handler>, b: Arc<dyn Handler>) -> (Peer, Peer) {
     (pa, pb)
 }
 
-/// [`pair`] with the options of the first side.
-fn pair_with(a: Arc<dyn Handler>, b: Arc<dyn Handler>, opts: PeerOptions) -> (Peer, Peer) {
-    let (x, y) = tokio::io::duplex(1 << 16);
-    let pa = Peer::start(x, a, opts, rt().handle());
-    let pb = Peer::start(y, b, PeerOptions::new("side b"), rt().handle());
-    (pa, pb)
-}
-
 /// A peer and the raw other end of its stream.
 fn raw(handler: Arc<dyn Handler>, opts: PeerOptions) -> (Peer, tokio::io::DuplexStream) {
     let (x, y) = tokio::io::duplex(1 << 16);
@@ -150,11 +142,7 @@ fn dropping_a_stream_cancels_the_call() {
 
 #[test]
 fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
-    // The rude callee is held on a gate the test opens at the end: it never answers, whatever the load.
-    let gate = paddock_testkit::Gate::new();
-    let _release = gate.opener();
-    let held = gate.clone();
-    let slow: Arc<dyn Handler> = Arc::new(move |ctx: &CallCtx, body: &[u8]| -> Result<Vec<u8>, RemoteError> {
+    let slow: Arc<dyn Handler> = Arc::new(|ctx: &CallCtx, body: &[u8]| -> Result<Vec<u8>, RemoteError> {
         if body == b"polite" {
             // The probe sees the cancel from another thread (e.g. a watcher interrupting a statement).
             let probe = ctx.cancel_probe();
@@ -163,29 +151,23 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
             assert!(ctx.is_cancelled());
             return Err(CallCtx::cancelled_error());
         }
-        held.wait();
+        std::thread::sleep(Duration::from_secs(4));
         Ok(Vec::new())
     });
-    // The grace is the peer's own (`PeerOptions::cancel_grace`): a short one for the rude callee, whose call can only end at
-    // it, and an hour for the polite one, so a call that ends at once ended because the callee answered the cancel.
-    let rude_grace = Duration::from_millis(50);
-    let mut opts = PeerOptions::new("side a");
-    opts.cancel_grace = rude_grace;
-    let (a, _b) = pair_with(Arc::new(NoCalls), slow.clone(), opts);
+    let (a, _b) = pair(Arc::new(NoCalls), slow);
     let started = Instant::now();
     assert_eq!(
         a.call(b"rude".to_vec(), Some(Duration::from_millis(50))).unwrap_err(),
         IpcError::Timeout
     );
-    assert!(started.elapsed() >= rude_grace);
-    // One that answers the cancel is still a timeout for the caller, but it does not wait for the grace.
-    let mut opts = PeerOptions::new("side a");
-    opts.cancel_grace = Duration::from_secs(3600);
-    let (a, _b) = pair_with(Arc::new(NoCalls), slow, opts);
+    assert!(started.elapsed() >= CANCEL_GRACE);
+    // One that answers the cancel is still a timeout for the caller, but quick.
+    let started = Instant::now();
     assert_eq!(
         a.call(b"polite".to_vec(), Some(Duration::from_millis(50))).unwrap_err(),
         IpcError::Timeout
     );
+    assert!(started.elapsed() < CANCEL_GRACE);
     // An idle stream says so.
     let mut s = a.stream(b"polite".to_vec(), 1).unwrap();
     assert!(matches!(s.next(Some(Duration::from_millis(20))).unwrap(), StreamEvent::Idle));

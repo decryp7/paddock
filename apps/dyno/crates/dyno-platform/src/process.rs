@@ -376,22 +376,24 @@ pub(crate) mod tests {
     fn cancel_kills_a_streamed_tool_that_is_silent() {
         let hand = std::sync::Arc::new(Hand::default());
         let h = hand.clone();
-        // Cancel comes when the first line has been handed over (an event), while the tool is silent.
-        let (first_tx, first_rx) = std::sync::mpsc::channel();
         let canceller = std::thread::spawn(move || {
-            first_rx.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
             h.cancel();
         });
+        let started = Instant::now();
         let mut lines = 0;
-        // A Cancel that does not kill the tool ends at the 60 s product timeout as `Timeout`, which fails the match below.
-        let err = run_streaming(shell("echo first && sleep 600"), Duration::from_secs(60), hand.as_ref(), |_| {
-            lines += 1;
-            let _ = first_tx.send(());
+        let err = run_streaming(shell("echo first && sleep 30"), Duration::from_secs(60), hand.as_ref(), |_| {
+            lines += 1
         })
         .unwrap_err();
         canceller.join().unwrap();
         assert_eq!(lines, 1, "the line that arrived before the cancel was handed over");
         assert!(matches!(&err, PlatformError::Failed(m) if m.contains("stopped")), "{err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "Cancel did not wait for the tool: {:?}",
+            started.elapsed()
+        );
     }
 
     #[cfg(unix)]

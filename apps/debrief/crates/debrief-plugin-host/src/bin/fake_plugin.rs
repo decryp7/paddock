@@ -46,7 +46,6 @@ impl TextImporter for Fake {
         match body.first().copied().unwrap_or("") {
             "crash" => std::process::exit(9),
             "hang" => loop {
-                // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             },
             "panic" => panic!("the fake importer panicked"),
@@ -143,7 +142,6 @@ impl Tool for FakeTool {
                     stoppable: false,
                 });
                 ctx.task_progress("steps", Some(0.5));
-                // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
                 std::thread::sleep(std::time::Duration::from_millis(600));
                 ctx.task_progress("steps", Some(1.0));
                 ctx.task_finished("steps");
@@ -163,7 +161,6 @@ impl Tool for FakeTool {
                 }
                 if op == "admin-save-crash" {
                     std::io::Write::flush(&mut f)?;
-                    // clock: the fake's own behaviour (a `hang` mode or a scripted delay), not a wait for another thread
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     std::process::exit(7);
                 }

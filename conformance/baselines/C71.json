@@ -8,17 +8,17 @@
   },
   {
    "file": "apps/debrief/app/e2e/activity-report.e2e.ts",
-   "line": 22,
+   "line": 21,
    "hash": "1133341f068e0f3a"
   },
   {
    "file": "apps/debrief/app/e2e/app.ts",
-   "line": 103,
+   "line": 81,
    "hash": "1ca8abafcfaa7000"
   },
   {
    "file": "apps/debrief/app/e2e/axe.ts",
-   "line": 17,
+   "line": 13,
    "hash": "f5b8ce0b51942fe9"
   },
   {
@@ -38,7 +38,7 @@
   },
   {
    "file": "apps/debrief/app/e2e/error-snapshots.e2e.ts",
-   "line": 17,
+   "line": 16,
    "hash": "17cb6cf49dfdd8f8"
   },
   {
@@ -73,17 +73,17 @@
   },
   {
    "file": "apps/debrief/app/e2e/native-feel.e2e.ts",
-   "line": 118,
+   "line": 117,
    "hash": "27323be34a0005e1"
   },
   {
    "file": "apps/debrief/app/e2e/navigation-history.e2e.ts",
-   "line": 25,
+   "line": 24,
    "hash": "23168f3397fdadfa"
   },
   {
    "file": "apps/debrief/app/e2e/store-pane.e2e.ts",
-   "line": 48,
+   "line": 47,
    "hash": "76f566c13a340666"
   },
   {
@@ -128,32 +128,32 @@
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 891,
+   "line": 898,
    "hash": "9f38707b0db4ca99"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 969,
+   "line": 976,
    "hash": "71828e6915248dfa"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 976,
+   "line": 983,
    "hash": "343b993c41d17c4d"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/lifecycle.rs",
-   "line": 983,
+   "line": 990,
    "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 721,
+   "line": 692,
    "hash": "1fa9f6f51d67343b"
   },
   {
    "file": "apps/debrief/app/src-tauri/src/live.rs",
-   "line": 892,
+   "line": 781,
    "hash": "45ddea1acd767c2a"
   },
   {
@@ -418,37 +418,37 @@
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 151,
+   "line": 148,
    "hash": "628214a9d96e0c24"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 170,
+   "line": 167,
    "hash": "628214a9d96e0c24"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 183,
+   "line": 180,
    "hash": "628214a9d96e0c24"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 325,
+   "line": 322,
    "hash": "4f3e06eaedfd6c11"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 341,
+   "line": 338,
    "hash": "628214a9d96e0c24"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 518,
+   "line": 515,
    "hash": "ca0e3af9da5eb923"
   },
   {
    "file": "apps/debrief/app/src/app/dock/dock.spec.ts",
-   "line": 589,
+   "line": 586,
    "hash": "2454ad1645c30414"
   },
   {
@@ -468,7 +468,7 @@
   },
   {
    "file": "apps/debrief/app/src/app/grid/events-grid.spec.ts",
-   "line": 583,
+   "line": 578,
    "hash": "ac61110a874b0754"
   },
   {
@@ -713,7 +713,7 @@
   },
   {
    "file": "apps/debrief/app/src/app/share/redacted-copy/redacted-copy.spec.ts",
-   "line": 156,
+   "line": 153,
    "hash": "901465101d00d956"
   },
   {
@@ -843,13 +843,28 @@
   },
   {
    "file": "apps/debrief/crates/debrief-agent/src/agent/tests.rs",
-   "line": 78,
+   "line": 79,
    "hash": "cb140ea841063684"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-agent/src/agent/tests.rs",
+   "line": 199,
+   "hash": "a837550434f7c685"
   },
   {
    "file": "apps/debrief/crates/debrief-ai/src/engine/pitwall/http.rs",
    "line": 410,
    "hash": "42e24ddec41c190f"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-ai/src/engine/pitwall/http.rs",
+   "line": 521,
+   "hash": "a837550434f7c685"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-ai/src/engine/pitwall/tests.rs",
+   "line": 392,
+   "hash": "a837550434f7c685"
   },
   {
    "file": "apps/debrief/crates/debrief-ai/src/models/source.rs",
@@ -872,9 +887,19 @@
    "hash": "8070a10dcfb8445c"
   },
   {
+   "file": "apps/debrief/crates/debrief-ai/tests/it/segmented_download.rs",
+   "line": 431,
+   "hash": "cc51975ec6567f4e"
+  },
+  {
    "file": "apps/debrief/crates/debrief-cli/src/progress.rs",
    "line": 119,
    "hash": "cb140ea841063684"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-cli/tests/it/cli.rs",
+   "line": 407,
+   "hash": "1c2b87d7b83a0097"
   },
   {
    "file": "apps/debrief/crates/debrief-core/src/guard/tests.rs",
@@ -885,6 +910,16 @@
    "file": "apps/debrief/crates/debrief-core/src/guard/tests.rs",
    "line": 361,
    "hash": "cb140ea841063684"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-core/src/ingest/pipeline.rs",
+   "line": 294,
+   "hash": "627efe9a80fb60f9"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-core/src/ingest/pipeline.rs",
+   "line": 431,
+   "hash": "b7e19e0c8723bfb3"
   },
   {
    "file": "apps/debrief/crates/debrief-core/src/plugin/services.rs",
@@ -938,7 +973,7 @@
   },
   {
    "file": "apps/debrief/crates/debrief-core/tests/it/import_discovery.rs",
-   "line": 89,
+   "line": 87,
    "hash": "b7e19e0c8723bfb3"
   },
   {
@@ -952,6 +987,11 @@
    "hash": "1804bdd4fa8bc92a"
   },
   {
+   "file": "apps/debrief/crates/debrief-core/tests/it/plugin_graph.rs",
+   "line": 685,
+   "hash": "a31eb41757c45e18"
+  },
+  {
    "file": "apps/debrief/crates/debrief-core/tests/it/store.rs",
    "line": 100,
    "hash": "42aaa4ddeb20a99d"
@@ -963,13 +1003,18 @@
   },
   {
    "file": "apps/debrief/crates/debrief-ipc/src/peer/tests.rs",
-   "line": 87,
+   "line": 79,
    "hash": "b7e19e0c8723bfb3"
   },
   {
    "file": "apps/debrief/crates/debrief-ipc/src/peer/tests.rs",
-   "line": 122,
+   "line": 114,
    "hash": "855cc4dd1d9f922c"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-ipc/src/peer/tests.rs",
+   "line": 154,
+   "hash": "fba74e5504c3f62f"
   },
   {
    "file": "apps/debrief/crates/debrief-ipc/src/supervisor.rs",
@@ -982,14 +1027,24 @@
    "hash": "c69aa0a4d55d7a61"
   },
   {
+   "file": "apps/debrief/crates/debrief-monitor/src/dotnet_win_tests.rs",
+   "line": 204,
+   "hash": "a837550434f7c685"
+  },
+  {
    "file": "apps/debrief/crates/debrief-monitor/src/source.rs",
-   "line": 241,
+   "line": 238,
    "hash": "4cad119e99fa6b8c"
   },
   {
    "file": "apps/debrief/crates/debrief-monitor/src/tests.rs",
    "line": 670,
    "hash": "8a7b239b74fa9163"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-plugin-api/src/output.rs",
+   "line": 454,
+   "hash": "4a1046787de4599e"
   },
   {
    "file": "apps/debrief/crates/debrief-plugin-dotnet/src/eventpipe/tests.rs",
@@ -1090,6 +1145,16 @@
    "file": "apps/debrief/crates/debrief-plugin-dotnet/tests/it/real_runtime.rs",
    "line": 253,
    "hash": "a837550434f7c685"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-plugin-dumps/src/capture.rs",
+   "line": 305,
+   "hash": "343b993c41d17c4d"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-plugin-dumps/src/capture.rs",
+   "line": 320,
+   "hash": "c67ca85d04e6c3ec"
   },
   {
    "file": "apps/debrief/crates/debrief-plugin-native/src/captures.rs",
@@ -1212,6 +1277,11 @@
    "hash": "855cc4dd1d9f922c"
   },
   {
+   "file": "apps/debrief/crates/debrief-plugins/tests/it/native_profiling.rs",
+   "line": 106,
+   "hash": "af4d226ec4967c29"
+  },
+  {
    "file": "apps/debrief/crates/debrief-plugins/tests/it/perf_plugins.rs",
    "line": 26,
    "hash": "d6b395f9d534be1a"
@@ -1220,6 +1290,11 @@
    "file": "apps/debrief/crates/debrief-plugins/tests/it/perf_plugins.rs",
    "line": 30,
    "hash": "076bce839ff9ee28"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-store-duck/src/analysis.rs",
+   "line": 1564,
+   "hash": "8f2dc70f955d8e23"
   },
   {
    "file": "apps/debrief/crates/debrief-store-duck/tests/bench_reads.rs",
@@ -1257,18 +1332,28 @@
    "hash": "ad246e7f5236447e"
   },
   {
+   "file": "apps/debrief/crates/debrief-store-duck/tests/it/qlang.rs",
+   "line": 122,
+   "hash": "42aaa4ddeb20a99d"
+  },
+  {
    "file": "apps/debrief/crates/debrief-store-duck/tests/it/redacted_copy.rs",
    "line": 228,
    "hash": "052a3c865d85cbfc"
   },
   {
    "file": "apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs",
-   "line": 388,
+   "line": 387,
    "hash": "8a7b239b74fa9163"
   },
   {
    "file": "apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs",
-   "line": 603,
+   "line": 449,
+   "hash": "a31eb41757c45e18"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-store-duck/tests/it/store_pane.rs",
+   "line": 600,
    "hash": "8a7b239b74fa9163"
   },
   {
@@ -1280,6 +1365,11 @@
    "file": "apps/debrief/crates/debrief-store-duck/tests/perf_idle.rs",
    "line": 126,
    "hash": "af4d226ec4967c29"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-store-worker/tests/it/parity.rs",
+   "line": 208,
+   "hash": "ad246e7f5236447e"
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
@@ -1313,18 +1403,33 @@
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 536,
+   "line": 535,
    "hash": "a101d0b50615fe0b"
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 568,
+   "line": 550,
+   "hash": "1f59029f9370b7f7"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
+   "line": 563,
    "hash": "a101d0b50615fe0b"
   },
   {
    "file": "apps/debrief/crates/debrief-store-worker/tests/it/worker.rs",
-   "line": 672,
+   "line": 667,
    "hash": "8a7b239b74fa9163"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-symbols/src/servers.rs",
+   "line": 355,
+   "hash": "c0f7df0977a37afe"
+  },
+  {
+   "file": "apps/debrief/crates/debrief-symbols/tests/it/dbghelp.rs",
+   "line": 81,
+   "hash": "3d5815373692ceed"
   },
   {
    "file": "apps/debrief/examples/plugins/collector-example/tests/plugin.rs",
@@ -1368,22 +1473,22 @@
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 138,
+   "line": 146,
    "hash": "cb140ea841063684"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 350,
+   "line": 343,
    "hash": "ad246e7f5236447e"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 825,
+   "line": 818,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/dyno/app/src-tauri/src/link/tests.rs",
-   "line": 838,
+   "line": 831,
    "hash": "c0f7df0977a37afe"
   },
   {
@@ -1393,32 +1498,32 @@
   },
   {
    "file": "apps/dyno/app/src/app/core/mock-backend.spec.ts",
-   "line": 22,
+   "line": 19,
    "hash": "6460a11b205cdcd7"
   },
   {
    "file": "apps/dyno/app/src/app/core/mock-backend.spec.ts",
-   "line": 629,
+   "line": 626,
    "hash": "cc501dc96ff7a6de"
   },
   {
    "file": "apps/dyno/app/src/app/core/tauri-backend.spec.ts",
-   "line": 239,
+   "line": 236,
    "hash": "fab39cd8206d4975"
   },
   {
    "file": "apps/dyno/app/src/app/core/tauri-backend.spec.ts",
-   "line": 253,
+   "line": 250,
+   "hash": "fab39cd8206d4975"
+  },
+  {
+   "file": "apps/dyno/app/src/app/features/alarms/alarms-page.spec.ts",
+   "line": 22,
    "hash": "fab39cd8206d4975"
   },
   {
    "file": "apps/dyno/app/src/app/features/alarms/alarms-page.spec.ts",
    "line": 23,
-   "hash": "fab39cd8206d4975"
-  },
-  {
-   "file": "apps/dyno/app/src/app/features/alarms/alarms-page.spec.ts",
-   "line": 24,
    "hash": "e226e1510bfa8756"
   },
   {
@@ -1433,27 +1538,27 @@
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 47,
+   "line": 44,
    "hash": "2120f4a78d7eaac1"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 48,
+   "line": 45,
    "hash": "e226e1510bfa8756"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 387,
+   "line": 384,
    "hash": "cc501dc96ff7a6de"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 398,
+   "line": 395,
    "hash": "cf9e622456b95bd5"
   },
   {
    "file": "apps/dyno/app/src/app/features/extras/extras-page.spec.ts",
-   "line": 408,
+   "line": 405,
    "hash": "cc501dc96ff7a6de"
   },
   {
@@ -1517,6 +1622,11 @@
    "hash": "e226e1510bfa8756"
   },
   {
+   "file": "apps/dyno/app/src/app/shared/chart.spec.ts",
+   "line": 84,
+   "hash": "88cb7f34bcfcddf6"
+  },
+  {
    "file": "apps/dyno/app/src/app/state/counters.store.spec.ts",
    "line": 186,
    "hash": "fab39cd8206d4975"
@@ -1542,33 +1652,38 @@
    "hash": "cb140ea841063684"
   },
   {
+   "file": "apps/dyno/crates/dyno-agent/src/extras/finder.rs",
+   "line": 728,
+   "hash": "cb140ea841063684"
+  },
+  {
    "file": "apps/dyno/crates/dyno-agent/src/network.rs",
    "line": 488,
    "hash": "cb140ea841063684"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 429,
+   "line": 368,
    "hash": "d6b395f9d534be1a"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 701,
+   "line": 640,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1166,
+   "line": 1097,
    "hash": "855cc4dd1d9f922c"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1202,
+   "line": 1132,
    "hash": "855cc4dd1d9f922c"
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/agent.rs",
-   "line": 1224,
+   "line": 1154,
    "hash": "d6b395f9d534be1a"
   },
   {
@@ -1583,7 +1698,7 @@
   },
   {
    "file": "apps/dyno/crates/dyno-agent/tests/issues.rs",
-   "line": 518,
+   "line": 503,
    "hash": "d6b395f9d534be1a"
   },
   {
@@ -1592,8 +1707,13 @@
    "hash": "ad246e7f5236447e"
   },
   {
+   "file": "apps/dyno/crates/dyno-agent/tests/jobs.rs",
+   "line": 461,
+   "hash": "ad246e7f5236447e"
+  },
+  {
    "file": "apps/dyno/crates/dyno-agent/tests/local_day.rs",
-   "line": 268,
+   "line": 261,
    "hash": "a837550434f7c685"
   },
   {
@@ -1613,17 +1733,22 @@
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/network.rs",
-   "line": 325,
+   "line": 304,
    "hash": "5b49960b70255439"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/network.rs",
-   "line": 341,
+   "line": 320,
    "hash": "5b49960b70255439"
   },
   {
    "file": "apps/dyno/crates/dyno-platform/src/process.rs",
-   "line": 428,
+   "line": 379,
+   "hash": "855cc4dd1d9f922c"
+  },
+  {
+   "file": "apps/dyno/crates/dyno-platform/src/process.rs",
+   "line": 429,
    "hash": "090f4447a438ed17"
   },
   {
@@ -1668,47 +1793,52 @@
   },
   {
    "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 172,
+   "line": 169,
    "hash": "aeba29067229eadc"
   },
   {
    "file": "apps/pitcrew/app/src/app/core/tauri-backend.spec.ts",
-   "line": 231,
+   "line": 228,
    "hash": "aeba29067229eadc"
   },
   {
+   "file": "apps/pitcrew/crates/notify-channels/src/tests.rs",
+   "line": 395,
+   "hash": "c69aa0a4d55d7a61"
+  },
+  {
    "file": "apps/pitcrew/crates/pitcrew-service/src/launch.rs",
-   "line": 343,
+   "line": 344,
    "hash": "cb140ea841063684"
   },
   {
    "file": "apps/pitcrew/crates/pitcrew-service/src/launch.rs",
-   "line": 388,
+   "line": 389,
    "hash": "cb140ea841063684"
   },
   {
    "file": "apps/pitcrew/crates/pitcrew-service/src/probe.rs",
-   "line": 594,
+   "line": 302,
    "hash": "4aac62194072eaf4"
   },
   {
    "file": "apps/pitcrew/crates/pitcrew-service/src/process.rs",
-   "line": 408,
+   "line": 398,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/pitcrew/crates/pitcrew-service/tests/transport.rs",
-   "line": 30,
+   "line": 28,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 767,
+   "line": 736,
    "hash": "6dd9cc9ffe53f850"
   },
   {
    "file": "apps/pitwall/app/src-tauri/src/commands.rs",
-   "line": 809,
+   "line": 778,
    "hash": "ad246e7f5236447e"
   },
   {
@@ -1813,7 +1943,7 @@
   },
   {
    "file": "apps/pitwall/app/src/app/features/models/slots-panel.spec.ts",
-   "line": 17,
+   "line": 14,
    "hash": "4e187930ab65a393"
   },
   {
@@ -1877,6 +2007,11 @@
    "hash": "3fa3c029c8640e4a"
   },
   {
+   "file": "apps/pitwall/app/src/app/shared/charts/echart.spec.ts",
+   "line": 26,
+   "hash": "aa00819679a900a9"
+  },
+  {
    "file": "apps/pitwall/app/src/app/shared/ui/detail-kit.spec.ts",
    "line": 152,
    "hash": "6460a11b205cdcd7"
@@ -1898,17 +2033,17 @@
   },
   {
    "file": "apps/pitwall/crates/pitwall-server/src/library.rs",
-   "line": 811,
+   "line": 684,
    "hash": "949c0b5ead5323a5"
   },
   {
    "file": "apps/pitwall/crates/pitwall-server/src/library.rs",
-   "line": 837,
+   "line": 710,
    "hash": "c5a4568c03c73cb6"
   },
   {
    "file": "apps/pitwall/crates/pitwall-server/src/library.rs",
-   "line": 841,
+   "line": 714,
    "hash": "949c0b5ead5323a5"
   },
   {
@@ -1918,7 +2053,7 @@
   },
   {
    "file": "apps/spotter/app/src-tauri/src/notifier.rs",
-   "line": 414,
+   "line": 418,
    "hash": "d5ce0e933c64b2e6"
   },
   {
@@ -2037,6 +2172,16 @@
    "hash": "b34403ebb75aabaf"
   },
   {
+   "file": "apps/spotter/crates/spotter-engine/tests/long_operations.rs",
+   "line": 111,
+   "hash": "d6f562ff073b3dc4"
+  },
+  {
+   "file": "apps/spotter/crates/spotter-engine/tests/long_operations.rs",
+   "line": 135,
+   "hash": "a4732ad4421f28d7"
+  },
+  {
    "file": "apps/spotter/crates/spotter-engine/tests/mail_delivery.rs",
    "line": 55,
    "hash": "36666930cd7b6fa5"
@@ -2047,18 +2192,23 @@
    "hash": "50e8c3d16541ae4d"
   },
   {
+   "file": "apps/spotter/crates/spotter-render/tests/install_progress.rs",
+   "line": 181,
+   "hash": "609ce87efaba0822"
+  },
+  {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 105,
+   "line": 100,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 351,
+   "line": 346,
    "hash": "a837550434f7c685"
   },
   {
    "file": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
-   "line": 375,
+   "line": 370,
    "hash": "a837550434f7c685"
   },
   {
@@ -2068,32 +2218,42 @@
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 913,
+   "line": 896,
    "hash": "c0f7df0977a37afe"
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 921,
+   "line": 904,
    "hash": "f1caea821ae2529f"
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 986,
+   "line": 937,
+   "hash": "06a8850893bc5267"
+  },
+  {
+   "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
+   "line": 967,
    "hash": "f1caea821ae2529f"
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 995,
+   "line": 976,
    "hash": "f1caea821ae2529f"
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 1403,
+   "line": 1334,
+   "hash": "f3feea9628154c2c"
+  },
+  {
+   "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
+   "line": 1370,
    "hash": "4d33633b44b31603"
   },
   {
    "file": "apps/spotter/crates/spotter-sources/src/folder.rs",
-   "line": 1405,
+   "line": 1372,
    "hash": "4d33633b44b31603"
   },
   {
@@ -2107,6 +2267,11 @@
    "hash": "e74623b3244dd34b"
   },
   {
+   "file": "crates/paddock-download/tests/it/http.rs",
+   "line": 1041,
+   "hash": "af4d226ec4967c29"
+  },
+  {
    "file": "crates/paddock-download/tests/it/support/mod.rs",
    "line": 251,
    "hash": "9b6913ea8eecb202"
@@ -2118,12 +2283,12 @@
   },
   {
    "file": "crates/paddock-download/tests/it/support/mod.rs",
-   "line": 276,
+   "line": 275,
    "hash": "ad246e7f5236447e"
   },
   {
    "file": "crates/paddock-proc/tests/it/run_state.rs",
-   "line": 53,
+   "line": 44,
    "hash": "ad246e7f5236447e"
   },
   {
@@ -2133,22 +2298,22 @@
   },
   {
    "file": "ui/e2e/contact-sheet-x21.spec.ts",
-   "line": 98,
+   "line": 96,
    "hash": "e1fd20482c6b752c"
   },
   {
    "file": "ui/e2e/data.spec.ts",
-   "line": 281,
+   "line": 280,
    "hash": "4551282862261b15"
   },
   {
    "file": "ui/e2e/gallery.spec.ts",
-   "line": 13,
+   "line": 14,
    "hash": "124cb5498dd4d240"
   },
   {
    "file": "ui/e2e/material.spec.ts",
-   "line": 172,
+   "line": 174,
    "hash": "9e2d480bbadca745"
   },
   {
@@ -2193,12 +2358,12 @@
   },
   {
    "file": "ui/e2e/sunburst.spec.ts",
-   "line": 23,
+   "line": 24,
    "hash": "81c9bdcb95680af4"
   },
   {
    "file": "ui/e2e/workbench-demo.spec.ts",
-   "line": 332,
+   "line": 328,
    "hash": "b9493258497f2913"
   },
   {
@@ -2233,22 +2398,22 @@
   },
   {
    "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 872,
+   "line": 859,
    "hash": "7a832cae47a10021"
   },
   {
    "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1120,
+   "line": 1107,
    "hash": "7a832cae47a10021"
   },
   {
    "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1125,
+   "line": 1112,
    "hash": "7a832cae47a10021"
   },
   {
    "file": "ui/projects/paddock-ui/shell/dialogs/src/ui.spec.ts",
-   "line": 1198,
+   "line": 1185,
    "hash": "aa8592874558596f"
   },
   {

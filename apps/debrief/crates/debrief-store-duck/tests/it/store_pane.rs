@@ -374,7 +374,6 @@ fn the_console_stops_at_its_time_and_memory_limits_and_when_cancelled() {
         Err(StoreError::Invalid(m)) => assert!(m.starts_with("Stopped after 300 ms"), "{m}"),
         other => panic!("{other:?}"),
     }
-    // conformance: hang-guard — the statement counts to 10^12 and only its 300 ms limit ends it; 20 s only detects a missed stop
     assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
     store.set_sql_time_limit(Duration::from_secs(60));
     match run(&store, "SELECT length(string_agg(repeat('x', 10000), '')) FROM range(100000)") {
@@ -392,7 +391,6 @@ fn the_console_stops_at_its_time_and_memory_limits_and_when_cancelled() {
     let out = control.scope(|| run(&store, "SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3"));
     canceller.join().unwrap();
     assert!(matches!(out, Err(StoreError::Cancelled)), "{out:?}");
-    // conformance: hang-guard — only the cancel ends this statement; 20 s only detects a missed cancel
     assert!(started.elapsed() < Duration::from_secs(20));
     // Cancelled before it starts.
     let control = QueryControl::new();
@@ -444,15 +442,14 @@ fn the_console_explains_and_lists_its_schema() {
 fn one_run_at_a_time() {
     let (_dir, store, _) = opened("pane-sql-busy");
     let s = store.clone();
-    let control = QueryControl::new();
-    let c = control.clone();
-    let long = std::thread::spawn(move || c.scope(|| run(&s, "SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3")));
-    // The first run holds the console (an event, not a stretch of time); the second is refused while it does.
-    paddock_testkit::wait_until("the first statement to be running", || store.sql_running());
+    let long = std::thread::spawn(move || {
+        s.set_sql_time_limit(Duration::from_millis(1500));
+        run(&s, "SELECT count(*) FROM range(1000000000000) a WHERE a.range % 7 = 3")
+    });
+    std::thread::sleep(Duration::from_millis(400));
     let second = run(&store, "SELECT 1");
-    control.cancel();
     let first = long.join().unwrap();
-    assert!(matches!(first, Err(StoreError::Cancelled)), "{first:?}");
+    assert!(matches!(first, Err(StoreError::Invalid(_))), "{first:?}");
     assert!(matches!(second, Err(StoreError::Busy(_))), "{second:?}");
 }
 

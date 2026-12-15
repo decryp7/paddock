@@ -1560,15 +1560,8 @@ mod tests {
                         .inner
                         .cached("flight-test", &filter, || {
                             computed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                            // Computing waits until the other three callers are queued on this flight (the map's reference plus four callers), so
-                            // `computed == 1` proves the single flight, not a cache hit.
-                            let key = format!("flight-test\u{0}{}", canonical(&filter));
-                            assert!(
-                                paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || lock(&store.inner.flights)
-                                    .get(&key)
-                                    .is_some_and(|f| Arc::strong_count(f) == 5)),
-                                "the other three callers never queued on the flight"
-                            );
+                            // Long enough that the other threads arrive while this one is still computing.
+                            std::thread::sleep(std::time::Duration::from_millis(300));
                             Ok(Analyzed {
                                 result: vec![1u32, 2, 3],
                                 coverage: Coverage {

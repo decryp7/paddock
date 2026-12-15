@@ -612,6 +612,11 @@
     },
     {
       "path": "apps/dyno/crates/dyno-agent/tests/power.rs",
+      "site": "assert!(began.elapsed() < HANG_GUARD, \"the countdown was never pushed to the app\");",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "apps/dyno/crates/dyno-agent/tests/power.rs",
       "site": "assert!(began.elapsed() < HANG_GUARD, \"the process table never filled\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
@@ -760,6 +765,11 @@
     },
     {
       "path": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
+      "site": "assert!(",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "apps/spotter/crates/spotter-render/tests/real_browser.rs",
       "site": "assert!(elapsed >= Duration::from_millis(5500), \"ended before the 6 s budget: {elapsed:?}\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
@@ -771,6 +781,17 @@
     {
       "path": "apps/spotter/crates/spotter-sources/src/folder.rs",
       "site": "std::thread::sleep(Duration::from_millis(60));",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "crates/paddock-assistant/tests/it/pitwall.rs",
+      "site": "assert!(",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry",
+      "count": 2
+    },
+    {
+      "path": "crates/paddock-assistant/tests/it/turns.rs",
+      "site": "assert!(",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
@@ -827,12 +848,22 @@
     },
     {
       "path": "tools/throttle/tests/it/real.rs",
+      "site": "assert!(t0.elapsed().as_secs() <= 4);",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "tools/throttle/tests/it/real.rs",
       "site": "assert!(took.as_secs() < 8, \"throttle waited {took:?} for a background process's stderr\");",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
       "path": "tools/paddock-dev/src/ci_run/tests.rs",
       "site": "assert!(started.elapsed() < Duration::from_secs(20), \"bounded\");",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "tools/paddock-dev/src/input_hash.rs",
+      "site": "assert!(started.elapsed() < Duration::from_secs(5), \"took {:?}\", started.elapsed());",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {
@@ -843,6 +874,11 @@
     {
       "path": "tools/paddock-dev/src/local_sccache.rs",
       "site": "assert!(t.elapsed() < Duration::from_secs(5), \"{:?}\", t.elapsed());",
+      "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
+    },
+    {
+      "path": "tools/paddock-dev/src/pre_push/heavy_tool.rs",
+      "site": "assert!(",
       "reason": "listed when C30 began to block new findings (2026-11-18); fix it with a FakeClock, a counted assertion or the mechanism, then remove the entry"
     },
     {

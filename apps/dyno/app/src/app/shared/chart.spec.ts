@@ -78,19 +78,12 @@ function stubCanvas() {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
 }
 
-/**
- * Waits for the chart's own state, not a time: ECharts has loaded and the chart is initialised (its instance exists on the host), or it
- * says it failed (`.failed`). Then change detection runs the effect that draws the latest options (user decisions 395 and 397).
- */
-async function settleAll(f: { detectChanges(): void; whenStable(): Promise<unknown>; nativeElement: unknown }) {
-  const root = f.nativeElement as HTMLElement;
-  await vi.waitFor(() => {
-    f.detectChanges();
-    const host = root.querySelector<HTMLElement>('dy-chart .host');
-    expect(root.querySelector('dy-chart .failed') !== null || (host !== null && getInstanceByDom(host) !== undefined)).toBe(true);
-  });
-  await f.whenStable();
+async function settleAll(f: { detectChanges(): void; whenStable(): Promise<unknown> }) {
   f.detectChanges();
+  await f.whenStable();
+  await new Promise((r) => setTimeout(r, 50));
+  f.detectChanges();
+  await f.whenStable();
 }
 
 describe('Chart', () => {

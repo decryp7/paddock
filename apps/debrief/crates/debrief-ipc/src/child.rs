@@ -481,7 +481,6 @@ mod tests {
         // On a thread, so a `main` that parked for good fails this test instead of hanging it.
         let (done, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || main_lost_claim(Duration::from_millis(30), || done.send(()).unwrap()));
-        // conformance: hang-guard — fails only if `main_lost_claim` parks for good; its own 30 ms park is not the verdict
         assert!(
             ended.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "the late main did not end the process"

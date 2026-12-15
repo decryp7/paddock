@@ -1183,10 +1183,3 @@ owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9
 since = 2026-12-07
 review_by = 2026-12-21
 approved = "user"
-
-[[register_growth]]
-check = "real_time_windows_allow"
-by = "user"
-date = "2026-12-13"
-count = 29
-digest = "c8fe6ffa946207d537a9f601a3bc92bc7fdd388e23897d19c45ba205dbb1feab"

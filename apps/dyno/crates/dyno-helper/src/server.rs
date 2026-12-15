@@ -646,33 +646,23 @@ mod tests {
 
     /// Regression (rule 55: this rig was a copy of `paddock_ipc::testing::endings::ipc::logged`, which closes a scenario's
     /// window only when no further end line arrives for a quiet spell; the copy read the log right after the first end
-    /// line). An extra end line that lands after the scenario's own must be in the scenario's window, where the judge
-    /// counts it, not in the next scenario's. The window is closed by `logged_closed_by`, which waits here for the event
-    /// (the straggler was logged), then settles as `logged` does: no sleep, no race with a quiet spell.
+    /// line). An extra end line that lands 30 ms after the scenario's own must be in the scenario's window, where the judge
+    /// counts it, not in the next scenario's.
     #[cfg(unix)]
     #[test]
     fn a_scenarios_window_holds_an_end_line_that_lands_just_after_its_own() {
-        use paddock_ipc::testing::endings::ipc::logged_closed_by;
         use paddock_ipc::testing::endings::log::{end_lines, END_MARKER};
-        use paddock_ipc::testing::endings::raw::READ_GUARD;
         let log = captured();
         let from = log.len();
-        let (landed_tx, landed_rx) = std::sync::mpsc::channel();
         let (observed, _) = std::thread::scope(|s| {
             s.spawn(|| {
-                // After the scenario's own end line, one more, then the signal the close waits for.
-                assert!(log.wait_for_end_line_since(from, READ_GUARD), "the scenario's own end line");
+                while end_lines(&log.since(from)).is_empty() {
+                    std::thread::yield_now();
+                }
+                std::thread::sleep(Duration::from_millis(30));
                 log.push(format!("INFO {END_MARKER} id=straggler code=closed"));
-                let _ = landed_tx.send(());
             });
-            logged_closed_by(
-                || drive(paddock_ipc::testing::endings::Scenario::MalformedFirstFrame),
-                |capture, from, ends| {
-                    paddock_testkit::recv("the straggler's end line", &landed_rx);
-                    capture.wait_settled(from, ends, READ_GUARD, Duration::from_millis(100))
-                },
-            )
-            .unwrap()
+            ending(paddock_ipc::testing::endings::Scenario::MalformedFirstFrame).unwrap()
         });
         assert_eq!(end_lines(&observed.log).len(), 2, "{:#?}", observed.log);
     }

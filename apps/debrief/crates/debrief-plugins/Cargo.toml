@@ -38,7 +38,6 @@ debrief-profile = { path = "../debrief-profile" }
 debrief-budget = { path = "../debrief-budget" }
 debrief-dump = { path = "../debrief-dump" }
 debrief-ipc = { path = "../debrief-ipc" }
-paddock-testkit = { path = "../../../../crates/paddock-testkit" }
 insta.workspace = true
 proptest.workspace = true
 # The real-world EVTX corpus test (tests/it/evtx_corpus.rs, nightly): downloads a pinned archive and checks its hash.

@@ -174,21 +174,14 @@ async fn cancel_while_unpacking_and_in_the_self_test_install_nothing() {
 #[tokio::test]
 async fn cancel_while_the_server_does_not_answer_is_heard_within_a_moment() {
     let tmp = tempfile::tempdir().unwrap();
-    // The route runs once the whole request head has arrived: cancel on that event, not after a guessed pause.
-    let asked = Arc::new(tokio::sync::Notify::new());
-    let on_request = asked.clone();
-    let port = serve(move |_| {
-        on_request.notify_one();
-        Reply::Hang
-    })
-    .await;
+    let port = serve(|_| Reply::Hang).await;
     let (job, _) = recording(|_, _| {});
     let flag = job.cancel_flag().clone();
     tokio::spawn(async move {
-        // conformance: hang-guard — the request always arrives; the bound only keeps a broken run from hanging
-        tokio::time::timeout(Duration::from_secs(60), asked.notified()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
         flag.cancel();
     });
+    let began = std::time::Instant::now();
     let e = install_pinned(
         &pinned(port, &"0".repeat(64)),
         Os::Linux,
@@ -198,6 +191,6 @@ async fn cancel_while_the_server_does_not_answer_is_heard_within_a_moment() {
     )
     .await
     .unwrap_err();
-    // The server never answers (its hang lasts 120 s), so only the cancel being heard gives `Cancelled`.
     assert!(matches!(e, Error::Cancelled), "{e}");
+    assert!(began.elapsed() < Duration::from_secs(5));
 }

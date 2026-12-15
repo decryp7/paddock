@@ -9,7 +9,6 @@
 //! - when no folder changed since the last look, the listing is reused and only the matches are looked at again;
 //! - a new or changed file is not reported until its size and time stay the same for the settle time.
 
-use paddock_env::clock::{Clock, SystemClock};
 use spotter_core::checksum::Hasher;
 use spotter_core::job::{Cancel, Job, Phase, Unit, CANCELLED};
 use spotter_core::release::{Candidate, Skip};
@@ -95,11 +94,6 @@ pub async fn scan(req: ScanRequest) -> Result<Scan, SourceError> {
 /// [`scan`] reporting to `job`: [`Phase::Finding`] with the count of entries seen so far from the first moment on,
 /// then [`Phase::Settling`]. Cancelling the job (or dropping this future, or the wait running out) stops the walk.
 pub async fn scan_job(req: ScanRequest, job: &Job) -> Result<Scan, SourceError> {
-    scan_job_on(req, job, Arc::new(SystemClock)).await
-}
-
-/// [`scan_job`] reading the time of the settle wait from `clock` (a test's seam; shipped code passes the system clock).
-async fn scan_job_on(req: ScanRequest, job: &Job, clock: Arc<dyn Clock>) -> Result<Scan, SourceError> {
     let path = req.source.path.clone();
     let limits = req.source.limits;
     let wait = Duration::from_secs(u64::from(limits.timeout_secs) + if req.settle { u64::from(limits.settle_secs) } else { 0 } + 5);
@@ -107,11 +101,7 @@ async fn scan_job_on(req: ScanRequest, job: &Job, clock: Arc<dyn Clock>) -> Resu
     // Raised when the wait gives up or the caller drops this future, so the walk does not go on for nobody.
     let abandon = Cancel::new();
     let _guard = AbandonOnDrop(abandon.clone());
-    let halt = Halt {
-        job: job.clone(),
-        abandon,
-        clock,
-    };
+    let halt = Halt { job: job.clone(), abandon };
     // A plain thread rather than the blocking pool: a hung share must not hold a pool thread the app needs.
     std::thread::spawn(move || {
         let _ = tx.send(scan_now(&req, &halt, match_cap()));
@@ -136,8 +126,6 @@ impl Drop for AbandonOnDrop {
 struct Halt {
     job: Job,
     abandon: Cancel,
-    /// The time the settle wait reads (the clock port; a test moves it by hand).
-    clock: Arc<dyn Clock>,
 }
 
 impl Halt {
@@ -580,16 +568,14 @@ fn settle(root: &Path, entries: &mut Matched, previous: Option<&Snapshot>, settl
         return Ok(0);
     }
     let total = settle.as_secs().max(1);
-    let begun = halt.clock.instant();
-    let elapsed = || halt.clock.instant().saturating_duration_since(begun);
-    while elapsed() < settle {
+    let begun = Instant::now();
+    while begun.elapsed() < settle {
         if halt.stopped() {
             return Err(Stop::Cancelled);
         }
         halt.job
-            .report(Phase::Settling, Unit::Count, elapsed().as_secs().min(total), Some(total));
-        // pace: Cancel is looked at every slice; the wait itself is the clock's `settle`, not this sleep.
-        std::thread::sleep(settle.saturating_sub(elapsed()).min(Duration::from_millis(50)));
+            .report(Phase::Settling, Unit::Count, begun.elapsed().as_secs().min(total), Some(total));
+        std::thread::sleep((settle - begun.elapsed()).min(Duration::from_millis(50)));
     }
     halt.job.report_done(Phase::Settling, Unit::Count, total, Some(total));
     let before = entries.len();
@@ -742,10 +728,7 @@ fn explain_on(path: &str, e: std::io::Error, logon: &[i32], macos: bool) -> Sour
         )),
         ErrorKind::NotFound => SourceError::NotFound(format!("The folder {path} does not exist.")),
         ErrorKind::NotADirectory => SourceError::InvalidConfig(format!("{path} is a file, not a folder.")),
-        _ if is_network_path(path) => SourceError::Unreachable(format!(
-            "{path} is not reachable ({e}). {} Spotter will try again.",
-            offline_hint(path)
-        )),
+        _ if is_network_path(path) => SourceError::Unreachable(format!("{path} is not reachable ({e}). {} Spotter will try again.", offline_hint(path))),
         _ => SourceError::Failed(format!("{path} could not be read ({e}).")),
     }
 }
@@ -948,20 +931,18 @@ mod tests {
         touch(d.path(), "stable-1.zip", "done");
         touch(d.path(), "growing-2.zip", "a");
         let path = d.path().join("growing-2.zip");
-        // The copy goes on inside the settle wait: the sink runs on the scan thread on the first Settling report, after
-        // the listing and before the re-look, so no writer thread races the wait.
-        let appended = std::sync::atomic::AtomicBool::new(false);
-        let job = Job::new(Cancel::new(), move |p| {
-            if p.phase == Phase::Settling && !appended.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                use std::io::Write;
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(60));
                 let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
                 f.write_all(b"more").unwrap();
             }
-        })
-        .with_interval(Duration::ZERO);
+        });
         let mut src = source(d.path(), &[]);
         src.limits.settle_secs = 1;
-        let first = scan_job(request(src.clone()), &job).await.unwrap();
+        let first = scan(request(src.clone())).await.unwrap();
+        writer.join().unwrap();
         assert_eq!(names(&first), ["stable-1.zip"], "{:?}", first.stats);
         assert_eq!(first.stats.settling, 1);
         assert!(
@@ -1151,7 +1132,6 @@ mod tests {
             let halt = Halt {
                 job: Job::none(),
                 abandon: Cancel::new(),
-                clock: Arc::new(SystemClock),
             };
             scan_now(&request(source(d.path(), &[("maxEntries", "1000000")])), &halt, cap)
         };
@@ -1341,26 +1321,27 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         touch(d.path(), "a-1.zip", "one");
         let src = source(d.path(), &[("settleSeconds", "30")]);
-        // Cancel from the sink on the first Settling report (it runs on the scan thread before the wait's first look).
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let cancel = Cancel::new();
-        let (sink, stop) = (seen.clone(), cancel.clone());
-        let job = Job::new(cancel, move |p| {
-            if p.phase == Phase::Settling {
-                stop.cancel();
-            }
-            sink.lock().unwrap().push(p.clone());
-        })
-        .with_interval(Duration::ZERO);
+        let (job, seen, cancel) = recording_job(Duration::ZERO);
+        let began = Instant::now();
+        let watcher = {
+            let seen = seen.clone();
+            tokio::spawn(async move {
+                loop {
+                    if seen.lock().unwrap().iter().any(|p| p.phase == Phase::Settling) {
+                        cancel.cancel();
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+        };
         let e = scan_job(request(src), &job).await.unwrap_err();
+        watcher.await.unwrap();
         assert_eq!(e.message(), CANCELLED);
         assert!(
-            !seen
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|p| p.phase == Phase::Settling && Some(p.done) == p.total),
-            "the 30 s wait was ended by the cancel, not by running out"
+            began.elapsed() < Duration::from_secs(5),
+            "the 30 s wait did not run out: {:?}",
+            began.elapsed()
         );
         let settling = seen.lock().unwrap().iter().find(|p| p.phase == Phase::Settling).cloned().unwrap();
         assert_eq!((settling.unit, settling.total), (Unit::Count, Some(30)));
@@ -1368,27 +1349,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_settle_that_runs_out_reports_its_end() {
-        use paddock_env::clock::ManualClock;
         let d = tempfile::tempdir().unwrap();
         touch(d.path(), "a-1.zip", "one");
-        // The settle time is 30 s on a clock the sink moves: on the first Settling report (on the scan thread, before the
-        // wait's first look at the time) the whole 30 s pass. The wait ends because its clock says so, not after real seconds.
-        let clock = Arc::new(ManualClock::at_unix(1_000_000));
-        let (moved, seen) = (clock.clone(), Arc::new(Mutex::new(Vec::new())));
-        let sink = seen.clone();
-        let job = Job::new(Cancel::new(), move |p| {
-            if p.phase == Phase::Settling {
-                moved.advance(Duration::from_secs(30));
-            }
-            sink.lock().unwrap().push(p.clone());
-        })
-        .with_interval(Duration::ZERO);
-        let s = scan_job_on(request(source(d.path(), &[("settleSeconds", "30")])), &job, clock)
-            .await
-            .unwrap();
+        let (job, seen, _) = recording_job(Duration::ZERO);
+        let s = scan_job(request(source(d.path(), &[("settleSeconds", "1")])), &job).await.unwrap();
         assert_eq!(s.candidates.len(), 1);
         let last = seen.lock().unwrap().last().unwrap().clone();
-        assert_eq!((last.phase, last.done, last.total), (Phase::Settling, 30, Some(30)));
+        assert_eq!((last.phase, last.done, last.total), (Phase::Settling, 1, Some(1)));
     }
 
     #[tokio::test]

@@ -891,11 +891,7 @@ fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next: String) -
     let mut g = Gate {
         heavy: true,
         need: Need::Tool("cargo-nextest".into()),
-        // The stage too: a host test may judge an approval (the real-time-window register's growth test reads the user's record).
-        env: [("RUSTUP_AUTO_INSTALL".to_string(), "0".to_string())]
-            .into_iter()
-            .chain(approval_stage_env(facts))
-            .collect(),
+        env: vec![("RUSTUP_AUTO_INSTALL".into(), "0".into())],
         ci_env: true,
         ..gate(id, "", "", &[], 5, next)
     };
