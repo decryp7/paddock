@@ -962,6 +962,19 @@ enum GatesCommand {
     /// The register entries whose review_by is within --days of today or has passed (id, owner, review_by, days left, whether the next
     /// move needs `approved: user`; use --json). Exit 0 when there are none, 5 when some are listed. The land-train skill runs it first.
     Due(GatesDueArgs),
+    /// The register entries whose review_by is within a week (user decisions 298 and 406); `--file` adds those not filed yet to
+    /// docs/lessons.md, once per entry and date: a land-train step after the landing. Without `--file` it writes nothing.
+    ReviewAhead(GatesReviewAheadArgs),
+}
+
+#[derive(Args)]
+struct GatesReviewAheadArgs {
+    /// The repository root (default: the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// File the entries not filed yet in docs/lessons.md.
+    #[arg(long)]
+    file: bool,
 }
 
 #[derive(Args)]
@@ -1434,6 +1447,10 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Gates {
             command: GatesCommand::Due(a),
         } => gates::command::due(a.root.as_deref(), &a.base, a.days, gates::register::Date::today()),
+        Command::Gates {
+            command: GatesCommand::ReviewAhead(a),
+        } => crate::repo_root::repo_root(a.root.as_deref())
+            .and_then(|root| gates::review_ahead::command(&root, a.file, gates::register::Date::today())),
         Command::Check {
             command:
                 CheckCommand::Run {
