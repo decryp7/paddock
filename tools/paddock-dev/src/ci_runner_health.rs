@@ -453,7 +453,6 @@ impl Probe<'_> {
             }
         }
         // A notice that was not delivered is sent again next time.
-        let mut next = next;
         for n in &failed {
             match n {
                 Notice::Offline { name, .. } => {
