@@ -1682,3 +1682,33 @@ fn a_job_that_lost_its_disk_access_is_rerun_alone_once_and_the_second_attempt_de
     );
     assert!(matches!(rows[0].verdict, Verdict::Red { .. }), "{:?}", rows[0]);
 }
+
+/// User decision 421 (ER-62): the work root comes from the job's own log, not from where this Mac mounts its disk. The same fault on a
+/// runner whose work folder is elsewhere is the same infra fault; EPERM about a file outside act's job folder, or words in test output
+/// that are no error annotation, are not.
+#[test]
+fn the_lost_disk_access_is_read_from_the_work_root_the_log_names_not_from_a_mount_point() {
+    use crate::ci_runs::infra::{disk_access_lost, work_root_without_access};
+    let other = "2026-12-14T23:46:24Z ##[error]open /srv/ci/runner-9/work/ab12cd/act/workflow/outputcmd.txt: operation not permitted";
+    assert_eq!(
+        work_root_without_access(Some(other)).as_deref(),
+        Some("/srv/ci/runner-9/work/ab12cd")
+    );
+    assert!(disk_access_lost(Some(other)));
+    let unix_style = "::error::open /home/ci/work/x/act/workflow/envs.txt: Operation not permitted (os error 1)";
+    assert!(disk_access_lost(Some(unix_style)));
+    // Controls: no act job folder, no error annotation, no EPERM, a relative path.
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/other/file.txt: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "test foo ... open /srv/ci/work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/work/a/act/workflow/x: no such file or directory"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(None));
+}
