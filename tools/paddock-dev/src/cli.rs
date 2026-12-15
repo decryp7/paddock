@@ -1018,14 +1018,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         // The hook's answer is its own JSON on standard output, not a report, and its exit code is always 0.
         return hook::pre_tool_use(&mut std::io::stdin(), out, err);
     }
-    // The worktree root must be readable before anything touches it (user decision 421). `ci runner-health` is the program that reports a
-    // lost disk, so it runs regardless.
-    if !matches!(
-        cli.command,
-        Command::Ci {
-            command: CiCommand::RunnerHealth(_)
-        }
-    ) && let Err(e) = crate::root_access::check_at_start(&std::env::current_dir().unwrap_or_default(), &|k| std::env::var(k).ok())
+    // The worktree root must be readable before anything touches it (user decision 421).
+    if !skips_the_root_check(&cli.command)
+        && let Err(e) = crate::root_access::check_at_start(&std::env::current_dir().unwrap_or_default(), &|k| std::env::var(k).ok())
     {
         return finish(if cli.json { Format::Json } else { Format::Text }, Err(e), out, err).code();
     }
@@ -1442,6 +1437,21 @@ fn dev_command_paths() -> std::collections::BTreeSet<String> {
     out
 }
 
+/// The commands that run without the start check of the worktree root (`root_access`): `ci runner-health` is the program that reports a
+/// lost disk, so it runs regardless; `ci slot hold` is the detached slot holder, which closes every inherited descriptor first and so
+/// must have opened none of its own (`paddock_proc::close_inherited`), and the `acquire` that started it passed the check itself.
+fn skips_the_root_check(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ci {
+            command: CiCommand::RunnerHealth(_)
+                | CiCommand::Slot {
+                    command: SlotCommand::Hold(_)
+                }
+        }
+    )
+}
+
 #[cfg(test)]
 mod exit_tools_tests {
     use super::Cli;
@@ -1470,5 +1480,32 @@ mod exit_tools_tests {
                 "`./dev {command}` takes no {flag}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod start_check_exemption_tests {
+    use super::{Cli, skips_the_root_check};
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("dev").chain(args.iter().copied())).expect("the arguments parse")
+    }
+
+    /// `ci slot hold` closes every inherited descriptor above 2 first (`paddock_proc::close_inherited`: "this process has opened no
+    /// file of its own yet"). The start check spawns git and reads a folder, so a descriptor of its own that was still open then was
+    /// closed under its owner, and std aborted the holder ("IO Safety violation: owned file descriptor already closed", 18 of 200
+    /// stress iterations of `ci_isolation::*` at -j 14, none of 400 without the check). `acquire`, which starts the holder, has passed
+    /// the check itself.
+    #[test]
+    fn the_slot_holder_and_the_runner_health_probe_skip_the_start_check_and_other_commands_do_not() {
+        assert!(skips_the_root_check(
+            &parse(&["ci", "slot", "hold", "--max", "1", "--owner", "x", "--root", "y"]).command
+        ));
+        assert!(skips_the_root_check(&parse(&["ci", "runner-health", "--once"]).command));
+        assert!(!skips_the_root_check(
+            &parse(&["ci", "slot", "status", "--max", "1", "--root", "y"]).command
+        ));
+        assert!(!skips_the_root_check(&parse(&["worktree", "list"]).command));
     }
 }
