@@ -1,9 +1,10 @@
 import type { EnvironmentProviders, Provider } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
 import { provideRouter, withComponentInputBinding, type Routes } from '@angular/router';
+import { PD_ECHARTS, fakeEchartsLoader } from '@decryp7/paddock-ui/chart';
+import { FakeECharts } from '@decryp7/paddock-ui/testing';
 import { BACKEND } from '../app/core/backend';
 import { MockBackend, type MockOptions } from '../app/core/mock-backend';
-import { CHART_LOADER, type ChartInstance } from '../app/shared/charts/chart';
 import { provideIcons } from '../app/shared/icons';
 
 /** Fixed "now" for deterministic mock data (22 Oct 2026, 12:00 local). */
@@ -14,27 +15,17 @@ export function makeMock(options: MockOptions = {}): MockBackend {
   return new MockBackend({ now: () => NOW, ...options });
 }
 
-/** A chart instance that records what it was asked to do. */
-export function fakeChart(): ChartInstance & { options: unknown[]; disposed: boolean } {
-  const chart = {
-    options: [] as unknown[],
-    disposed: false,
-    setOption(o: unknown) {
-      chart.options.push(o);
-    },
-    resize: () => undefined,
-    dispose() {
-      chart.disposed = true;
-    },
-  };
-  return chart;
+/** ECharts stand-in for specs: every chart `pd-chart` creates is recorded in `fake.instances`, and no ECharts is loaded. */
+export function fakeCharts(): { fake: FakeECharts; provider: Provider } {
+  const fake = new FakeECharts();
+  return { fake, provider: { provide: PD_ECHARTS, useValue: fakeEchartsLoader(fake.init) } };
 }
 
 /** Providers for a component test: the given backend, icons, a router and a chart loader that never loads ECharts. */
 export function appProviders(backend: MockBackend, routes: Routes = []): (Provider | EnvironmentProviders)[] {
   return [
     { provide: BACKEND, useValue: backend },
-    { provide: CHART_LOADER, useValue: () => Promise.resolve(() => fakeChart()) },
+    fakeCharts().provider,
     provideIcons(),
     provideRouter(routes, withComponentInputBinding()),
   ];

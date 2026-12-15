@@ -2,10 +2,11 @@ import { afterNextRender, ChangeDetectionStrategy, Component, computed, DestroyR
 import { FlameGraph, FlameRect, FrameDto, MetricDto } from '../../core/api.types';
 import { formatMetric, formatPct, formatPp, measurementLabel } from '../profiling-format';
 import { buildFlameModel, chainTo, FlameModel, FlameOrientation, flameKey, hitTest, topRects } from './flame-model';
-import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
-import { depthAt, drawFlame, FLAME_ROW_H, FlameCtx, rowY } from './flame-draw';
+import { ColorBy, diffColor, FALLBACK_PALETTE, FlamePalette, frameColor, hatchedKey, isOtherFrame, KIND_LABEL, KIND_SLOT, maxAbsDelta, modulesByValue, resolvePalette, stickySlots } from './flame-colors';
+import { depthAt, drawFlame, flameFont, FLAME_ROW_H, FlameCtx, flameLayout, rowY } from './flame-draw';
 import { MeasurementTag, nextTagId } from '../profiling-shared';
 import { PdOwnedScroll } from '@decryp7/paddock-ui/scroll';
+import { chartFontReady } from '@decryp7/paddock-ui/chart';
 
 /** How many frames the accessible list shows. */
 const LIST_LIMIT = 100;
@@ -34,7 +35,7 @@ interface Tip {
         <span class="lg" i18n="@@profiling.flame.legend.same"><span class="sw" [style.background]="palette().neutral"></span>no change</span>
       } @else {
         @for (l of legend(); track l.label) {
-          <span class="lg"><span class="sw" [style.background]="l.color"></span>{{ l.label }}</span>
+          <span class="lg"><span class="sw" [style.background]="l.background"></span>{{ l.label }}</span>
         }
       }
       @if (graph(); as g) {
@@ -58,7 +59,7 @@ interface Tip {
         (pointerleave)="tip.set(null)"
         (click)="onClick($event)"
       >
-        <canvas #canvas aria-hidden="true"></canvas>
+        <canvas #canvas aria-hidden="true" data-drawn-layout="Flame graph"></canvas>
       </div>
     </div>
     <span [id]="helpId" class="sr">{{ helpText() }}</span>
@@ -138,6 +139,8 @@ export class FlameChart {
   private readonly canvas = viewChild<ElementRef<HTMLCanvasElement>>('canvas');
   private readonly surface = viewChild<ElementRef<HTMLElement>>('surface');
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** Bumped when the page's fonts finish loading, so the canvas text is drawn again in the theme's font. */
+  private readonly fontsLoaded = signal(0);
   protected readonly width = signal(800);
   /** The keyboard cursor; a new graph or orientation resets it. */
   protected readonly current = linkedSignal<number | null>(() => {
@@ -147,6 +150,8 @@ export class FlameChart {
   });
   protected readonly tip = signal<Tip | null>(null);
   protected readonly palette = signal<FlamePalette>(FALLBACK_PALETTE);
+  /** The canvas font of the frame names, read with the palette (`--pd-font-mono`); waited for before the first draw (decision 326). */
+  private readonly font = signal(flameFont(''));
   protected readonly listLimit = LIST_LIMIT;
   protected readonly noModule = $localize`:@@profiling.flame.noModule:no module`;
   protected readonly helpId = nextTagId('flame-help');
@@ -163,10 +168,10 @@ export class FlameChart {
   protected readonly legend = computed(() => {
     const p = this.palette();
     if (this.colorBy() === 'kind') {
-      return (['managed', 'native', 'kernel', 'unknown'] as const).map((k) => ({ label: KIND_LABEL[k], color: KIND_SLOT[k] === null ? p.other : p.slots[KIND_SLOT[k]!] }));
+      return (['managed', 'native', 'kernel', 'unknown'] as const).map((k) => ({ label: KIND_LABEL[k], background: KIND_SLOT[k] === null ? hatchedKey(p) : (p.slots[KIND_SLOT[k]!] ?? p.other) }));
     }
     const entries = [...this.slots().entries()].filter(([m]) => modulesByValue(this.model()).includes(m)).sort((a, b) => a[1] - b[1]);
-    return [...entries.map(([m, slot]) => ({ label: m, color: p.slots[slot] })), { label: $localize`:@@profiling.flame.otherModules:Other modules`, color: p.other }];
+    return [...entries.map(([m, slot]) => ({ label: m, background: p.slots[slot] ?? p.other })), { label: $localize`:@@profiling.flame.otherModules:Other modules`, background: hatchedKey(p) }];
   });
   protected readonly summary = computed(() => {
     const g = this.graph();
@@ -218,6 +223,16 @@ export class FlameChart {
     const destroy = inject(DestroyRef);
     afterNextRender(() => {
       this.readPalette();
+      // Canvas text is drawn once, in whatever font is loaded then: the graph is first drawn after its fonts (the shared wait,
+      // decision 326), and drawn again when a later face arrives (a theme switch to one that names another face).
+      const canvas = this.canvas()?.nativeElement ?? null;
+      void chartFontReady(canvas, { font: this.font() }).then(() => this.fontsLoaded.update((n) => n + 1));
+      const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+      if (fonts) {
+        const redraw = () => this.fontsLoaded.update((n) => n + 1);
+        fonts.addEventListener?.('loadingdone', redraw);
+        destroy.onDestroy(() => fonts.removeEventListener?.('loadingdone', redraw));
+      }
       const el = this.surface()?.nativeElement;
       if (!el) return;
       const ro = new ResizeObserver(() => this.width.set(Math.max(100, el.clientWidth || 800)));
@@ -242,6 +257,7 @@ export class FlameChart {
   private readPalette(): void {
     const style = getComputedStyle(this.host.nativeElement);
     this.palette.set(resolvePalette((t) => style.getPropertyValue(t)));
+    this.font.set(flameFont(style.getPropertyValue('--pd-font-mono')));
   }
 
   private colorOf(i: number): string {
@@ -251,7 +267,16 @@ export class FlameChart {
     return frameColor(this.model().frames.get(r.frame), this.colorBy(), this.slots(), this.palette());
   }
 
+  /** Whether rectangle `i` is drawn in the neutral Other colour (not in the differential view, whose neutral is the middle of a labelled ramp). */
+  private isOther(i: number): boolean {
+    const r = this.model().rects[i];
+    if (!r || this.diff()) return false;
+    return isOtherFrame(this.model().frames.get(r.frame), this.colorBy(), this.slots());
+  }
+
   private draw(): void {
+    // Not before the fonts are ready (chartFontReady, decision 326): text measured in a fallback face stays so.
+    if (this.fontsLoaded() === 0) return;
     const model = this.model();
     const width = this.width();
     const height = this.height();
@@ -266,12 +291,16 @@ export class FlameChart {
     canvas.height = Math.round(height * dpr);
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
+    // canvas-font: draw() returns until fontsLoaded, which chartFontReady's .then sets (afterNextRender above)
     const ctx = canvas.getContext('2d') as (FlameCtx & { setTransform?: (a: number, b: number, c: number, d: number, e: number, f: number) => void }) | null;
     if (!ctx) return;
     ctx.setTransform?.(dpr, 0, 0, dpr, 0, 0);
     untracked(() =>
-      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), palette, dimUnmatched: search, current, hovered, font: '11px "JetBrains Mono", monospace' }),
+      drawFlame(ctx, model, { width, height, orientation: this.orientation(), color: (i) => this.colorOf(i), isOther: (i) => this.isOther(i), palette, dimUnmatched: search, current, hovered, font: this.font() }),
     );
+    // The frames as drawn, for the drawn check (rule NEW-drawn-check-uses-layout): it samples where they are, never guesses.
+    const bars = flameLayout(model, width, this.orientation());
+    Object.defineProperty(canvas, 'pdLayout', { value: { name: 'Flame graph', dpr, bars, expected: bars.length, barSeries: 1, horizontal: 0, ground: palette.surface }, configurable: true });
   }
 
   protected frameOf(r: FlameRect): FrameDto | undefined {

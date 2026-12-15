@@ -18,6 +18,8 @@ interface FakeChart {
   host: HTMLElement | null;
   option: Record<string, unknown> | null;
   disposed: boolean;
+  /** The pixel ratio a PNG was asked for. */
+  pixelRatio?: number;
 }
 
 /** Configures TestBed; `pick` answers the save dialog (null = cancelled). */
@@ -38,7 +40,7 @@ export function setupVisuals(pick: (name: string) => string | null = (name) => `
           return {
             setOption: (o: Record<string, unknown>) => (c.option = o),
             renderToSVGString: () => '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>chart</text></svg>',
-            getDataURL: () => 'data:image/png;base64,iVBORw0KGgo=',
+            getDataURL: (o: { pixelRatio?: number }) => ((c.pixelRatio = o?.pixelRatio), 'data:image/png;base64,iVBORw0KGgo='),
             dispose: () => (c.disposed = true),
           } as unknown as ECharts;
         },

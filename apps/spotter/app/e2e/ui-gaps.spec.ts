@@ -97,9 +97,11 @@ test.describe('row menus, keyboard rows, sticky headers and charts', () => {
   test('the dashboard draws the reliability and downloads charts with their legends', async ({ page }) => {
     await page.goto('/');
     await expect(page.getByRole('heading', { name: 'Check reliability' })).toBeVisible();
-    await expect(page.getByRole('img', { name: /^Checks per day: \d+ in total, \d+ failed\.$/ })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Check reliability' })).toBeVisible();
+    await expect(page.locator('[data-testid=reliability-chart] .pd-sr')).toHaveText(/^Checks per day: \d+ in total, \d+ failed\.$/);
     await expect(page.getByRole('heading', { name: 'Downloads', exact: true })).toBeVisible();
-    await expect(page.getByRole('img', { name: /^Downloads: \d+ in total/ })).toBeVisible();
+    await expect(page.getByRole('img', { name: 'Downloads', exact: true })).toBeVisible();
+    await expect(page.locator('[data-testid=downloads-chart] .pd-sr')).toHaveText(/^Downloads: \d+ in total/);
     await expect(page.locator('[data-testid=downloads-chart] canvas')).toBeVisible();
   });
 

@@ -1,4 +1,5 @@
 /** jsdom gaps the app relies on. Loaded before every spec (angular.json test.setupFiles). */
+import '@angular/localize/init';
 import { installLeakDetector } from '@decryp7/paddock-ui/testing';
 if (!window.matchMedia) {
   window.matchMedia = (query: string) =>

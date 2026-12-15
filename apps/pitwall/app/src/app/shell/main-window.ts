@@ -22,6 +22,7 @@ import { WINDOW_CONTROL } from '../core/window-control';
 import { PITWALL_APP_QUIT, QuitFlow } from '../features/quit/quit-flow';
 import { ServiceConsentPrompt } from '../features/service/service-consent';
 import { ServiceStore } from '../features/service/service.store';
+import { providePitwallEcharts } from '../shared/charts/echarts-loader';
 import { provideIcons } from '../shared/icons';
 import { providePitwallAppearance } from './appearance';
 import { ABOUT_CONTRIBUTIONS, CONTRIBUTIONS, DIAGNOSTICS_CONTRIBUTIONS } from './contributions';
@@ -97,6 +98,7 @@ export function bootMainWindow(): Promise<unknown> {
     providers: [
       provideBrowserGlobalErrorListeners(),
       provideIcons(),
+        providePitwallEcharts(),
       // Material's behaviour defaults (outline fields, no ripples, plain toggles, tooltip delay): rule 47, every window.
       providePaddockMaterial(),
       { provide: BACKEND, useFactory: createBackend },
