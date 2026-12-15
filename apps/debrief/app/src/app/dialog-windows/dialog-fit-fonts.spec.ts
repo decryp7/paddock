@@ -30,8 +30,8 @@ describe('fontsSettled', () => {
     const f = lateFonts();
     let settled = false;
     const done = fontsSettled(f.set, f.frame).then(() => (settled = true));
-    await new Promise((r) => setTimeout(r, 0)); // every microtask and the frame have run; the font has not arrived
-    expect(f.set.status).toBe('loading');
+    await vi.waitFor(() => expect(f.set.status).toBe('loading')); // the frame ran and asked for the font; it has not arrived
+    for (let i = 0; i < 10; i++) await Promise.resolve(); // every promise that could settle the wait has had its turn
     expect(settled, 'the fit must not run before the font the frame asked for').toBe(false);
     f.arrive();
     await done;
