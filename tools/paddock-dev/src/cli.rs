@@ -1375,7 +1375,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         ),
         Command::Branches {
             command: BranchesCommand::Open(a),
-        } => merge_check::branches_open::command(a.root.as_deref(), &a.base, a.trials),
+        } => merge_check::branches_open::command(a.root.as_deref(), &a.base, a.trials, pre_push::open_records::pass_record),
         Command::Merge {
             command: MergeCommand::ReadyCheck(a),
         } => merge_check::ready_check::command(
@@ -1387,6 +1387,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 priority: a.priority,
                 max: &a.max,
                 trial_max: &a.trial_max,
+                records: pre_push::open_records::pass_record,
             },
         ),
         Command::Merge {

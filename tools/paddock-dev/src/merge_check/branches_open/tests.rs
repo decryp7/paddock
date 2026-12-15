@@ -106,6 +106,7 @@ fn counted(f: &Fixture) -> Counted<'_> {
         real: Real {
             root: f.dir.path(),
             trials: false,
+            records: |_, _, _| None,
         },
         green: f.green_head.clone(),
         listed: Cell::new(0),

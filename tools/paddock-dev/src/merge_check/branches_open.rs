@@ -10,8 +10,6 @@
 //! records are files read one per branch (and the trial reader, only with `--trials`, is one network call per branch: both marked
 //! `per-item`). It never fetches and writes nothing: run `git fetch origin` first for a current answer.
 
-use crate::pre_push::known::{self, Lookups};
-use crate::pre_push::train_split::Landing;
 use crate::worktree::note::Note;
 use paddock_cli::{CliError, Report};
 use serde_json::json;
@@ -204,21 +202,13 @@ pub struct Real<'a> {
     pub root: &'a Path,
     /// Whether the trial reader may be asked.
     pub trials: bool,
+    /// Reads the pre-push record of a head (its id), given the repository root, the head and the base. The reader lives in the `gates`
+    /// layer (`pre_push::open_records::pass_record`) and is passed in by the caller, because this module's layer does not use it.
+    pub records: PassRecord,
 }
 
-struct NoLookups;
-
-impl Lookups for NoLookups {
-    fn ls_remote(&self, _: &str) -> Option<String> {
-        None
-    }
-    fn ci_green(&self, _: &str) -> Result<u64, String> {
-        Err("not looked up here: this list reads pass records only".into())
-    }
-    fn landing(&self, _: &str) -> Landing {
-        Landing::NotHeld("not looked up here".into())
-    }
-}
+/// The pre-push record reader a caller passes in: root, head, base, and the record's id when the head has a green one.
+pub type PassRecord = fn(&Path, &str, &str) -> Option<String>;
 
 impl Source for Real<'_> {
     fn not_in_base(&self, base: &str) -> Result<String, String> {
@@ -252,16 +242,7 @@ impl Source for Real<'_> {
     }
 
     fn pass_record(&self, head: &str, base: &str) -> Option<String> {
-        let state = crate::git::state_dir(self.root);
-        let (found, _) = known::find(
-            self.root,
-            &state,
-            None,
-            std::slice::from_ref(&head.to_string()),
-            &[base],
-            &NoLookups,
-        );
-        found?.first().map(|e| e.id())
+        (self.records)(self.root, head, base)
     }
 
     fn trial_green(&self, branch: &str, head: &str) -> Option<bool> {
@@ -275,11 +256,20 @@ impl Source for Real<'_> {
 }
 
 /// `./dev branches open`.
-pub fn command(root: Option<&Path>, base: &str, trials: bool) -> Result<Report, CliError> {
+pub fn command(root: Option<&Path>, base: &str, trials: bool, records: PassRecord) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(root)?;
     let now = crate::worktree::note::now_secs();
-    let open = open_branches(&Real { root: &root, trials }, base, now, trials)
-        .map_err(|e| CliError::failure(e).with_hint("Run `git fetch origin` first; this command never fetches."))?;
+    let open = open_branches(
+        &Real {
+            root: &root,
+            trials,
+            records,
+        },
+        base,
+        now,
+        trials,
+    )
+    .map_err(|e| CliError::failure(e).with_hint("Run `git fetch origin` first; this command never fetches."))?;
     let mut text: Vec<String> = open.iter().map(line).collect();
     if text.is_empty() {
         text.push(format!("no pushed branch is outside {base} and the open trains"));

@@ -43,6 +43,7 @@ pub mod detached_slow;
 pub mod exec;
 pub mod flaky;
 pub mod gates;
+pub mod open_records;
 pub mod kept;
 pub mod known;
 pub mod landing_held;

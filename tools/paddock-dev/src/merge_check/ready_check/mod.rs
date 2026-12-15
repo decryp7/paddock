@@ -236,6 +236,8 @@ pub struct Options<'a> {
     pub max: &'a str,
     /// `--trial-max`: the longest a trial's dispatch waits for a busy runner.
     pub trial_max: &'a str,
+    /// The pre-push record reader the open-branches list uses (`pre_push::open_records::pass_record`; this layer cannot use `pre_push`).
+    pub records: branches_open::PassRecord,
 }
 
 /// The branch names of a list file: the first word of each line; blank lines and `#` comments are skipped.
@@ -314,6 +316,7 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
             let real = branches_open::Real {
                 root: &repo_root,
                 trials: false,
+                records: opts.records,
             };
             branches_open::open_branches(&real, opts.base, crate::worktree::note::now_secs(), false)
                 .map(|o| o.into_iter().filter(|b| !names.contains(&b.name)).collect::<Vec<_>>())
