@@ -27,7 +27,7 @@ citation and sets the rule field of each check that names it (a check with an un
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
-   check starts report-only, with zero findings on the real tree (rule NEW-checks-land-at-zero), and blocks only after its first green run on the real tree, recorded by run id where the
+   check starts report-only, with zero findings on the real tree (rule 118), and blocks only after its first green run on the real tree, recorded by run id where the
    gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
@@ -244,7 +244,7 @@ citation and sets the rule field of each check that names it (a check with an un
     (c) A branch already merged into another branch gets no CI of its own.
     (d) Docs-only changes land after the local conformance checks, without waiting for CI.
     (e) Branch runs use the affected plan (rule 3); the full gates run once on main or at release.
-    (f) is reserved for the push check (ADR 0049 WP-1, D2).
+    (f) is free: the push check (ADR 0049 WP-1) was dropped on 2026-11-22 (user; amendment `0049-push-check-dropped-and-drift-2026-11-22.md`).
     (g) Before landing a branch (a merge into main), the integrator lints its commits locally:
     `node conformance/bin/paddock-conformance.mjs commit-lint --range origin/main..<branch>`. A push to main lints only what main
     itself gets (`--first-parent`), so this is where a branch's own subjects and trailers are checked; C23 is the backstop.
@@ -409,6 +409,15 @@ citation and sets the rule field of each check that names it (a check with an un
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
     tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
     `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    (a4) (user decision 382, 2026-12-11) The train's counting full `ci.yml` run tests the apps the train reaches, an inactive one
+    included: the planner switches on, for a landing run (`train/*` ref with `PLAN_LANDING_BASE`), every inactive app the diff
+    reaches, as a member's apps-on trial does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
+    is then held by `landing-held`, because its tests are the counting run's: the run's declared scope names its `app <app> (...)`
+    legs, and the landing verdict has checked that they ran. An app whose tests did not run in that run (no leg in the scope, the
+    scope unreadable, no token) is not held with gates off; `./dev ci rule54` defaults to gates off only for apps the counting run
+    tested, and `--gates` forces them on. WebKit legs run only in the nightly, on a tag and on a manual `ci.yml` run with `webkit`: a release
+    workflow's manual dispatch (a rule 54 run) no longer asks for it (`dyno-`, `pitwall-` and `spotter-release.yml` had `webkit: dispatch`), so it
+    builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
@@ -683,7 +692,7 @@ Status: in force.
 next step) to the file the gate names in `PADDOCK_NOT_MEASURED_FILE` (the one format and reader are `paddock_env::not_measured`, after the `THROTTLE_STATUS_FILE` channel); with the
 variable unset it only prints. The push gate's and member gate's host-test rows (`tests <ws>`, `overlap-tests <ws>`) set the variable, read the file when nextest ends and report
 the row `not measured: <n> tests (<names>)`, never passed, and no pass is stored for the row (the row reuse) or for the package of a recorded test (`ci test-cache run`). A file that exists and
-cannot be read is `not measured` too; a failed test stays failed. C188 (report-only, review 2026-12-18) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
+cannot be read is `not measured` too; a failed test stays failed. C188 (a gate, first green run ci.yml trial run 10163 on trial/chore/c188-blocking (2026-12-12)) flags a `NOT MEASURED` print in Rust test code that does not go through the kit.
 *Why:* the store-worker test fell to its early return under nextest after the Debrief test setup (feat/dev-debrief-test-setup) and nobody noticed; only its run time, 0.03 s instead of 1.4 s, gave it away.
 Status: in force for the rows named; CI's own nextest steps do not read the file yet (docs/lessons.md, "A test that could not measure").
 
@@ -768,11 +777,14 @@ is never dropped; the failure is logged with how it ended and its last stderr li
 ER-42, ER-21). In shell a probe runs through `probe <what> <command>` (conformance/ci/boot-volume.sh), in Rust the result goes through
 `ci_tool::probe_failure(what, &ran)`; a probe that may stay quiet says why in a `# probe-quiet: <reason>` or `// probe-quiet: <reason>` comment on or
 directly above the site, and a waiver with no reason is a finding. C191 (report-only, review 2026-12-20; `./dev conformance --only C191`) reads shell with
-tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. *Why:* a failed `df` read
+tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. **A `./dev` call never has its stderr thrown away, deciding or not** (user decision 394, 2026-12-13): the tool can build
+itself in the step (the build-jobs step did, 59 s on the Mac and 158 s on Windows, run 10233, and said nothing). C194 (a gate, landed at zero findings;
+`./dev conformance --only C194`) reads `./dev`, `bash ./dev`, `$PADDOCK_DEV`, `dev_tool` and the cache script's `"${dev[@]}"` in `.gitea/` run steps and
+`conformance/ci/*.sh` for `2>/dev/null`, `&>/dev/null` and `2>&-`; no waiver, no baseline. *Why:* a failed `df` read
 as "disk full", an `id -u` that could not run as "not root", the nextest version probe and the boot-volume probes (fix/probe-exit-status-logged) each
 answered a question wrongly and left no line in the log to show it. Status: in force.
 
-NEW-checks-land-at-zero. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
+118. **A new check lands with zero findings on the real tree.** There is no report-only phase with open findings: the fixes
 for what the check finds go in the same branch as the check, or land before it (user decision 375, 2026-12-11; ER-41, ER-44, ER-46).
 Report-only stays allowed for the first green run on the real tree (rule 5), but only at zero. C100 (`./dev gates check`) enforces it: a
 `[[report_only]]` entry that the register at the merge base lacks is refused when its check reports any finding over the whole tree, and when
@@ -780,3 +792,11 @@ the findings cannot be counted (ER-33); the count is the one `./dev conformance 
 the base already carries is not judged, and an id that names no check (a register or port) is not counted. *Why:* C172, C176/C177, C179 and
 C174/C175 each reached the end of their report-only phase with the findings they reported on day one untouched, so the phase bought a date
 and no fixes. Status: in force.
+
+## Production code reads the time through the clock port (user decision 358, 2026-12-10)
+119. **Production code in `crates/` and `tools/` reads the time only through `paddock_env::clock::Clock`; the real clock is read in
+one file, `crates/paddock-env/src/clock.rs`, and a test passes `ManualClock`** (user decision 358, 2026-12-10; ER-21, ER-12, ER-22). A true use
+that no test needs to set (a hang detector, a log's elapsed time, a unique name) says why at its line with `// conformance: clock — <why>`.
+A check for it (user decisions 358 and 363; not built yet) follows once the remaining reads are migrated, in area branches, and lands as a blocking check with zero findings
+(rule 118, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
+21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.

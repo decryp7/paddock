@@ -30,6 +30,11 @@ use crate::local_sccache::server_env;
 use crate::log_text::error_line;
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
+use paddock_ci_config::settings::{
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_JOBS_PER_HOST, PADDOCK_CI_SCCACHE_GB,
+    PADDOCK_CI_SLOT, PADDOCK_CI_SLOTS, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
+    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_WORKSPACE,
+};
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -99,7 +104,7 @@ pub fn server_conf_text() -> String {
 }
 
 /// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
-pub const STATE_VAR: &str = "PADDOCK_SCCACHE_STATE";
+pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
 /// The server port in a Linux container (one job per host there); a host job takes its slot's from ports.txt.
 const CONTAINER_PORT: &str = "4227";
@@ -600,7 +605,7 @@ impl Step<'_> {
     fn fetch_and_place(&mut self, pin: Pin, dl: &Path, dest: &Path, bin: &Path) -> Result<bool, i32> {
         let name = format!("sccache-v{SCCACHE_VERSION}-{}", pin.target);
         let archive = dl.join(format!("{name}.{}", pin.ext));
-        let base = self.get("PADDOCK_SCCACHE_RELEASES").unwrap_or(RELEASES).to_string();
+        let base = self.get(PADDOCK_SCCACHE_RELEASES.name).unwrap_or(RELEASES).to_string();
         let url = format!("{base}/v{SCCACHE_VERSION}/{name}.{}", pin.ext);
         let curl = ToolCall::new("curl")
             .args(["-fsSL", "--retry", "3", "-o"])
@@ -672,8 +677,8 @@ impl Step<'_> {
                         "-Command",
                         "Expand-Archive -Path $env:PADDOCK_ARCHIVE -DestinationPath $env:PADDOCK_ARCHIVE_TO",
                     ])
-                    .env("PADDOCK_ARCHIVE", home::native(&a))
-                    .env("PADDOCK_ARCHIVE_TO", home::native(&d))
+                    .env(PADDOCK_ARCHIVE.name, home::native(&a))
+                    .env(PADDOCK_ARCHIVE_TO.name, home::native(&d))
             }
         } else {
             ToolCall::new("tar").args(["-xzf", a.as_str(), "-C", d.as_str()])
@@ -706,7 +711,7 @@ impl Step<'_> {
             self.say("::warning::sccache is not available on this runner; building without the compile cache.");
             return Ok(());
         };
-        let endpoint = self.get("PADDOCK_SCCACHE_REDIS_ENDPOINT").unwrap_or("").to_string();
+        let endpoint = self.get(PADDOCK_SCCACHE_REDIS_ENDPOINT.name).unwrap_or("").to_string();
         // The runner masks it in every later line of the job too (the variable reaches $GITHUB_ENV).
         if let Some(pw) = endpoint_password(&endpoint)
             && self.get("GITHUB_ACTIONS") == Some("true")
@@ -769,8 +774,8 @@ impl Step<'_> {
                         };
                         guard_port = Some(guard.port);
                         let guard_env = [
-                            ("PADDOCK_S3_GUARD_PORT".to_string(), guard.port.to_string()),
-                            ("PADDOCK_S3_GUARD_LOG".to_string(), guard.log),
+                            (PADDOCK_S3_GUARD_PORT.name.to_string(), guard.port.to_string()),
+                            (PADDOCK_S3_GUARD_LOG.name.to_string(), guard.log),
                         ];
                         // Gitea masks secrets it passes itself; masking them again here also covers a value reaching the step another way.
                         if self.get("GITHUB_ACTIONS") == Some("true") {
@@ -807,7 +812,7 @@ impl Step<'_> {
         // changed with every slot flip and the hit rate was 0%: sccache 0.20 strips these bases from every path in a Rust key
         // (`SCCACHE_BASEDIRS`), and keeps the manifest paths verbatim for the crates that bake them in (local_sccache::basedir_vars).
         // The server reads them at its start and each compile reads the verbatim list, so they go to both.
-        let roots: Vec<String> = ["PADDOCK_WORKSPACE", "GITHUB_WORKSPACE", "PADDOCK_BUILD_FOLDER"]
+        let roots: Vec<String> = [PADDOCK_WORKSPACE.name, "GITHUB_WORKSPACE", PADDOCK_BUILD_FOLDER.name]
             .iter()
             .filter_map(|k| self.path_var(k))
             .collect();
@@ -1003,7 +1008,7 @@ impl Step<'_> {
     /// job (with a notice), never in a folder another job can see.
     fn local_cache(&mut self) -> Result<(String, String, String), i32> {
         let (dir, size, tier) = if self.os() == "Linux" {
-            let mount = self.path_var("PADDOCK_SCCACHE_MOUNT").unwrap_or_else(|| "/sccache".to_string());
+            let mount = self.path_var(PADDOCK_SCCACHE_MOUNT.name).unwrap_or_else(|| "/sccache".to_string());
             let own = |s: &mut Self, why: &str| {
                 let temp = s.path_var("RUNNER_TEMP").unwrap_or_else(|| "/tmp".to_string());
                 s.say(format!("::notice::{why}; the compile cache lives and dies with the job."));
@@ -1016,7 +1021,7 @@ impl Step<'_> {
                 match slots.and_then(|slots| self.lane(&mount, slots).map(|lane| (lane, slots))) {
                     Ok((lane, slots)) => (
                         lane_sccache_dir(&mount, &lane),
-                        slot_cache_size_or(self.get("PADDOCK_CI_SCCACHE_GB"), slots, LINUX_SCCACHE_GB),
+                        slot_cache_size_or(self.get(PADDOCK_CI_SCCACHE_GB.name), slots, LINUX_SCCACHE_GB),
                         lane_s3_dir(&mount, &lane),
                     ),
                     Err(why) => {
@@ -1032,7 +1037,7 @@ impl Step<'_> {
             let dir = self.isolation(&["path", "sccache"])?;
             let slots = self.isolation(&["slots"])?;
             let slots: u64 = slots.parse().unwrap_or(1);
-            let size = slot_cache_size(self.get("PADDOCK_CI_SCCACHE_GB"), slots);
+            let size = slot_cache_size(self.get(PADDOCK_CI_SCCACHE_GB.name), slots);
             let dir = paddock_env::winpath::from_git_bash(&dir, home::os_of(self.ctx.windows));
             let tier = s3_tier_of(&dir);
             (dir, size, tier)
@@ -1101,7 +1106,7 @@ impl Step<'_> {
                 .filter(|v| crate::ci_build_jobs::is_count(v))
                 .and_then(|v| v.parse::<u64>().ok())
         };
-        match n("PADDOCK_CI_SLOTS").or_else(|| n("PADDOCK_CI_JOBS_PER_HOST")) {
+        match n(PADDOCK_CI_SLOTS.name).or_else(|| n(PADDOCK_CI_JOBS_PER_HOST.name)) {
             Some(slots) => Ok(slots),
             None => Ok(crate::ci_fleet::Fleet::load_here()?.layout("Linux").jobs_per_host as u64),
         }
@@ -1111,7 +1116,7 @@ impl Step<'_> {
     /// `lanes/` folder with the same slot holder the host runners use (`dev ci slot`), and recorded in `$GITHUB_ENV` so every later
     /// step of the job keeps it. The holder lives until the job's folder (`RUNNER_TEMP`) is gone.
     fn lane(&mut self, mount: &str, slots: u64) -> Result<String, String> {
-        if let Some(s) = self.get("PADDOCK_CI_SLOT").filter(|s| home::valid_slot(s)) {
+        if let Some(s) = self.get(PADDOCK_CI_SLOT.name).filter(|s| home::valid_slot(s)) {
             return Ok(s.to_string());
         }
         let owner = self.path_var("RUNNER_TEMP").ok_or("RUNNER_TEMP is not set")?;
@@ -1177,7 +1182,7 @@ pub fn run(args: &SetupRustArgs, out: &mut dyn Write, err: &mut dyn Write) -> i3
     let tables = ci_isolation::find_tables(None, &env, &cwd);
     let exe = crate::tool_cache::self_exe().unwrap_or_default();
     let mut ctx = Ctx::new(env, tables, exe);
-    ctx.windows |= ctx.get("PADDOCK_CI_ASSUME_WINDOWS") == Some("1");
+    ctx.windows |= ctx.get(PADDOCK_CI_ASSUME_WINDOWS.name) == Some("1");
     run_with(ctx, args, out, err)
 }
 

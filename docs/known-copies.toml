@@ -1007,7 +1007,14 @@ adr = "0041"
   paths = ["apps/dyno/app/src/testing/settle.ts"]
   owner = "dyno"
   delete_by = "dyno-v1.3.0"
-  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3) and the apps then call it."
+  note = "The fake-clock settle (settle, useSettleClock, untilResolved); it moves to @decryp7/paddock-ui/testing (ADR 0041 WP-3, and ADR 0082 §3 `settleUntil`/`untilState`) and the apps then call it. `untilResolved` is the `until` copy: audit 2026-11-22."
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src/testing/helpers.ts"]
+  symbols = ["item:settleUntil"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's `settleUntil` (a fixture settled until a condition holds): the `until` copy that ADR 0082 §3 names as the shared `settleUntil`/`untilState` in @decryp7/paddock-ui/testing. Registered 2026-11-22 (ADR audit)."
 
   [[mechanism.copy]]
   paths = ["apps/pitcrew/app/src/testing/test-helpers.ts"]
@@ -1422,22 +1429,22 @@ status = "built"
   note = "The shell scripts' copy (safe_rm): the CI kit's shell fallback and the dev scripts run without the paddock-dev binary. Same root and path rules, read lexically; Windows paths are spelled by cygpath -m first. conformance/test/safe-rm.test.mjs tests it in bash and sh; there is no parity table with the Rust guard yet. Goes with the shell kit (docs/plans/ci-in-rust.md, WP-11) for the CI scripts; the dev scripts move to `./dev` or keep it."
 
 # =====================================================================================================================
-# The npm audit exceptions list (scripts/npm-audit-allow.json)
+# The npm audit report reader (`npm audit --json` text to advisories, and "did not look" cases)
 # =====================================================================================================================
 
 [[mechanism]]
-id = "npm-audit-allow-reader"
-title = "Reading and checking the approved npm audit exceptions (id, reason, approver, approval day, later review day, no duplicates; an entry counts until its review day)"
-canonical = "scripts"
-paths = ["scripts/npm-audit.mjs"]
-symbols = ["text:parseAllow", "text:reviewBy"]
+id = "npm-audit-report-reader"
+title = "Reading an `npm audit --json` report: advisories at high or critical, and what counts as not measured (no JSON, error object, no vulnerabilities, zero dependencies, unknown severity)"
+canonical = "tools/paddock-dev/src/audit/parse.rs"
+paths = ["tools/paddock-dev/src/audit/parse.rs"]
+symbols = ["fn:parse_npm"]
 status = "built"
 
   [[mechanism.copy]]
-  paths = ["tools/paddock-dev/src/audit/allow.rs"]
+  paths = ["tools/paddock-dev/src/audit/plain.rs"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "`./dev audit` reads the same scripts/npm-audit-allow.json in Rust (parse_allow, Exception::live) so the nightly and the train audit honour the approved exceptions; the app jobs' plain audit is the script. scripts/npm-audit-fixtures.json holds the cases (reports and allow lists, valid and invalid, the 90-day cap, not-measured reports); scripts/npm-audit.test.mjs and tools/paddock-dev/src/audit/tests.rs (every_shared_report_fixture_is_read_as_the_script_reads_it, every_shared_allow_fixture_is_read_as_the_script_reads_it) both read that one file, so the two readers cannot drift. Goes when the app jobs' audit moves onto `./dev audit` and the script is retired."
+  note = "`dev audit npm` (the apps' plain audit, ported from the retired npm-audit script, decision 379) judges one app's report with the script's ids (the GHSA id found in the url, one finding per id) and keeps the script's lines and exit codes; `parse_npm` judges a whole repository with dependency paths. Both read the same not-measured cases from scripts/npm-audit-fixtures.json (tests.rs; tests/golden/npm-audit/cases.json holds the script's recorded answers). The allow list's reader is one: npm_allow.rs."
 
 # =====================================================================================================================
 # The re-land rule (what a re-land subject is, which body line names its revert)
@@ -1477,20 +1484,13 @@ adr = "0022"
     "conformance/src/util/mask-rust.mjs",
     "conformance/src/util/workflows.mjs",
     "conformance/src/util/windows-bash.mjs",
-    "conformance/src/util/md-tables.mjs",
     "conformance/src/util/version.mjs",
     "conformance/src/util/scope.mjs",
     "conformance/src/util/full-checkout.mjs",
   ]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123 and C131 have no JavaScript module any more (C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
-
-  [[mechanism.copy]]
-  paths = ["conformance/src/checks/C139-e2e-ready-directives.mjs"]
-  owner = "paddock"
-  delete_by = "v0.5.0"
-  note = "C139 is the one check with a module in both hosts (tools/paddock-dev/src/check/c139.rs); tests/it/check_c139.rs runs both on the same trees and on this one. It is the next to retire as the 12 were (record its answers, delete the module)."
+  note = "The helpers of the JavaScript host, which still runs the checks that have no Rust port (`node conformance/bin/paddock-conformance.mjs`). The checks C39, C53, C120, C123, C131 and C139 have no JavaScript module any more, nor C15, C16, C31, C57 and C112 (C139 on 2026-12-11; C15, C16, C31, C57 and C112 by decision 371, 2026-12-11; C119, C122, C124, C125, C129 and C130 were retired on 2026-11-24, C121 on 2026-11-25): `./dev conformance` runs them (conformance.rust of conformance/paddock.ci.json) and tools/paddock-dev/tests/it holds them to the answers the JavaScript host recorded (tests/fixtures/check). tests/it/check_util.rs, check.rs (the mask) and check_allow_list.rs run both helper sets on the same inputs; the inline waiver and the shell and YAML lexers have no JavaScript copy left. Goes with the engine and the other checks (docs/plans/ci-in-rust.md, WP-10)."
 
 # =====================================================================================================================
 # File identity (which file a path names: device and inode, volume serial and file index)
@@ -1531,6 +1531,47 @@ status = "built"
   owner = "dyno"
   delete_by = "dyno-v1.2.0"
   note = "A benchmark scratch folder's identity as text: dev:ino on Unix (symlink_metadata), volume:index from dyno-platform's fileid on Windows."
+
+# =====================================================================================================================
+# Children's environment, folder watching (ADR audit 2026-11-22, rule 55)
+# =====================================================================================================================
+
+[[mechanism]]
+id = "child-env-kept-list"
+title = "The list of variables a child process inherits after the environment is cleared (ER-47, ADR 0100)"
+canonical = "paddock-proc"
+paths = ["crates/paddock-proc/src/command.rs"]
+symbols = ["item:KEPT_ENV"]
+status = "built"
+adr = "0100"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/crates/debrief-ipc/src/process.rs"]
+  symbols = ["item:KEPT_ENV"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's own `KEPT_ENV`, used by its engine launcher and the plugin host's built-ins; it becomes `paddock_proc::KEPT_ENV` (plus any Debrief-only names as a listed extra). Registered 2026-11-22 (ADR audit)."
+
+  [[mechanism.copy]]
+  paths = ["apps/pitwall/crates/pitwall-server/src/process.rs"]
+  symbols = ["item:KEPT_ENV"]
+  owner = "pitwall"
+  delete_by = "pitwall-v1.2.0"
+  note = "Pitwall's own `KEPT_ENV` for the engine it starts (no tokens, proxies or user variables); it becomes `paddock_proc::KEPT_ENV`. Registered 2026-11-22 (ADR audit)."
+
+[[mechanism]]
+id = "folder-watch"
+title = "Watching a folder: change events, a debounce on the shared clock, a watcher thread (plan X23)"
+canonical = "paddock-watch"
+paths = ["crates/paddock-watch/src/**"]
+status = "built"
+
+  [[mechanism.copy]]
+  paths = ["apps/debrief/app/src-tauri/src/live.rs"]
+  symbols = ["text:notify_debouncer_mini"]
+  owner = "debrief"
+  delete_by = "debrief-v1.2.0"
+  note = "Debrief's own `notify` watcher (notify-debouncer-mini) behind the engine's FileWatcher port; paddock-watch was built to replace it (its doc names Debrief) and pins notify 8. Debrief moves onto `paddock_watch::NotifySource`, so the family has one notify version and no fork of notify 9. Registered 2026-11-22 (ADR audit)."
 
 # =====================================================================================================================
 # Ending the processes a unit of work started (ADR 0112, rule 97)

@@ -464,7 +464,7 @@ fn the_registry_is_one_list_in_id_order_and_names_every_check_module() {
 }
 
 /// Pair P3: a check that the JavaScript host no longer lists runs on the Rust host through `conformance.rust` of the contract, and that
-/// list holds nothing else; a check both hosts have (C139 until it is retired) stays in `conformance.only` and agrees on its metadata.
+/// list holds nothing else; a check both hosts have stays in `conformance.only` and agrees on its metadata.
 #[test]
 fn the_contracts_rust_list_is_the_registry_less_what_the_javascript_host_still_lists() {
     let js = js_list();

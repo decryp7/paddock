@@ -19,6 +19,7 @@ use crate::http::Http;
 use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran, TreeMaker};
 use crate::pr::gitea::{Api, Pull, approved_at};
 use crate::pr::labels::{self, LabelSpec};
+use paddock_ci_config::settings::PADDOCK_QUEUE_PUSH_TOKEN;
 use paddock_cli::{CliError, Report};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -181,6 +182,15 @@ pub type MergeCheckFn = fn(&crate::merge_check::Request) -> Result<Report, CliEr
 /// What reads a merge the train builder made for the lines its message needs: [`crate::merge_check::answer_lines`] outside the tests.
 pub type AnswersFn = fn(&Path, &str) -> Result<Vec<String>, String>;
 
+/// How a push looks at Gitea before it is sent, and the clock its hold runs on: [`real_gitea_look`] outside the tests, which give a
+/// scripted look and a fake clock so the hold's outcome never depends on how fast a process starts on a loaded host.
+pub type GiteaLookFn = fn() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wait::Clock>);
+
+/// The real look: `curl` at the server, on the system clock.
+pub fn real_gitea_look() -> (Box<dyn crate::health::Reacher>, Box<dyn crate::wait::Clock>) {
+    (Box::new(crate::health::CurlReach), Box::new(crate::wait::SystemClock::new()))
+}
+
 /// git in the queue's own clone, as queue-bot.
 pub struct GitTrain {
     /// The clone the merges are made in.
@@ -209,6 +219,8 @@ pub struct GitTrain {
     /// How long a push waits while Gitea is down ([`crate::health::hold_gitea`]): the calling command's own `--max`. `None` (the queue,
     /// the member gate: they try again on their next turn) sends the push at once, as before.
     pub push_hold: Option<Duration>,
+    /// The look and clock of that hold; [`real_gitea_look`] outside the tests.
+    pub gitea_look: GiteaLookFn,
     /// The lock on the clone, held from [`GitTrain::open`] until [`GitTrain::release_clone`] or the drop: the clone is one folder
     /// every agent's trial and sync-member shares (`<dev-targets>/trials`), and two runs fetching, merging and moving its `trusted`
     /// worktree at once corrupt each other (ER-51: one lock held for the whole use). `None` for a checkout that is not the clone.
@@ -325,6 +337,7 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: Some(hold),
         };
         if !g.root.join(".git").exists() {
@@ -358,6 +371,7 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: None,
         }
     }
@@ -379,6 +393,7 @@ impl GitTrain {
             planner: run_planner,
             timeout: GIT_TIMEOUT,
             push_hold: None,
+            gitea_look: real_gitea_look,
             clone_hold: None,
         }
     }
@@ -445,7 +460,7 @@ impl GitTrain {
         scrub(&mut c, &parent);
         if let (Child::Authed, Some(t)) = (kind, &self.token) {
             c.env("GIT_ASKPASS", self.scratch.join("askpass.sh"))
-                .env("PADDOCK_QUEUE_PUSH_TOKEN", t);
+                .env(PADDOCK_QUEUE_PUSH_TOKEN.name, t);
         }
         c
     }
@@ -481,7 +496,8 @@ impl GitTrain {
         if kind == Child::Authed {
             self.ensure_askpass()?;
             if args.first() == Some(&"push") {
-                self.hold_for_gitea(&mut crate::health::CurlReach, &mut crate::wait::SystemClock::new())?;
+                let (mut reach, mut clock) = (self.gitea_look)();
+                self.hold_for_gitea(reach.as_mut(), clock.as_mut())?;
             }
         }
         let mut cmd = self.command(dir, kind);
@@ -1157,6 +1173,7 @@ pub fn dispatch_held(
     match sent {
         dispatch::Dispatched::Yes { .. } => {}
         dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last } => return Ok(Sent::Busy(last)),
+        dispatch::Dispatched::RunnerOffline { runners } => return Ok(Sent::Busy(format!("runner offline: {runners}"))),
     }
     Ok(
         match dispatch::find_run(http, &d.target, workflow, &id, clock, d.find_max, d.find_interval, log) {

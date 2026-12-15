@@ -2,6 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { error } from '../src/finding.mjs';
 import { runChecks } from '../src/runner.mjs';
 
 let fixtures;
@@ -32,6 +33,27 @@ export async function findingsOf(id, root, { app = 'demo', options = {} } = {}) 
   const r = await runChecks({ root, app, only: [id], options });
   return r.findings;
 }
+
+/**
+ * A stand-in check for the tests of the engine itself (runner, waivers, report, cli): an error at every line that holds `FLAGGED`.
+ * The engine's tests use it instead of a real check, so a check moving to the Rust host (decision 371) does not change them.
+ */
+export const STAND_IN = {
+  id: 'C998',
+  scope: 'both',
+  mode: 'gate',
+  title: 'Stand-in for the engine tests',
+  rule: 1,
+  run(ctx) {
+    const out = [];
+    for (const f of ctx.files()) {
+      (ctx.read(f) ?? '').split('\n').forEach((l, i) => {
+        if (l.includes('FLAGGED')) out.push(error('C998', 1, f, i + 1, `flagged: ${l.trim()}`, 'Remove the word.'));
+      });
+    }
+    return out;
+  },
+};
 
 export const ids = (findings) => findings.map((f) => f.check);
 export const messages = (findings) => findings.map((f) => f.message).join('\n');
@@ -122,4 +144,14 @@ export function pe({ imports = [], delay = [], plus = true, delayAttributes = 1 
   b.writeUInt32LE(raw, secTable + 20);
   sec.copy(b, raw);
   return b;
+}
+
+/** One class of docs/test-time-limits.json, the register of the repository's test time limits (user decision 392, ER-12), read through its JSON.
+ *  A node:test that makes a step hang on purpose takes its limit from a class here, never from a number of its own;
+ *  ui/projects/paddock-e2e/src/limits.test.ts fails on a literal `*TIMEOUT*` value in a conformance test. */
+export function testLimitClass(name) {
+  const register = JSON.parse(readFileSync(new URL('../../docs/test-time-limits.json', import.meta.url), 'utf8'));
+  const c = register.classes[name];
+  if (!c) throw new Error(`docs/test-time-limits.json has no class ${name}`);
+  return c;
 }

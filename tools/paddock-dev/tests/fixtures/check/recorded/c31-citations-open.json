@@ -1,0 +1,38 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C31"
+ ],
+ "findings": [
+  {
+   "check": "C31",
+   "severity": "warn",
+   "rule": 40,
+   "file": "docs/rules.md",
+   "line": 4,
+   "message": "a NEW- rule placeholder is on the tree",
+   "fix": "The train integrator assigns the next free number at landing and replaces every `rule NEW-<slug>` citation; it must not reach main."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "crates/x/src/lib.rs",
+   "line": 2,
+   "message": "`rule NEW-a-b` is cited but docs/rules.md has no `NEW-a-b.` rule: the rule was numbered by hand and this citation (or a check's rule field) was missed",
+   "fix": "Run `./dev rules number` on a branch that still has the placeholder, or replace the citation with the rule's number and set the check's rule field to it."
+  },
+  {
+   "check": "C31",
+   "severity": "error",
+   "rule": 40,
+   "file": "docs/x.md",
+   "line": 1,
+   "message": "`rule NEW-gone` is cited but docs/rules.md has no `NEW-gone.` rule: the rule was numbered by hand and this citation (or a check's rule field) was missed",
+   "fix": "Run `./dev rules number` on a branch that still has the placeholder, or replace the citation with the rule's number and set the check's rule field to it."
+  }
+ ],
+ "waived": [],
+ "errors": 2,
+ "warnings": 1
+}

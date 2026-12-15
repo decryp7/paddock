@@ -23,6 +23,7 @@ pub mod select;
 
 use crate::log_text::{describe_status, error_line};
 use clap::Args;
+use paddock_ci_config::settings::{PADDOCK_CONFORMANCE_ARGS, PADDOCK_CONFORMANCE_RUST_ARGS, PADDOCK_DEV_TOKEN, PADDOCK_GATE_TARGET_DIR};
 use paddock_proc::{Outcome, Sink, run_waited_cancellable};
 use std::collections::HashMap;
 use std::io::Write;
@@ -207,13 +208,13 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     if args.project == "conformance" && contract.get("conformance").is_some() {
         match contract::conformance_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_ARGS".into(), a[1..].join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {
             Ok(a) => {
-                child_env.insert("PADDOCK_CONFORMANCE_RUST_ARGS".into(), a.join(" "));
+                child_env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), a.join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),
         }
@@ -325,7 +326,7 @@ fn execute(
 
 /// The credentials a CI job has that its test and gate commands never get: the download credential of `./dev` itself, which does not
 /// reach the programs a contract runs.
-pub const JOB_ENV_DROPPED: [&str; 2] = ["PADDOCK_DEV_TOKEN", "BUILD_INPUTS_TOKEN"];
+pub const JOB_ENV_DROPPED: [&str; 2] = [PADDOCK_DEV_TOKEN.name, "BUILD_INPUTS_TOKEN"];
 
 /// The environment CI gives a job's commands: the job's whole environment as the runner and the step's `env:` give it (the account,
 /// HOME, TMPDIR, the toolchain, the job's settings), less [`JOB_ENV_DROPPED`]. The one definition: `ci run` runs every contract line
@@ -340,7 +341,7 @@ pub fn job_env(env: &HashMap<String, String>) -> HashMap<String, String> {
 
 /// The variable through which the push gate hands the executor the build folder of the `cargo nextest run` line of a phase. Not a
 /// `CARGO_*` name: sccache hashes those into its cache key, so the folder goes in as `--config build.target-dir=...` instead.
-pub const GATE_TARGET_DIR: &str = "PADDOCK_GATE_TARGET_DIR";
+pub const GATE_TARGET_DIR: &str = PADDOCK_GATE_TARGET_DIR.name;
 
 /// `line` with the build folder as cargo configuration after `cargo nextest run`, when it is such a line that names no folder
 /// itself (the one accessor of the configuration is [`crate::cargo_target::config_value`]).

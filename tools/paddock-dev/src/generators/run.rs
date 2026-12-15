@@ -3,6 +3,7 @@
 //! entry requires, a timeout.
 
 use super::registry::{Cost, Generator};
+use paddock_ci_config::settings::PADDOCK_DEV_TARGET_DIR;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, Unmeasured, measure};
 use paddock_proc::{Limits, command, run_bounded};
 use std::collections::HashMap;
@@ -219,7 +220,11 @@ impl Real {
     /// The root the kept build folders live under: `PADDOCK_DEV_TARGET_DIR`, else the first of `./dev disk`'s configured roots that
     /// exists; refused under `$HOME` (ER-14).
     fn build_root(&self) -> Result<PathBuf, String> {
-        let configured = self.env.get("PADDOCK_DEV_TARGET_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        let configured = self
+            .env
+            .get(PADDOCK_DEV_TARGET_DIR.name)
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from);
         let base = configured
             .or_else(|| self.default_roots.iter().find(|r| r.is_dir()).cloned())
             .ok_or("there is no build-folder root: set PADDOCK_DEV_TARGET_DIR (generator builds never go inside the worktree or under ~, and not onto a disk that is not configured)")?;
@@ -287,7 +292,7 @@ impl Runner for Real {
             // The same resolver as the push gate; a heavy built from the tree goes into the configured root, not the checkout.
             let mut env = self.env.clone();
             if let Ok(root) = self.build_root() {
-                env.entry("PADDOCK_DEV_TARGET_DIR".into())
+                env.entry(PADDOCK_DEV_TARGET_DIR.name.into())
                     .or_insert_with(|| root.display().to_string());
             }
             match crate::heavy_tool::throttle_command_for(

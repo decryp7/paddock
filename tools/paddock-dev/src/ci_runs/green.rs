@@ -27,7 +27,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::job_record::{self, Lost};
-use super::logfind;
+use super::results;
 use super::verdict::{self, Earlier, Mode};
 use crate::job_outcome::JobOutcome;
 use crate::plan_since::workflow_file;
@@ -416,6 +416,8 @@ pub struct FailedJob {
     pub failed_steps: Vec<String>,
     /// Its log, `None` when it could not be read.
     pub log: Option<String>,
+    /// Its test results ([`results::fetch`], user decision 398): the reading of its tests; the log is read only for a tool with none.
+    pub results: results::Fetched,
 }
 
 /// Grades the failed jobs of a finished complete run of `workflow`. A job is test-only when every failed step is a test step
@@ -434,13 +436,21 @@ pub fn grade_failures(
     let mut touch: Option<Option<Touched>> = None;
     for job in jobs {
         let FailedJob {
-            name, failed_steps, log, ..
+            name,
+            failed_steps,
+            log,
+            results,
+            ..
         } = job;
         let Some(log) = log else {
             unread.push(format!("job {name:?} has no log"));
             continue;
         };
-        let f = logfind::read(log);
+        let read = results::read_job(results, Some(log));
+        for note in &read.notes {
+            notice(&format!("test results of job {name:?}: {note}"));
+        }
+        let f = read.findings;
         if let Some(why) = f.broken {
             unread.push(format!("the test report of job {name:?} cannot be read: {why}"));
             continue;
@@ -537,6 +547,7 @@ pub fn read_failures(
 ) -> GradedResult {
     let attempt = run.run_attempt.max(1);
     let (mut failed, mut red, mut unread, mut lost) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
+    let mut classifier = super::infra::Classifier::default();
     for j in jobs.iter().filter(|j| j.outcome == JobOutcome::Failed && !j.is_caller()) {
         let read = client.log(j.id);
         // A log that could not be read is not a missing one: no record is asked for it (ER-33).
@@ -551,13 +562,23 @@ pub fn read_failures(
             }
             Some(Lost::Failing(why)) => red.push(why),
             Some(Lost::NotMeasured(why)) => unread.push(why),
-            None => failed.push(FailedJob {
-                name: j.name.clone(),
-                id: j.id,
-                url: j.html_url.clone(),
-                failed_steps: j.failed_steps.clone(),
-                log: read.ok().flatten(),
-            }),
+            // A job cut short on a runner the server lists as offline: the red says so, "infra: runner <name> lost" (it is still red;
+            // the train tools rerun it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
+            None => {
+                let log = read.as_ref().ok().and_then(|l| l.as_deref());
+                match classifier.classify(client, j, log) {
+                    fault @ super::infra::Fault::RunnerLost(_) => red.push(format!("job {:?}: {fault}", j.name)),
+                    _ => failed.push(FailedJob {
+                        name: j.name.clone(),
+                        id: j.id,
+                        url: j.html_url.clone(),
+                        failed_steps: j.failed_steps.clone(),
+                        log: read.ok().flatten(),
+                        // per-item: the server has no bulk artifact call; one list per failed job, which is a few a run.
+                        results: results::fetch(client, run.id, attempt, &j.name),
+                    }),
+                }
+            }
         }
     }
     let graded = (!failed.is_empty()).then(|| grade_failures(run.workflow(), &failed, expected, &mut || touched(&mut *client)));

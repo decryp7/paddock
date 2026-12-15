@@ -64,13 +64,15 @@ ci_tier() {
   [ -n "${CI_PUBLISH_TOKEN:-}" ] || warn_with "skipped: no write token" "no CI_PUBLISH_TOKEN (the secret DEV_TOOL_CI_PUBLISH_TOKEN is not set). Next step: create it (a token of the bot in paddock-build-ci with write:package); until then the legs build the tool themselves."
   [ -f "$file" ] || warn_with "failed: no tool file" "the tool file $file does not exist. Next step: pass the path ./dev --print-binary prints."
 
-  out=$(./dev --wrapper-hash 2>/dev/null) || out=
+  herr=$(mktemp)
+  out=$(./dev --wrapper-hash 2>"$herr") || out=
   hash=$(printf '%s\n' "$out" | sed -n 1p)
-  [ -n "$hash" ] || warn_with "failed: no hash" "./dev --wrapper-hash printed no hash. Next step: run it in this checkout and read its error."
+  [ -n "$hash" ] || warn_with "failed: no hash" "./dev --wrapper-hash printed no hash ($(tail -n 5 "$herr" | tr '\n' ' ')). Next step: run it in this checkout and read its error."
   [ "$(printf '%s\n' "$out" | sed -n 2p)" = clean ] || warn_with "skipped: the checkout is dirty" "the tool's inputs have uncommitted changes in this checkout, so the hash $hash does not describe the file. Nothing is uploaded."
-  selfhash=$("$file" self hash 2>/dev/null || true)
+  serr=$(mktemp)
+  selfhash=$("$file" self hash 2>"$serr" || true)
   # A here-string, not a pipe into `grep -q`: under pipefail its early exit can turn the writer's SIGPIPE into a failure.
-  grep -q "^embedded $hash\$" <<<"$selfhash" || warn_with "skipped: the tool is not for this hash" "$file does not report 'embedded $hash'. Nothing is uploaded."
+  grep -q "^embedded $hash\$" <<<"$selfhash" || warn_with "skipped: the tool is not for this hash" "$file does not report 'embedded $hash' ($(tail -n 3 "$serr" | tr '\n' ' ')). Nothing is uploaded."
   vv=$(rustc -vV); host=$(printf '%s\n' "$vv" | sed -n 's/^host: //p')
   exe=; case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; esac
   name="paddock-dev-$host$exe"
@@ -181,7 +183,7 @@ trap 'rm -rf "$work"' EXIT
 phase "built"
 
 bin="$work/target/release/paddock-dev$exe"
-selfhash=$("$bin" self hash 2>/dev/null || true); grep -q "^embedded $hash\$" <<<"$selfhash" || err "the built tool does not report 'embedded $hash'; the build ignored PADDOCK_DEV_HASH."
+serr=$(mktemp); selfhash=$("$bin" self hash 2>"$serr" || true); grep -q "^embedded $hash\$" <<<"$selfhash" || err "the built tool does not report 'embedded $hash' ($(tail -n 3 "$serr" | tr '\n' ' ')); the build ignored PADDOCK_DEV_HASH."
 "$bin" --version >/dev/null || err "the built tool does not run."
 cp "$bin" "$work/$name"
 if command -v sha256sum >/dev/null 2>&1; then sum=$(sha256sum "$work/$name" | awk '{print $1}'); else sum=$(shasum -a 256 "$work/$name" | awk '{print $1}'); fi

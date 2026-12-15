@@ -66,6 +66,10 @@ fn repo() -> Fixture {
         std::fs::remove_file(b.join("gone.txt")).unwrap();
         commit(b, &[("a.txt", "1\nY\n3\n")], "feat: main moves on");
         git(b, &["update-ref", "refs/remotes/origin/main", "main"]);
+        // Every branch is pushed: a member's commit is origin's head (decision 364).
+        for name in ["old", "clean", "conflict", "broken"] {
+            git(b, &["update-ref", &format!("refs/remotes/origin/{name}"), name]);
+        }
     });
     let dir = tempfile::tempdir().unwrap();
     copy_tree(&t, dir.path());
@@ -242,10 +246,11 @@ fn needs_ui_branch(r: &Fixture) {
         ],
         "feat: needs ui",
     );
+    git(r.path(), &["update-ref", "refs/remotes/origin/needs-ui", "needs-ui"]);
     git(r.path(), &["checkout", "-q", "main"]);
 }
 
-/// "The generator row": it reads `ui/dist` of the merged tree and cannot look without it, as `gen check` cannot.
+/// "The generator row": it reads `ui/dist` of the merged tree and cannot look without it, as `gen_dir check` cannot.
 fn reads_ui_dist(root: &Path) -> Result<GateRun, String> {
     if root.join("ui/x.ts").exists() && !root.join("ui/dist").exists() {
         let mut rows = GREEN.to_vec();
@@ -389,6 +394,39 @@ fn a_clean_branch_reports_ok() {
     assert_eq!(report.data["all_ok"], true);
 }
 
+/// Decision 364, the replay of trains bh and bi: `chore/gates-review-deletions` was measured at the main checkout's stale local branch
+/// (behind origin), whose old head conflicts with main, while origin's head (which had merged main) is clean. Here `stale` is local at
+/// its old head (`a.txt` line 2 is `X`: conflicts with main's `Y`) and origin's head has merged main. Ready-check measures origin's head,
+/// says `ok`, and names the local copy with both commits and the fix. Red on the old resolver (local first): `conflict: a.txt`.
+#[test]
+fn a_stale_local_branch_behind_origin_is_not_measured_origins_head_is_and_the_line_names_both() {
+    let r = repo();
+    let d = r.path();
+    git(d, &["checkout", "-q", "-b", "stale", "old"]);
+    commit(d, &[("a.txt", "1\nX\n3\n")], "feat: stale's first head");
+    let old = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["merge", "-q", "-X", "theirs", "--no-edit", "main"]);
+    commit(d, &[("stale.txt", "s\n")], "feat: after merging main");
+    let new = git(d, &["rev-parse", "HEAD"]);
+    git(d, &["update-ref", "refs/remotes/origin/stale", &new]);
+    git(d, &["checkout", "-q", "main"]);
+    git(d, &["branch", "-f", "stale", &old]);
+    // The shape: the local branch is an ancestor of origin's, its head conflicts with main and origin's does not.
+    assert!(crate::git::Git::new(d).is_ancestor(&old, &new).unwrap());
+    let (report, _) = check(&r, &["stale"], &Fake(compiles), 1);
+    assert_eq!(verdicts(&report), [("stale".to_string(), "ok".to_string())], "{}", report.text);
+    assert_eq!(report.data["branches"][0]["sha"], json!(new));
+    let line = report.text.lines().find(|l| l.starts_with("stale")).unwrap();
+    assert!(
+        line.contains(&old[..9]) && line.contains(&new[..9]) && line.contains("git branch -f stale origin/stale"),
+        "{line}"
+    );
+    // Control: once the local copy is put right, nothing is noted.
+    git(d, &["branch", "-f", "stale", &new]);
+    let (fixed, _) = check(&r, &["stale"], &Fake(compiles), 1);
+    assert!(!fixed.text.contains("git branch -f"), "{}", fixed.text);
+}
+
 #[test]
 fn a_conflicting_branch_reports_conflict_with_its_paths() {
     let r = repo();
@@ -439,7 +477,7 @@ fn rows_that_cannot_look_and_unknown_branches_are_not_measured_never_ok() {
         ]
     );
     assert!(
-        flat(&report.text).contains("nope not measured: no branch or ref named nope"),
+        flat(&report.text).contains("nope not measured: nope has no pushed copy"),
         "{}",
         report.text
     );
@@ -906,4 +944,534 @@ fn a_clean_branch_that_reaches_a_release_app_without_its_apps_on_trial_is_not_me
     .unwrap();
     assert_eq!(verdicts(&report), [("broken".to_string(), "red".to_string())], "{}", report.text);
     assert_eq!(missing.asked.lock().unwrap().len(), 1, "only the clean branch read a trial");
+}
+
+// ---- The lanes' build folders (user decision 368; docs/kept-folders.toml, `ready-check-lane-builds`) ----
+
+/// Gives the fixture a Cargo workspace on `main` (`crates/Cargo.toml`) whose build folder git ignores, as the real tree does.
+fn with_workspace(r: &Fixture) {
+    std::fs::create_dir_all(r.path().join("crates")).unwrap();
+    commit(
+        r.path(),
+        &[("crates/Cargo.toml", "[workspace]\n"), (".gitignore", "/crates/target/\n")],
+        "chore: a workspace",
+    );
+    git(r.path(), &["update-ref", "refs/remotes/origin/main", "main"]);
+}
+
+/// Writes `bytes` bytes at `rel` below `dir`.
+fn put(dir: &Path, rel: &str, bytes: usize) {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, vec![b'x'; bytes]).unwrap();
+}
+
+fn capped(r: &Fixture, names: &[&str], rows: &(dyn StaticGates + Sync), cap: u64) -> Report {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+    run_with(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        rows,
+        &NoRelease,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+        &Extras {
+            cap,
+            dev_targets: Some(r.wt_root.parent().unwrap()),
+            ..Extras::quiet()
+        },
+    )
+    .unwrap()
+    .0
+}
+
+// ---- decisions 386 and 387 (user, 2026-12-11; train bk's phase 1 hung 3 h with no output and its trial lookups said "not measured") ----
+
+use std::time::Duration;
+
+/// A starter of trials that records what it was asked and answers `answer`.
+struct FakeStart {
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+    answer: Result<u64, String>,
+}
+
+impl FakeStart {
+    fn answering(answer: Result<u64, String>) -> Self {
+        FakeStart {
+            calls: Mutex::new(Vec::new()),
+            answer,
+        }
+    }
+}
+
+impl TrialStarter for FakeStart {
+    fn start(&self, _root: &Path, branch: &str, apps: &[String]) -> Result<u64, String> {
+        self.calls.lock().unwrap().push((branch.to_string(), apps.to_vec()));
+        self.answer.clone()
+    }
+}
+
+/// The lines `say` was given, in order.
+#[derive(Default)]
+struct Said(Mutex<Vec<String>>);
+
+impl Said {
+    fn put(&self, line: &str) {
+        self.0.lock().unwrap().push(line.to_string());
+    }
+
+    fn lines(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// `run_with` for one branch with the look and the starter given and a `say` that records.
+fn check_with(r: &Fixture, names: &[&str], look: &(dyn Look + Sync), starter: Option<&(dyn TrialStarter + Sync)>, said: &Said) -> Report {
+    let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+    let say = |l: &str| said.put(l);
+    run_with(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        look,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+        &Extras {
+            starter,
+            lane_wait: Duration::ZERO,
+            poll: Duration::from_millis(5),
+            heartbeat: Duration::from_secs(3600),
+            say: &say,
+            ..Extras::quiet()
+        },
+    )
+    .unwrap()
+    .0
+}
+
+fn lane0(r: &Fixture) -> PathBuf {
+    r.wt_root.join(scratch::lane_name(0))
+}
+
+/// The lane's worktree without git's lock: an eviction then judges it by the lane's own lock alone.
+fn unlock(r: &Fixture) {
+    git(r.path(), &["worktree", "unlock", &lane0(r).display().to_string()]);
+}
+
+/// A second ready-check builds in the build folder the first left in its lane: only a lane's first build is cold.
+#[test]
+fn a_second_ready_check_reuses_the_build_folder_the_first_left_in_its_lane() {
+    let r = repo();
+    with_workspace(&r);
+    let seen = Mutex::new(Vec::new());
+    let rows = Fake(|root: &Path| {
+        seen.lock().unwrap().push(root.join("crates/target/debug/warm.rlib").exists());
+        put(root, "crates/target/debug/warm.rlib", 16);
+        compiles(root)
+    });
+    check(&r, &["clean"], &rows, 1);
+    check(&r, &["clean"], &rows, 1);
+    assert_eq!(
+        seen.into_inner().unwrap(),
+        [false, true],
+        "the second run found no build of the first"
+    );
+}
+
+/// When the lane is done, still under its lock, a build folder over its cap loses its incremental caches first; one under it is left whole.
+#[test]
+fn a_lane_build_folder_over_its_cap_loses_its_incremental_caches_when_the_lane_is_done() {
+    let r = repo();
+    with_workspace(&r);
+    let rows = Fake(|root: &Path| {
+        put(root, "crates/target/debug/incremental/c-1/s.bin", 64 * 1024);
+        put(root, "crates/target/debug/kept/c.rlib", 64 * 1024);
+        compiles(root)
+    });
+    let target = lane0(&r).join("crates/target/debug");
+    // The lane's gen-check folder (outside the checkout, found by its owner record) holds a workspace folder over the cap too.
+    let first = capped(&r, &["clean"], &rows, u64::MAX);
+    assert_eq!(first.exit, Exit::Ok, "{}", first.text);
+    let gen_ws = r
+        .wt_root
+        .parent()
+        .unwrap()
+        .join("gen-check")
+        .join(crate::kept_folders::worktree_key(&lane0(&r)))
+        .join("crates");
+    crate::kept_folders::record_owner(gen_ws.parent().unwrap(), "dev:gen-check", &lane0(&r)).unwrap();
+    put(&gen_ws, "debug/incremental/g-1/s.bin", 64 * 1024);
+    put(&gen_ws, "debug/kept/g.rlib", 64 * 1024);
+    // Positive control: under the cap nothing goes.
+    let report = capped(&r, &["clean"], &rows, u64::MAX);
+    assert!(target.join("incremental").exists(), "{}", report.text);
+    assert!(gen_ws.join("debug/incremental").exists(), "{}", report.text);
+    // 100 KiB: over with the incremental caches (128 KiB), under without them (64 KiB).
+    let report = capped(&r, &["clean"], &rows, 100 * 1024);
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    assert!(
+        !target.join("incremental").exists(),
+        "the folder over its cap kept its incremental caches"
+    );
+    assert!(
+        target.join("kept/c.rlib").exists(),
+        "the cap removed more than the incremental caches"
+    );
+    assert!(
+        !gen_ws.join("debug/incremental").exists() && gen_ws.join("debug/kept/g.rlib").exists(),
+        "the lane's gen-check workspace folder was not cut to its cap"
+    );
+    assert!(lane_is_free(&r, 0), "the lane's lock is held after the run");
+}
+
+/// A lane a run holds keeps its folders from every eviction, whatever its worktree's git lock says.
+#[test]
+fn a_lane_a_run_holds_is_held_for_eviction_whatever_its_git_lock_says() {
+    let r = repo();
+    check(&r, &["clean"], &Fake(compiles), 1);
+    unlock(&r);
+    let none: crate::safe_remove::ProcessFolders = Ok(Vec::new());
+    // Positive control: unlocked, unheld, nothing working in it: it may lose its folders.
+    assert_eq!(crate::worktree::expiry::held_reason(&lane0(&r), &none), None);
+    let _holder = match paddock_proc::InstanceLock::claim(&lock_of(&r, 0)).unwrap() {
+        paddock_proc::Claim::Acquired(l) => l,
+        other => panic!("{other:?}"),
+    };
+    let why = crate::worktree::expiry::held_reason(&lane0(&r), &none);
+    assert!(why.as_deref().is_some_and(|w| w.contains("ready-check")), "{why:?}");
+}
+
+/// The gen-check eviction takes a lane's folders as one unit (its gen-check folder and its build folders, under the lane's lock), never
+/// while a run holds the lane; the checkout itself stays.
+#[test]
+fn an_eviction_takes_a_lanes_folders_as_one_unit_and_never_while_a_run_holds_it() {
+    let r = repo();
+    with_workspace(&r);
+    let rows = Fake(|root: &Path| {
+        put(root, "crates/target/debug/kept/c.rlib", 1024);
+        compiles(root)
+    });
+    check(&r, &["clean"], &rows, 1);
+    unlock(&r);
+    let lane = lane0(&r);
+    let targets = r.wt_root.parent().unwrap().to_path_buf();
+    let gen_dir = targets.join("gen-check").join("ready-check-lane-0-test");
+    crate::kept_folders::record_owner(&gen_dir, "dev:gen-check", &lane).unwrap();
+    put(&gen_dir, "debug/a", 1024);
+    // One of the lane's `worktree build-dir` folders, recorded as `./dev worktree build-dir` records it.
+    let build_dir = targets.join(format!("{}-crates", crate::kept_folders::worktree_key(&lane)));
+    crate::kept_folders::record_owner(&build_dir, "dev:worktree-build", &lane).unwrap();
+    put(&build_dir, "debug/b", 1024);
+    let none: crate::safe_remove::ProcessFolders = Ok(Vec::new());
+    {
+        let _holder = match paddock_proc::InstanceLock::claim(&lock_of(&r, 0)).unwrap() {
+            paddock_proc::Claim::Acquired(l) => l,
+            other => panic!("{other:?}"),
+        };
+        let out = crate::kept_folders::gen_check::enforce(std::slice::from_ref(&targets), 0, false, &none);
+        assert!(
+            gen_dir.exists() && build_dir.exists() && lane.join("crates/target").exists(),
+            "a held lane lost a folder: {out:?}"
+        );
+    }
+    let out = crate::kept_folders::gen_check::enforce(std::slice::from_ref(&targets), 0, false, &none);
+    assert!(!gen_dir.exists(), "{out:?}");
+    assert!(
+        !lane.join("crates/target").exists(),
+        "the lane's build folders did not go with its gen-check folder: {out:?}"
+    );
+    assert!(!build_dir.exists(), "the lane's build-dir folder did not go with the unit: {out:?}");
+    assert!(lane.join("a.txt").exists(), "the checkout itself went");
+}
+
+fn missing_look() -> FakeLook {
+    FakeLook {
+        required: &["dyno", "pitwall"],
+        state: |req| MemberState::Missing(req.clone()),
+        asked: Mutex::new(Vec::new()),
+    }
+}
+
+/// Decision 387: a branch that reaches a release app with no trial of its head at all gets the apps-on trial dispatched by ready-check
+/// itself, with the planner's apps, and says `waiting: trial <id>`; it is not `ok` (the trial is not green yet).
+#[test]
+fn a_branch_with_no_apps_on_trial_of_its_head_gets_one_dispatched_and_waits_for_it() {
+    let r = repo();
+    let start = FakeStart::answering(Ok(10120));
+    let said = Said::default();
+    let report = check_with(&r, &["clean"], &missing_look(), Some(&start), &said);
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    assert_eq!(
+        start.calls.lock().unwrap().as_slice(),
+        [("clean".to_string(), vec!["dyno".to_string(), "pitwall".to_string()])]
+    );
+    let line = flat(&report.text);
+    assert!(line.contains("not measured: waiting: trial 10120"), "{line}");
+    assert!(line.contains("dyno, pitwall"), "{line}");
+}
+
+/// One dispatch per head: a later ready-check that reads the trial as running says `waiting: trial <id>` and starts nothing; a red or
+/// unreadable trial starts nothing either (a second trial of the same head is not the cure).
+#[test]
+fn a_running_red_or_unreadable_trial_starts_no_second_one() {
+    let r = repo();
+    let running = FakeLook {
+        required: &["dyno"],
+        state: |_| MemberState::Running(Some(10120)),
+        asked: Mutex::new(Vec::new()),
+    };
+    let start = FakeStart::answering(Ok(1));
+    let report = check_with(&r, &["clean"], &running, Some(&start), &Said::default());
+    assert!(flat(&report.text).contains("not measured: waiting: trial 10120"), "{}", report.text);
+    assert_eq!(report.exit, Exit::NotMeasured);
+    for state in [
+        (|_: &BTreeSet<String>| MemberState::Red(vec!["dyno".into()])) as fn(&BTreeSet<String>) -> MemberState,
+        |_| MemberState::NotHeld("the trial was not measured".into()),
+    ] {
+        let look = FakeLook {
+            required: &["dyno"],
+            state,
+            asked: Mutex::new(Vec::new()),
+        };
+        let report = check_with(&r, &["clean"], &look, Some(&start), &Said::default());
+        assert!(flat(&report.text).contains("rule54: needed (dyno)"), "{}", report.text);
+    }
+    assert!(start.calls.lock().unwrap().is_empty(), "{:?}", start.calls.lock().unwrap());
+}
+
+/// A dispatch that fails is `not measured` with its cause and the command, never a pass and never silent.
+#[test]
+fn a_dispatch_that_fails_is_not_measured_with_its_cause_and_the_command() {
+    let r = repo();
+    let start = FakeStart::answering(Err("the runner stayed busy".into()));
+    let report = check_with(&r, &["clean"], &missing_look(), Some(&start), &Said::default());
+    assert_eq!(report.exit, Exit::NotMeasured);
+    let line = flat(&report.text);
+    assert!(line.contains("the trial was NOT dispatched: the runner stayed busy"), "{line}");
+    assert!(line.contains("--trial clean --onto origin/main --activate dyno,pitwall"), "{line}");
+}
+
+/// Positive control: with no starter (the old behaviour) the same branch only names the command and starts nothing.
+#[test]
+fn positive_control_without_a_starter_the_branch_only_names_the_command() {
+    let r = repo();
+    let report = check_with(&r, &["clean"], &missing_look(), None, &Said::default());
+    assert!(flat(&report.text).contains("rule54: needed (dyno, pitwall)"), "{}", report.text);
+}
+
+/// The trial is of origin's head, never a stale local branch (decision 364): the head ready-check measures and asks the trial reader
+/// about is `origin/<branch>`.
+#[test]
+fn the_head_measured_is_origins_copy_not_a_stale_local_branch() {
+    let r = repo();
+    let local = git(r.path(), &["rev-parse", "clean"]);
+    git(r.path(), &["checkout", "-q", "clean"]);
+    commit(r.path(), &[("clean2.txt", "c2\n")], "feat: clean again");
+    let pushed = git(r.path(), &["rev-parse", "HEAD"]);
+    git(r.path(), &["update-ref", "refs/remotes/origin/clean", &pushed]);
+    git(r.path(), &["reset", "-q", "--hard", &local]);
+    git(r.path(), &["checkout", "-q", "main"]);
+    let look = missing_look();
+    let report = check_with(&r, &["clean"], &look, None, &Said::default());
+    assert_eq!(report.data["branches"][0]["sha"], pushed, "{}", report.text);
+    assert_eq!(look.asked.lock().unwrap().as_slice(), [("clean".to_string(), pushed)]);
+}
+
+/// Decision 386: a per-branch result line is said as each branch ends, and the report still lists every branch.
+#[test]
+fn each_branch_says_its_result_line_as_its_lane_ends() {
+    let r = repo();
+    let said = Said::default();
+    let report = check_with(&r, &["clean", "conflict", "broken"], &NoRelease, None, &said);
+    let lines = said.lines();
+    for (branch, word) in [("clean", "ok"), ("conflict", "conflict:"), ("broken", "red:")] {
+        assert!(lines.iter().any(|l| l.contains(branch) && l.contains(word)), "{branch}: {lines:?}");
+    }
+    assert_eq!(report.data["branches"].as_array().unwrap().len(), 3);
+}
+
+/// Holds every lane through the real claim (as another ready-check run does), so each names its holder.
+fn hold_all_lanes(r: &Fixture, note: &str) -> Vec<scratch::Lane> {
+    let repo = Repo::discover(r.path()).unwrap();
+    let sha = git(r.path(), &["rev-parse", "origin/main"]);
+    (0..MAX_LANES)
+        .map(|k| {
+            scratch::Lane::claim(&repo, &r.wt_root, k, &sha, note)
+                .unwrap()
+                .expect("lane is free")
+        })
+        .collect()
+}
+
+/// Decision 386: a second run finds all lanes held, says whom it waits behind, and goes on when one ends instead of returning
+/// `not measured` at once.
+#[test]
+fn a_second_run_waits_for_a_free_lane_naming_the_holder_and_then_measures() {
+    let r = repo();
+    let held = hold_all_lanes(&r, "branches: other-a, other-b");
+    let said = Said::default();
+    let names = vec!["clean".to_string()];
+    let say = |l: &str| said.put(l);
+    let report = std::thread::scope(|s| {
+        // The holder ends once the waiter has said it waits (a real event, not a sleep).
+        s.spawn(|| {
+            while !said.lines().iter().any(|l| l.contains("waiting for a free lane")) {
+                std::thread::yield_now();
+            }
+            drop(held);
+        });
+        run_with(
+            Some(r.path()),
+            &names,
+            "origin/main",
+            &Fake(compiles),
+            &NoRelease,
+            &NoRegister,
+            1,
+            &AtomicBool::new(false),
+            &Extras {
+                starter: None,
+                lane_wait: Duration::from_secs(120),
+                poll: Duration::from_millis(5),
+                heartbeat: Duration::from_millis(1),
+                say: &say,
+                ..Extras::quiet()
+            },
+        )
+        .unwrap()
+        .0
+    });
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    let waiting = said.lines().into_iter().find(|l| l.contains("waiting for a free lane")).unwrap();
+    assert!(waiting.contains("pid "), "the holder is named by its pid: {waiting}");
+    assert!(waiting.contains("other-a, other-b"), "and by what it checks: {waiting}");
+}
+
+/// The wait is bounded by `--max`: past it the verdict is `not measured` and says how long it waited and behind whom.
+#[test]
+fn the_lane_wait_ends_at_max_and_says_so() {
+    let r = repo();
+    let _held = hold_all_lanes(&r, "branches: other");
+    let names = vec!["clean".to_string()];
+    let say = |_: &str| {};
+    let (report, _) = run_with(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &Fake(compiles),
+        &NoRelease,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+        &Extras {
+            starter: None,
+            lane_wait: Duration::from_millis(30),
+            poll: Duration::from_millis(5),
+            heartbeat: Duration::from_secs(3600),
+            say: &say,
+            ..Extras::quiet()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);
+    let line = flat(&report.text);
+    assert!(
+        line.contains("every one of the 4 lanes is held by another `merge ready-check` run"),
+        "{line}"
+    );
+    assert!(line.contains("waited") && line.contains("--max"), "{line}");
+}
+
+/// Decision 386: while a branch's rows are queued or running the run says so on a heartbeat (train bk's phase 1 printed nothing for
+/// 3 h), naming the branch and how long it has been in.
+#[test]
+fn a_branch_in_its_rows_is_said_on_a_heartbeat() {
+    let r = repo();
+    let said = Said::default();
+    let slow = Fake(|root: &Path| {
+        // the rows end once the heartbeat has been said (a real event)
+        while !SAID_PROGRESS.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        compiles(root)
+    });
+    SAID_PROGRESS.store(false, Ordering::SeqCst);
+    let names = vec!["clean".to_string()];
+    let say = |l: &str| {
+        if l.contains("still checking") {
+            SAID_PROGRESS.store(true, Ordering::SeqCst);
+        }
+        said.put(l);
+    };
+    let (report, _) = run_with(
+        Some(r.path()),
+        &names,
+        "origin/main",
+        &slow,
+        &NoRelease,
+        &NoRegister,
+        1,
+        &AtomicBool::new(false),
+        &Extras {
+            starter: None,
+            lane_wait: Duration::ZERO,
+            poll: Duration::from_millis(2),
+            heartbeat: Duration::from_millis(5),
+            say: &say,
+            ..Extras::quiet()
+        },
+    )
+    .unwrap();
+    assert_eq!(report.exit, Exit::Ok, "{}", report.text);
+    let beat = said.lines().into_iter().find(|l| l.contains("still checking")).unwrap();
+    assert!(beat.contains("clean"), "{beat}");
+}
+
+static SAID_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+/// Train bk: `merge ready-check` said "the trial was not measured (run null)" for three branches whose apps-on trials `ci trial-verdict`
+/// read as green (10112, 10122, 10125). It reads trials through that same reader (`member_trial::Real`, ER-22); what differed was the
+/// process: the reader answers `not-measured` when `GITEA_TOKEN` is not set, and the reason was not in the JSON the caller read. A green
+/// apps-on trial of the head reads green (the branch is `ok`), a reader that could not look says why, and a run with no token says so
+/// before it starts.
+#[test]
+fn a_green_apps_on_trial_of_the_head_reads_green_and_one_that_could_not_be_read_says_why() {
+    use crate::merge_check::member_rule54::state_from_trial;
+    let req: BTreeSet<String> = ["dyno".to_string()].into();
+    let green = |state: &str, code: i32, extra: serde_json::Value| {
+        let mut wire = json!({"ok": true, "state": state, "run": 10112, "branch": "chore/port-conformance-1"});
+        if let (Some(w), Some(e)) = (wire.as_object_mut(), extra.as_object()) {
+            w.extend(e.clone());
+        }
+        Ok(GateRun {
+            code: Some(code),
+            text: wire.to_string(),
+            wire: Some(wire),
+        })
+    };
+    assert_eq!(
+        state_from_trial(green("green", 0, json!({})), &req),
+        MemberState::Held {
+            run: Some(10112),
+            required: req.clone()
+        }
+    );
+    match state_from_trial(
+        green(
+            "not-measured",
+            6,
+            json!({"run": null, "why": "GITEA_TOKEN is not set, so the runs cannot be read"}),
+        ),
+        &req,
+    ) {
+        MemberState::NotHeld(why) => assert!(why.contains("GITEA_TOKEN is not set") && !why.contains("\"state\""), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(token_warning(None).is_some_and(|w| w.contains("GITEA_TOKEN is not set") && w.contains("not measured")));
+    assert!(token_warning(Some("")).is_some());
+    assert_eq!(token_warning(Some("t")), None);
 }

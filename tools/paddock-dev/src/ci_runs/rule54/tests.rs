@@ -289,6 +289,82 @@ fn a_teardown_stall_of_the_runner_is_an_infra_fault_that_is_rerunnable() {
     );
 }
 
+/// User decision 393: run 10237's `app spotter (windows-latest)` lost its runner (no end line in its log, no result record, the server lists
+/// the runner offline). Read through the fake runners API of the recording, the failed job is `infra: runner runner-3 lost`, so the red
+/// is worth its one rerun; the same job with the runner online is an unknown red and never rerun.
+#[test]
+fn a_job_that_lost_its_runner_is_an_infra_fault_that_is_rerunnable() {
+    let read = read_recorded("runner-lost", 10237);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "app spotter (windows-latest)");
+    assert_eq!(read.failed[0].fault, Fault::RunnerLost("runner-3".into()));
+    assert_eq!(read.failed[0].fault.to_string(), "infra: runner runner-3 lost");
+    assert!(infra_only(&read, "spotter", &register()));
+}
+
+/// Positive control (ER-33): without the runners list (or with the runner online) the same recording is an unknown red: never rerun.
+#[test]
+fn a_job_cut_short_with_its_runner_unknown_is_never_rerun() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    fake.remove_json("https://gitea.invalid/api/v1/admin/actions/runners?limit=50");
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "spotter", &register()));
+}
+
+#[test]
+fn a_lost_runner_is_rerun_once_and_the_second_attempt_decides() {
+    let lost = Fault::RunnerLost("win-1".into());
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 61 }]),
+        reads: VecDeque::from([
+            read_of(61, 1, "failure", vec![failed("app (windows-latest)", lost.clone())], false),
+            read_of(61, 2, "failure", vec![failed("app (windows-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    // One failed job lost its runner: that job alone is rerun, once (the one rerun path of decisions 388 and 393).
+    assert!(matches!(s.reruns.as_slice(), [(61, 1, Some(_))]), "{:?}", s.reruns);
+    assert!(
+        matches!(rows[0].verdict, Verdict::Red { .. }),
+        "never a pass without the rerun passing: {:?}",
+        rows[0]
+    );
+    assert!(
+        rows[0].reran.as_deref().is_some_and(|w| w.contains("infra: runner win-1 lost")),
+        "{:?}",
+        rows[0].reran
+    );
+}
+
+/// User decision 388, as the server answered: run 10149's `crate (ubuntu-latest, 1/3)` (its log ends `Job succeeded`, no failed step)
+/// and run 10144's `app dyno (ubuntu-latest, e2e-1)` (no log, every step "failed" in the same second) are Gitea's state disagreeing with
+/// the log: infra, so rule 54's one rerun applies to that job alone. Control: run 9795's Windows job, a failed step with a failure line
+/// in its log, stays a real failure.
+#[test]
+fn a_recorded_gitea_state_mismatch_is_infra_and_a_real_failure_is_not() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    for (shape, run, job) in [
+        ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)"),
+        ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)"),
+    ] {
+        let read = read_recorded(shape, run);
+        assert_eq!(read.failed.len(), 1, "{run}: {:?}", read.failed);
+        assert_eq!(read.failed[0].name, job, "{run}");
+        assert_eq!(read.failed[0].fault, mismatch, "{run}: {:?}", read.failed);
+        assert!(infra_only(&read, "pitcrew", &register()), "{run}");
+    }
+    let read = read_recorded("teardown-stall", 9795);
+    let real = read
+        .failed
+        .iter()
+        .find(|j| j.name == "paddock-dev (windows-latest)")
+        .expect("the Windows job");
+    assert_eq!(real.fault, Fault::Real, "a failed step with a failure line in its log is real");
+}
+
 /// Positive control: a green run in which no bundle job passed built nothing (an inactive app's plan job ends green); it is not green.
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
@@ -575,7 +651,7 @@ pub(super) struct Script {
     pub(super) sent: VecDeque<Sent>,
     pub(super) reads: VecDeque<RunRead>,
     pub(super) waits: VecDeque<Waited>,
-    pub(super) reruns: Vec<(u64, u64)>,
+    pub(super) reruns: Vec<(u64, u64, Option<u64>)>,
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
@@ -598,9 +674,9 @@ impl Ports for Script {
     fn window(&mut self, _expected: u32) -> Result<Option<String>, String> {
         Ok(self.window.clone())
     }
-    fn rerun_failed(&mut self, run: u64, after: u64) -> Result<(), String> {
+    fn rerun_failed(&mut self, run: u64, after: u64, job: Option<u64>) -> Result<(), String> {
         self.calls += 1;
-        self.reruns.push((run, after));
+        self.reruns.push((run, after, job));
         if self.rerun_fails {
             Err("the server refused".into())
         } else {
@@ -627,6 +703,7 @@ fn read_of(run: u64, attempt: u64, conclusion: &str, failed: Vec<FailedJob>, bun
 
 fn failed(name: &str, fault: Fault) -> FailedJob {
     FailedJob {
+        id: 7,
         name: name.into(),
         steps: vec!["Run actions/upload-artifact@v4".into()],
         fault,
@@ -699,9 +776,43 @@ fn an_infra_fault_is_rerun_once_and_the_second_attempt_decides() {
         ..Script::default()
     };
     let rows = go(&mut s, &["pitwall"]);
-    assert_eq!(s.reruns, [(21, 1)], "the failed jobs of that run, after attempt 1");
+    assert_eq!(s.reruns, [(21, 1, None)], "the failed jobs of that run, after attempt 1");
     assert_eq!(rows[0].verdict, Verdict::Green);
     assert!(rows[0].reran.is_some(), "the line says it was rerun: {}", rows[0].line());
+}
+
+/// User decision 388: one job whose Gitea state disagrees with its log is rerun alone (Gitea's per-job endpoint), not every failed job.
+#[test]
+fn a_state_mismatch_reruns_that_job_alone_once() {
+    let mismatch = Fault::Infra(crate::ci_runs::infra::STATE_MISMATCH_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 21 }]),
+        reads: VecDeque::from([
+            read_of(
+                21,
+                1,
+                "failure",
+                vec![failed("app dyno (ubuntu-latest, e2e-1)", mismatch.clone())],
+                false,
+            ),
+            read_of(21, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(21, 1, Some(7))], "job 7 alone, after attempt 1");
+    assert_eq!(rows[0].verdict, Verdict::Green);
+    // Control: the mismatch beside another infra fault reruns the run's failed jobs, as before.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 22 }]),
+        reads: VecDeque::from([
+            read_of(22, 1, "failure", vec![failed("a", mismatch), failed("bundle", INFRA)], false),
+            read_of(22, 2, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    go(&mut s, &["pitwall"]);
+    assert_eq!(s.reruns, [(22, 1, None)]);
 }
 
 #[test]
@@ -841,10 +952,15 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
         now: || 12 * 60,
     };
-    ports.rerun_failed(77, 1).unwrap();
+    ports.rerun_failed(77, 1, None).unwrap();
+    // One job alone: Gitea's per-job rerun of that run (user decision 388).
+    ports.rerun_failed(77, 1, Some(4242)).unwrap();
     assert_eq!(
         fake.posted(),
-        ["POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs"]
+        [
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/rerun-failed-jobs",
+            "POST https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/77/jobs/4242/rerun"
+        ]
     );
 }
 
@@ -958,6 +1074,7 @@ pub(super) fn required(apps: &[&str]) -> BTreeSet<String> {
 pub(super) fn no_history() -> History<'static> {
     History {
         earlier: Vec::new(),
+        tested: BTreeSet::new(),
         between: &|_, _| Err("no earlier tip".into()),
     }
 }
@@ -1069,6 +1186,92 @@ fn a_landing_asks_rule_54_only_when_the_train_reaches_an_app_with_a_release_work
         landing_state_with(dir.path(), TIP, &release, plan(&["dyno"]), &no_history()),
         S::Failed(_)
     ));
+}
+
+#[test]
+fn a_gates_off_pass_holds_for_an_app_the_counting_run_tested_and_for_no_other() {
+    use record::Rule54State as S;
+    // User decision 382: the train's counting ci.yml run tests the apps the train reaches, so an installer-only run (gates off) of such an
+    // app is held; an app whose tests did not run in it keeps needing its own gates-on run (ER-33).
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true)).collect();
+    let plan = Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let off = |app: &str| {
+        let mut r = row(app, Verdict::Green);
+        r.gates = false;
+        r
+    };
+    record::finish(dir.path(), TIP, &[off("dyno"), off("pitcrew")]).unwrap();
+    let with = |tested: &[&str]| History {
+        tested: required(tested),
+        ..no_history()
+    };
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&[])), S::NotHeld(w) if w.contains("gates off")),
+        "no tested app: gates off is not held"
+    );
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno"])), S::NotHeld(w) if w.contains("pitcrew") && !w.contains("dyno")),
+        "Pitcrew's tests did not run in the counting run"
+    );
+    assert_eq!(
+        landing_state_with(dir.path(), TIP, &release, plan.clone(), &with(&["dyno", "pitcrew"])),
+        S::Green
+    );
+    // A red or not-measured entry is never turned into a pass by the tested set.
+    record::finish(
+        dir.path(),
+        TIP,
+        &[off("dyno"), {
+            let mut r = row("pitcrew", Verdict::NotMeasured("x".into()));
+            r.gates = false;
+            r
+        }],
+    )
+    .unwrap();
+    assert!(
+        matches!(landing_state_with(dir.path(), TIP, &release, plan, &with(&["dyno", "pitcrew"])), S::NotHeld(w) if w.contains("did not measure"))
+    );
+}
+
+#[test]
+fn no_gates_and_the_default_plan_agree_on_the_apps_the_counting_run_tested() {
+    // The six apps of the real case: inactive at the tip, tested by its counting ci.yml run.
+    let six = ["dyno", "pitwall", "shell-demo", "spotter", "workbench-demo", "pitcrew"];
+    let targets: Vec<Target> = six.iter().map(|a| target(a, true).1).collect();
+    let (active, tested) = (required(&[]), required(&six));
+    assert!(!gates_on(&targets, &tested, false, false), "the default plan sets gates off");
+    assert!(
+        no_gates_refused(&targets, &active, &tested).is_empty(),
+        "--no-gates must not refuse what the default plan allows"
+    );
+    // Positive control: an inactive app the counting run did not test is still refused.
+    assert_eq!(
+        no_gates_refused(&targets, &active, &required(&six[..5])),
+        vec!["pitcrew".to_string()]
+    );
+    assert!(
+        no_gates_refused(&targets, &required(&six), &required(&[])).is_empty(),
+        "active apps stay allowed"
+    );
+}
+
+#[test]
+fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
+    let targets: Vec<Target> = ["dyno", "pitcrew"].iter().map(|a| target(a, true).1).collect();
+    let tested = |apps: &[&str]| required(apps);
+    assert!(gates_on(&targets, &tested(&[]), false, false), "nothing tested: gates on");
+    assert!(gates_on(&targets, &tested(&["dyno"]), false, false), "one of two tested: gates on");
+    assert!(
+        !gates_on(&targets, &tested(&["dyno", "pitcrew", "x"]), false, false),
+        "every target tested: installers only"
+    );
+    assert!(
+        gates_on(&targets, &tested(&["dyno", "pitcrew"]), true, false),
+        "--gates forces them on"
+    );
+    assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
+    assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
 }
 
 // ---- rule 54 for a member (decision 281) ----

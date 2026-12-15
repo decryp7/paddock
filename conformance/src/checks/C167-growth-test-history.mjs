@@ -1,7 +1,7 @@
-// C167 (ER-21 class "a test that needs the git history runs in a one-commit checkout": scripts/npm-audit.test.mjs's ER-46 growth test measures
+// C167 (ER-21 class "a test that needs the git history runs in a one-commit checkout": the ER-46 growth test of the npm audit allow list (it was scripts/npm-audit.test.mjs; since the port to `dev audit npm` it is check C195) measures
 // its allow list against the merge base and fails as `not measured: no merge base` when the job checked out one commit. Run 8327 (ci.yml's ui and
 // tools jobs, fixed by 138f8b879) and run 8807 (shell-demo-release.yml's gates job; workbench-demo-release.yml and publish.yml have the same step)).
-// A workflow job that runs those tests, by `npm run test:scripts` or `npm-audit.test` in a step's `run`, or by `./dev ci run <project> <phase>`
+// A workflow job that runs those tests, by `npm run test:scripts` in a step's `run`, or by `./dev ci run <project> <phase>`
 // whose phase in the project's `paddock.ci.json` runs them, needs (1) a `actions/checkout` step with `fetch-depth: 0` and (2) PADDOCK_BASE_REF,
 // in the job's `env` or the running step's `env` (the dispatch's base, else origin/main, as 138f8b879 set it).
 // ER-42: workflows are read through the `yaml` parser (as C111 does) and the contracts through their JSON, never by grepping text. Comment lines
@@ -12,7 +12,7 @@ import { BASE_REF_VAR } from '../util/baseline.mjs';
 
 export const SEVERITY = error;
 const FILE = /^\.gitea\/workflows\/[^/]+\.ya?ml$/;
-const GROWTH_TESTS = /\bnpm run test:scripts\b|\bnpm-audit\.test\b/;
+const GROWTH_TESTS = /\bnpm run test:scripts\b/;
 const DEV_CI_RUN = /(?:^|[\s;&|])\.\/dev ci run (\S+) (\S+)/;
 const FIX = `Give the job \`${BASE_REF_VAR}: \${{ inputs.base || 'origin/main' }}\` in its \`env\` and \`fetch-depth: 0\` on its actions/checkout step, as ci.yml's ui job does (138f8b879). Re-run: node conformance/bin/paddock-conformance.mjs --app paddock --root . --only C167`;
 
@@ -93,7 +93,7 @@ export default {
       for (const [id, job] of Object.entries(doc?.jobs ?? {})) {
         const problems = jobProblems(ctx, job);
         if (!problems.length) continue;
-        out.push(SEVERITY('C167', 21, file, 1, `job \`${id}\` runs scripts/npm-audit.test.mjs's growth test, which needs the git history, but lacks ${problems.join(' and ')}: it fails as "not measured: no merge base" (runs 8327, 8807)`, FIX));
+        out.push(SEVERITY('C167', 21, file, 1, `job \`${id}\` runs \`npm run test:scripts\`, tests that may need the git history, but lacks ${problems.join(' and ')}: it fails as "not measured: no merge base" (runs 8327, 8807)`, FIX));
       }
     }
     return out;
