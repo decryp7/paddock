@@ -1,6 +1,7 @@
 //! `./dev` stops at its start, with one line naming the cause, when the worktree root exists and cannot be read (user decision 421).
 //! The unit tests of `root_access` judge the verdict; this one runs the built binary, so it fails when the call in `cli.rs` is removed
 //! (ER-33). The root is a temporary folder named through `PADDOCK_WORKTREE_ROOT`, never a machine path (ER-62).
+// windows-twin: none: it makes a folder unreadable with mode 000; the pure verdict is unit-tested on every OS (root_access.rs)
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 #![cfg(unix)]
 
@@ -26,5 +27,8 @@ fn the_binary_stops_at_start_on_an_unreadable_worktree_root_with_one_line() {
     assert_ne!(out.status.code(), Some(0), "{text}");
     let lines: Vec<&str> = text.lines().filter(|l| l.contains("cannot be read")).collect();
     assert_eq!(lines.len(), 1, "one line names the cause: {text}");
-    assert!(lines[0].contains(&root.display().to_string()) && lines[0].contains("Privacy & Security"), "{text}");
+    assert!(
+        lines[0].contains(&root.display().to_string()) && lines[0].contains("Privacy & Security"),
+        "{text}"
+    );
 }
