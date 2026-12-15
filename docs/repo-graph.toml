@@ -147,6 +147,14 @@ files = ["docs/gates.toml"]
 reaches = ["project:paddock-dev", "project:conformance"]
 
 [[input]]
+# The two ui configs a paddock-dev test reads as text (tests/it/test_results_producers.rs: every Angular and Playwright config of the
+# tree adds the JSON results reporter, ui's included). The files keep their owner (ui); a change to them also plans paddock-dev's tests.
+name = "test-results-producer-configs"
+files = ["ui/angular.json", "ui/playwright.config.ts"]
+reaches = ["project:paddock-dev"]
+adds = true
+
+[[input]]
 name = "escape-register"
 files = ["docs/escape-register.toml"]
 reaches = ["project:paddock-dev"]
