@@ -97,21 +97,18 @@ fn a_git_slower_than_five_seconds_but_not_hung_still_gives_the_commit() {
         .answers(Actions::new().sleeps(std::time::Duration::from_secs(6)).stdout(SHA).exit(0))
         .install()
         .unwrap();
-    let path =
-        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())))
-            .unwrap();
     let script = repo().join("conformance/ci/build-env.mjs");
     let (a, b) = (dir.path().join("rust"), dir.path().join("node"));
     std::fs::write(&a, "").unwrap();
     std::fs::write(&b, "").unwrap();
     let rust = run(
-        crate::dev_bin::command().args(["ci", "build-env"]).env("PATH", &path),
+        crate::dev_bin::command().args(["ci", "build-env"]).path_first(&bin),
         None,
         &a,
         dir.path(),
     );
     let node = run(
-        paddock_testkit::TestCommand::new("node").arg(&script).env("PATH", &path),
+        paddock_testkit::TestCommand::new("node").arg(&script).path_first(&bin),
         None,
         &b,
         dir.path(),
