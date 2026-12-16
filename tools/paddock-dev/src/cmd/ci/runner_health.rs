@@ -5,7 +5,7 @@ use crate::cmd::{Flow, Io};
 pub const ORDER: u32 = 355;
 
 /// The runner health probe (user decision 412), run every 5 minutes by a LaunchAgent on the developer's Mac (docs/dev-setup.md,
-/// "Runner health alert"): reads each runner's status from the Gitea API (`GITEA_TOKEN`, never printed) and sends a macOS
+/// "Runner health alert"): reads each runner's status from the Gitea API (`PADDOCK_RUNNER_HEALTH_TOKEN`, never printed) and sends a macOS
 /// notification when a runner has been offline more than `--offline-minutes`. Exit 0 well, 5 a runner offline past the limit, 6 not measured.
 #[derive(clap::Args)]
 pub(crate) struct Args {

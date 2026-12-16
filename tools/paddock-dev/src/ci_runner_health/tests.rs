@@ -479,3 +479,101 @@ fn an_empty_runner_list_is_not_all_well_it_names_the_admin_scope() {
     let err = read_runners(&mut api, SERVER, TOKEN).expect_err("empty");
     assert!(err.contains("no runners") && err.contains("admin"), "{err}");
 }
+
+/// Review of feat/infra-server-family (P1-6, token least privilege): the probe runs from a LaunchAgent on the developer's Mac and reads
+/// its own token, never the agents' `GITEA_TOKEN` (which an integrator may hold with write scope).
+#[test]
+fn the_probe_reads_a_token_of_its_own_and_never_the_agents_gitea_token() {
+    let vars = |pairs: &'static [(&'static str, &'static str)]| {
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_string())
+    };
+    // Only the agents' token: not measured, and the message names the probe's own variable and no value.
+    let e = health_token(&vars(&[("GITEA_TOKEN", "agent-secret")])).unwrap_err();
+    assert_eq!(e.exit, Exit::NotMeasured);
+    assert!(e.message.contains("PADDOCK_RUNNER_HEALTH_TOKEN") && !e.message.contains("agent-secret"), "{}", e.message);
+    // Its own token is read.
+    assert_eq!(health_token(&vars(&[("PADDOCK_RUNNER_HEALTH_TOKEN", "probe-secret")])).unwrap(), "probe-secret");
+    assert_eq!(
+        health_token(&vars(&[("PADDOCK_RUNNER_HEALTH_TOKEN", "probe-secret"), ("GITEA_TOKEN", "agent-secret")])).unwrap(),
+        "probe-secret"
+    );
+    // The same value in both: the agents' token was copied over, so it is refused (it may hold write scope).
+    let e = health_token(&vars(&[("PADDOCK_RUNNER_HEALTH_TOKEN", "same"), ("GITEA_TOKEN", "same")])).unwrap_err();
+    assert_eq!(e.exit, Exit::NotMeasured);
+    assert!(e.message.contains("differ") && !e.message.contains("same\""), "{}", e.message);
+}
+
+/// The LaunchAgent's shell script, read out of the template (XML-unescaped) with the checkout placeholder filled in.
+#[cfg(unix)]
+fn launch_agent_script(checkout: &Path) -> String {
+    let text = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../templates/launchd/net.decryptology.paddock.runner-health.plist.template"
+    ))
+    .expect("the template");
+    let from = text.find("<string>d=").expect("the script") + "<string>".len();
+    let to = from + text[from..].find("</string>").expect("its end");
+    text[from..to]
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+        .replace("__PADDOCK_CHECKOUT__", &checkout.to_string_lossy())
+}
+
+/// Runs the script in a scratch home with a stand-in `./dev` (`dev_body`), notifier and keychain tool: its exit code and the notices sent.
+#[cfg(unix)]
+fn run_launch_agent(home: &Path, dev_body: &str) -> (Option<i32>, String, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let checkout = home.join("checkout");
+    std::fs::create_dir_all(&checkout).expect("mk");
+    let script = |name: &str, body: &str| {
+        let p = home.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).expect("write");
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        p
+    };
+    let dev = script("checkout/dev", &format!("echo \"$PADDOCK_RUNNER_HEALTH_TOKEN\" > '{}'\n{dev_body}", home.join("token-seen").display()));
+    assert!(dev.exists());
+    let notify = script("notify", &format!("echo \"$*\" >> '{}'", home.join("notices").display()));
+    let security = script("security", "echo keychain-token");
+    let out = std::process::Command::new("/bin/zsh")
+        .args(["-c", &launch_agent_script(&checkout)])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .env("PADDOCK_NOTIFY", &notify)
+        .env("PADDOCK_SECURITY", &security)
+        .output()
+        .expect("zsh");
+    (
+        out.status.code(),
+        std::fs::read_to_string(home.join("notices")).unwrap_or_default(),
+        std::fs::read_to_string(home.join("token-seen")).unwrap_or_default(),
+    )
+}
+
+/// Review of feat/infra-server-family (P2-7): the shell reported only a failed `cd`; a `./dev` that failed itself (a panic, a missing
+/// binary, exit 1) was silence. The probe's own answers (0 well, 5 needs attention: it notifies itself) are not repeated, anything else
+/// is told once per streak. The token comes from the keychain tool, not from the environment of the agent.
+#[cfg(unix)]
+#[test]
+fn the_launch_agent_reports_a_dev_that_failed_itself_once_and_hands_the_probe_its_own_token() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let marker = tmp.path().join("Library/Application Support/paddock-runner-health/probe-failed");
+    let (code, notices, token) = run_launch_agent(tmp.path(), "exit 101");
+    assert_eq!(code, Some(101));
+    assert!(notices.contains("failed (exit 101)"), "{notices:?}");
+    assert_eq!(token.trim(), "keychain-token", "the probe's token is read from the keychain tool in the shell");
+    assert!(marker.exists());
+    // The same failure again: no second notice.
+    let (_, again, _) = run_launch_agent(tmp.path(), "exit 101");
+    assert_eq!(again.lines().count(), 1, "{again:?}");
+    // The probe's own answers 5 and 0 are not the shell's to report, and clear the streak.
+    let (code, after, _) = run_launch_agent(tmp.path(), "exit 5");
+    assert_eq!((code, after.lines().count()), (Some(5), 1));
+    assert!(!marker.exists());
+    // Not measured (6, for example no token) is reported too.
+    let (code, notices, _) = run_launch_agent(tmp.path(), "exit 6");
+    assert_eq!(code, Some(6));
+    assert_eq!(notices.lines().count(), 2, "{notices:?}");
+}

@@ -5,7 +5,7 @@
 //!
 //! The decision is pure ([`step`]: the saved state, what the API said and the time in, the new state and the notices out); the API is
 //! the [`Http`] port, the notice the [`Notifier`] port and the state file a plain file written through a rename, so each is driven by a
-//! fake in a test (ER-14). The token is read from `GITEA_TOKEN` and travels in a header; no message, state file or notice holds it.
+//! fake in a test (ER-14). The token is read from `PADDOCK_RUNNER_HEALTH_TOKEN` (its own, never the agents' `GITEA_TOKEN`: [`health_token`]) and travels in a header; no message, state file or notice holds it.
 //! One notice per offline episode and one when the runner is back. When the API itself cannot be read for that long, the probe says so
 //! the same way (the pseudo runner [`API`]): a probe that cannot look must not read as "all well" (ER-33).
 
@@ -560,17 +560,39 @@ impl Probe<'_> {
     }
 }
 
+/// The variable the probe's token is read from: a token of its own (user decision of the review of feat/infra-server-family, P1-6).
+pub const TOKEN_VARIABLE: &str = "PADDOCK_RUNNER_HEALTH_TOKEN";
+
+/// The probe's token: `PADDOCK_RUNNER_HEALTH_TOKEN`, never `GITEA_TOKEN`. The probe needs `read:admin` (the instance's runners) and
+/// `read:repository` (the artifact read of the storage watch) and nothing that writes. Gitea has no endpoint that tells a token its own
+/// scopes (a token's list needs the owner's password), so the scopes cannot be checked here: docs/dev-setup.md says how to make it. What can
+/// be checked is refused: the same value as `GITEA_TOKEN` (an agent's token copied over, which an integrator holds with write scope).
+pub fn health_token(env: &dyn Fn(&str) -> Option<String>) -> Result<String, CliError> {
+    let token = env(TOKEN_VARIABLE).ok_or_else(|| {
+        CliError::new(
+            Exit::NotMeasured,
+            format!(
+                "::error::runner-health: {TOKEN_VARIABLE} is not set, so the runners cannot be read (GITEA_TOKEN is the agents' and is never used). Next step: docs/dev-setup.md, Mac CI runner, \"The token\"."
+            ),
+        )
+    })?;
+    if env("GITEA_TOKEN").is_some_and(|agent| agent == token) {
+        return Err(CliError::new(
+            Exit::NotMeasured,
+            format!(
+                "::error::runner-health: {TOKEN_VARIABLE} holds the same token as GITEA_TOKEN. Next step: make a token of its own that differs, with read:admin and read:repository only (docs/dev-setup.md)."
+            ),
+        ));
+    }
+    Ok(token)
+}
+
 /// `ci runner-health --once`. Exit 0 every runner is online or offline for less than the threshold, 5 a runner (or the API) is offline
 /// past it, 6 not measured (no token, no state folder).
 pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let server = crate::ci_server::resolve(Some(a.server.clone()), &env).map_err(CliError::failure)?;
-    let token = env("GITEA_TOKEN").ok_or_else(|| {
-        CliError::new(
-            Exit::NotMeasured,
-            "::error::runner-health: GITEA_TOKEN is not set, so the runners cannot be read. Next step: export a read token in ~/.zshenv (the LaunchAgent sources it).",
-        )
-    })?;
+    let token = health_token(&env)?;
     let state_path = a
         .state
         .clone()

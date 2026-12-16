@@ -592,9 +592,25 @@ afresh). Exit 0: all well; 5: a runner is offline past the limit; 6: not measure
 
 Nothing here is installed by an agent. To install it yourself:
 
-1. **The token.** `GITEA_TOKEN` must be exported in `~/.zshenv` (the same read token `./dev wait --ci-run` uses; it needs the `read:admin`
-   scope: the instance's runners are listed only there, and a list of none is reported as an error, never as all well). The LaunchAgent starts `/bin/zsh -c`, which reads `~/.zshenv` itself, so the plist holds
-   no token.
+1. **The token** (least privilege, review of feat/infra-server-family P1-6). The probe has a token of its own, `PADDOCK_RUNNER_HEALTH_TOKEN`;
+   it never reads `GITEA_TOKEN`, which is the agents' (read:repository) or the integrator's (write:repository) and stays so. It refuses to run when
+   both hold the same value. Make it yourself in Gitea (Settings > Applications > Generate New Token):
+   - name it `paddock-runner-health`, and give it only **`read:admin`** (the instance's runners are listed only there; a list of none is
+     reported as an error, never as all well) and **`read:repository`** (the storage watch reads one artifact); no `write:*` scope of any kind.
+     Gitea has no endpoint that tells a token its own scopes (listing tokens needs the owner's password), so the probe cannot check this:
+     the scopes you tick are the guarantee, and the limit is documented here, not enforced.
+   - Store it in the login Keychain, never in `~/.zshenv` or any file of a working tree. Run this once in a terminal of yours, which asks
+     for the token (it is not echoed and not in your shell history):
+     ```sh
+     security add-generic-password -a paddock-runner-health -s paddock-runner-health -U -w
+     ```
+     (`-w` last, with no value, makes `security` prompt for it.) The plist's shell reads it for each run with
+     `security find-generic-password -a paddock-runner-health -s paddock-runner-health -w` and hands it to the probe for that one command.
+     The first read may ask once to allow `security` access to the item: choose Always Allow.
+   - If you prefer a file instead of the Keychain: a `0600` file outside every working tree (for example under `~/Library/Application
+     Support/paddock-runner-health/`), read by the same line of the plist in place of `security ...` (`cat <file>`); never `~/.zshenv`, which
+     every shell and every agent process of yours reads.
+   - To rotate: make a new token, run the `security add-generic-password ... -U -w` line again, delete the old token in Gitea.
 2. **Try it once by hand** from the checkout whose `./dev` you keep (the main checkout): `./dev ci runner-health --once`. It prints one
    `runner <name>: online|offline` line per runner and exits 0.
 3. **Make the plist** (the two placeholders are your checkout and a log folder; `$PWD` is that checkout):
@@ -611,6 +627,8 @@ Nothing here is installed by an agent. To install it yourself:
    `tail ~/Library/Logs/paddock-runner-health/runner-health.log`.
 6. **Remove:** `launchctl bootout gui/$(id -u)/net.decryptology.paddock.runner-health`, then delete the plist and, if you want, the
    state folder.
+
+The plist's shell also tells you once, through the same notification, when `./dev` itself fails (any exit other than the probe's own 0 and 5: a panic, a missing token, a binary that is not built) and not only when it cannot enter the checkout; the next good run clears it (`probe-failed` beside the state file).
 
 `./dev` of that checkout starts the probe, so keep the checkout on a commit whose `./dev` is already built (a `./dev` whose inputs
 changed builds first, which a 5-minute schedule should not wait for): update it by hand now and then.

@@ -8,7 +8,11 @@
   Fill in the two placeholders (the install steps do it with sed) and copy the result to ~/Library/LaunchAgents/:
     __PADDOCK_CHECKOUT__  the folder of a Paddock checkout whose ./dev is kept (the main checkout)
     __LOG_FOLDER__        an existing folder for the probe's log (for example ~/Library/Logs/paddock-runner-health)
-  The token is not in this file: zsh reads ~/.zshenv, where GITEA_TOKEN is exported, before the command runs.
+  The token is not in this file and not in ~/.zshenv: the shell reads it from the login Keychain (item paddock-runner-health) into
+  PADDOCK_RUNNER_HEALTH_TOKEN for this one command (docs/dev-setup.md, "The token"). It is a token of its own with read scopes only; the
+  agents' GITEA_TOKEN is never used. The probe's exit 0 and 5 are its own answers; any other exit (a failed ./dev, a panic, a missing token)
+  is reported once by the shell, so a probe that cannot run is never silence (ER-33).
+  PADDOCK_NOTIFY and PADDOCK_SECURITY name the notifier and the keychain tool: a test seam only, unset here.
 -->
 <plist version="1.0">
 <dict>
@@ -18,7 +22,16 @@
   <array>
     <string>/bin/zsh</string>
     <string>-c</string>
-    <string>if cd "__PADDOCK_CHECKOUT__" 2&gt;/dev/null &amp;&amp; [ -x ./dev ]; then ./dev ci runner-health --once; exit $?; fi; m="$HOME/Library/Application Support/paddock-runner-health/disk-lost"; [ -e "$m" ] || { mkdir -p "${m%/*}" &amp;&amp; : &gt; "$m" &amp;&amp; /usr/bin/osascript -e 'display notification "dev disk access lost: re-grant in Privacy &amp; Security" with title "Paddock: dev disk access lost"'; }; exit 6</string>
+    <string>d="$HOME/Library/Application Support/paddock-runner-health"; mkdir -p "$d"
+note() { "${PADDOCK_NOTIFY:-/usr/bin/osascript}" -e "display notification \"$1\" with title \"Paddock: runner health\""; }
+if cd "__PADDOCK_CHECKOUT__" 2&gt;/dev/null &amp;&amp; [ -x ./dev ]; then
+  PADDOCK_RUNNER_HEALTH_TOKEN="$("${PADDOCK_SECURITY:-/usr/bin/security}" find-generic-password -a paddock-runner-health -s paddock-runner-health -w 2&gt;/dev/null)"; export PADDOCK_RUNNER_HEALTH_TOKEN
+  ./dev ci runner-health --once; rc=$?
+  case $rc in 0|5) rm -f "$d/probe-failed"; exit $rc;; esac
+  [ -e "$d/probe-failed" ] || { : &gt; "$d/probe-failed"; note "the probe itself failed (exit $rc): see runner-health.log"; }
+  exit $rc
+fi
+m="$d/disk-lost"; [ -e "$m" ] || { : &gt; "$m" &amp;&amp; note "dev disk access lost: re-grant in Privacy &amp; Security"; }; exit 6</string>
   </array>
   <key>StartInterval</key>
   <integer>300</integer>
