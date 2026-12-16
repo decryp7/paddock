@@ -246,8 +246,8 @@ mod start_check_exemption_tests {
     }
 
     /// The commands the original member's `run` answered before the start check (and `ci runner-health`, which reports the lost disk)
-    /// skip it; every other command runs it. The slot holder runs it too: `paddock_proc::note_inherited` (first line of `main`) makes its
-    /// `close_inherited` close just the descriptors it inherited, so the check's own file and pipe stay open.
+    /// skip it; every other command runs it. The slot holder runs it too; its `close_inherited` must close only the descriptors the process inherited, which
+    /// `paddock_proc::note_inherited` (first line of `main`) records. That change is `fix/paddock-proc-inherited-fds` (ER-56) and lands before this one.
     #[test]
     fn only_the_commands_with_a_contract_of_their_own_skip_the_start_check() {
         for exempt in [
