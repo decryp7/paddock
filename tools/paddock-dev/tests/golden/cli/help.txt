@@ -1263,7 +1263,7 @@ Options:
 === wait
 Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops
 
-Usage: dev wait [OPTIONS] --max <DURATION> <--plock <NAME>|--pid <PID>|--file <PATH>|--run <LOG>|--ci-run <ID>>
+Usage: dev wait [OPTIONS] --max <DURATION> <--plock <NAME>|--pid <PID>|--file <PATH>|--run <LOG>|--ci-run <ID>|--until <TIME>>
 
 Options:
       --json                 Write exactly one JSON object to standard output (errors included)
@@ -1273,6 +1273,7 @@ Options:
       --line <REGEX>         The regular expression a line of --file must match
       --run <LOG>            Until the throttled command with this run log has ended (throttle's final record of the log: exit code, seconds, ran or hung)
       --ci-run <ID>          Until this Gitea Actions run completes (the token is read from GITEA_TOKEN)
+      --until <TIME>         Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): the end of a quiet window
       --max <DURATION>       The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends
       --interval <DURATION>  How often to look (default 2s; 15s for --ci-run)
       --include-past         Also accept a matching line that is already in the file (default: only lines written after the wait began)
