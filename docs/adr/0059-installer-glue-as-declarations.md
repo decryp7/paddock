@@ -26,7 +26,7 @@
 - Landed on main 2026-12-16 (ADR 0096: an accepted text lands on main), copied unchanged from `local docs/installer-declarative-adr` at `4f5e7d215f463ad93fb66ff356bee250dd1c661c` (ADR 0091 evidence head); the evidence heads below are those of the text's own date.
 - Date: 2026-11-08
 - Related:
-  - Family ADR [0053](0053-per-machine-windows-installs.md) (per-machine Windows installs; its amendment 1 on
+  - Family ADR 0053 (per-machine Windows installs, whose text is on `origin/docs/dyno-adr-0027-per-machine` and not yet on main, 2026-12-16; its amendment 1 on
     `docs/dyno-adr-0053-amend1`): this record changes how the app's own steps of §2 ("the app's own steps go between them")
     are written, adds `paddock-setup run`, and extends §8's check C91. Everything else in 0053 stands.
   - Pitwall ADR 0024 (per-machine Windows install, on `pitwall/1.1-b6c`): its "Pitwall's own step" row and the VM rows PW-3,
