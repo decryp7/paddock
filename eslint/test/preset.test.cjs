@@ -53,6 +53,19 @@ export class BadComponent {
   }
 });
 
+test('the preset flags an effect that calls the backend and reads what a command sets (decision 430)', async () => {
+  const racy = `import { effect, signal } from '@angular/core';
+export class Tail {
+  private backend = inject(DebriefBackend);
+  on = signal(false);
+  async set(on: boolean) { await this.backend.setLive(on); this.on.set(on); }
+  e = effect(() => { if (this.on()) void this.backend.setLive(true); });
+}
+`;
+  const found = await lint({ 'src/app/tail.ts': racy });
+  assert.ok(found.some((f) => f.endsWith('paddock/effect-pending-command')), found.join(', '));
+});
+
 test('patchState may be imported in a store file and in a spec, not elsewhere', async () => {
   const code = "import { patchState } from '@ngrx/signals';\nexport const f = patchState;\n";
   assert.deepEqual(await lint({ 'src/app/x.store.ts': code, 'src/app/x.spec.ts': code }), []);

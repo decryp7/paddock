@@ -1,4 +1,5 @@
 import { computed, DestroyRef, effect, inject, Injectable, signal, untracked } from '@angular/core';
+import { CommandQueue } from '@decryp7/paddock-ui';
 import { LiveOptions, LiveState, TailReport } from '../core/api.types';
 import { DebriefBackend } from '../core/backend';
 import { describeError, Logger } from '../core/logger';
@@ -49,20 +50,29 @@ export class LiveTail {
   private sink: LiveSink | null = null;
   /** Bumped by every user change (on/off, settings), so a late `live_state` answer does not undo it. */
   private changes = 0;
-  /** `set_live(false)` has been sent and not answered: `enabled` is still true, but nothing may tell the engine "on" again meanwhile. */
-  private stopping = false;
+  /**
+   * Every `set_live` goes through this queue, one at a time (user decision 430). `enabled` changes inside the command that answers
+   * it, so while a command is pending nothing reads a half-way state: the effect below waits for `pending` (a source that appears
+   * while `set_live(false)` is unanswered used to make it send "on" after the "off").
+   */
+  private readonly commands = new CommandQueue();
+  /** "On" and "off" are setters: of several waiting calls the newest wins. The settings are another setter on the same queue. */
+  private readonly setOn = this.commands.setter((on: boolean) => this.apply(on));
+  private readonly applyOptions = this.commands.setter((options: LiveOptions) => this.applySettings(options));
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.unsubscribe?.());
     void this.restore();
     // Files opened while live is on must be watched too: the engine asks to call set_live again.
     effect(() => {
-      const count = this.store.summary()?.sources.length ?? 0;
-      untracked(() => {
-        if (this.enabled() && !this.stopping && count !== this.watchedSources) {
-          this.watchedSources = count;
-          void this.backend.setLive(true, this.options()).catch((e) => this.fail(e));
-        }
+      this.commands.whenIdle(() => {
+        const count = this.store.summary()?.sources.length ?? 0;
+        untracked(() => {
+          if (this.enabled() && count !== this.watchedSources) {
+            this.watchedSources = count;
+            void this.commands.run(() => this.backend.setLive(true, this.options())).catch((e) => this.fail(e));
+          }
+        });
       });
     });
   }
@@ -80,8 +90,10 @@ export class LiveTail {
     return this.store.dataVersion() === this.liveVersion;
   }
 
+  /** Flips live tail: "on" or "off" is read when the command's turn comes, after the earlier commands are answered. */
   toggle(): Promise<void> {
-    return this.set(!this.enabled());
+    this.changes++;
+    return this.commands.run(() => this.apply(!this.enabled()));
   }
 
   /** Turns live tail on for a feature that needs it; rejects with the reason when it could not start. */
@@ -121,9 +133,15 @@ export class LiveTail {
     }
   }
 
-  async set(on: boolean): Promise<void> {
-    if (on === this.enabled()) return;
+  /** Turns live tail on or off. The newest of several calls made while the engine is busy wins (`CommandQueue.setter`). */
+  set(on: boolean): Promise<void> {
     this.changes++;
+    return this.setOn(on);
+  }
+
+  /** The command behind `set` and `toggle`; runs in the queue, so `enabled` is the answer of every earlier command. */
+  private async apply(on: boolean): Promise<void> {
+    if (on === this.enabled()) return;
     this.error.set(null);
     try {
       if (on) {
@@ -133,13 +151,7 @@ export class LiveTail {
       } else {
         this.unsubscribe?.();
         this.unsubscribe = null;
-        // A source that appears before the engine answers (a rotated file) must not make the effect above send "on" after this "off".
-        this.stopping = true;
-        try {
-          await this.backend.setLive(false);
-        } finally {
-          this.stopping = false;
-        }
+        await this.backend.setLive(false);
       }
       this.enabled.set(on);
       this.logger.info('ui.live', on ? 'Live tail on' : 'Live tail off');
@@ -158,6 +170,11 @@ export class LiveTail {
     if (JSON.stringify(options) === JSON.stringify(this.options())) return;
     this.changes++;
     this.options.set(options);
+    await this.applyOptions(options);
+  }
+
+  /** The command behind `setOptions`; runs in the queue, so "on" is the state after every earlier command was answered. */
+  private async applySettings(options: LiveOptions): Promise<void> {
     if (!this.enabled()) return;
     this.error.set(null);
     try {

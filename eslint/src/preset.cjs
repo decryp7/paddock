@@ -58,6 +58,8 @@ function preset(options) {
         'paddock/onpush-explicit': 'error',
         'paddock/no-zone': 'error',
         'paddock/effect-state': 'error',
+        // Decision 430: an effect that calls the backend does not read what a pending command sets, outside a CommandQueue.
+        'paddock/effect-pending-command': 'error',
         'paddock/signal-read-before-await': 'error',
         'paddock/store-rules': ['error', options.storeFlagsAllowedIn ? { allowFlagsIn: options.storeFlagsAllowedIn } : {}],
         'paddock/no-raw-style-values': 'error',

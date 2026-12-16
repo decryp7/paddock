@@ -6,6 +6,7 @@ module.exports = {
   'onpush-explicit': require('./onpush-explicit.cjs'),
   'no-zone': require('./no-zone.cjs'),
   'effect-state': require('./effect-state.cjs'),
+  'effect-pending-command': require('./effect-pending-command.cjs'),
   'signal-read-before-await': require('./signal-read-before-await.cjs'),
   'dialog-load-tracked': require('./dialog-load-tracked.cjs'),
   'store-rules': require('./store-rules.cjs'),

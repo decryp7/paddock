@@ -800,3 +800,18 @@ that no test needs to set (a hang detector, a log's elapsed time, a unique name)
 A check for it (user decisions 358 and 363; not built yet) follows once the remaining reads are migrated, in area branches, and lands as a blocking check with zero findings
 (rule 118, user decision 375); until then new code uses the port. *Why:* nightly 10023 ran a rule 54 test at
 21:08 UTC, inside the 20:30 to 22:30 quiet window the code under test refuses, and both tries failed ([lessons.md](lessons.md)). Status: in force.
+
+## A command to the backend is sent through the resource's queue (user decision 430, 2026-12-16)
+NEW-async-command. **An effect or a draw never reacts to a state while a command it sent is still waiting for its answer. Commands that
+change one backend resource go through one `CommandQueue` of `@decryp7/paddock-ui`, one at a time; the state a command changes is set inside
+the command, and an effect that calls the backend reads that state inside `queue.whenIdle(...)`** (user decision 430; ER-21, ER-22, ER-28,
+ER-44). A setter ("live on", "poll every 2 s") is `queue.setter(apply)`, so the newest waiting value wins; a failure is the promise's
+rejection and `queue.error`, never swallowed. `paddock/effect-pending-command` (an error in the preset, landed at zero findings, rule 118)
+flags an `effect()` that calls the backend and reads a signal that another function of its class sets while it calls the backend, outside
+`whenIdle`, `run` or `setter` of a `CommandQueue` made in the file; a site that cannot be migrated yet is an entry of the project's
+`eslint-suppressions.json` (a list that only shrinks, C139; growth needs the user). It reads one class at a time and names the receiver
+by its name (`backend`, `*Backend`, `*Port`): a state read through a `computed`, a command sent from a helper outside the class and a queue
+passed in are its blind spots, and a review reads them. *Why:* Debrief's `LiveTail.set(false)` awaited `set_live(false)` while `enabled()`
+was still true; a rotated file changed the source count in that window and the effect that keeps new files watched told the engine "on"
+after the "off" (rule 54 run 10394, WebKit; fixed first with a flag, `e855c03689`, then by the queue), after the live-tail WebKit flake
+family of 2026-11-18 ([lessons.md](lessons.md)). Status: in force.

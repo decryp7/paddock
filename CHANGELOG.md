@@ -4,6 +4,11 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `CommandQueue` in `@decryp7/paddock-ui` and the lint rule `paddock/effect-pending-command` (user decision 430, rule NEW-async-command; ER-21)
+- New: `CommandQueue` (`@decryp7/paddock-ui`, `src/lib/command-queue.ts`): per backend resource, one command at a time (`run`), `pending` and `error` signals, `setter(apply)` where the newest waiting value wins and every caller gets the outcome of the command sent, and `whenIdle(fn)` for an effect, which reads nothing while a command is pending and runs again after the answer. A failure rejects the command's promise and stays in `error`; the next command still goes out.
+- New rule `paddock/effect-pending-command` (an error in `preset()`, landed at zero findings, rule 118): an `effect()` that calls the backend and reads a signal that a function of its class sets while it calls the backend, outside `whenIdle`, `run` or `setter` of a `CommandQueue`. The receiver check is shared with `no-backend-call-in-loop` (`eslint/src/backend-receiver.cjs`).
+- Debrief: `LiveTail` sends every `set_live` through a `CommandQueue`; the stopping flag of `e855c03689` is gone. `toggle()` reads "on" when its turn comes, so a second click while the engine answers no longer starts live tail twice.
+
 ### C175 blocks (decision 373)
 - C175 (a `PADDOCK_` variable is named by its declaration in paddock-ci-config, never by a string literal in tools/paddock-dev) is a gate. The 187 literal names were migrated to `declared::PADDOCK_*.name` in five branches; `set_in_child` names a declared variable for a child process; `input_hash` takes the embedded hash from a file `build.rs` writes to OUT_DIR (`option_env!` takes only a literal). First green run: ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12).
 

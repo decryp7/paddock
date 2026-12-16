@@ -89,3 +89,5 @@ export { PdPathText } from './lib/path-text';
 export { PdCopyMenu, PdCopyMenuHost, type PdCopyMenuState } from './lib/copy-menu';
 export { copyText } from './lib/clipboard';
 export { PdClock, PD_CLOCK_INTERVAL, PD_CLOCK_SOURCE } from './lib/clock';
+// One command at a time per backend resource, with `pending` for effects (user decision 430).
+export { CommandQueue } from './lib/command-queue';

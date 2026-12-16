@@ -252,6 +252,48 @@ describe('LiveTail', () => {
     expect(setLive.mock.calls.map((c) => c[0]), 'the last thing the engine was told is off').toEqual([false]);
   });
 
+  // User decision 430: the commands to the engine go one at a time, in order, and "on or off" is read when a command's turn comes.
+  /** `setLive` answers only when the test says, in the order it was asked. */
+  function unansweredSetLive(backend: MockBackend) {
+    const answers: (() => void)[] = [];
+    const setLive = vi.spyOn(backend, 'setLive').mockImplementation(() => new Promise<number>((resolve) => answers.push(() => resolve(0))));
+    return { setLive, answer: (i: number) => (answers[i] ?? (() => { throw new Error(`set_live was not asked ${i + 1} times`); }))() };
+  }
+
+  it('turns live off after it when the button is pressed again before the engine has answered the "on"', async () => {
+    const { backend, live } = await setup();
+    const engine = unansweredSetLive(backend);
+    const first = live.toggle();
+    const second = live.toggle(); // read as "off": the first command's answer is still to come
+    await settle();
+    expect(engine.setLive.mock.calls.map((c) => c[0]), 'one command at a time').toEqual([true]);
+    engine.answer(0);
+    await settle();
+    expect(live.enabled()).toBe(true);
+    engine.answer(1);
+    await Promise.all([first, second]);
+    expect(live.enabled()).toBe(false);
+    expect(engine.setLive.mock.calls.map((c) => c[0])).toEqual([true, false]);
+  });
+
+  it('sends only the newest of the on and off requests that wait behind a busy engine', async () => {
+    const { backend, live } = await setup();
+    const engine = unansweredSetLive(backend);
+    const first = live.set(true);
+    await settle();
+    const calls = [live.set(false), live.set(true), live.set(false)];
+    await settle();
+    engine.answer(0);
+    await first;
+    await settle();
+    // The waiting off, on and off are one request, the last: off.
+    expect(engine.setLive.mock.calls.map((c) => c[0])).toEqual([true, false]);
+    engine.answer(1);
+    await Promise.all(calls);
+    expect(live.enabled()).toBe(false);
+    expect(engine.setLive).toHaveBeenCalledTimes(2);
+  });
+
   it('routes reports to a connected sink instead of refreshing, until disconnected', async () => {
     const { backend, store, live } = await setup(new MockBackend({ latency: false, dataset: tinyDataset, liveMs: 100000 }));
     let notify!: (report: null) => void;

@@ -21,6 +21,7 @@ as Debrief's two accessibility rules), `dialogStores` (globs of the stores a dia
 | `paddock/onpush-explicit` | 27 | `changeDetection: ChangeDetectionStrategy.OnPush` is written out; `Eager`/`Default` needs a comment |
 | `paddock/no-zone` | 27, 38 | no `zone.js`, no `provideZoneChangeDetection`, no `fakeAsync`/`tick`/`waitForAsync` |
 | `paddock/effect-state` | 28 | an effect that writes state has an `// effect-state: <reason>` comment above it |
+| `paddock/effect-pending-command` | decision 430 | an `effect()` that calls the backend and reads a signal that a command of its class sets (a function that sets it and calls the backend) outside `queue.whenIdle` / `queue.run` / `queue.setter` of a `CommandQueue` (`@decryp7/paddock-ui`) is a race with the command's answer. No opt-out comment: a site that is not migrated yet is an entry of `eslint-suppressions.json` (a list that only shrinks) |
 | `paddock/signal-read-before-await` | 29 | `this.<signal>()` after the first `await` (class fields from `signal`, `computed`, `input`, ...); `// after-await:` marks a race guard |
 | `paddock/store-rules` | 30, 31, 32 | no `loading`/`error` flags in `withState`; `signalStore` in `*.store.ts`, `protectedState` on; `providedIn: 'root'` needs `// app-wide:`; at most two injected stores |
 | `no-restricted-imports` (preset) | 31 | `patchState` only in `*.store.ts`, shared store features and specs |
