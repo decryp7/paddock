@@ -25,6 +25,7 @@ out=${GITHUB_ENV:?GITHUB_ENV is not set}
 case "$name" in *[!A-Za-z0-9._-]*) echo "::error::build-folder: the name '$name' may only hold letters, digits, '.', '_' and '-'"; exit 1 ;; esac
 ws=$(cd "$ws" && pwd)
 config="$ws/.cargo/config.toml"
+# probe-quiet: a missing config reads as no include, and the branch writes it
 if ! grep -Eq '^include = \[.*\{ *path *= *"ci\.toml", *optional *= *true *\}' "$config" 2>/dev/null; then
   echo "::error::build-folder: $config must include the job's build folder: include = [{ path = \"ci.toml\", optional = true }]"
   exit 1

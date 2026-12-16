@@ -271,6 +271,13 @@ pub fn command(root: Option<PathBuf>, dry_run: bool, follow_up: bool) -> Result<
                 .args(["rev-parse", "--show-toplevel"])
                 .output()
                 .map_err(|e| fail(format!("git could not be started: {e}")))?;
+            if !out.status.success() {
+                return Err(fail(format!(
+                    "`git rev-parse --show-toplevel` failed ({}): {}. Next step: run it inside the repository, or pass --root.",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr).trim()
+                )));
+            }
             PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
         }
     };

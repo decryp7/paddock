@@ -1608,8 +1608,10 @@ jobs:
           # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
           # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
           source="host folder"
+          # probe-quiet: no matching line is the answer: the source is then `host folder`, a label of the job summary
           line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
           [ -z "$line" ] || source="downloaded"
+          # probe-quiet: no matching line is the answer: the source stays what the lines above set, a label of the job summary
           built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
           [ -z "$built" ] || { source="built"; line=$built; }
           if [ -n "$line" ]; then

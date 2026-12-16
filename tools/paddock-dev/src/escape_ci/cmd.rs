@@ -41,11 +41,19 @@ pub fn record_for(
     }
 }
 
+/// How a git command that did not succeed ended, with the last of its standard error (ER-27); `None` when it succeeded.
+fn git_failure(what: &str, status: std::process::ExitStatus, stderr: &[u8]) -> Option<String> {
+    (!status.success()).then(|| format!("{what} failed ({status}): {}", String::from_utf8_lossy(stderr).trim()))
+}
+
 /// The commit time of `rev`.
 fn commit_time(root: &Path, rev: &str) -> Result<i64, String> {
     let mut cmd = crate::git_env::git();
     cmd.arg("-C").arg(root).args(["log", "-1", "--format=%ct", rev, "--"]);
     let o = cmd.output().map_err(|e| format!("git log: {e}"))?;
+    if let Some(why) = git_failure("git log", o.status, &o.stderr) {
+        return Err(why);
+    }
     String::from_utf8_lossy(&o.stdout)
         .trim()
         .parse()
@@ -77,12 +85,18 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
             .arg(root)
             .args(["rev-parse", "--verify", &format!("{}^{{commit}}", req.head)]);
         let o = head.output().map_err(|e| format!("git rev-parse: {e}"))?;
+        if let Some(why) = git_failure("git rev-parse (head)", o.status, &o.stderr) {
+            return Err(why);
+        }
         let commit = String::from_utf8_lossy(&o.stdout).trim().to_string();
         let base = match &req.base {
             Some(b) => {
                 let mut c = crate::git_env::git();
                 c.arg("-C").arg(root).args(["rev-parse", "--verify", &format!("{b}^{{commit}}")]);
                 let o = c.output().map_err(|e| format!("git rev-parse: {e}"))?;
+                if let Some(why) = git_failure("git rev-parse (base)", o.status, &o.stderr) {
+                    return Err(why);
+                }
                 Some(String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|s| crate::escape::valid_commit(s))
             }
             None => None,

@@ -30,8 +30,9 @@
 //! function; an `.output()` passed whole to a helper; a receiver that is not `std::process::Command` but has an `.output()` method; a script
 //! run through a here-document or `eval`. A finding is a place to read, not a proof.
 //!
-//! **Report-only (warnings, mode report-only; ER-41)** until its first green run on the real tree, recorded in docs/gates.toml
-//! (`[[report_only]]` C191), review 2026-12-20. Lists only shrink (ER-46): no baseline; the waivers are in the source, with their reasons.
+//! **Blocking (mode gate; ER-41)** since its first green run on the real tree (first green run: the CI run of the train that lands this, recorded at landing), branch chore/gates-review-deadline-c: 64 sites
+//! (decision 291 landed it with 69 warnings) fixed or waived with a reason; `./dev conformance --only C191` found none. It was report-only
+//! until then (register entry removed from docs/gates.toml). Lists only shrink (ER-46): no baseline; the waivers are in the source, with their reasons.
 //! Rust host only.
 
 use super::finding::Finding;
@@ -624,7 +625,7 @@ impl Check for C191 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {

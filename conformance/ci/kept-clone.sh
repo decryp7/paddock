@@ -101,6 +101,7 @@ ws="$(cd "$GITHUB_WORKSPACE" && pwd -P)"
 sha="$(g -C "$ws" rev-parse HEAD)"
 url="$(g -C "$ws" remote get-url origin)"
 # The checkout's credential header, passed through the environment (git >= 2.31), never on a command line.
+# probe-quiet: git config answers 1 when no such header is set, which is the normal case: the empty header is the answer
 header="$(gq -C "$ws" config --local --get-regexp '^http\..*\.extraheader$' 2>/dev/null | head -n 1 | cut -d' ' -f2- || true)"
 if [ -n "$header" ]; then
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraheader GIT_CONFIG_VALUE_0="$header"
@@ -126,13 +127,13 @@ stable="$(cat "$scratch/out")"
 # --- the clone ---------------------------------------------------------------------------------------------------------------------
 healthy() { # exit 0 when the kept folder holds a usable clone of this repository
   [ -f "$stable/.git/paddock-kept-clone" ] && gq -C "$stable" rev-parse --git-dir >/dev/null 2>&1 &&
-    [ "$(gq -C "$stable" config remote.origin.url 2>/dev/null)" = "$url" ]
+    [ "$(gq -C "$stable" config remote.origin.url)" = "$url" ]
 }
 # foreign_key: prints the first local config key outside the allow-list (what git itself writes for a partial, shallow clone, the
 # remote, and the sparse settings this script sets); empty when there is none. A key such as core.autocrlf, core.fsmonitor,
 # core.sshCommand, credential.helper or an include changes what a git command does, so the clone that carries one is not reused.
 foreign_key() {
-  gq -C "$stable" config --local --list 2>/dev/null | cut -d= -f1 | tr 'A-Z' 'a-z' | grep -Ev \
+  gq -C "$stable" config --local --list | cut -d= -f1 | tr 'A-Z' 'a-z' | grep -Ev \
     '^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|sparsecheckout|sparsecheckoutcone)|extensions\.(partialclone|objectformat)|remote\.origin\.(url|fetch|tagopt|promisor|partialclonefilter)|branch\.[^.=]+\.(remote|merge))$' |
     sed -n 1p || true
 }
@@ -142,7 +143,7 @@ sanitize() {
     safe_rm "$stable/.git" "$stable/.git/refs/replace"
 }
 clone_kib() { # the clone's object size in KiB
-  gq -C "$stable" count-objects -v 2>/dev/null | awk '/^(size|size-pack): / { k += $2 } END { printf "%d", k }'
+  gq -C "$stable" count-objects -v | awk '/^(size|size-pack): / { k += $2 } END { printf "%d", k }'
 }
 mode=reused
 # A tag run (FRESH=true) never reuses a clone shared with branch jobs: its objects are not trusted, the release is built from a new one.
