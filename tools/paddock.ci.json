@@ -4,13 +4,13 @@
     "node --test tools/test/*.test.mjs"
   ],
   "scripts": [
-    "node --test scripts/new-app.test.mjs scripts/npm-audit.test.mjs scripts/coverage-gate.test.mjs scripts/demo/*.test.mjs scripts/shell-demo/*.test.mjs"
+    "node --test scripts/new-app.test.mjs scripts/demo/*.test.mjs scripts/shell-demo/*.test.mjs"
   ],
   "hooks": [
     "bash .claude/hooks/run-tests.sh"
   ],
   "svg-drift": [
-    "node scripts/svg-drift.mjs"
+    "./dev svg-drift"
   ],
   "graph": {
     "tests": {

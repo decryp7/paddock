@@ -60,6 +60,9 @@ pub const PASS: &[&str] = &[
     "DOCKER*",
     "PADDOCK_*",
     "HEAVY_*",
+    // The marker of the `throttle` slot this process runs in: a row's own `throttle run` runs inside it instead of queueing behind
+    // its parent (ER-43, decision 418). It reached rows only through the legacy `HEAVY_HELD` before.
+    "THROTTLE_HELD",
     "XWIN_*",
     "SCCACHE_*",
     "NODE_*",

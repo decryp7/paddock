@@ -10,6 +10,7 @@
   "touched" test is strict in the interim and at ER-12's feature level after WP-3b (§6, the user's decision); cancelled runs, whole-tree
   runs, `templates/**` and the escape records' retention (§6, §8); and content detection as an aid (D14, the user's addition). Cost: the user approved the increase over 8 days on 2026-11-23 "as long as it fixes the root cause once and for all", so
   the scope is the complete one (§14 says how each instance becomes impossible or checked).
+- Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
 - Date: 2026-11-23
 - Related: ER-20 (bulk work, spawn budgets), ER-21 (a recurring class gets a redesign), ER-22 (share first; a value another
   module decides is read from it), ER-15 and ER-49 (a smoke or partial run is never complete; test a commit once), ER-37 (common

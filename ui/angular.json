@@ -23,6 +23,8 @@
           "options": {
             "tsConfig": "projects/paddock-ui/tsconfig.spec.json",
             "runner": "vitest",
+            "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-paddock-ui.json" }]],
+            "runnerConfig": "vitest-base.config.mts",
             "coverageReporters": ["text-summary", "text", "lcov"],
             "coverageExclude": ["**/*.spec.ts", "**/test-setup.ts", "**/public-api.ts"],
             "setupFiles": ["projects/paddock-ui/src/test-setup.ts"]
@@ -42,7 +44,7 @@
             "browser": "projects/gallery/src/main.ts",
             "polyfills": ["@angular/localize/init"],
             "tsConfig": "projects/gallery/tsconfig.app.json",
-            "styles": ["projects/paddock-ui/css/fonts.css", "projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "projects/gallery/src/styles.css"]
+            "styles": ["projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "projects/gallery/src/styles.css"]
           },
           "configurations": {
             "production": {
@@ -76,7 +78,7 @@
             "browser": "projects/shell-demo/src/main.ts",
             "polyfills": ["@angular/localize/init"],
             "tsConfig": "projects/shell-demo/tsconfig.app.json",
-            "styles": ["projects/paddock-ui/css/fonts.css", "projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "projects/shell-demo/src/styles.css"]
+            "styles": ["projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "projects/shell-demo/src/styles.css"]
           },
           "configurations": {
             "production": {
@@ -111,7 +113,7 @@
             "polyfills": ["@angular/localize/init"],
             "tsConfig": "projects/workbench-demo/tsconfig.app.json",
             "assets": [{ "glob": "**/*", "input": "projects/workbench-demo/public" }],
-            "styles": ["projects/paddock-ui/css/fonts.css", { "input": "projects/paddock-ui/css/fonts.css", "bundleName": "paddock-fonts", "inject": false }, "projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "dockview/dist/styles/dockview.css",
+            "styles": ["projects/paddock-ui/css/paddock.css", "projects/paddock-ui/css/controls.css", "projects/paddock-ui/css/material.css", "dockview/dist/styles/dockview.css",
               "projects/workbench-demo/src/styles.css"]
           },
           "configurations": {
@@ -134,7 +136,7 @@
         },
         "test": {
           "builder": "@angular/build:unit-test",
-          "options": { "tsConfig": "projects/workbench-demo/tsconfig.spec.json", "runner": "vitest", "setupFiles": ["projects/workbench-demo/src/test-setup.ts"] }
+          "options": { "tsConfig": "projects/workbench-demo/tsconfig.spec.json", "runner": "vitest", "runnerConfig": "vitest-base.config.mts", "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-workbench-demo.json" }]], "setupFiles": ["projects/workbench-demo/src/test-setup.ts"] }
         }
       }
     }

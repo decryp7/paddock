@@ -34,7 +34,9 @@ on:
   # after the nightly's longest run (05:30 + 123 min = 07:33); it still yields to a train. There is no daily run that ends with only its plan
   # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    # Nightly again (user decision 431, 2026-12-16: the product apps' release builds run once a night on main during the foundation phase; it
+    # was weekly since decision 193). Same time of day, 08:03 UTC+8, after the nightly's longest run; `max-gap-hours` below follows.
+    - cron: "3 0 * * *" # 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -131,13 +133,13 @@ jobs:
           saved: n/a
 
       # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a nightly workflow again since decision 431; it was weekly, 192 h, under decision 193). It does not end for an
       # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
@@ -227,6 +229,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/debrief-v')
         working-directory: .
         run: ./dev gates ratchet --release-tag "$GITHUB_REF_NAME"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/debrief-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C07,C08 --paddock .
 
   # The checks run as parallel jobs; the installers and smoke tests (full runs only) wait for rust-lint. Each Rust job ends
   # with sccache-stats (the hit rate in its log).
@@ -617,7 +625,7 @@ jobs:
 
       - name: Third-party notices are up to date
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-weight.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -675,7 +683,7 @@ jobs:
         run: |
           (cd ../../.. && npm ci)
           # The family's npm audit with its approved exceptions (scripts/npm-audit-allow.json, ER-46).
-          node ../../../scripts/npm-audit.mjs
+          ../../../dev audit npm
 
       # The app imports the shared library from ui/dist (tsconfig paths), which lint, the build and the tests need.
       - name: Build the shared UI
@@ -701,15 +709,13 @@ jobs:
         if: needs.plan.outputs.frontend_include == ''
         run: npx ng build --stats-json
 
-      # Paddock rule 35: the JS the main window loads before first paint (static closure of main, bootstrap, app and
-      # app.config) stays under its budget (measured + 10%, docs/performance.md); pop-out and dialog are reported, the
-      # About dialog window is bounded too.
+      # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
+      # app.config) stays under its budget (measured + 10%, docs/performance.md). The windows and their budgets are
+      # `windowWeight` in apps/debrief/paddock.conformance.json, the one place (no number here: scripts/window-budgets.test.mjs
+      # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
-        run: |
-          node scripts/window-weight.mjs main --max 1355
-          node scripts/window-weight.mjs popout
-          node scripts/window-weight.mjs about --max 480
+        run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
@@ -1107,8 +1113,10 @@ jobs:
             bundles: dmg
     runs-on: ${{ matrix.os }}
     env:
-      # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      # Only a tag builds the tool from source (ADR 0022, release jobs bypass every cache); a rule-54 run of the installers is a branch
+      # run and takes the prebuilt tool on Linux (decision 383); the macOS and Windows legs keep the shell path (run 10226: +122 s, +133 s).
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux legs run in the paddock-ci image; Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/paddock-ci:v3' || '' }}
     defaults:
@@ -1499,6 +1507,15 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green

@@ -60,3 +60,21 @@ conformance/ci/*.txt text eol=lf
 # an entry deleted beside an append) stays a conflict, because the changelog's entries are corrected in place while a release is prepared. The rules
 # per file are one table (tools/paddock-dev/src/append_driver.rs); `./dev hooks install` sets `merge.append.driver`, shared by every worktree of the clone.
 /CHANGELOG.md merge=append
+
+# docs/rules.md takes the same driver (user decision 417): a new rule is a `## ` section appended at the end as `NEW-<slug>.`, by many branches at once (20 conflicts in
+# two weeks of merges). An edit of a rule on both sides stays a conflict. C31 still guards the numbering.
+/docs/rules.md merge=append
+
+# The generated check lists take the `lists` driver (`merge=lists`, `./dev merge lists-driver %O %A %B %P`, user decision 404; ER-40).
+# They are written by `./dev check lists` from the checks' own declarations, so two branches that each retire a check conflict on
+# neighbouring lines with nothing to decide. The two JSON lists are merged by value (a removed entry stays removed, an added one is kept);
+# `index.mjs` and the README's two check tables take ours for a conflict hunk inside them, and `./dev gen check` flags what that leaves
+# stale (`./dev check lists` rewrites it). A conflict in the README's prose stays a conflict. `./dev hooks install` sets `merge.lists.driver`.
+/conformance/tooling-files.json merge=lists
+/conformance/paddock.ci.json merge=lists
+/conformance/src/checks/index.mjs merge=lists
+/conformance/README.md merge=lists
+
+# tools/paddock-dev/layers.toml: the modules of each layer, one per line, sorted. Two branches that each add a module at the same place keep both
+# (git's built-in union; user decision 417): right for a list whose lines are only added or removed whole. A module listed in two layers is found by C178.
+/tools/paddock-dev/layers.toml merge=union

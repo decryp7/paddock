@@ -47,6 +47,33 @@ fn member_name(git: &Git, member: Option<&str>) -> Result<String, String> {
         .map_err(|e| e.explain("HEAD is not on a branch, so the member's name is unknown"))
 }
 
+/// The member's commit through the one resolver (decision 364: origin's pushed head, never a local copy), against what this sync is
+/// built on (`basis`: the member's tip before it merged the train, or HEAD before the merge). One `::warning::` line each when a local
+/// branch of the name differs from origin's, when the sync is not built on origin's head (both commits and the fix), or when the name has
+/// no pushed copy; nothing when the sync is built on origin's head.
+fn member_head_line(git: &Git, name: &str, basis: &str) -> Vec<String> {
+    let member = trial_dispatch::member_key(name);
+    let mut lines = Vec::new();
+    match super::member_commit::resolve(git, member) {
+        Err(why) => lines.push(format!(
+            "::warning::merge sync-member: the member's pushed head is not known: {why}"
+        )),
+        Ok(r) => {
+            if let Some(stale) = r.stale_local {
+                lines.push(format!("::warning::merge sync-member: {stale}"));
+            }
+            if r.sha != basis {
+                lines.push(format!(
+                    "::warning::merge sync-member: this sync is built on {}, but {member}'s pushed head is {}: the train merges origin's head. Next step: merge `origin/{member}` here (or push the member), then run this again.",
+                    short(basis),
+                    short(&r.sha)
+                ));
+            }
+        }
+    }
+    lines
+}
+
 /// The member's tip before it merged the train: the first parent of the oldest merge on HEAD's first-parent line that brought the
 /// train in (the train is an ancestor of its second parent and not of its first). `HEAD` itself when no merge did (a fast-forward).
 fn pre_merge_tip(git: &Git, train: &str, head: &str) -> Result<String, String> {
@@ -215,6 +242,7 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
             String::new()
         }
     )];
+    text.extend(member_head_line(&git, &name, &basis));
     if !own.is_empty() {
         let lead = if after {
             "The train is merged; re-apply the member's work, oldest first".to_string()
@@ -293,7 +321,9 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     } else {
         look.required(&root, &head, &bases)
     };
-    let activate: Vec<String> = required.iter().flatten().cloned().collect();
+    // While the foundation phase is set (user decision 432) no member trial is dispatched: the train's own full run covers the members.
+    let phase_skip = crate::ci_runs::rule54::phase_trial_skip(&root, &head);
+    let no_trial = no_trial.or(phase_skip.as_deref());
     // A leftover flat `sync/<member>` in this clone is named even when no trial is pushed (decision 357); the trial path below refuses it.
     if no_trial.is_some() || !after || step.exit != paddock_cli::Exit::Ok {
         match trial_dispatch::local_flat_refs(&git, trial_dispatch::member_key(&name)) {
@@ -328,17 +358,17 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
                         Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         Ok(local) if !local.is_empty() => trial_dispatch::local_flat_ref_blocks(&local, &synced),
                         Ok(_) => match pusher.push(&root, &dir, &synced, opts.trial_max) {
-                            Ok(()) => trial_dispatch::start(
+                            Ok(()) => start_trials(
                                 dispatcher,
+                                look,
                                 &root,
+                                &head,
                                 &dir,
                                 &synced,
                                 train,
                                 opts.trial_max,
-                                &trial_dispatch::Extra {
-                                    relands: &relands,
-                                    activate: &activate,
-                                },
+                                &relands,
+                                &required,
                             ),
                             Err(why) => trial_dispatch::not_pushed(&synced, &why),
                         },
@@ -379,6 +409,68 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
         text.join("\n"),
     )
     .with_exit(exit))
+}
+
+/// The member's trials: one `ci.yml` trial with the apps that are legs of it switched on, and one in each workflow that carries an app's
+/// whole CI (Debrief's `debrief.yml`) for that workflow's apps (decision 405), so the member gate finds a trial of each of its apps. The
+/// answer is the worst of them; a branch that reaches only such apps has no `ci.yml` trial made for it.
+#[allow(clippy::too_many_arguments)]
+fn start_trials(
+    dispatcher: &dyn trial_dispatch::Dispatcher,
+    look: &dyn super::member_rule54::Look,
+    root: &Path,
+    head: &str,
+    dir: &Path,
+    synced: &str,
+    train: &str,
+    max: &str,
+    relands: &[String],
+    required: &Result<std::collections::BTreeSet<String>, String>,
+) -> trial_dispatch::Step {
+    let required = required.as_ref().cloned().unwrap_or_default();
+    let own = if required.is_empty() {
+        Ok(Default::default())
+    } else {
+        look.own_workflows(root, head, &required)
+    };
+    let own = match own {
+        Ok(o) => o,
+        Err(why) => return trial_dispatch::interpret(Err(why), super::member_rule54::CI_WORKFLOW, synced, train),
+    };
+    let ci: Vec<String> = required.iter().filter(|a| !own.values().any(|s| s.contains(*a))).cloned().collect();
+    let mut steps = Vec::new();
+    // A member whose reach is only own-workflow apps needs no `ci.yml` trial for them.
+    if !ci.is_empty() || own.is_empty() {
+        let extra = trial_dispatch::Extra {
+            workflow: super::member_rule54::CI_WORKFLOW,
+            relands,
+            activate: &ci,
+        };
+        steps.push(trial_dispatch::start(dispatcher, root, dir, synced, train, max, &extra));
+    }
+    // per-item: one dispatch per workflow that carries an app's whole CI (the runner takes one run at a time, so they cannot batch)
+    for (workflow, apps) in &own {
+        let activate: Vec<String> = apps.iter().cloned().collect();
+        let extra = trial_dispatch::Extra {
+            workflow,
+            relands,
+            activate: &activate,
+        };
+        steps.push(trial_dispatch::start(dispatcher, root, dir, synced, train, max, &extra));
+    }
+    if steps.len() == 1 {
+        return steps.remove(0);
+    }
+    let exit = steps
+        .iter()
+        .map(|s| s.exit)
+        .find(|e| *e != paddock_cli::Exit::Ok)
+        .unwrap_or(paddock_cli::Exit::Ok);
+    trial_dispatch::Step {
+        text: steps.iter().flat_map(|s| s.text.iter().cloned()).collect(),
+        data: json!(steps.iter().map(|s| s.data.clone()).collect::<Vec<_>>()),
+        exit,
+    }
 }
 
 #[cfg(test)]
@@ -515,5 +607,74 @@ mod tests {
         assert!(!is_own("feat/y", "feat/x"));
         assert!(!is_own("feat/x2", "feat/x"));
         assert!(!is_own("fix/feat/x", "feat/x"));
+    }
+
+    /// Decision 405: a member that reaches Debrief (its CI is `debrief.yml`) and Dyno (a leg of `ci.yml`) has two trials made, each with its
+    /// own apps switched on; one that reaches only Debrief has no `ci.yml` trial made for it.
+    #[test]
+    fn a_member_reaching_an_app_with_its_own_workflow_gets_a_trial_in_that_workflow() {
+        use std::collections::{BTreeMap, BTreeSet};
+        struct Looks;
+        impl super::super::member_rule54::Look for Looks {
+            fn required(&self, _: &Path, _: &str, _: &[String]) -> Result<BTreeSet<String>, String> {
+                unreachable!("start_trials is given the reach")
+            }
+            fn state(&self, _: &Path, _: &str, _: Option<&str>, _: &[String]) -> crate::ci_runs::rule54::member::MemberState {
+                unreachable!("start_trials reads no state")
+            }
+            fn own_workflows(&self, _: &Path, _: &str, _: &BTreeSet<String>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+                Ok([("debrief.yml".to_string(), ["debrief".to_string()].into())].into())
+            }
+        }
+        struct Records(RefCell<Vec<(String, Vec<String>)>>);
+        impl Dispatcher for Records {
+            fn dispatch(
+                &self,
+                _: &Path,
+                _: &Path,
+                _: &str,
+                _: &str,
+                _: &str,
+                extra: &trial_dispatch::Extra<'_>,
+            ) -> Result<super::super::gates::GateRun, String> {
+                let n = self.0.borrow().len() + 1;
+                self.0.borrow_mut().push((extra.workflow.to_string(), extra.activate.to_vec()));
+                Ok(super::super::gates::GateRun {
+                    code: Some(0),
+                    text: format!("run {}", 100 + n),
+                    wire: None,
+                })
+            }
+        }
+        let go = |required: &[&str]| {
+            let d = Records(RefCell::new(Vec::new()));
+            let req = Ok(required.iter().map(|a| a.to_string()).collect());
+            let step = start_trials(
+                &d,
+                &Looks,
+                Path::new("."),
+                "abc",
+                Path::new("."),
+                "sync/x/abc",
+                "origin/train/t",
+                "1h",
+                &[],
+                &req,
+            );
+            (d.0.into_inner(), step)
+        };
+        let (calls, step) = go(&["debrief", "dyno"]);
+        assert_eq!(
+            calls,
+            vec![
+                ("ci.yml".to_string(), vec!["dyno".to_string()]),
+                ("debrief.yml".to_string(), vec!["debrief".to_string()])
+            ]
+        );
+        assert_eq!(step.exit, paddock_cli::Exit::Ok);
+        let text = step.text.join("\n");
+        assert!(text.contains("run 101") && text.contains("run 102"), "{text}");
+        let (calls, _) = go(&["debrief"]);
+        assert_eq!(calls, vec![("debrief.yml".to_string(), vec!["debrief".to_string()])]);
     }
 }

@@ -15,7 +15,6 @@ import { MockStartupBackend, reportBootstrapFailure, TauriStartupBackend, window
 import { LANGUAGE_CONFIG, LocalStorageLanguageStorage } from '@decryp7/paddock-ui/shell/i18n';
 import { BACKEND } from '../core/backend';
 import { createBackend } from '../core/backend-factory';
-import { provideDynoEcharts } from '../shared/echarts-loader';
 import { provideIcons } from '../shared/icons';
 import { provideNotifierActions } from '../shared/notifier';
 import { provideDynoAppearance } from './appearance';
@@ -51,7 +50,6 @@ export function bootMainWindow(): Promise<unknown> {
   return bootstrapApplication(DynoShell, {
     providers: [
       provideIcons(),
-      provideDynoEcharts(),
       // Material's behaviour defaults (outline fields, no icon in the toggle's handle, no ripples); the look is css/material.css.
       providePaddockMaterial(),
       { provide: BACKEND, useFactory: createBackend },
