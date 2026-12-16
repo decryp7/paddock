@@ -36,6 +36,7 @@ pub mod results;
 pub mod results_adapt;
 pub mod reuse;
 pub mod rule54;
+pub mod remote_rows;
 pub mod schedule_skip;
 pub mod slow_record;
 pub mod step_log;

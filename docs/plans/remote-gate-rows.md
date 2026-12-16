@@ -102,25 +102,37 @@ and whose run never appears: the answer must be `Local` or `NotMeasured`, never 
 
 ## Lists it grows (decision 479; each is shrink-only after, ER-46)
 
-1. `gate_rows::ROWS` (field `remote` on three kinds); 2. `push_shape::SCRATCH_PREFIXES` (`refs/heads/gate/`); 3. `.gitea/workflows/` (one
+1. `gate_rows::ROWS` (field `remote` on three kinds); 2. `push_shape::SCRATCH_PREFIXES` (`refs/heads/gate/`; also the `gate/*` ref namespace, bounded below); 3. `.gitea/workflows/` (one
 workflow, `gate-rows.yml`) and the plan's workflow list in the job model; 4. `docs/kept-folders.toml` (`<state>/remote-rows/`, owner
-`remote_rows`, size limit and eviction by age); 5. `dispatch.rs` `goes_first` (two more first-class runs); 6. the `SHAPES` table in
+`remote_rows`, size limit and eviction by age); 5. `docs/gate-rows.toml` (new, the switch); 6. the `SHAPES` table in
 `ci_runs/replay.rs` (one shape, when a real run exists); 7. AGENTS.md (`merge ready-check` ref line, "push gates" text). It removes:
 nothing yet; once measured, the detached local slow run (`detached_slow.rs`) becomes the fallback path only and its start condition shrinks.
 
-## Settings the user must make (nothing here touches a runner or Gitea)
+## Switch, measurement and pruning (user answers, 2026-12-16)
 
-- A repo variable `PADDOCK_REMOTE_GATE` = `1` to switch the driver on (until set, every push is local as today; ER-41, report-only first).
-- Whether the existing Linux runner label `ubuntu-latest` is the one to use (no new label is proposed; if the three slots are shared with
-  a runner the user wants kept free, say so).
+- **The switch is committed config, not a Gitea variable (ER-62):** `docs/gate-rows.toml` (`remote = true`, `phase = 1`, `yield_poll_s`,
+  `gate_ref_max_age_days`), read through one accessor. On from landing, with the local fallback. No user chore.
+- **First week, measure:** every remote verdict is logged beside that row's earlier local timing and outcome in `row-timings.tsv`
+  (`row_timings.rs`; columns `where`, `run`). **A remote result that disagrees with a later local or CI result for the same tree is a P1 and
+  the switch goes off** (`remote = false` in the same fix). The disagreement reader is `remote_rows::disagrees` (pure, tested).
+- **Phase 1 is the tests only.** `cargo-xwin` is not in `ci-image/Dockerfile`; Clippy rows are phase 2 and come with their own image
+  change (ER-26: pin, verify in `ci-image/verify.sh`, one full run). So `gate_rows::ROWS` gives only the three test kinds `Remote::Split`.
+- **Priority predicate:** `dispatch::goes_first` is left alone (`dispatch_queue` reads it too: widening it would change the queue). The new
+  `remote_rows::outranks(&RunInfo)` is the one predicate for a gate job: a train or rule-54 ref, a `push` run on `main` (a landing), or a
+  `schedule` run.
+- **`gate/*` refs are a list that grows (decision 479); bound:** one ref per pushed head of a gate dispatch, named
+  `gate/<branch>/<short sha>` (and `gate/ready/<branch>/<sha>`). Pruned by the same mechanism as trial refs: the driver deletes its own ref
+  when the run ends (best effort, as `dispatch.rs` does for a trial that was not sent), and `./dev ci trial-prune` is extended to the
+  `gate/` namespace (stale = the sha is on `origin/main`, the branch is gone, or the ref is older than `gate_ref_max_age_days`, 7). That
+  deletion is the tool's own API/clone delete, not an agent's `git push --delete`; **auto mode denies an agent's `git push --delete` and
+  `git push origin :ref`, so an agent can neither prune nor clean up by hand**: the tool does it, and a person may run `./dev ci trial-prune`.
+  Bound: at most one live ref per unlanded pushed head per week; `ci trial-prune --dry-run` lists any beyond.
+- `merge ready-check` may push `gate/ready/*` (user: yes), pruned the same way.
 
-## Questions for the user (recommended option first)
+## Questions left
 
-1. Is `cargo-xwin` plus the MSVC target in `paddock-ci:v3`? **Recommend: do phase 1 (tests) now; phase 2 Clippy once the user or the image job
-   confirms.** I did not check the image.
-2. Should the remote half be the default or opt-in at first? **Recommend: opt-in via the variable for one week, measured, then default**
-   (ER-41).
-3. May ready-check push `gate/ready/*` refs? **Recommend yes** (the alternative, a local-only ready-check, keeps the Mac load).
+None open; the three above are answered. Not yet answered: whether the three-slot Linux runner may keep one slot for a gate job at all
+times (the design assumes yes: one job at a time).
 
-Recurring: the third design in a row (decisions 323, 164, 481a) that moves the host tests because the Mac queue is the bottleneck; the class is "heavy work placed by habit, not by a declared table"; `gate_rows` placement field is the redesign.
-Not checked: the CI image's tools; a real gate run on the server (none exists yet); the exact Linux idle time of the runners.
+Recurring: the third design in a row (decisions 323, 164, 481a) that moves the host tests because the Mac queue is the bottleneck; the class is "heavy work placed by habit, not by a declared table"; the `gate_rows` placement field is the redesign.
+Not checked: the CI image's tools beyond the user's answer; a real gate run on the server (none exists yet); the exact Linux idle time of the runners.
