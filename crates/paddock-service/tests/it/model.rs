@@ -2308,7 +2308,7 @@ fn days_of(date: &str) -> Option<i64> {
 }
 
 /// The entries whose removal date is before `today` (days since the epoch), or whose date is malformed (never a pass, ER-33).
-fn overdue<'a>(list: &'a [Known], today: i64) -> Vec<&'a str> {
+fn overdue(list: &[Known], today: i64) -> Vec<&str> {
     list.iter()
         .filter(|k| k.owner.trim().is_empty() || days_of(k.remove_by).is_none_or(|d| d < today))
         .map(|k| k.kind)
