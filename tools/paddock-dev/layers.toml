@@ -17,6 +17,7 @@ modules = [
     "cargo_target",
     "child_env",
     "ci_server",
+    "cmd_scan",
     "curl_config",
     "full_tree",
     "gate_rows",
@@ -154,7 +155,6 @@ uses = ["gates"]
 modules = [
     "cli",
     "cmd",
-    "cmd_scan",
     "lib",
     "main",
 ]
