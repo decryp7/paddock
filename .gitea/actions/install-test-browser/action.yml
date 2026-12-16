@@ -37,7 +37,7 @@ runs:
         if [ -n "$CATALOGUE" ]; then args+=(--catalogue "$CATALOGUE"); fi
         if [ -n "$PIN" ]; then args+=(--pin "$PIN"); fi
         if [ -n "$RUST_SOURCE" ]; then args+=(--rust-source "$RUST_SOURCE"); fi
-        if [ -n "$ZIP_OUT" ]; then args+=(--zip-out "$ZIP_OUT"); fi
+        if [ -n "${ZIP_OUT:-}" ]; then args+=(--zip-out "$ZIP_OUT"); fi
         # The installer prints CHROMIUM_TEST_PATH and appends it to $GITHUB_ENV. A run that exits 0 without it (as when Node did not
         # see the script as its main module through a linked work folder) would leave the tests to fail later with a misleading
         # message: fail here instead.
