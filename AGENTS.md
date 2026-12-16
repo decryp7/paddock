@@ -171,8 +171,10 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - `./dev gates due [--days 7] [--json]` lists every gate-register entry whose `review_by` is within the window or past (exit 5 when it lists any; user decision 324): the integrator runs it as step 0 of the land-train skill before a train starts and, when it lists anything, stops and reports to the coordinator, who takes the moves to the user; integrators never move a date.
 - **Heavy push rows on idle runners (user decision 481a, 2026-12-16, phase 1; docs/plans/remote-gate-rows.md).** The detached slow run of a developer's push
   (`--set slow`) sends its host-test rows (`tests <ws>`, `overlap-tests <ws>`) to `.gitea/workflows/gate-rows.yml` on an idle Linux runner when `remote = true` in
-  [docs/gate-rows.toml](docs/gate-rows.toml) (read only through `ci_runs/gate_config.rs`); it is **off** in the committed file until a live run of the shipped path (a real
-  `./dev check --pre-push`, its nested push, dispatch, log read and record) is green and matches a local run of the same tree. The Mac keeps the OS-specific packages (`ci_runs/remote_split.rs`, from the derived placement) and every row the runner did not measure. The driver
+  [docs/gate-rows.toml](docs/gate-rows.toml) (read only through `ci_runs/gate_config.rs`); it was switched on on 2026-12-17 after a live run of the shipped path (a real
+  `./dev check --pre-push` of a proof branch: nested push, held dispatch, log read, record; run 10466, `tests crates` passed in 94 s and matched a local run)
+  and `docs/benchmarks.md` ("Remote gate rows, live proof") records what it found: a root runner cannot make the "unreadable file" of 11 paddock-dev tests, so
+  `tests tools/paddock-dev` ends not measured there and runs on the Mac too. The Mac keeps the OS-specific packages (`ci_runs/remote_split.rs`, from the derived placement) and every row the runner did not measure. The driver
   (`ci_runs/remote_driver.rs`) pushes `gate/<branch>/<short sha>` (a scratch push), dispatches through the held dispatch, reads each row's `gate-row-verdict` line (it carries the run's dispatch id, which `parse_log` requires) from the
   job log and falls back to the Mac with one logged reason when the switch is off, no Linux runner is online, a train, a landing or the nightly is unfinished
   (`remote_rows::outranks`), another gate job is unfinished (Gitea's `concurrency` cancels the older pending run of a group, so a second job is never queued) or the

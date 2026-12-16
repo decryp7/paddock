@@ -363,6 +363,129 @@ mod tests {
         assert!((out.remote_lines[0].ran - 7.5).abs() < f64::EPSILON && (out.log[0].seconds - 7.5).abs() < f64::EPSILON);
     }
 
+    /// The recorded first passing live gate job (run 10466 of `gate-rows.yml`, the shipped path of a real `./dev check --pre-push`, 2026-12-17;
+    /// tests/fixtures/runs/gate-rows-passed): its job log goes through the driver and [`settle`], as the shipped path does. A passing job
+    /// leaves no log in a recording, so its verdict line is the one the hand-captured log holds (docs/testing/ci-replay.md).
+    struct Recorded {
+        log: Option<String>,
+        id: &'static str,
+    }
+
+    impl crate::ci_runs::remote_driver::Ports for Recorded {
+        fn facts(&mut self) -> crate::ci_runs::remote_rows::Facts {
+            crate::ci_runs::remote_rows::Facts {
+                enabled: true,
+                runners: Ok(vec![crate::ci_runs::client::RunnerInfo {
+                    id: 1,
+                    name: "runner-1".into(),
+                    status: "online".into(),
+                    labels: vec![crate::ci_runs::remote_rows::LINUX_LABEL.into()],
+                }]),
+                unfinished: Ok(vec![]),
+                ref_pushed: false,
+            }
+        }
+        fn push_ref(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_dispatch_id(&mut self) -> String {
+            self.id.into()
+        }
+        fn dispatch(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &std::sync::atomic::AtomicBool,
+        ) -> Result<crate::queue::ports::Sent, String> {
+            Ok(crate::queue::ports::Sent::Yes { run: 10466 })
+        }
+        fn find_run(&mut self, _: &str) -> Result<Option<u64>, String> {
+            panic!("the dispatch was seen")
+        }
+        fn wait(&mut self, _: u64, _: &std::sync::atomic::AtomicBool) -> Result<crate::ci_runs::remote_driver::RunEnd, String> {
+            Ok(crate::ci_runs::remote_driver::RunEnd::Finished)
+        }
+        fn job_log(&mut self, _: u64) -> Result<Option<String>, String> {
+            Ok(self.log.clone())
+        }
+        fn cancel(&mut self, run: u64) -> Result<(), String> {
+            panic!("a finished run is never cancelled (asked for {run})")
+        }
+    }
+
+    fn recorded_log() -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/gate-rows-passed/log-73893.txt"))
+            .expect("the recorded gate job log")
+    }
+
+    const LIVE_SHA: &str = "d4c2e6ee7c3d97112ebe02f7a5495b2fde23e21f";
+    const LIVE_ID: &str = "7e1b3a8bd8c176f0.part";
+
+    #[test]
+    fn replay_a_real_passing_gate_job_through_the_driver_and_settle_to_a_remote_pass_of_that_run() {
+        let wanted = RowSpec {
+            id: "tests crates".into(),
+            workspace: "crates".into(),
+            filter: "package(=paddock-names)".into(),
+        };
+        let drive = |id: &'static str| {
+            let mut ports = Recorded {
+                log: Some(recorded_log()),
+                id,
+            };
+            crate::ci_runs::remote_driver::drive(
+                &mut ports,
+                "proof/rgr-live",
+                LIVE_SHA,
+                std::slice::from_ref(&wanted),
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+        };
+        let outcome = drive(LIVE_ID);
+        let s = test_subject();
+        let settled = settle(
+            vec![("tests crates".to_string(), Row::not_measured("placeholder", ""))],
+            &[Pending {
+                spec: wanted.clone(),
+                original: gate_of("tests crates"),
+                mac: None,
+            }],
+            &outcome,
+            &s,
+            LIVE_SHA,
+            &mut |_| panic!("a passed row is not run again"),
+        );
+        assert_eq!(settled.rows[0].1.kind(), Kind::Passed, "{:?}", settled.rows[0].1.reason());
+        assert!(
+            settled
+                .log
+                .iter()
+                .any(|e| e.place == "remote" && e.run == "10466" && e.verdict == Verdict::Passed)
+        );
+        // The control: the same recorded log read for another dispatch id is no verdict of this run, so the row runs on the Mac.
+        let other = drive("someone-elses.part");
+        let mut asked = 0;
+        let settled = settle(
+            vec![("tests crates".to_string(), Row::not_measured("placeholder", ""))],
+            &[Pending {
+                spec: wanted.clone(),
+                original: gate_of("tests crates"),
+                mac: None,
+            }],
+            &other,
+            &s,
+            LIVE_SHA,
+            &mut |g| {
+                asked = g.len();
+                vec![("tests crates".to_string(), Row::not_measured("mac", ""))]
+            },
+        );
+        assert_eq!(asked, 1);
+        assert_ne!(settled.rows[0].1.kind(), Kind::Passed);
+    }
+
     fn two_split_rows() -> Vec<Planned> {
         vec![Planned::Run(gate_of("tests crates")), Planned::Run(gate_of("tests apps/dyno"))]
     }

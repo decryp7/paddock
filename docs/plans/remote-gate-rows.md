@@ -47,8 +47,9 @@ until it lands the driver only lists the stale ones for the user's script (`remo
 ## The job
 
 A new workflow `.gitea/workflows/gate-rows.yml`, `workflow_dispatch` only (inputs `dispatch_id`, `sha`, `rows` as a JSON list,
-`filters`), one Linux job in the CI image, `concurrency: gate-rows` with `cancel-in-progress: false`. **Gitea's semantics (read 2026-12-17, `models/actions/run.go`
-`getConcurrencyEntriesToReplace`, go-gitea/gitea main 255eee7): a new run of the group cancels the older run still blocked in it,** so a second dispatch would
+`filters`), one Linux job in the CI image, `concurrency: gate-rows` with `cancel-in-progress: false`. **Gitea's semantics (read 2026-12-17, go-gitea/gitea main 255eee7: `models/actions/run.go:404`
+`getConcurrencyEntriesToReplace` returns the blocked runs of the group (`GetConcurrencyWaiters`, line 382) when `cancel-in-progress` is false, and
+`services/actions/clear_tasks.go:137` `PrepareToStartRunWithConcurrency` cancels them before the new run is started): a new run of the group cancels the older run still blocked in it,** so a second dispatch would
 cancel the first one's pending run. The driver therefore starts no job while another gate job is unfinished (`remote_rows::decide`: the rows run on the Mac), and the
 group is only the safety net for a race. At most one gate job holds a Linux slot (a train always finds two free of three). Steps: checkout the sha, `./dev ci gate-yield` (below), `./dev ci test-cache run
 --workspace <ws> --filter <f>` per row (the same command the local row builds, `tests_rows::test_cache_args`, so one builder of the

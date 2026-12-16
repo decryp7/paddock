@@ -4642,3 +4642,21 @@ the Linux idle share across a day. A yield is not a pass: the driver then runs t
 Recorded: run 10457 as the replay shape `gate-rows-yielded` (`ci_runs/replay.rs`); a passing gate job leaves no log in a recording (the
 recorder keeps failed jobs' logs), so the pass line is a unit test. Positive controls: an empty runner list, a run that never appears and a
 log with no line for a row are each not measured (`remote_driver` tests); the yield was seen live twice.
+
+## Remote gate rows, live proof through the shipped path (2026-12-17, feat/remote-gate-rows, review round)
+
+What was measured: a real `git push` of the branch `proof/rgr-live` (a copy of this branch with `remote = true`, and for the last run one comment line in
+`crates/paddock-names`), so the hook, the detached slow run, `RealPorts::push_ref` (the nested push of `gate/proof/rgr-live/<sha12>` through the hook as a
+started-run gate push), `dispatch_held` with its inputs, the wait, the job-log read and `settle` ran as shipped. Local figures: the same package through
+`./dev ci test-cache run --workspace crates --filter 'package(=paddock-names)'` on this Mac (3.0 s in nextest, queue time apart).
+
+| run | rows | where | verdict | time |
+|---|---|---|---|---|
+| 10464 | `tests tools/paddock-dev` | Linux | failed: 2 golden tests (stale for `--dispatch-id`, failed on the Mac too) and 2 tests that read `tools/throttle` offline (the job lacked CI's `cargo fetch --locked` step) | 140 s run |
+| 10465 | `tests tools/paddock-dev` | Linux | not measured: 11 tests record "not measured" (they make an unreadable file, which root cannot be denied); the Mac ran the row whole and a FLAKY `lsof` test of the Mac failed it | 594 s |
+| 10466 | `tests crates` (`package(=paddock-names)`) | Linux | passed; the Mac's own run of the package passed | 94 s whole row |
+
+Two faults were the job's, not the change's, and are fixed (the fetch step; the goldens). The third is not: **a gate job that runs as root cannot measure the 11
+"unreadable" tests of paddock-dev**, so `tests tools/paddock-dev` is never a remote pass and costs the runner about 10 minutes before the Mac runs the row. That
+needs a decision (run the job as a non-root user, or leave the workspace off the remote list); it is open. Not measured: a workspace with OS-specific packages split
+between both halves; the Linux idle share across a day.

@@ -962,6 +962,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
+        .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -992,6 +993,29 @@ fn the_recorded_log_of_the_first_gate_job_has_no_dispatch_id_so_its_line_is_neve
     // The fold of a log that reported nothing is not measured, never a pass.
     let rows = super::remote_rows::fold(&["tests crates".to_string()], &[], 10457);
     assert_eq!(rows[0]["verdict"], "not measured");
+}
+
+/// The first passing gate job of the shipped path (run 10466, 2026-12-17, a real `./dev check --pre-push` of `proof/rgr-live`: the nested
+/// push, the held dispatch, the log read and the slow-row record). The recorder keeps failed jobs' logs only, so the log holds the one
+/// verdict line captured by hand from the server (its dispatch id `7e1b3a8bd8c176f0.part`). The driver and settle replay of this log is
+/// `pre_push::remote_phase` (`replay_a_real_passing_gate_job_...`): `ci_runs` may not name `pre_push` (C178).
+const GATE_PASSED_SHAPE: &str = "gate-rows-passed";
+
+#[test]
+fn the_recorded_passing_gate_job_reports_its_row_passed_only_to_the_run_that_dispatched_it() {
+    let log = std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("log-73893.txt")).unwrap();
+    let got = super::gate_job::parse_log(&log, "7e1b3a8bd8c176f0.part");
+    assert_eq!(got, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
+    assert!(
+        super::gate_job::parse_log(&log, "another.part").is_empty(),
+        "another dispatch's lines are not this run's"
+    );
+    let run: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("run-10466.json")).unwrap()).unwrap();
+    assert!(
+        run["display_title"].as_str().unwrap().contains("7e1b3a8bd8c176f0.part"),
+        "the run's title carries the id the lines carry"
+    );
 }
 
 /// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The

@@ -5,8 +5,9 @@
 # turns it off in the fix. Review date 2026-12-23 (ER-41): measured week, then keep or delete.
 
 # Run the host-test rows (tests, overlap-tests, text-audits) of a push on an idle Linux runner, with the local fallback.
-# Off again 2026-12-17 (independent review of feat/remote-gate-rows): stays off until the live proof of docs/plans/remote-gate-rows.md passes through the shipped path.
-remote = false
+# On since 2026-12-17: a live run of the shipped path (a real `./dev check --pre-push` of a proof branch, gate run 10466) passed and matched a local
+# run of the same package (docs/benchmarks.md, "Remote gate rows, live proof"). `tests tools/paddock-dev` is never a remote pass (open, same section).
+remote = true
 
 # Phase 1: the test rows only. Clippy rows wait for a pinned cargo-xwin in the CI image (ER-26).
 phase = 1
