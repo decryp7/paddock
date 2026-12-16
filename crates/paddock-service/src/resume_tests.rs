@@ -1309,33 +1309,52 @@ fn a_resume_that_failed_keeps_the_marker_of_the_stop_so_the_next_start_tries_aga
 /// resume said `Ok(true)` with the marker pending.
 #[test]
 fn a_resume_that_cannot_clear_the_marker_of_the_stop_does_not_say_it_is_done() {
-    for writes in 0..12 {
-        let dir = tempfile::tempdir().unwrap();
-        let record = RecordFile::memory();
-        record.save("1.1.0", None).unwrap();
-        record.set_resume_pending(Some(5)).unwrap();
-        record.memory_handle().unwrap().fail_writes_after(writes);
-        let sim = world(
-            AppServiceStatus::Enabled,
-            DisabledMark::NotListed,
-            Held::Nothing,
-        );
-        let sys = FakeSystem::new();
-        let mut m = manager(&sim, &sys, dir.path(), "1.1.0").with_record(record.reopen());
-        let (result, _) = resume(&mut m);
-        let pending = record.resume_pending().is_some();
-        if let Err(e) = &result {
-            // Dyno shows `ServiceError`'s text as it is: it names the cause and the next step (ER-27).
-            let said = e.to_string();
-            assert!(
-                said.contains("could not be cleared") && said.contains("next start"),
-                "{writes} writes allowed: {said}"
+    // One resume per write budget: (the result as text or "ok", whether the marker is still pending).
+    let runs: Vec<(Result<bool, String>, bool)> = (0..12)
+        .map(|writes| {
+            let dir = tempfile::tempdir().unwrap();
+            let record = RecordFile::memory();
+            record.save("1.1.0", None).unwrap();
+            record.set_resume_pending(Some(5)).unwrap();
+            record.memory_handle().unwrap().fail_writes_after(writes);
+            let sim = world(
+                AppServiceStatus::Enabled,
+                DisabledMark::NotListed,
+                Held::Nothing,
             );
+            let sys = FakeSystem::new();
+            let mut m = manager(&sim, &sys, dir.path(), "1.1.0").with_record(record.reopen());
+            let (result, _) = resume(&mut m);
+            (
+                result.map_err(|e| e.to_string()),
+                record.resume_pending().is_some(),
+            )
+        })
+        .collect();
+    // The first budget that lets every write through: the marker's clearing is the last write of a resume.
+    let all = runs
+        .iter()
+        .position(|(r, _)| r.is_ok())
+        .expect("a resume finishes once every write goes through");
+    assert!(all >= 1, "a resume writes the record");
+    const SAVED: &str = "The service state could not be saved: the disk refused";
+    const CLEARED: &str = "The background service is back, but the stop marker could not be cleared: The service state could not be saved: the disk refused. It is resumed again at the next start.";
+    fn said(r: &Result<bool, String>) -> Option<&str> {
+        r.as_ref().err().map(String::as_str)
+    }
+    for (writes, (result, pending)) in runs.iter().enumerate() {
+        let at = format!("{writes} writes allowed, {result:?}, marker pending {pending}");
+        match writes {
+            // Not even the first write of the resume goes through: nothing was registered, the record cannot be saved.
+            0 => assert_eq!((said(result), *pending), (Some(SAVED), true), "{at}"),
+            // The service came back and only the marker's clearing fails: the error names the marker and the next step.
+            w if w < all => assert_eq!((said(result), *pending), (Some(CLEARED), true), "{at}"),
+            _ => assert_eq!(
+                (result.as_ref().ok(), *pending),
+                (Some(&true), false),
+                "{at}"
+            ),
         }
-        assert!(
-            !(result.is_ok() && pending),
-            "{writes} writes allowed: the resume said {result:?} and the marker is still pending"
-        );
     }
 }
 
