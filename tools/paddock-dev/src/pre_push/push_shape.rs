@@ -30,13 +30,14 @@ use crate::gate_rows as rows;
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
 
-/// The prefix of the check-id reservation refs (blobs, no commit).
-const RESERVATION_PREFIX: &str = "refs/paddock/check-ids/";
+/// The prefixes of the reservation refs (blobs, no commit): the check ids of `check new-id` and the port claims of `port claim`, both taken
+/// with a push that only one builder can make ([`crate::check_ids::take_ref`]).
+const RESERVATION_PREFIXES: &[&str] = &["refs/paddock/check-ids/", "refs/paddock/ports/"];
 
 /// The kind of a push.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Shape {
-    /// Only creates or deletes check-id reservation refs that hold a blob.
+    /// Only creates or deletes reservation refs (check ids, port claims) that hold a blob.
     Reservation,
     /// Only deletes refs; these are the remote refs.
     DeleteOnly(Vec<String>),
@@ -115,7 +116,7 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     }
     if lines
         .iter()
-        .all(|(sha, r, del)| r.starts_with(RESERVATION_PREFIX) && (*del || is_blob(sha)))
+        .all(|(sha, r, del)| RESERVATION_PREFIXES.iter().any(|p| r.starts_with(p)) && (*del || is_blob(sha)))
     {
         return Shape::Reservation;
     }
@@ -196,6 +197,22 @@ mod tests {
     }
     fn blob(s: &str) -> bool {
         s == "b".repeat(40)
+    }
+
+    /// `./dev port claim` takes its claim the way `check new-id` takes an id: a blob pushed to a ref that only one builder can create,
+    /// here under `refs/paddock/ports/`. It carries no commit, so it needs no gate; before this the hook measured the blob as a branch
+    /// ("There is no merge base ..."), and no port could be claimed on a real tree (decision 402's claim, found 2026-12-15).
+    #[test]
+    fn a_port_claim_is_a_reservation_like_a_check_id() {
+        let b = "b".repeat(40);
+        assert_eq!(
+            classify(&line("refs/paddock/ports/scripts-svg-drift.mjs", &b), &blob),
+            Shape::Reservation
+        );
+        assert_eq!(classify(&line("refs/paddock/ports/C06", &b), &blob), Shape::Reservation);
+        // The same ref holding a commit is a full push, and another ref under refs/paddock/ is not exempt.
+        assert_eq!(classify(&line("refs/paddock/ports/x", &sha()), &blob), Shape::Branch);
+        assert_eq!(classify(&line("refs/paddock/other/x", &b), &blob), Shape::Branch);
     }
 
     #[test]

@@ -166,13 +166,25 @@ mod tests {
     #[test]
     fn the_three_tools_resolve_a_member_only_through_this_module() {
         let tools = [
-            ("merge member", include_str!("member.rs")),
-            ("merge sync-member", include_str!("sync_member.rs")),
-            ("merge ready-check", include_str!("ready_check/mod.rs")),
+            ("merge member", include_str!("member.rs").to_string()),
+            ("merge sync-member", include_str!("sync_member.rs").to_string()),
+            // ready-check is one folder: its command, branch and claim steps are files of their own.
+            (
+                "merge ready-check",
+                [
+                    include_str!("ready_check/mod.rs"),
+                    include_str!("ready_check/branch.rs"),
+                    include_str!("ready_check/claim.rs"),
+                    include_str!("ready_check/command.rs"),
+                    include_str!("ready_check/report.rs"),
+                    include_str!("ready_check/trials.rs"),
+                ]
+                .join("\n"),
+            ),
         ];
         for (tool, src) in tools {
             // Only the code: an inline test module at the end builds its own fixtures.
-            let code = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or(src);
+            let code = src.split("#[cfg(test)]\nmod tests {").next().unwrap_or(&src);
             assert!(
                 code.contains("member_commit::resolve"),
                 "{tool} does not read the member's commit through member_commit"

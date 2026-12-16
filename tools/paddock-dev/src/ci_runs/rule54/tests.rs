@@ -655,17 +655,36 @@ pub(super) struct Script {
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
+    /// Every dispatch and wait in the order made: `dispatch <app>`, `wait <run>`.
+    pub(super) order: Vec<String>,
+    /// The scripted monotonic clock: a wait that ends unfinished uses all the time it was given.
+    pub(super) clock: std::time::Duration,
+    /// The time each wait was given.
+    pub(super) given: Vec<std::time::Duration>,
 }
+
+/// The `--max` the scripted runs are given.
+pub(super) const MAX: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 impl Ports for Script {
     fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
+        self.order.push(format!("dispatch {}", t.app));
         self.sent.pop_front().expect("a scripted dispatch")
     }
-    fn wait(&mut self, _run: u64) -> Waited {
+    fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited {
         self.calls += 1;
-        self.waits.pop_front().unwrap_or(Waited::Finished)
+        self.order.push(format!("wait {run}"));
+        self.given.push(within);
+        let w = self.waits.pop_front().unwrap_or(Waited::Finished);
+        if matches!(w, Waited::Unfinished(_)) {
+            self.clock += within;
+        }
+        w
+    }
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.clock
     }
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
         self.calls += 1;
@@ -722,7 +741,16 @@ fn targets(apps: &[&str]) -> Vec<Target> {
 
 fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
     let mut log = Vec::new();
-    execute(&targets(apps), "throwaway/rule54-x-abc", true, script, &register(), TODAY, &mut log)
+    execute(
+        &targets(apps),
+        "throwaway/rule54-x-abc",
+        true,
+        MAX,
+        script,
+        &register(),
+        TODAY,
+        &mut log,
+    )
 }
 
 #[test]
@@ -747,6 +775,67 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
 }
 
 #[test]
+fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_then_waited_on() {
+    // User decision 381 (WP-A): the release runs of one train run at once (one integration branch, ER-24), so the slowest app, not
+    // the sum, sets the time. Each run id is held from its dispatch and waited on through it (ER-51).
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 31 }, Sent::Yes { run: 32 }, Sent::Yes { run: 33 }]),
+        reads: VecDeque::from([
+            read_of(31, 1, "success", vec![], true),
+            read_of(32, 1, "success", vec![], true),
+            read_of(33, 1, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(
+        s.order,
+        [
+            "dispatch dyno",
+            "dispatch spotter",
+            "dispatch pitcrew",
+            "wait 31",
+            "wait 32",
+            "wait 33"
+        ],
+        "all dispatched (in the declared order, Pitcrew last) before any wait"
+    );
+    assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
+    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
+}
+
+#[test]
+fn three_stalled_runs_end_at_one_max_not_three() {
+    // Coordinator on WP-A: `--max` is one deadline for the whole parallel wait. The first stalled run uses it all; the others are not
+    // waited on again (they are not measured at once), so the command ends at max, never at apps x max.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 41 }, Sent::Yes { run: 42 }, Sent::Yes { run: 43 }]),
+        waits: VecDeque::from([
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(s.clock, MAX, "the whole wait took one --max");
+    assert_eq!(s.given, [MAX], "only the first wait had time left");
+    assert!(rows.iter().all(|r| matches!(r.verdict, Verdict::NotMeasured(_))), "{rows:?}");
+    assert!(rows[1].line().contains("did not finish within --max"), "{}", rows[1].line());
+    // Positive control: a run that finishes leaves the rest of the time to the next one.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 51 }, Sent::Yes { run: 52 }]),
+        reads: VecDeque::from([read_of(51, 1, "success", vec![], true)]),
+        waits: VecDeque::from([Waited::Finished, Waited::Unfinished("in_progress".into())]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.given, [MAX, MAX]);
+    assert_eq!(rows[0].verdict, Verdict::Green);
+}
+
+#[test]
 fn an_app_without_a_gates_input_is_dispatched_without_gates() {
     let mut s = Script {
         sent: VecDeque::from([Sent::Yes { run: 1 }]),
@@ -761,7 +850,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         proof: bundle_only(),
         own_workflow: false,
     }];
-    execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
+    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), TODAY, &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
 }
 
@@ -951,6 +1040,7 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         expected: 1,
         // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
         now: || 12 * 60,
+        started: std::time::Instant::now(),
     };
     ports.rerun_failed(77, 1, None).unwrap();
     // One job alone: Gitea's per-job rerun of that run (user decision 388).
@@ -1635,4 +1725,80 @@ fn threads_writing_one_record_all_succeed_and_leave_a_whole_one() {
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left.len(), 1, "no temporary file is left: {left:?}");
+}
+
+/// User decision 421, run 10366 (Debrief's real-app smoke on the macOS runner): the runner lost its disk access, so the job's own files
+/// under the runner's work root answered `Operation not permitted`. The one failed job is an infra fault that is rerun alone, once.
+/// Control: the same recording with the EPERM lines taken out of the log is an unknown red, never rerun.
+#[test]
+fn a_runner_that_lost_its_disk_access_is_an_infra_fault_that_is_rerunnable_alone() {
+    let read = read_recorded("runner-lost-disk-access", 10366);
+    assert_eq!(read.failed.len(), 1, "{:?}", read.failed);
+    assert_eq!(read.failed[0].name, "real-app smoke (macos-latest)");
+    assert_eq!(read.failed[0].fault, Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT));
+    assert!(read.failed[0].fault.reruns_alone());
+    assert!(infra_only(&read, "debrief", &register()));
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost-disk-access");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    let log = std::fs::read_to_string(dir.join("log-72493.txt")).expect("the recorded log");
+    let hidden: String = log
+        .lines()
+        .filter(|l| !l.to_ascii_lowercase().contains("not permitted"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fake.log(72493, &hidden);
+    let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10366).unwrap();
+    assert_eq!(read.failed[0].fault, Fault::Real, "{:?}", read.failed);
+    assert!(!infra_only(&read, "debrief", &register()));
+}
+
+#[test]
+fn a_job_that_lost_its_disk_access_is_rerun_alone_once_and_the_second_attempt_decides() {
+    let lost = Fault::Infra(crate::ci_runs::infra::DISK_ACCESS_WHAT);
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 62 }]),
+        reads: VecDeque::from([
+            read_of(62, 1, "failure", vec![failed("real-app smoke (macos-latest)", lost.clone())], false),
+            read_of(62, 2, "failure", vec![failed("real-app smoke (macos-latest)", lost)], false),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["debrief"]);
+    assert!(
+        matches!(s.reruns.as_slice(), [(62, 1, Some(_))]),
+        "once, that job alone: {:?}",
+        s.reruns
+    );
+    assert!(matches!(rows[0].verdict, Verdict::Red { .. }), "{:?}", rows[0]);
+}
+
+/// User decision 421 (ER-62): the work root comes from the job's own log, not from where this Mac mounts its disk. The same fault on a
+/// runner whose work folder is elsewhere is the same infra fault; EPERM about a file outside act's job folder, or words in test output
+/// that are no error annotation, are not.
+#[test]
+fn the_lost_disk_access_is_read_from_the_work_root_the_log_names_not_from_a_mount_point() {
+    use crate::ci_runs::infra::{disk_access_lost, work_root_without_access};
+    let other = "2026-12-14T23:46:24Z ##[error]open /srv/ci/runner-9/work/ab12cd/act/workflow/outputcmd.txt: operation not permitted";
+    assert_eq!(
+        work_root_without_access(Some(other)).as_deref(),
+        Some("/srv/ci/runner-9/work/ab12cd")
+    );
+    assert!(disk_access_lost(Some(other)));
+    let unix_style = "::error::open /home/ci/work/x/act/workflow/envs.txt: Operation not permitted (os error 1)";
+    assert!(disk_access_lost(Some(unix_style)));
+    // Controls: no act job folder, no error annotation, no EPERM, a relative path.
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/other/file.txt: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "test foo ... open /srv/ci/work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open /srv/ci/work/a/act/workflow/x: no such file or directory"
+    )));
+    assert!(!disk_access_lost(Some(
+        "##[error]open work/a/act/workflow/x: operation not permitted"
+    )));
+    assert!(!disk_access_lost(None));
 }

@@ -5,9 +5,7 @@ use paddock_throttle::clock::Clock;
 use paddock_throttle::clock::FakeClock;
 use paddock_throttle::config::Config;
 use paddock_throttle::gate::FakeLoad;
-use paddock_throttle::gate::{
-    Pressure, SLOT_LOAD_SHARE, allowed_slots, auto_max_slots, is_container_command,
-};
+use paddock_throttle::gate::{Pressure, allowed_slots, auto_max_slots, is_container_command};
 use paddock_throttle::lock::{Acquirer, Poll, Request, Throttle};
 use paddock_throttle::log::Logger;
 use paddock_throttle::procs::FakeProcs;
@@ -56,19 +54,21 @@ fn two_jobs_run_together_at_low_load_and_one_at_a_time_at_high_load() {
 }
 
 #[test]
-fn an_unknown_load_keeps_it_to_one_and_a_busy_cpu_alone_does_not() {
+fn an_unknown_load_keeps_it_to_one_and_a_busy_cpu_does_too() {
+    // A busy CPU (10 % idle, 1.4 cores free) keeps it to one at a time: the free cores decide now (user decision 420).
     let (rig, cfg) = rig_with(5);
     rig.load.set_idle(Some(10.0));
     let (a, b) = (rig.agent_with(31, cfg.clone()), rig.agent_with(32, cfg));
     let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
     let mut hb = Acquirer::new(&b.h, req("B")).unwrap();
     assert_eq!(ha.poll(), Poll::Held);
-    // The control: a low 5-minute load admits a second step whatever the momentary idle share says (the threads are split).
-    assert_eq!(
-        hb.poll(),
-        Poll::Held,
-        "the 5-minute load decides, not a momentary idle reading"
-    );
+    assert_eq!(hb.poll(), Poll::Waiting, "a busy CPU keeps it to one");
+    // The control: the same machine idle, two quiet readings a poll apart: the second step goes in (the first reading only waits).
+    rig.load.set_idle(Some(90.0));
+    // A's step started a moment ago and its cores are reserved; after RAMP_SECS they show in the idle share.
+    rig.clock.sleep(std::time::Duration::from_secs(30));
+    assert_eq!(hb.poll(), Poll::Waiting, "one quiet reading opens nothing");
+    assert_eq!(hb.poll(), Poll::Held, "two do");
     // An unknown load: one at a time.
     let (rig, cfg) = rig_with(5);
     let (a, b) = (rig.agent_with(34, cfg.clone()), rig.agent_with(35, cfg));
@@ -155,6 +155,7 @@ fn a_waiter_holds_a_ticket_and_never_a_slot() {
     );
     // The load drops: the head of the queue takes the second slot at once; the next takes one when a holder ends (at most two).
     rig.load.set(1.0);
+    assert_eq!(hb.poll(), Poll::Waiting, "one quiet reading opens nothing");
     assert_eq!(hb.poll(), Poll::Held);
     assert_eq!(hc.poll(), Poll::Waiting);
     ha.release();
@@ -181,31 +182,33 @@ fn the_wait_line_names_the_limit() {
 
 #[test]
 fn the_rule_in_numbers() {
-    let p = |l: f64| Pressure {
-        load1: Some(l),
-        load5: Some(l),
-        load15: Some(l),
-        idle: Some(100.0),
+    // The rule itself is tested in share.rs; here the cases a slot test relies on.
+    let p = |idle: f64, load5: f64| Pressure {
+        load1: Some(load5),
+        load5: Some(load5),
+        load15: Some(load5),
+        idle: Some(idle),
         memory_mb: Some(64 * 1024),
+        idle_prev: Some(idle),
+        recent_steps: 0,
     };
-    // 14 cores: two under the measured limit (11.9), else one; never above the auto maximum of two, whatever the setting.
-    let two = SLOT_LOAD_SHARE[0] * 14.0;
-    assert!((two - 11.9).abs() < 1e-9, "{two}");
-    assert_eq!(allowed_slots(5, 14, &p(0.0), false), 2);
-    assert_eq!(allowed_slots(5, 14, &p(two - 0.1), false), 2);
-    assert_eq!(allowed_slots(5, 14, &p(two), false), 1);
-    assert_eq!(allowed_slots(5, 14, &p(20.0), false), 1);
-    assert_eq!(allowed_slots(5, 14, &p(80.0), false), 1);
-    assert_eq!(allowed_slots(5, 14, &p(0.0), true), 1);
-    assert_eq!(allowed_slots(1, 14, &p(0.0), false), 1);
+    // 14 cores: two on an idle machine, one when under half of it is free or the 5-minute load is at twice the cores; never above the auto
+    // maximum of two, whatever the setting.
+    assert_eq!(allowed_slots(5, 14, &p(100.0, 0.0), 1, false), 2);
+    assert_eq!(allowed_slots(5, 14, &p(50.0, 7.0), 1, false), 2);
+    assert_eq!(allowed_slots(5, 14, &p(49.0, 7.0), 1, false), 1);
+    assert_eq!(allowed_slots(5, 14, &p(100.0, 28.0), 1, false), 1);
+    assert_eq!(allowed_slots(5, 14, &p(100.0, 0.0), 1, true), 1);
+    assert_eq!(allowed_slots(1, 14, &p(100.0, 0.0), 1, false), 1);
     assert_eq!(
         allowed_slots(
             5,
             14,
             &Pressure {
                 load5: None,
-                ..p(0.0)
+                ..p(100.0, 0.0)
             },
+            1,
             false
         ),
         1
@@ -302,7 +305,7 @@ fn a_container_run_that_appears_beside_a_taker_makes_the_younger_give_its_slot_b
 }
 
 #[test]
-fn a_taker_that_finds_more_holders_than_the_load_allows_steps_back_unless_it_is_the_oldest() {
+fn a_taker_that_finds_more_holders_than_the_maximum_steps_back_unless_it_is_the_oldest() {
     let (rig, cfg) = rig_with(5);
     let a = rig.agent_with(93, cfg.clone());
     let mut ha = Acquirer::new(&a.h, req("A")).unwrap();
@@ -311,8 +314,17 @@ fn a_taker_that_finds_more_holders_than_the_load_allows_steps_back_unless_it_is_
     let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let keep = kept.clone();
     *a.h.faults.after_take.lock().unwrap() = Some(Box::new(move || {
-        // The load rose, and an older holder is there beside A.
+        // Two older holders are there beside A: three at once is above the maximum of two. (A load that rises takes nothing away from
+        // steps that run: user decision 420.)
         load.set(15.0);
+        let held2 = planted.plant_slot(
+            3,
+            &format!(
+                "97\nstart\nO2\n{}\n/w\ncargo test\n",
+                now.saturating_sub(90)
+            ),
+        );
+        keep.lock().unwrap().push(held2);
         let held = planted.plant_slot(
             2,
             &format!(
@@ -333,6 +345,8 @@ fn a_taker_that_finds_more_holders_than_the_load_allows_steps_back_unless_it_is_
     let keep2 = kept2.clone();
     *b.h.faults.after_take.lock().unwrap() = Some(Box::new(move || {
         load.set(15.0);
+        let held2 = planted.plant_slot(3, &format!("98\nstart\nY2\n{}\n/w\ncargo test\n", now));
+        keep2.lock().unwrap().push(held2);
         let held = planted.plant_slot(2, &format!("96\nstart\nY\n{}\n/w\ncargo test\n", now));
         keep2.lock().unwrap().push(held);
     }));
