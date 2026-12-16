@@ -39,6 +39,7 @@ _safe_rm_windows() {
 _safe_rm_spell() {
   if _safe_rm_windows; then
     if command -v cygpath >/dev/null 2>&1; then
+      # probe-quiet: the fallback after || converts the path another way and the caller refuses a path that is still wrong
       _safe_rm_sp=$(cygpath -m -- "$1" 2>/dev/null || printf '%s' "$1" | tr '\134' '/')
     else
       _safe_rm_sp=$(printf '%s' "$1" | tr '\134' '/')

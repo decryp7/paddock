@@ -67,6 +67,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/shell-demo-v')
         run: node scripts/demo-release.mjs shell-demo check-tag "${{ github.ref_name }}"
 
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/shell-demo-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app shell-demo --root apps/shell-demo --only C07,C08 --paddock .
+
       - name: The app icons are the icon pipeline's
         run: node scripts/demo-release.mjs shell-demo icons
 

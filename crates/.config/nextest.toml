@@ -94,6 +94,15 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = "package(paddock-service) & binary(it) & test(the_cost_of_the_pieces_of_one_edge_is_reported)"
 success-output = "final"
 
+# waiver: the nightly's depth-bounded paddock-service model runs (nightly.yml, ipc-endpoints: MODEL_DEEP=1 MODEL_DEPTH=5, one configuration
+# each, a release build). Measured 14.3 s (Linux/Fast), 27.7 s (Mac/Late) and 32.5 s (Mac/Slow) of test time at a 1-minute load of 5.7 to 20
+# (docs/benchmarks.md, "2026-12-16, deep model checks"). A hang detector (ER-12): 360 s is 11x the slowest measured time. It sits before the class
+# override below, because the first override that sets a value wins; `success-output` prints the PARTIAL line of a passing run too.
+[[profile.ci.overrides]]
+filter = "package(paddock-service) & binary(it) & test(the_crash_model_explores_the_configuration_named_in_the_environment)"
+slow-timeout = { period = "30s", terminate-after = 12 }
+success-output = "final"
+
 # waiver: ADR 0103's size class "cpu-heavy" (Bazel's "medium"): paddock-service's crash-model explorations are pure CPU.
 # Measured: 5-7 s each on a quiet Mac, at most 8.5 s with 6 CPU burners at load 30 (2026-11-14,
 # docs/benchmarks.md, "2026-11-14, test timing redesign"), 59 s on the loaded CI Mac, where four of eight were stopped at 60 s

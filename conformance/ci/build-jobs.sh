@@ -48,9 +48,12 @@ cores() {
     return
   fi
   local n=""
+  # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
   n=$(nproc 2>/dev/null) || n=""
+  # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
   is_count "$n" || n=$(sysctl -n hw.ncpu 2>/dev/null) || n=""
   is_count "$n" || n="${NUMBER_OF_PROCESSORS:-}"
+  # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
   is_count "$n" || n=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || n=""
   echo "$n"
 }
@@ -61,18 +64,21 @@ ram_mb() {
     return
   fi
   local m=""
+  # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
   if [ -r /sys/fs/cgroup/memory.max ]; then m=$(cat /sys/fs/cgroup/memory.max 2>/dev/null) || m=""; fi
   if is_count "$m"; then
     echo $((m / 1048576))
     return
   fi
   if [ -r /proc/meminfo ]; then
+    # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
     m=$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo 2>/dev/null) || m=""
     if is_count "$m"; then
       echo "$m"
       return
     fi
   fi
+  # probe-quiet: a probe of a fallback chain: a failure goes to the next source, and the last one is the default the caller logs
   m=$(sysctl -n hw.memsize 2>/dev/null) || m=""
   if is_count "$m"; then
     echo $((m / 1048576))

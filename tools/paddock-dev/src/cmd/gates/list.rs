@@ -18,5 +18,10 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     let a = args;
-    Flow::Report(gates::command::list(a.root.as_deref(), &a.base, crate::cli::dev_command_paths()))
+    Flow::Report(gates::command::list(
+        a.root.as_deref(),
+        &a.base,
+        crate::cli::dev_command_paths(),
+        crate::probe::coverage(),
+    ))
 }

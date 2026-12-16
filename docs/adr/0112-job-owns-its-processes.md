@@ -6,6 +6,7 @@
   decision: every Paddock job is a fixture (prepare, execute, clean up) from one shared job action, under the principle "start,
   hold, watch, end" (ER-51). Later the same day the user added one log bundle per CI run ("Decision: one log bundle per run"). Proposed earlier on
   2026-11-21 (df851a925).
+- Amendment 2026-12-16 (user decisions 439 to 441): finish the process work fail-closed (17.5 to 19.5 agent-days), salvage the 0112 branch, `leak-timeout` measure then fail: [amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md](amendments/0119-0112-0100-0103-process-fail-closed-2026-12-16.md).
 - Date: 2026-11-21
 - Related: **ER-51** (start, hold, watch, end; the fixture shape; one folder per unit; engineering-rules cdb2a9c), ER-14, ER-21 /
   rule 40, ER-22 / rule 42, ER-27, ER-32, ER-33, ER-37 / rule 76, ER-41, ER-43, ER-46, ER-48; rule 53 and ADR 0033; rule 55
