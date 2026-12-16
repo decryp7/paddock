@@ -153,6 +153,8 @@ name = "bin"
 uses = ["gates"]
 modules = [
     "cli",
+    "cmd",
+    "cmd_scan",
     "lib",
     "main",
 ]

@@ -50,15 +50,3 @@ pub fn registry_source(dir: &Path) -> Result<String, String> {
     s.push_str("]\n}\n");
     Ok(s)
 }
-
-/// The source of the test module lines: `mod check_c<n>;` (by path) for every `check_c<n>.rs` in `dir`.
-pub fn test_mods_source(dir: &Path) -> Result<String, String> {
-    let mut s = String::from("// Written by tools/paddock-dev/build.rs from the file names tests/it/check_c<n>.rs; never edited.\n");
-    for n in numbered(dir, "check_c")? {
-        s.push_str(&format!(
-            "#[path = {}]\nmod check_c{n};\n",
-            lit(&dir.join(format!("check_c{n}.rs")))
-        ));
-    }
-    Ok(s)
-}
