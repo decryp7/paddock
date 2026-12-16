@@ -42,7 +42,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "tools/paddock-dev/src/pre_push/mod.rs",
         "the push gate's own throw-away worktree of the pushed commit (git worktree remove of the path it added)",
     ),
-    ("tools/paddock-dev/src/pre_push/tests.rs", "a unit test's own temp folders"),
+    ("tools/paddock-dev/src/pre_push/tests/worktrees.rs", "a unit test's own temp folders"),
     (
         "tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs",
         "the guard rule matches the `worktree remove` words of a command; it deletes nothing",
@@ -63,13 +63,16 @@ const ALLOWED: &[(&str, &str)] = &[
 
 const PATTERNS: &[&str] = &["remove_dir_all", "fs::remove_dir(", "\"worktree\", \"remove\""];
 
+/// The `.rs` files under `dir`. A folder named `tests` is skipped outside a `src` folder (the integration tests); inside one it is
+/// unit-test code of the crate (`src/pre_push/tests/`) and is read like any other source.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let in_src = dir.components().any(|c| c.as_os_str() == "src");
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
-            if name != "target" && name != "tests" && name != "node_modules" && !name.starts_with('.') {
+            if name != "target" && (name != "tests" || in_src) && name != "node_modules" && !name.starts_with('.') {
                 rust_files(&p, out);
             }
         } else if name.ends_with(".rs") {

@@ -562,12 +562,15 @@ pub fn read_failures(
             }
             Some(Lost::Failing(why)) => red.push(why),
             Some(Lost::NotMeasured(why)) => unread.push(why),
-            // A job cut short on a runner the server lists as offline: the red says so, "infra: runner <name> lost" (it is still red;
+            // A job cut short on a runner the server lists as offline, or on a runner that lost its disk access (user decision 421): the red says so,
+            // "infra: runner <name> lost" or "infra: runner lost disk access" (it is still red;
             // the train tools rerun it alone once, `ci rule54`). The one classifier decides (`infra::Classifier`).
             None => {
                 let log = read.as_ref().ok().and_then(|l| l.as_deref());
                 match classifier.classify(client, j, log) {
-                    fault @ super::infra::Fault::RunnerLost(_) => red.push(format!("job {:?}: {fault}", j.name)),
+                    fault @ (super::infra::Fault::RunnerLost(_) | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT)) => {
+                        red.push(format!("job {:?}: {fault}", j.name))
+                    }
                     _ => failed.push(FailedJob {
                         name: j.name.clone(),
                         id: j.id,
