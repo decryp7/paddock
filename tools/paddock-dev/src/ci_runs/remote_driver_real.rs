@@ -1,4 +1,3 @@
-// ci-runs-reader: the real ports of the remote gate rows driver: git, the Actions API, the dispatch
 //! The real [`Ports`](super::remote_driver::Ports) (user decision 481a): the push of the gate ref is a plain `git push` of this checkout
 //! (the pre-push hook sees a `gate/*` ref as a scratch push, `push_shape::SCRATCH_PREFIXES`), the dispatch is the queue's held dispatch
 //! (runner-busy guard, dispatch id, the run found by its token: ER-51), the wait is the CI-run probe, the verdicts come from the job's log.

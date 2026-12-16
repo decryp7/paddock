@@ -310,7 +310,16 @@ mod tests {
         for id in ["tests crates", "overlap-tests apps/dyno", "text-audits apps/pitwall"] {
             assert_eq!(remote_of(id), Remote::Split, "{id}");
         }
-        for id in ["fmt crates", "clippy crates", "clippy-windows crates", "conformance", "member-audits", "rule54", "nothing", ""] {
+        for id in [
+            "fmt crates",
+            "clippy crates",
+            "clippy-windows crates",
+            "conformance",
+            "member-audits",
+            "rule54",
+            "nothing",
+            "",
+        ] {
             assert_eq!(remote_of(id), Remote::No, "{id}");
         }
     }

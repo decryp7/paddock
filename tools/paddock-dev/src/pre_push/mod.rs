@@ -775,7 +775,11 @@ fn command_in(
     });
     let remote_secs = started.elapsed().as_secs_f64();
     let mut row_lines = row_timings::lines(&detail);
-    let exec::RunDetail { rows: detail_rows, timings, .. } = detail;
+    let exec::RunDetail {
+        rows: detail_rows,
+        timings,
+        ..
+    } = detail;
     let mut rows = detail_rows;
     if let Some(joined) = driven {
         let outcome = joined.unwrap_or_else(|_| crate::ci_runs::remote_driver::Outcome::Local {
@@ -938,7 +942,9 @@ impl RemoteJob {
             if new {
                 writeln!(f, "{}", crate::ci_runs::remote_log::HEADER)?;
             }
-            entries.iter().try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
+            entries
+                .iter()
+                .try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
         });
         if let Err(e) = wrote {
             eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());

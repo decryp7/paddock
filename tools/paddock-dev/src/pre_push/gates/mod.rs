@@ -39,8 +39,8 @@ pub use not_run::NOT_RUN;
 use port_claims::port_claims;
 use registrations::registrations;
 use rule54::rule54;
-use tests_rows::{member_tests, overlap_tests, tests_gate};
 pub use tests_rows::with_filter;
+use tests_rows::{member_tests, overlap_tests, tests_gate};
 use text_audits::text_audits;
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};

@@ -1,4 +1,3 @@
-// ci-runs-reader: the first-week log of remote gate rows: every verdict beside the local one of the same tree
 //! The measuring week of remote gate rows (user answers 2026-12-16, docs/plans/remote-gate-rows.md): every verdict a row came to, where it
 //! ran and how long it took, appended to `<state>/remote-rows.tsv`. A remote row and a later local (or CI) row of the same commit sit side
 //! by side, and [`disagreements`] reads them with [`super::remote_rows::disagrees`]: a remote pass against a later red, or a remote red

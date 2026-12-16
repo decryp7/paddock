@@ -1,4 +1,3 @@
-// ci-runs-reader: the gate job's own side of remote gate rows: the rows it is asked for, its yield check, the verdict lines it prints
 //! The job side of remote gate rows (user decision 481a; docs/plans/remote-gate-rows.md): what `gate-rows.yml` runs and how it reports.
 //!
 //! - [`RowSpec`] / [`parse_rows`]: the rows a dispatch asks for (id, workspace, nextest filterset), one JSON input (parse, don't validate).

@@ -1,4 +1,3 @@
-// ci-runs-reader: remote gate rows: where a push's heavy rows run, whether a gate job yields, what a verdict is
 //! Remote gate rows (user decision 481a, 2026-12-16; docs/plans/remote-gate-rows.md): the host tests of a push run as one short job on an
 //! idle Linux runner, and their verdicts come back into the one slow-row record ([`super::slow_record`]) the member gate and
 //! `landing-held` already read (ER-22, ER-49).
@@ -202,10 +201,7 @@ mod tests {
                 unfinished: Err("timeout".into()),
                 ..facts()
             },
-            Facts {
-                enabled: false,
-                ..facts()
-            },
+            Facts { enabled: false, ..facts() },
             Facts {
                 ref_pushed: false,
                 ..facts()
@@ -241,7 +237,11 @@ mod tests {
         for r in [
             run("workflow_dispatch", "ci.yml@refs/heads/trial/feat/x", "queued"),
             run("push", "ci.yml@refs/heads/feat/x", "queued"),
-            run("workflow_dispatch", "gate-rows.yml@refs/heads/gate/feat/x/0123456789ab", "in_progress"),
+            run(
+                "workflow_dispatch",
+                "gate-rows.yml@refs/heads/gate/feat/x/0123456789ab",
+                "in_progress",
+            ),
             run("workflow_dispatch", "ci.yml@refs/heads/train/t", "completed"),
         ] {
             assert!(!outranks(&r), "{r:?}");
@@ -267,7 +267,11 @@ mod tests {
         use super::super::slow_record::{SlowState, state_of};
         let wanted = vec!["tests crates".to_string()];
         let rec = |rows: Vec<Value>| json!({"sha": SHA, "finished": true, "rows": rows}).to_string();
-        let yielded = fold(&wanted, &[("tests crates".into(), Verdict::NotMeasured("yielded to run 5".into()))], 1);
+        let yielded = fold(
+            &wanted,
+            &[("tests crates".into(), Verdict::NotMeasured("yielded to run 5".into()))],
+            1,
+        );
         assert!(matches!(state_of(&rec(yielded), SHA), SlowState::NotHeld(_)));
         let failed = fold(&wanted, &[("tests crates".into(), Verdict::Failed("panic".into()))], 1);
         assert!(matches!(state_of(&rec(failed), SHA), SlowState::Failed(_)));

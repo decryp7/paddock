@@ -1,4 +1,3 @@
-// ci-runs-reader: the driver of remote gate rows: push the gate ref, dispatch, wait for the run, read each row's verdict
 //! The driver of remote gate rows (user decisions 481a and 484, 2026-12-16; docs/plans/remote-gate-rows.md). One function, [`drive`], over
 //! the [`Ports`] it needs, so every branch of it is a test with a script and no network (ER-14, ER-45):
 //!
