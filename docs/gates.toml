@@ -37,7 +37,7 @@ reason = "release consistency: one version, the release job needs every gate: th
 owner = "ADR 0060 WP-6"
 since = 2026-12-16
 review_by = 2027-02-14
-approved = "coordinator"
+approved = "user"
 
 [[level]]
 id = "C08"
@@ -46,7 +46,7 @@ reason = "the shared release scripts, no drifted copy, and the release files: th
 owner = "ADR 0060 WP-6"
 since = 2026-12-16
 review_by = 2027-02-14
-approved = "coordinator"
+approved = "user"
 
 [[not_gated]]
 id = "C13"
