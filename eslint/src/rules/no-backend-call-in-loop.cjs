@@ -30,6 +30,7 @@
 // Report-only (ER-41) until its first green run on the real tree: the `bulkCalls()` block (src/bulk.cjs) reads its severity from
 // PADDOCK_BULK_LINT and is off by default; every app's `npm run lint:report` (bin/lint-report.cjs) turns it on in CI.
 const { statementOf } = require('../ast.cjs');
+const { memberName, isReceiver: isBackendReceiver, rememberInjected } = require('../backend-receiver.cjs');
 
 const LOOPS = new Set(['ForStatement', 'ForInStatement', 'ForOfStatement', 'WhileStatement', 'DoWhileStatement']);
 const FUNCTIONS = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration']);
@@ -43,33 +44,12 @@ const DEFERRING = new Set([
   'resource', 'rxResource', 'register', 'defer',
 ]);
 
-/** A receiver name that is a backend, port or IPC object (`viewport`, `report`, `support` are not). */
-const NAME = /^(backend|port|ipc)$|Backend$|Port$/;
-/** A DI token whose instance is a backend or port. */
-const TOKEN = /(Backend|BACKEND|Port|PORT)$/;
 /** The opt-out with a reason of at least three words (conformance C140 counts every opt-out in a list that only shrinks). */
 const OPT_OUT = /(^|\s)per-item:\s*\S+(\s+\S+){2,}/;
 /** Members that say a loop's test reads a collection: `while (queue.length)`, `i < items.length`, `queue.size > 0`. */
 const COLLECTION_MEMBERS = new Set(['length', 'size']);
 /** Calls in a `while` test that drain a collection: `while (x = queue.shift())`. */
 const DRAINS = new Set(['shift', 'pop']);
-
-/** The name a member's key spells, or null. */
-function memberName(node) {
-  if (node.type !== 'MemberExpression') return null;
-  if (node.computed) return node.property.type === 'Literal' ? String(node.property.value) : null;
-  return node.property.type === 'Identifier' || node.property.type === 'PrivateIdentifier' ? node.property.name : null;
-}
-
-/** The token name of `inject(X)` or `inject(X, opts)`, or null. */
-function injectedToken(node) {
-  if (!node || node.type !== 'CallExpression' || node.callee.type !== 'Identifier' || node.callee.name !== 'inject') return null;
-  const arg = node.arguments[0];
-  if (!arg) return null;
-  if (arg.type === 'Identifier') return arg.name;
-  if (arg.type === 'MemberExpression') return memberName(arg);
-  return null;
-}
 
 /** True when `node` (a loop's test) reads a collection's length or size, or drains one. */
 function readsCollection(node) {
@@ -118,20 +98,7 @@ module.exports = {
 
     const optedOut = (node) => sourceCode.getCommentsBefore(statementOf(node)).some((c) => OPT_OUT.test(c.value));
 
-    /** True when `expr` (a callee's object) is a backend, port or IPC receiver. */
-    function isReceiver(expr) {
-      if (expr.type === 'Identifier') return NAME.test(expr.name) || injected.has(expr.name);
-      if (expr.type === 'MemberExpression' && expr.object.type === 'ThisExpression') {
-        const name = memberName(expr);
-        return name !== null && (NAME.test(name) || injected.has(name));
-      }
-      if (expr.type === 'CallExpression') {
-        const token = injectedToken(expr);
-        return token !== null && TOKEN.test(token);
-      }
-      if (expr.type === 'ChainExpression') return isReceiver(expr.expression);
-      return false;
-    }
+    const isReceiver = (expr) => isBackendReceiver(expr, injected);
 
     /** The text naming the call for the message, or null when `call` is not a backend call. */
     function backendCallee(call) {
@@ -206,10 +173,7 @@ module.exports = {
       return null;
     }
 
-    function remember(id, init) {
-      const token = injectedToken(init);
-      if (token && TOKEN.test(token) && id) injected.add(id);
-    }
+    const remember = (id, init) => rememberInjected(injected, id, init);
 
     return {
       VariableDeclarator(node) {
