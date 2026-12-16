@@ -484,8 +484,6 @@ Apply these deliberately. They are not decoration:
 - A change that touches an app's release path builds that app's installers before it lands on main (rule 54): the batch
   dispatches `<app>-release.yml` with gates on and the bundle built, once per train or batch that touches the release path;
   passing tests alone is not enough.
-  During the foundation phase the per-train build is the demo apps only and the product builds run nightly on main (decisions 431 and 432; the switch is
-  `phase` in [docs/ci-rule54.toml](docs/ci-rule54.toml), rule 54 (a5) in docs/rules.md); a product tag still needs a full rule 54 on its exact commit.
 - One implementation per mechanism (rule 55): a mechanism listed in `docs/known-copies.toml` is fixed in its canonical
   implementation and every copy in the same change, each with a failing test first, or names the copy it skipped, and why, in the commit body; a freeze does not stop such a fix; a new copy needs its entry and a delete-by tag, an entry leaves
   with its files, and a date moves to a later release line only with the user's approval; a reached delete-by tag is a warning, not a tag block (user, 2026-11-11); no check enforces it, the reviewer and the steward check the register by hand (the `reland-rule` pair, merge_check::reland and commit-lint, and the register's shape are the only things tests read from it).
