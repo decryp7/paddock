@@ -685,30 +685,10 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/helper_vm.rs"
-tests = ["the_helper_state_and_one_action_on_this_machine", "the_helper_readers_on_this_machine"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "elevated, not measured (rule 117 (3), ER-14): needs a test machine, an administrator or the OS's own prompt; run by hand with `./dev probe run <name> --test-machine` (`./dev probe list`); listed in apps/dyno/docs/helper-verification.md"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/crates/dyno-core/src/intel/tests.rs"
 tests = ["bench_index"]
 gate = "not-gated"
 reason = "a measurement (rule 48) whose results block is not written yet: bench_index"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/access.rs"
-tests = ["the_real_probe_answers_without_changing_anything"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "a probe, not a test (ER-14): reads this machine for real; run by hand with `./dev probe run <name>` (`./dev probe list`), never in CI"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
 review_by = 2026-12-20
@@ -735,60 +715,10 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/macos/pcblist.rs"
-tests = ["the_list_agrees_with_netstat_anv"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "a probe, not a test (ER-14): reads this machine for real; run by hand with `./dev probe run <name>` (`./dev probe list`), never in CI"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/macos/startup.rs"
-tests = ["this_macs_startup_items_list_without_changing_anything"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "a probe, not a test (ER-14): reads this machine for real; run by hand with `./dev probe run <name>` (`./dev probe list`), never in CI"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/volumes.rs"
-tests = ["real_mounts_are_listed"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "a probe, not a test (ER-14): reads this machine for real; run by hand with `./dev probe run <name>` (`./dev probe list`), never in CI"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/crates/dyno-platform/tests/maintenance_bench.rs"
 tests = ["maintenance_status_cost"]
 gate = "not-gated"
 reason = "performance test run by hand: a measurement; run it in release mode"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/pmset_wakes_vm.rs"
-tests = ["dynos_wake_is_the_only_one_listed_and_cancelled"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "elevated, not measured (rule 117 (3), ER-14): needs a test machine, an administrator or the OS's own prompt; run by hand with `./dev probe run <name> --test-machine` (`./dev probe list`); listed in apps/dyno/docs/helper-verification.md"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/windows_wake_timer_vm.rs"
-tests = ["a_wake_timer_is_registered_cancelled_and_fires"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "elevated, not measured (rule 117 (3), ER-14): needs a test machine, an administrator or the OS's own prompt; run by hand with `./dev probe run <name> --test-machine` (`./dev probe list`); listed in apps/dyno/docs/helper-verification.md"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
 review_by = 2026-12-20
@@ -815,18 +745,8 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "crates/paddock-secrets/src/os/native.rs"
-tests = ["real_round_trip"]
-gate = "tool:tools/paddock-dev/src/probe.rs"
-reason = "a probe, not a test (ER-14): reads this machine for real; run by hand with `./dev probe run <name>` (`./dev probe list`), never in CI"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "crates/paddock-service/tests/it/model.rs"
-tests = ["the_crash_model_explores_the_configuration_named_in_the_environment", "replay_one_path_from_the_environment"]
+tests = ["the_crash_model_explores_the_configuration_named_in_the_environment"]
 gate = "not-gated"
 reason = "model-check depth knobs (MODEL_DEPTH, MODEL_DEEP, MODEL_REAL_CRASHES): the default depth runs in CI, the deep and real-crash runs are by hand"
 owner = "ADR 0060 WP-9"

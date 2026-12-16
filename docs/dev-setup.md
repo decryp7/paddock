@@ -81,7 +81,11 @@ ignore every environment variable). The hooks, which run before any binary is bu
 **Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
 mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
 "elevated, not measured"); `./dev probe run <name>` runs one by hand, never in CI. The table is `tools/paddock-dev/src/probe.rs`; the code of a probe is
-an `#[ignore]`d test that only this command runs, and docs/gates.toml registers it as `gate = "tool:tools/paddock-dev/src/probe.rs"`.
+an `#[ignore]`d test that only this command runs. A probe needs no register entry (user decision 476): `./dev gates check` (C100) reads the
+probe table `PROBES` as the proof that the test is run, so its test carries no `[[ignored]]` entry and no date; an entry that still names it is a finding, and so is
+a `PROBES` row whose test does not exist or is not `#[ignore]`d (a test that returns at once without the probe's own variable, `model-replay`, counts as its gate). A
+probe takes its variables from the caller's environment, which the child inherits (ER-47): `./dev probe list` names each one (`required` or `optional`), and a
+required one that is unset stops `probe run` before it starts (`MODEL_REPLAY='<path>' ./dev probe run model-replay`).
 
 The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and backups are on another disk, which no tool reads):
 

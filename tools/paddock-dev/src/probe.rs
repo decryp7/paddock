@@ -8,9 +8,10 @@
 //!   runs in CI (a Gitea Actions job, ER-14): one `::error::` line says so. An `elevated-vm` probe also needs `--test-machine`.
 //!
 //! The code of a probe is an `#[ignore]`d test the table names; nothing runs it but this command, so no test run ever meets it. The
-//! gate register points each of them here (`gate = "tool:tools/paddock-dev/src/probe.rs"`, C100 `tool_runs`): the line of
-//! [`PROBES`] is the cargo line that selects the test, with an ignore flag. A test of this module checks that every probe names a
-//! test that exists and is ignored (read through the gate scanner), so a renamed test breaks here, not on a developer's machine.
+//! table is the proof that it runs (user decision 476): C100 reads [`coverage`] and counts the test as covered with no `[[ignored]]`
+//! entry in docs/gates.toml, and names a row whose test is gone or not `#[ignore]`d (or, for `model-replay`, not gated on its own
+//! variable) as a finding, so a renamed test breaks `gates check`, not a developer's machine. The line of [`PROBES`] is the cargo line
+//! that selects the test, with an ignore flag. A test of this module checks the same through the gate scanner.
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, Subcommand};
@@ -40,6 +41,15 @@ impl Kind {
     }
 }
 
+/// A variable a probe's test reads from the caller's environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallerVar {
+    /// The variable.
+    pub name: &'static str,
+    /// Whether the probe means nothing without it.
+    pub required: bool,
+}
+
 /// One probe: an ignored test of the tree and the cargo line that runs it.
 #[derive(Debug, Clone, Copy)]
 pub struct Probe {
@@ -55,13 +65,16 @@ pub struct Probe {
     pub file: &'static str,
     /// The test function.
     pub test: &'static str,
-    /// Environment the test reads (its own opt-in or target variables).
+    /// Environment the probe sets itself (its own opt-in variables).
     pub env: &'static [(&'static str, &'static str)],
+    /// Variables the test reads from the caller's environment, which the child inherits (ER-47): `probe list` names each, and a
+    /// `required` one that is unset ends `probe run` before it starts, because the test would otherwise return at once and pass.
+    pub caller_env: &'static [CallerVar],
     /// The cargo line, literally: what C100 reads, and what runs (split at spaces).
     pub command: &'static str,
 }
 
-/// Every probe. Adding one is one entry here and one `[[ignored]]` entry in docs/gates.toml with `gate = "tool:tools/paddock-dev/src/probe.rs"`.
+/// Every probe. Adding one is one entry here and nothing else: no register entry (user decision 476).
 pub const PROBES: &[Probe] = &[
     Probe {
         name: "dyno-full-disk-access",
@@ -71,6 +84,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/src/access.rs",
         test: "the_real_probe_answers_without_changing_anything",
         env: &[],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --lib -- --ignored --nocapture access::tests::the_real_probe_answers_without_changing_anything",
     },
     Probe {
@@ -81,6 +95,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/src/volumes.rs",
         test: "real_mounts_are_listed",
         env: &[],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --lib -- --ignored --nocapture volumes::tests::real_mounts_are_listed",
     },
     Probe {
@@ -91,6 +106,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/src/macos/pcblist.rs",
         test: "the_list_agrees_with_netstat_anv",
         env: &[],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --lib -- --ignored --nocapture macos::pcblist::tests::the_list_agrees_with_netstat_anv",
     },
     Probe {
@@ -101,6 +117,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/src/macos/startup.rs",
         test: "this_macs_startup_items_list_without_changing_anything",
         env: &[],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --lib -- --ignored --nocapture macos::startup::tests::this_macs_startup_items_list_without_changing_anything",
     },
     Probe {
@@ -111,6 +128,7 @@ pub const PROBES: &[Probe] = &[
         file: "crates/paddock-secrets/src/os/native.rs",
         test: "real_round_trip",
         env: &[(PADDOCK_SECRETS_REAL.name, "1")],
+        caller_env: &[],
         command: "cargo test --locked -p paddock-secrets --features keyring --lib -- --ignored --nocapture os::native::tests::real_round_trip",
     },
     Probe {
@@ -121,6 +139,10 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-agent/tests/helper_vm.rs",
         test: "the_helper_state_and_one_action_on_this_machine",
         env: &[(PADDOCK_VM.name, "1")],
+        caller_env: &[CallerVar {
+            name: "HELPER_ACTION",
+            required: false,
+        }],
         command: "cargo test --locked -p dyno-agent --test helper_vm -- --ignored --nocapture the_helper_state_and_one_action_on_this_machine",
     },
     Probe {
@@ -131,6 +153,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-agent/tests/helper_vm.rs",
         test: "the_helper_readers_on_this_machine",
         env: &[(PADDOCK_VM.name, "1")],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-agent --test helper_vm -- --ignored --nocapture the_helper_readers_on_this_machine",
     },
     Probe {
@@ -141,6 +164,7 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/tests/pmset_wakes_vm.rs",
         test: "dynos_wake_is_the_only_one_listed_and_cancelled",
         env: &[(PADDOCK_VM.name, "1")],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --test pmset_wakes_vm -- --ignored --nocapture dynos_wake_is_the_only_one_listed_and_cancelled",
     },
     Probe {
@@ -151,7 +175,22 @@ pub const PROBES: &[Probe] = &[
         file: "apps/dyno/crates/dyno-platform/tests/windows_wake_timer_vm.rs",
         test: "a_wake_timer_is_registered_cancelled_and_fires",
         env: &[(PADDOCK_VM.name, "1")],
+        caller_env: &[],
         command: "cargo test --locked -p dyno-platform --test windows_wake_timer_vm -- --ignored --nocapture a_wake_timer_is_registered_cancelled_and_fires",
+    },
+    Probe {
+        name: "model-replay",
+        kind: Kind::RealMachine,
+        reads: "replays one path of the service crash model printed by a failure (MODEL_REPLAY='config|step;step'): the OS calls of every step, the record and the invariants of the end; reads no real machine state",
+        workspace: "crates",
+        file: "crates/paddock-service/tests/it/model.rs",
+        test: "replay_one_path_from_the_environment",
+        env: &[],
+        caller_env: &[CallerVar {
+            name: "MODEL_REPLAY",
+            required: true,
+        }],
+        command: "cargo test --locked -p paddock-service --test it -- --nocapture replay_one_path_from_the_environment",
     },
 ];
 
@@ -204,7 +243,20 @@ pub fn list_line(p: &Probe) -> String {
         Kind::RealMachine => String::new(),
         Kind::ElevatedVm => " [elevated, not measured: run it on a test machine with --test-machine]".to_string(),
     };
-    format!("{:<24} {:<13} {}{note}", p.name, p.kind.word(), p.reads)
+    format!("{:<24} {:<13} {}{note}{}", p.name, p.kind.word(), p.reads, env_note(p))
+}
+
+/// What `probe list` says about the variables a probe takes from the caller's environment (empty when it takes none).
+pub fn env_note(p: &Probe) -> String {
+    if p.caller_env.is_empty() {
+        return String::new();
+    }
+    let vars: Vec<String> = p
+        .caller_env
+        .iter()
+        .map(|v| format!("{}{}", v.name, if v.required { " (required)" } else { " (optional)" }))
+        .collect();
+    format!(" [reads from your environment: {}]", vars.join(", "))
 }
 
 /// What is wrong with the table, given a reader of repository files (`None`: missing). Pure (ER-42): the gate scanner finds the ignored
@@ -216,11 +268,22 @@ pub fn table_problems(probes: &[Probe], read: &dyn Fn(&str) -> Option<String>) -
             out.push(format!("{}: {} cannot be read", p.name, p.file));
             continue;
         };
-        if !crate::gates::scan::ignored_tests(p.file, &text).iter().any(|s| s.name == p.test) {
-            out.push(format!("{}: {} has no `#[ignore]`d test `{}`", p.name, p.file, p.test));
-        }
-        if !p.command.contains("--ignored") || !p.command.split_whitespace().any(|w| w.ends_with(p.test)) {
-            out.push(format!("{}: its command does not run `{}` with --ignored", p.name, p.test));
+        match probe_test(p, &text) {
+            None => out.push(format!(
+                "{}: {} has no `#[ignore]`d test `{}` (nor one that returns without a variable the probe's caller_env names)",
+                p.name, p.file, p.test
+            )),
+            Some(ignored) => {
+                let runs = p.command.split_whitespace().any(|w| w.ends_with(p.test));
+                if !runs || (ignored && !p.command.contains("--ignored")) {
+                    out.push(format!(
+                        "{}: its command does not run `{}`{}",
+                        p.name,
+                        p.test,
+                        if ignored { " with --ignored" } else { "" }
+                    ));
+                }
+            }
         }
     }
     let mut names: Vec<&str> = probes.iter().map(|p| p.name).collect();
@@ -231,6 +294,18 @@ pub fn table_problems(probes: &[Probe], read: &dyn Fn(&str) -> Option<String>) -
         }
     }
     out
+}
+
+/// How the file's test is a probe: `Some(true)` an `#[ignore]`d test, `Some(false)` a test that returns at once without a variable the
+/// probe's `caller_env` names, `None` neither (the test is gone, renamed, plain or gated on another variable). The gate scanners decide.
+pub fn probe_test(p: &Probe, text: &str) -> Option<bool> {
+    if crate::gates::scan::ignored_tests(p.file, text).iter().any(|s| s.name == p.test) {
+        return Some(true);
+    }
+    crate::gates::scan::env_gated_rust(p.file, text)
+        .iter()
+        .any(|s| s.name == p.test && s.condition.as_deref().is_some_and(|c| p.caller_env.iter().any(|v| v.name == c)))
+        .then_some(false)
 }
 
 /// `dev probe run` against `env`: the call to make, or why not. Pure.
@@ -246,12 +321,40 @@ pub fn plan_run(name: &str, test_machine: bool, env: &dyn Fn(&str) -> Option<Str
             PROBES.iter().map(|p| p.name).collect::<Vec<_>>().join(", ")
         ))
     })?;
+    for v in probe.caller_env.iter().filter(|v| v.required) {
+        if env(v.name).is_none_or(|x| x.is_empty()) {
+            return Err(CliError::usage(format!(
+                "probe: `{name}` reads {} from your environment and it is not set; the test would return at once and pass. Next step: `{}=<value> ./dev probe run {name}`.",
+                v.name, v.name
+            )));
+        }
+    }
     if probe.kind == Kind::ElevatedVm && !test_machine {
         return Err(CliError::usage(format!(
             "probe: `{name}` is elevated, not measured: it needs a test machine, an administrator or the OS's own prompt. Next step: on that machine run `./dev probe run {name} --test-machine`."
         )));
     }
     Ok(probe)
+}
+
+/// The table as C100 reads it (`gates check`, `gates list`): which test each probe covers, and the variables it may be gated on (the ones it
+/// takes from the caller and the ones it sets itself: a VM probe's test is both `#[ignore]`d and gated on `PADDOCK_VM`).
+pub fn coverage() -> Vec<crate::gates::evaluate::ProbeRow> {
+    PROBES
+        .iter()
+        .map(|p| crate::gates::evaluate::ProbeRow {
+            name: p.name.to_string(),
+            file: p.file.to_string(),
+            test: p.test.to_string(),
+            vars: p
+                .caller_env
+                .iter()
+                .map(|v| v.name)
+                .chain(p.env.iter().map(|(k, _)| *k))
+                .map(str::to_string)
+                .collect(),
+        })
+        .collect()
 }
 
 /// The cargo arguments of a probe: its command without the program, with `--config build.target-dir=` in front when asked.
@@ -273,7 +376,7 @@ pub fn command(a: &ProbeArgs) -> Result<Report, CliError> {
             let data = json!(
                 PROBES
                     .iter()
-                    .map(|p| json!({"name": p.name, "kind": p.kind.word(), "reads": p.reads}))
+                    .map(|p| json!({"name": p.name, "kind": p.kind.word(), "reads": p.reads, "caller_env": p.caller_env.iter().map(|v| json!({"name": v.name, "required": v.required})).collect::<Vec<_>>()}))
                     .collect::<Vec<_>>()
             );
             Ok(Report::new(data, lines.join("\n")))
@@ -290,6 +393,7 @@ pub fn command(a: &ProbeArgs) -> Result<Report, CliError> {
                 .pass(NETWORK_ENV.iter().copied())
                 .pass(crate::child_env::PASS.iter().copied())
                 .pass(["RUST_*", "HOME", "DEVELOPER_DIR"])
+                .pass(probe.caller_env.iter().map(|v| v.name))
                 .args(cargo_args(probe, r.target_dir.as_deref()))
                 .cwd(root.join(probe.workspace))
                 .timeout(TIMEOUT)
@@ -339,6 +443,7 @@ mod tests {
             test: "t",
             env: &[],
             command: "cargo test --lib -- --ignored t",
+            caller_env: &[],
         };
         let ignored = |_: &str| Some("#[test]\n#[ignore = \"r\"]\nfn t() {}\n".to_string());
         assert!(table_problems(&[p], &ignored).is_empty());
@@ -353,6 +458,44 @@ mod tests {
         };
         assert_eq!(table_problems(&[unflagged], &ignored).len(), 1);
         assert_eq!(table_problems(&[p, p], &ignored).len(), 1, "a name twice");
+    }
+
+    /// A probe takes its variables from the caller (ER-47): `list` names each, a required one that is unset stops `run`, and an env-gated
+    /// test is a probe only for a variable its row names.
+    #[test]
+    fn a_probe_names_the_variables_it_takes_from_the_caller() {
+        let replay = PROBES.iter().find(|p| p.name == "model-replay").unwrap();
+        assert!(list_line(replay).contains("MODEL_REPLAY (required)"));
+        let helper = PROBES.iter().find(|p| p.name == "dyno-helper-state").unwrap();
+        assert!(list_line(helper).contains("HELPER_ACTION (optional)"));
+        assert!(!list_line(&PROBES[0]).contains("environment"));
+        let unset = |_: &str| None;
+        let e = plan_run("model-replay", false, &unset).unwrap_err().to_string();
+        assert!(e.contains("MODEL_REPLAY") && e.contains("not set"), "{e}");
+        let set = |k: &str| (k == "MODEL_REPLAY").then(|| "Mac/Fast/Healthy|Start".to_string());
+        assert!(plan_run("model-replay", false, &set).is_ok());
+        let empty = |k: &str| (k == "MODEL_REPLAY").then(String::new);
+        assert!(plan_run("model-replay", false, &empty).is_err());
+        let gated = "#[test]\nfn t() {\n    let Ok(v) = std::env::var(\"X\") else {\n        return;\n    };\n    let _ = v;\n}\n";
+        let p = Probe {
+            name: "x",
+            kind: Kind::RealMachine,
+            reads: "",
+            workspace: "w",
+            file: "a.rs",
+            test: "t",
+            env: &[],
+            caller_env: &[CallerVar { name: "X", required: true }],
+            command: "cargo test --lib -- t",
+        };
+        assert_eq!(probe_test(&p, gated), Some(false));
+        assert!(table_problems(&[p], &|_: &str| Some(gated.to_string())).is_empty());
+        let other = Probe {
+            caller_env: &[CallerVar { name: "Y", required: true }],
+            ..p
+        };
+        assert_eq!(probe_test(&other, gated), None);
+        assert_eq!(table_problems(&[other], &|_: &str| Some(gated.to_string())).len(), 1);
     }
 
     #[test]
