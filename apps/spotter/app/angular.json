@@ -33,7 +33,6 @@
               }
             ],
             "styles": [
-              "../../../ui/dist/paddock-ui/css/fonts.css",
               "../../../ui/dist/paddock-ui/css/paddock.css",
               "../../../ui/dist/paddock-ui/css/material.css",
               "src/styles.scss"
@@ -90,6 +89,8 @@
             "tsConfig": "tsconfig.spec.json",
             "buildTarget": "::development",
             "runner": "vitest",
+            "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-app.json" }]],
+            "runnerConfig": "vitest-base.config.mts",
             "coverageReporters": [
               "text-summary",
               "lcov",

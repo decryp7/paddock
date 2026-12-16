@@ -1,0 +1,20 @@
+{
+ "app": "fixture",
+ "checks": [
+  "C24"
+ ],
+ "findings": [
+  {
+   "check": "C24",
+   "severity": "error",
+   "rule": 22,
+   "file": "docs/screenshots/hashes.json",
+   "line": 1,
+   "message": "lists old.png, which does not exist",
+   "fix": "Regenerate with SCREENSHOTS=1."
+  }
+ ],
+ "waived": [],
+ "errors": 1,
+ "warnings": 0
+}

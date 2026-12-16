@@ -139,6 +139,12 @@ pub const ROWS: &[RowKind] = &[
         ..per_workspace("tests")
     },
     fixed("commit-lint"),
+    fixed("port-claims"),
+    // Decision 400: C175 and C178 and the declaration table's order, read together, first in the plan and in seconds.
+    RowKind {
+        reads: Reads::Tree,
+        ..fixed("registrations")
+    },
     // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
     RowKind {
         inactive: Inactive::Runs,

@@ -33,6 +33,8 @@ toml.workspace = true
 jiff = { version = "0.2", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 # The IPC server (named pipe / Unix socket) only; supervision runs on plain threads.
 tokio = { version = "1.54", default-features = false, features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal"] }
+# Who is on the other end of a connection: the pure identity decision and, on Windows, the pipe client's token (rule 77).
+paddock-ipc = { path = "../../../../crates/paddock-ipc" }
 # The three-valued look at a pid (an unlisted pid is gone only when the OS says so).
 paddock-proc = { path = "../../../../crates/paddock-proc" }
 # Child processes, machine metrics and disk space without platform FFI.

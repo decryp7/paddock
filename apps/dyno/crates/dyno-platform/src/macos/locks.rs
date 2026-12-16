@@ -110,6 +110,7 @@ mod tests {
         );
         // The same file under another name (a hard link) has the same lockers: the match is by device and inode.
         let link = dir.path().join("link.txt");
+        // conformance: not-a-program — a data file of a test of locker identity, never run
         std::fs::hard_link(&held, &link).unwrap();
         let by_link = LsofLocks.lockers(&link).unwrap();
         phase(began, "lookup by the hard link done");

@@ -9,7 +9,12 @@
 //! - `--pid <pid>`: until that process exits, identified by pid and start time (rule 53, [`ProcessId`]), so a recycled pid does not
 //!   keep the wait alive;
 //! - `--file <path> --line <regex>`: until a line (appended after the wait began, or any with `--include-past`) matches;
-//! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed).
+//! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record throttle writes as the last
+//!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
+//!   (`paddock_throttle::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
+//! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
+//! - `--until <RFC 3339 time>`: until that clock time (the end of a quiet window), read through the clock port
+//!   ([`Clock::now_unix`], user decision 358); a clock that cannot say the time is NOT MEASURED, never a pass.
 //!
 //! `--max <duration>` is required: the wait always ends, with an `::error::` line that names the cause and the next step.
 //! Phase lines go to standard error as they happen; the result goes to standard output (or JSON with `--json`).
@@ -23,7 +28,7 @@ use crate::curl_config;
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use clap::{ArgGroup, Args};
-use paddock_cli::{CliError, Report};
+use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Presence, ProcessId};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -48,6 +53,11 @@ pub trait Clock {
     fn elapsed(&self) -> Duration;
     /// Wait `d`.
     fn sleep(&mut self, d: Duration);
+    /// The wall clock in whole seconds since the Unix epoch, for `--until`; `None` when this clock cannot say (a wait on a clock time
+    /// then ends NOT MEASURED, ER-33). The real clock reads it through the clock port (`paddock_env::clock`).
+    fn now_unix(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The real clock.
@@ -72,6 +82,70 @@ impl Clock for SystemClock {
     }
     fn sleep(&mut self, d: Duration) {
         std::thread::sleep(d);
+    }
+    fn now_unix(&self) -> Option<u64> {
+        use paddock_env::clock::Clock as _;
+        Some(paddock_env::clock::SystemClock.unix_secs())
+    }
+}
+
+/// The condition of `--until`: only the clock decides, so the probe always looks "not yet" and [`wait_until`] ends the wait.
+struct UntilProbe {
+    text: String,
+}
+
+impl Probe for UntilProbe {
+    fn describe(&self) -> String {
+        format!("the time {}", self.text)
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        Ok(Poll::Pending(format!("before {}", self.text)))
+    }
+    fn next_step(&self) -> String {
+        format!("run it again with a --max that reaches {}, or wait for an earlier time", self.text)
+    }
+}
+
+/// Waits until the wall clock reaches `until` (Unix seconds) or `max` passes, whichever is first. The clock decides after every
+/// stretch, so a pause of the monotonic clock (a sleeping laptop) cannot end it early or late.
+fn wait_until(
+    probe: &mut UntilProbe,
+    until: u64,
+    clock: &mut dyn Clock,
+    max: Duration,
+    interval: Duration,
+    log: &mut dyn Write,
+) -> Result<(Outcome, String), CliError> {
+    let not_measured = || {
+        CliError::new(
+            paddock_cli::Exit::NotMeasured,
+            "::error::wait: --until NOT MEASURED: this clock cannot say the time of day. Next step: wait on something else (--file, --pid, --ci-run) or run `./dev wait` where the clock is readable.".to_string(),
+        )
+    };
+    let start = clock.now_unix().ok_or_else(not_measured)?;
+    let began = clock.elapsed();
+    let deadline = start.saturating_add(max.as_secs());
+    loop {
+        let now = clock.now_unix().ok_or_else(not_measured)?;
+        if now >= until {
+            let elapsed = clock.elapsed().saturating_sub(began);
+            let detail = format!("the time {} has come", probe.text);
+            let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+            return Ok((Outcome::Done { detail, elapsed }, String::new()));
+        }
+        let stop = until.min(deadline);
+        if now >= stop {
+            let last = format!("before {}", probe.text);
+            let _ = writeln!(log, "wait: limit {} reached; last seen: {last}", fmt_duration(max));
+            return Ok((Outcome::TimedOut { last, max }, probe.next_step()));
+        }
+        // One stretch to `stop` (or to the first report), then the wall clock is read again.
+        let stretch = Duration::from_secs(stop - now);
+        let limit = clock.elapsed() + stretch;
+        match wait_for(probe, clock, limit, interval, log) {
+            Outcome::TimedOut { .. } => {}
+            other => return Ok((other, probe.next_step())),
+        }
     }
 }
 
@@ -354,6 +428,73 @@ impl Probe for LineProbe<'_> {
     fn next_step(&self) -> String {
         format!(
             "check that the writer of {} still runs; if the line was written before this wait began, add --include-past",
+            self.path.display()
+        )
+    }
+}
+
+/// Waits for the final record of a throttle run log ([`paddock_throttle::capture::RunEnd`], user decision 422). It reads only the end of
+/// the log, through throttle's own reader: lines that merely look like an ending (the queue's `summary`, `done rc=` and `timing`
+/// lines, a nested run's record) never end it. A record already in the log counts (it is the run's last word).
+pub struct RunEndProbe<'a> {
+    files: &'a dyn Files,
+    path: PathBuf,
+}
+
+impl<'a> RunEndProbe<'a> {
+    /// A probe of the run log at `path`.
+    pub fn new(files: &'a dyn Files, path: PathBuf) -> RunEndProbe<'a> {
+        RunEndProbe { files, path }
+    }
+}
+
+impl Probe for RunEndProbe<'_> {
+    fn describe(&self) -> String {
+        format!("the throttled command of {} to end", self.path.display())
+    }
+
+    fn poll(&mut self) -> Result<Poll, String> {
+        let len = self
+            .files
+            .len(&self.path)
+            .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
+        let Some(len) = len else {
+            return Ok(Poll::Pending(format!("{} does not exist yet", self.path.display())));
+        };
+        // A log an older throttle wrote has no header and never gets a record: stop at once with the way out (fail fast).
+        let head = self
+            .files
+            .read_from(&self.path, 0, 256.min(len))
+            .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
+        if paddock_throttle::capture::writes_end_record(&String::from_utf8_lossy(&head)) == Some(false) {
+            return Ok(Poll::Failed(format!(
+                "this log has no run record ({} was written by a throttle that writes none): use --file --line",
+                self.path.display()
+            )));
+        }
+        let from = len.saturating_sub(paddock_throttle::capture::END_TAIL_BYTES);
+        let bytes = self
+            .files
+            .read_from(&self.path, from, len - from)
+            .map_err(|e| format!("cannot read {}: {e}", self.path.display()))?;
+        let tail = String::from_utf8_lossy(&bytes);
+        // The record names the log by the absolute path throttle printed; a relative spelling is tried in its absolute form too.
+        let end = paddock_throttle::capture::read_end(&tail, &self.path)
+            .or_else(|| paddock_throttle::capture::read_end(&tail, Path::new(&absolute(&self.path))));
+        Ok(match end {
+            Some(e) => Poll::Done(format!(
+                "the throttled command ended: exit {}, {:.1} s, {}",
+                e.exit,
+                e.seconds,
+                if e.hung { "hung" } else { "ran" }
+            )),
+            None => Poll::Pending(format!("{} has no final record yet", self.path.display())),
+        })
+    }
+
+    fn next_step(&self) -> String {
+        format!(
+            "check that the throttled command still runs (its log {} gets the record when it ends); a log from before this change has no record, so wait with --file and --line on it",
             self.path.display()
         )
     }
@@ -895,7 +1036,7 @@ impl Http for CurlHttp {
 
 /// `wait`'s arguments.
 #[derive(Args)]
-#[command(group(ArgGroup::new("what").required(true).args(["plock", "pid", "file", "ci_run"])))]
+#[command(group(ArgGroup::new("what").required(true).args(["plock", "pid", "file", "run", "ci_run", "until"])))]
 pub struct WaitArgs {
     /// Until the shared build queue reports `<name> done`.
     #[arg(long, value_name = "NAME")]
@@ -909,9 +1050,15 @@ pub struct WaitArgs {
     /// The regular expression a line of --file must match.
     #[arg(long, value_name = "REGEX", requires = "file")]
     line: Option<String>,
+    /// Until the throttled command with this run log has ended (throttle's final record of the log: exit code, seconds, ran or hung).
+    #[arg(long, value_name = "LOG")]
+    run: Option<PathBuf>,
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
     #[arg(long, value_name = "ID")]
     ci_run: Option<u64>,
+    /// Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): the end of a quiet window.
+    #[arg(long, value_name = "TIME")]
+    until: Option<String>,
     /// The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends.
     #[arg(long, value_name = "DURATION")]
     max: String,
@@ -1020,6 +1167,8 @@ fn real_worktree_locks<'a>(presence: &'a dyn Fn(ProcessId) -> Presence) -> Optio
         now_unix: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
+        // Self-declared like the worktree tool's caller (README: the guard hook passes it); none is the coordinator.
+        owner: std::env::var(paddock_ci_config::settings::PADDOCK_AGENT_ID.name).unwrap_or_default(),
         presence,
     })
 }
@@ -1034,7 +1183,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     if max.is_zero() || max > MAX_LIMIT {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", args.max)));
     }
-    let default_interval = if args.ci_run.is_some() {
+    let default_interval = if args.ci_run.is_some() || args.until.is_some() {
         Duration::from_secs(15)
     } else {
         Duration::from_secs(2)
@@ -1056,17 +1205,24 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     } else if let Some(f) = &args.file {
         // The canonical absolute path and the regex: another worktree's file, or another line of the same file, is another wait.
         format!("file:{} line:{}", absolute(f), args.line.as_deref().unwrap_or_default())
+    } else if let Some(l) = &args.run {
+        format!("run:{}", absolute(l))
     } else if let Some(r) = args.ci_run {
         format!("ci-run:{}/{}/{r}", args.server, args.repo)
+    } else if let Some(t) = &args.until {
+        format!("until:{t}")
     } else {
         String::new()
     };
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
-    let _worktree = match env
-        .worktree
-        .as_ref()
-        .map(|l| (l, crate::wait_lock::acquire_worktree(l, &target, max.as_secs())))
-    {
+    // A running wait of the same owner is superseded (user decision 403): it is asked to end and its slot taken; another owner's is refused.
+    let _worktree = match env.worktree.as_ref().map(|l| {
+        let taken =
+            crate::wait_lock::acquire_worktree_superseding(l, &target, max.as_secs(), crate::wait_lock::SUPERSEDE_LOOKS, &mut |d| {
+                clock.sleep(d)
+            });
+        (l, taken)
+    }) {
         Some((l, Err(crate::wait_lock::WorktreeError::Held { holder, path }))) => {
             let who = match &holder {
                 Some(h) => format!(
@@ -1091,7 +1247,17 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             let _ = writeln!(log, "wait: no worktree lock ({e}); waiting without one");
             None
         }
-        Some((_, Ok(l))) => Some(l),
+        Some((_, Ok(taken))) => {
+            if let Some(old) = &taken.superseded {
+                let _ = writeln!(
+                    log,
+                    "wait: superseded this worktree's earlier wait for {} (pid {}, same owner)",
+                    old.target,
+                    old.id.pid()
+                );
+            }
+            Some(taken.lock)
+        }
         None => None,
     };
     let _lock = match env
@@ -1134,7 +1300,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             args.include_past,
         )
         .map_err(CliError::failure)?;
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
     } else if let Some(pid) = args.pid {
         kind = "pid";
         let Some(id) = (env.process)(pid) else {
@@ -1153,7 +1319,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             ));
         };
         let mut probe = PidProbe::new(id, env.alive);
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
     } else if let Some(path) = &args.file {
         kind = "file";
         let text = args.line.as_deref().unwrap_or_default();
@@ -1166,34 +1332,93 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             args.include_past,
         )
         .map_err(CliError::failure)?;
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+    } else if let Some(log_path) = &args.run {
+        kind = "run";
+        let mut probe = RunEndProbe::new(env.files, log_path.clone());
+        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
     } else if let Some(run) = args.ci_run {
         kind = "ci-run";
         let token = (env.var)("GITEA_TOKEN")
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
         let mut probe = CiRunProbe::new(env.http, &args.server, &args.repo, run, token.trim().to_string());
-        run_probe(&mut probe, &mut health, clock, max, interval, log)
+        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+    } else if let Some(text) = &args.until {
+        kind = "until";
+        let ms = crate::rfc3339::parse_ms(text).ok_or_else(|| {
+            usage(format!(
+                "--until {text} is not an RFC 3339 time with a zone (for example 2026-12-14T22:30:00Z or 2026-12-15T06:30:00+08:00)."
+            ))
+        })?;
+        let until = if ms < 0.0 { 0 } else { (ms / 1000.0).floor() as u64 };
+        let mut probe = UntilProbe { text: text.clone() };
+        wait_until(&mut probe, until, clock, max, interval, log)
     } else {
         return Err(usage(
-            "say what to wait for: --plock, --pid, --file with --line, or --ci-run.".into(),
+            "say what to wait for: --plock, --pid, --file with --line, --run, --ci-run, or --until.".into(),
         ));
     };
-    finish(kind, outcome, log)
+    finish(kind, outcome?, log)
+}
+
+/// The probe a wait runs: first asks whether a newer wait of the same owner took its slot (user decision 403), then looks.
+struct Own<'a> {
+    probe: &'a mut dyn Probe,
+    lock: Option<&'a crate::wait_lock::WorktreeLock>,
+    /// The newer wait's target once one took the slot: this wait then ends (as a stop of the probe) and is reported not measured.
+    superseded: Option<String>,
+}
+
+impl Probe for Own<'_> {
+    fn describe(&self) -> String {
+        self.probe.describe()
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        if let Some(by) = self.lock.and_then(|l| l.superseded_by()) {
+            let stop = Poll::Failed(format!("superseded by {by}"));
+            self.superseded = Some(by);
+            return Ok(stop);
+        }
+        self.probe.poll()
+    }
+    fn next_step(&self) -> String {
+        self.probe.next_step()
+    }
+    fn take_notes(&mut self) -> Vec<String> {
+        self.probe.take_notes()
+    }
 }
 
 fn run_probe(
     probe: &mut dyn Probe,
+    lock: Option<&crate::wait_lock::WorktreeLock>,
     health: &mut Option<Health<'_>>,
     clock: &mut dyn Clock,
     max: Duration,
     interval: Duration,
     log: &mut dyn Write,
-) -> (Outcome, String) {
-    let outcome = wait_held(probe, health.as_mut(), clock, max, interval, log);
+) -> Result<(Outcome, String), CliError> {
+    let mut own = Own {
+        probe,
+        lock,
+        superseded: None,
+    };
+    let outcome = wait_held(&mut own, health.as_mut(), clock, max, interval, log);
+    let superseded = own.superseded.take();
+    drop(own);
+    if let Some(by) = superseded {
+        // A newer wait of the same owner took the slot (user decision 403): this one measured nothing, and never reports a pass.
+        let msg = format!(
+            "wait: superseded by {by} after {}: a newer `./dev wait` from the same owner took this worktree's slot, so this one did not finish and measured nothing.",
+            fmt_duration(clock.elapsed())
+        );
+        let _ = writeln!(log, "{msg}");
+        return Err(CliError::new(Exit::NotMeasured, msg).with_hint(format!("Next: read the newer wait ({by}).")));
+    }
     // A service that is down at the end names its own next step; otherwise the probe's.
     let next = health.as_ref().and_then(Health::next_step).unwrap_or_else(|| probe.next_step());
-    (outcome, next)
+    Ok((outcome, next))
 }
 
 fn finish(kind: &str, (outcome, next): (Outcome, String), log: &mut dyn Write) -> Result<Report, CliError> {
@@ -1268,6 +1493,8 @@ mod tests {
     struct FakeClock {
         now: Duration,
         sleeps: Vec<Duration>,
+        /// The wall clock at the start, in Unix seconds; `None`: this clock cannot say the time of day.
+        wall: Option<u64>,
     }
     impl Clock for FakeClock {
         fn elapsed(&self) -> Duration {
@@ -1276,6 +1503,9 @@ mod tests {
         fn sleep(&mut self, d: Duration) {
             self.sleeps.push(d);
             self.now += d;
+        }
+        fn now_unix(&self) -> Option<u64> {
+            self.wall.map(|w| w + self.now.as_secs())
         }
     }
 
@@ -1837,6 +2067,97 @@ mod tests {
         (r, String::from_utf8(log).unwrap())
     }
 
+    /// An `--until` wait on `clock`.
+    fn run_until(rest: &[&str], clock: &mut FakeClock) -> (Result<Report, CliError>, String) {
+        let a = args(rest);
+        let process = |_: u32| None;
+        let files = FakeFiles::default();
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &|_| None,
+            throttle_dir: &|| None,
+            files: &files,
+            http: &mut http,
+            alive: Box::new(|_| Presence::Running),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: None,
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, clock, &mut log);
+        (r, String::from_utf8(log).unwrap())
+    }
+
+    /// 2026-12-14T22:30:00Z in Unix seconds (the end of the nightly's quiet window).
+    const WINDOW_END: u64 = 1_797_287_400;
+
+    #[test]
+    fn until_waits_for_the_clock_time_through_the_clock_port_and_not_longer() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 95),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "10m"], &mut clock);
+        let report = r.unwrap_or_else(|e| panic!("{}: {log}", e.message));
+        assert_eq!(report.json()["result"], "done", "{log}");
+        assert_eq!(clock.sleeps.iter().sum::<Duration>(), Duration::from_secs(95), "{log}");
+        assert_eq!(clock.now_unix(), Some(WINDOW_END), "it ends at the time, not after it");
+        // A zone offset names the same instant.
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 10),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-15T06:30:00+08:00", "--max", "1m"], &mut clock);
+        assert!(r.is_ok(), "{log}");
+        assert_eq!(clock.now_unix(), Some(WINDOW_END));
+    }
+
+    #[test]
+    fn until_a_time_already_past_is_done_at_once() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END + 5),
+            ..FakeClock::default()
+        };
+        let (r, _) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "1m"], &mut clock);
+        assert!(r.is_ok());
+        assert!(clock.sleeps.is_empty());
+    }
+
+    #[test]
+    fn until_a_time_beyond_max_gives_up_at_max_with_the_error_line() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 3600),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "5m"], &mut clock);
+        let e = r.unwrap_err();
+        assert!(e.message.contains("::error::wait: gave up after 5m"), "{}", e.message);
+        assert_eq!(clock.sleeps.iter().sum::<Duration>(), Duration::from_secs(300), "{log}");
+    }
+
+    /// Positive control (ER-33): a clock that cannot say the time is not a pass, and a bad time is a usage error.
+    #[test]
+    fn until_without_a_readable_clock_is_not_measured_and_a_bad_time_is_refused() {
+        let mut clock = FakeClock::default();
+        let e = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "1m"], &mut clock)
+            .0
+            .unwrap_err();
+        assert!(e.message.contains("NOT MEASURED"), "{}", e.message);
+        assert_eq!(e.exit, paddock_cli::Exit::NotMeasured);
+        let mut clock = FakeClock {
+            wall: Some(0),
+            ..FakeClock::default()
+        };
+        let e = run_until(&["--until", "tomorrow", "--max", "1m"], &mut clock).0.unwrap_err();
+        assert!(e.message.contains("not an RFC 3339 time"), "{}", e.message);
+        assert_eq!(e.exit, paddock_cli::Exit::Usage);
+    }
+
     /// `run_looking` for a `--ci-run` wait with the health gate over `reach` (both services of the test environment).
     fn run_held(a: &WaitArgs, http: &mut FakeHttp, reach: &mut crate::health::tests::Scripted) -> (Result<Report, CliError>, String) {
         let var = |k: &str| (k == "GITEA_TOKEN").then(|| "tok".to_string());
@@ -1995,6 +2316,78 @@ mod tests {
         ] {
             assert!(W::try_parse_from(bad.iter().copied()).is_err(), "{bad:?}");
         }
+    }
+
+    /// User decision 422: `--run` ends only on throttle's final record, never on queue lines that look like an ending.
+    #[test]
+    fn a_run_wait_ends_on_the_final_record_and_never_on_queue_lines_that_look_like_one() {
+        let log_path = paddock_testkit::path::abs(["runs", "agent", "20261215T000000.000Z-cargo-test.log"]);
+        let text = log_path.to_string_lossy().into_owned();
+        let chatter = format!(
+            "{}\nthrottle: pre-push waiting 62s: waiting behind train work\n\
+             throttle: pre-push summary: exit 0, 20.9 s, ran; log {text}\n\
+             throttle: pre-push done rc=0 at 02:26:34Z, ran 21s (held 21s, waited 1515s), releasing\n",
+            paddock_throttle::capture::LOG_HEADER
+        );
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let a = args(&["--run", &text, "--max", "5s", "--interval", "1s"]);
+        // Only chatter: the wait goes on to its limit (a timeout, never a pass).
+        let files = FakeFiles::default();
+        files.put(&text, &chatter);
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        let e = r.unwrap_err();
+        assert!(e.message.starts_with("::error::wait: gave up after 5s"), "{}", e.message);
+        // Positive control: the same log with the record as its last line ends the wait, and says how the command ended.
+        let end = paddock_throttle::capture::RunEnd {
+            exit: 7,
+            seconds: 3.2,
+            hung: false,
+            class: None,
+            quiet_max_secs: None,
+        };
+        files.put(&text, &format!("{chatter}{}\n", end.record(&log_path)));
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        let report = r.unwrap();
+        assert_eq!(report.data["kind"], "run");
+        assert!(
+            report.data["detail"].as_str().unwrap().contains("exit 7, 3.2 s, ran"),
+            "{}",
+            report.data["detail"]
+        );
+        // A log that does not exist yet is pending, not an error.
+        let (r, _) = run(&a, &FakeFiles::default(), &mut http, &[]);
+        assert!(r.unwrap_err().message.contains("does not exist yet"));
+    }
+
+    /// A log an older throttle wrote has no header and never gets a record: `--run` stops at once with the way out, not at `--max`; a log
+    /// that is still empty (just created) is only pending.
+    #[test]
+    fn a_run_wait_on_a_log_without_the_header_stops_at_once_and_an_empty_log_is_pending() {
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let a = args(&["--run", "/old.log", "--max", "5s", "--interval", "1s"]);
+        let files = FakeFiles::default();
+        files.put("/old.log", "throttle: pre-push summary: exit 0, 1.0 s, ran; log /old.log\n");
+        let (r, log) = run(&a, &files, &mut http, &[]);
+        let e = r.unwrap_err();
+        assert!(
+            e.message.contains("this log has no run record") && e.message.contains("use --file --line"),
+            "{}",
+            e.message
+        );
+        assert!(!log.contains("gave up after"), "it must not run to --max: {log}");
+        // Control: the same log with the header (and no record yet) goes on to its limit; an empty log too.
+        files.put("/old.log", &format!("{}\nstill running\n", paddock_throttle::capture::LOG_HEADER));
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
+        files.put("/old.log", "");
+        let (r, _) = run(&a, &files, &mut http, &[]);
+        assert!(r.unwrap_err().message.starts_with("::error::wait: gave up after 5s"));
     }
 
     #[test]
@@ -2216,7 +2609,12 @@ mod tests {
     }
 
     /// Runs `argv` with only the worktree lock faked: `root` and `me` say which worktree and which waiter.
-    fn run_in_worktree(argv: &[&str], files: &FakeFiles, dir: &Path, root: &str, pid: u32) -> (Result<Report, CliError>, String) {
+    fn run_in_worktree(argv: &[&str], files: &dyn Files, dir: &Path, root: &str, pid: u32) -> (Result<Report, CliError>, String) {
+        run_owned(argv, files, dir, root, pid, "")
+    }
+
+    /// [`run_in_worktree`] for the owner `owner` (what `PADDOCK_AGENT_ID` says).
+    fn run_owned(argv: &[&str], files: &dyn Files, dir: &Path, root: &str, pid: u32, owner: &str) -> (Result<Report, CliError>, String) {
         use crate::wait_lock::WorktreeLocks;
         use paddock_proc::StartTime;
         let a = args(argv);
@@ -2241,6 +2639,7 @@ mod tests {
                 root: PathBuf::from(root),
                 me: ProcessId::new(pid, StartTime::from_micros(9)),
                 now_unix: 1_100,
+                owner: owner.into(),
                 presence: &running,
             }),
             health: None,
@@ -2265,6 +2664,7 @@ mod tests {
                 root: PathBuf::from(&one),
                 me: ProcessId::new(4242, StartTime::from_micros(7)),
                 now_unix: 1_000,
+                owner: "agent-first".into(),
                 presence: &running,
             },
             "pid:99",
@@ -2293,6 +2693,65 @@ mod tests {
         drop(first);
         let (again, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
         assert_eq!(again.unwrap().data["result"], "done", "free again once the first ended");
+    }
+
+    /// Files whose second look leaves the request a newer wait of the same owner would leave (user decision 403).
+    struct SupersededOnSecondLook<'a> {
+        inner: &'a FakeFiles,
+        looks: std::cell::Cell<u32>,
+        ask: &'a dyn Fn(),
+    }
+    impl Files for SupersededOnSecondLook<'_> {
+        fn len(&self, path: &Path) -> std::io::Result<Option<u64>> {
+            self.looks.set(self.looks.get() + 1);
+            if self.looks.get() == 3 {
+                (self.ask)();
+            }
+            self.inner.len(path)
+        }
+        fn read_from(&self, path: &Path, offset: u64, max: u64) -> std::io::Result<Vec<u8>> {
+            self.inner.read_from(path, offset, max)
+        }
+    }
+
+    #[test]
+    fn a_wait_superseded_by_a_newer_one_of_its_owner_exits_not_measured_saying_by_what_and_frees_the_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let inner = FakeFiles::default();
+        inner.put("/l", "nothing yet\n");
+        let ask = || {
+            // What the newer wait does once it found the older one running: leave its target for it.
+            let request = dir
+                .path()
+                .join("worktrees")
+                .join(crate::wait_lock::file_name(&one))
+                .with_extension("supersede");
+            std::fs::write(request, "file:/new line:ready\n").unwrap();
+        };
+        let files = SupersededOnSecondLook {
+            inner: &inner,
+            looks: std::cell::Cell::new(0),
+            ask: &ask,
+        };
+        let argv = ["--file", "/l", "--line", "ready", "--max", "1h"];
+        let (r, log) = run_owned(&argv, &files, dir.path(), &one, 5, "agent-a");
+        let e = r.unwrap_err();
+        assert_eq!(e.exit, Exit::NotMeasured, "superseded is not measured, never a pass: {}", e.message);
+        assert!(e.message.contains("superseded by file:/new line:ready"), "{}", e.message);
+        assert!(log.contains("superseded by file:/new line:ready"), "{log}");
+        assert!(!log.contains("done after"), "{log}");
+        // Its lock went with it: the newer wait takes the slot.
+        inner.put("/l", "ready\n");
+        let (next, _) = run_owned(
+            &["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"],
+            &inner,
+            dir.path(),
+            &one,
+            6,
+            "agent-a",
+        );
+        assert_eq!(next.unwrap().data["result"], "done");
     }
 
     #[test]

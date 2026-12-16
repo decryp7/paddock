@@ -44,9 +44,10 @@ jobs:
       # RUSTUP_TOOLCHAIN outranks the file and covers every step, `./dev` building itself included.
       RUSTUP_TOOLCHAIN: stable
       # A release job (tag, or the dispatch that builds bundles: rule 54): ./dev ci steps never download a stored tool binary here (conformance/ci/kit.sh keeps the shell scripts too).
-      PADDOCK_DEV_DOWNLOAD: "0"
-      # scripts/npm-audit.test.mjs (npm run test:scripts) measures its allow list's growth against this base (ER-46); a base it cannot read fails the test as
-      # not measured (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      # A test that measures a list's growth against this base (ER-46; `npm run test:scripts` is one) fails as not measured when it cannot read
+      # the base (runs 8327, 8807: a one-commit checkout has no merge base). Conformance C167 checks it.
       PADDOCK_BASE_REF: origin/main
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -65,6 +66,12 @@ jobs:
       - name: The tag names the app's version
         if: startsWith(github.ref, 'refs/tags/workbench-demo-v')
         run: node scripts/demo-release.mjs workbench-demo check-tag "${{ github.ref_name }}"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/workbench-demo-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app workbench-demo --root apps/workbench-demo --only C07,C08 --paddock .
 
       - name: The app icons are the icon pipeline's
         run: node scripts/demo-release.mjs workbench-demo icons
@@ -112,7 +119,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       # A release or installer job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ (startsWith(github.ref, 'refs/tags/') || matrix.os != 'ubuntu-latest') && '0' || '' }}
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     # Linux runs in the garage image (Tauri's libraries pre-installed); Windows and macOS run on the host.
     container: ${{ matrix.os == 'ubuntu-latest' && 'dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5' || '' }}
     defaults:

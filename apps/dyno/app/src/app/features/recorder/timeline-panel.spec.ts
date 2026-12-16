@@ -1,23 +1,19 @@
 import { Component, input, output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { recorderSamples } from '../../core/mock/alarms';
-import { PdChart } from '@decryp7/paddock-ui/chart';
+import { Chart } from '../../shared/chart';
 import { nextFrame } from '../../testing/frame';
 import { TimelinePanel } from './timeline-panel';
 
 
 /** jsdom has no canvas: the chart is replaced by an element with the same selector, inputs and outputs. */
-// eslint-disable-next-line @angular-eslint/component-selector -- stands in for pd-chart, whose selector belongs to the shared UI
-@Component({ selector: 'pd-chart', template: '', host: { '[attr.aria-label]': 'label()' } })
+@Component({ selector: 'dy-chart', template: '', host: { '[attr.aria-label]': 'label()' } })
 class StubChart {
-  readonly option = input<unknown>(null);
-  readonly showTitle = input(true);
-  readonly animation = input('always');
-  readonly height = input<number | null>(240);
+  readonly options = input<unknown>(null);
   readonly label = input('');
-  readonly chartClick = output<unknown>();
+  readonly itemClick = output<unknown>();
 }
-const stubChart = () => TestBed.overrideComponent(TimelinePanel, { remove: { imports: [PdChart] }, add: { imports: [StubChart] } });
+const stubChart = () => TestBed.overrideComponent(TimelinePanel, { remove: { imports: [Chart] }, add: { imports: [StubChart] } });
 
 function make(moment = 3) {
   const f = TestBed.createComponent(TimelinePanel);

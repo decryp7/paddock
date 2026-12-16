@@ -1553,14 +1553,12 @@ fn a_flaky_test_in_the_crates_coverage_step_is_graded_only_when_the_coverage_flo
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());
     assert!(
-        matches!(&o.result, GradedResult::NotMeasured(why) if why.contains("coverage-gate.mjs") && why.contains("not measured")),
+        matches!(&o.result, GradedResult::NotMeasured(why) if why.contains("coverage-gate") && why.contains("not measured")),
         "{o:?}"
     );
     assert!(!o.lands());
     // With the floor run after the tests and passed, the FLAKY test in an untouched package is a fix item and the run lands.
-    let floored = format!(
-        "{CRATES_COVERAGE_FLAKY}2026-11-24T17:53:44.0000000Z ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit 0, 0.4 s)\n"
-    );
+    let floored = format!("{CRATES_COVERAGE_FLAKY}2026-11-24T17:53:44.0000000Z ran: ../dev coverage-gate lcov.info 90 (exit 0, 0.4 s)\n");
     let r = Run::train(9001, &c, "failure").failing_in(JOBS_9001, CRATES, &floored);
     let mut f = server(std::slice::from_ref(&r));
     let o = grade(&mut f, &r, ipc_untouched());

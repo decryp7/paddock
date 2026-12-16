@@ -20,7 +20,6 @@ const SETS = [
 type Set = (typeof SETS)[number];
 
 test.describe('contact sheet: workbench', () => {
-  test.skip(!process.env['CONTACT_SHEET'], 'set CONTACT_SHEET=1 to rewrite docs/review/x50-workbench');
   test.describe.configure({ timeout: 240_000 });
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 
