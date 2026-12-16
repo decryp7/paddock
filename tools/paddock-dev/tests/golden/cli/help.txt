@@ -13,6 +13,8 @@ Commands:
   throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
   load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
   places            The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
+  coverage-gate     The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
+  svg-drift         The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
   gates             C100 and the gate register (ADR 0060): is every check run somewhere?
   packages          The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI
   audit             Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds
@@ -1329,6 +1331,32 @@ Options:
       --pinned       Read the repository's own git config alone, ignoring every environment variable (the Windows test VM's guards)
       --repo <REPO>  The repository (default: the current folder's)
   -h, --help         Print help
+
+=== coverage-gate
+The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
+
+Usage: dev coverage-gate [OPTIONS] [LCOV] [MINIMUM]
+
+Arguments:
+  [LCOV]     The lcov file (`lcov.info`)
+  [MINIMUM]  The lowest line coverage in percent that passes (default 90)
+
+Options:
+      --json  Write exactly one JSON object to standard output (errors included)
+  -h, --help  Print help
+
+=== svg-drift
+The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
+
+Usage: dev svg-drift [OPTIONS]
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --root <ROOT>      The repository (default: the folder containing .git, found from the current folder)
+      --drawio <DRAWIO>  The draw.io command (default: `DRAWIO`, else `drawio`)
+      --list             Only list the sources and their exports
+      --keep <KEEP>      Leave the exports in this folder, under each source folder's path
+  -h, --help             Print help
 
 === gates
 C100 and the gate register (ADR 0060): is every check run somewhere?
