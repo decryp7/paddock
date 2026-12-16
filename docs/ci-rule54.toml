@@ -14,6 +14,16 @@
 policy = "shrink-only: an entry is added only with a user decision number, removed when its cause is fixed, reviewed by its date"
 last = ["pitcrew"]
 
+# The foundation phase (user decision 431, 2026-12-16; read through Register::parse, `Register::in_phase`). While `phase` is set, each
+# train's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only `phase_apps`, a landing (`landing-held`) and a member's
+# gate (`merge sync-member`, `merge check --gates`, the push gate) require a record only for them, and the product apps' release builds
+# run once a night on main instead (a red one stops the line, decision 410). An explicit `ci rule54 --apps <app>` still builds the app: a
+# product tag needs a full rule 54 on its exact commit. Remove these four keys to ask every reached app again.
+phase = "foundation"
+phase_apps = ["shell-demo", "workbench-demo"]
+phase_decision = 431
+phase_decided = "2026-12-16"
+
 [[accepted]]
 app = "pitcrew"
 binary = "endings"

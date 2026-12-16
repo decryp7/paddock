@@ -196,6 +196,16 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   while queued**: the wait ends only at the shared throttle backstop (`WAIT_BACKSTOP`, ER-32) and `--max` counts from the dispatch, as `./dev gen check` counts a
   generator's hang guard from its slot. Each trial holds one ticket file under `<lock root>/../ci-dispatch-queue` (`PADDOCK_CI_QUEUE_ROOT`) with a kernel
   lock for its whole life; a ticket whose lock is free belongs to a holder that ended and is removed by the next scan (ER-51). Do not dispatch a trial by a bare API call.
+- **The foundation phase: minimum CI until the foundation is done (user decisions 431 and 432, 2026-12-16).** One switch, `phase = "foundation"` in
+  [docs/ci-rule54.toml](docs/ci-rule54.toml) (read only through `rule54::Register`, with its apps, decision and day; remove the keys to ask the full rule 54 again).
+  While it is set: a train's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only the demo apps (`shell-demo`, `workbench-demo`), and the
+  apps it leaves out print as `skipped:` with the phase as the reason; `landing-held`, `merge sync-member`, `merge check --gates` and the push gate require a
+  rule 54 record only for those apps, so a demo-only record holds (`Register::in_phase`, `release_in_phase`); `merge sync-member` and the member gate dispatch and
+  require no per-member CI trial (`rule54::phase_trial_skip`; the train's own full run covers the members); `mutants.yml` runs once a night (cron `33 22 * * *`,
+  after the nightly's quiet window) instead of after each landing, still yielding to trains. A train's full `ci.yml` run is already complete without WebKit
+  (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line
+  (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
+  `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit.
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
