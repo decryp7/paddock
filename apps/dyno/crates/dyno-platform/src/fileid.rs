@@ -206,6 +206,7 @@ mod tests {
         let t = paddock_testkit::private_tempdir().unwrap();
         let (a, b) = (t.path().join("a"), t.path().join("b"));
         std::fs::write(&a, vec![1u8; 5000]).unwrap();
+        // conformance: not-a-program — a data file of a test of file identity, never run
         std::fs::hard_link(&a, &b).unwrap();
         let (fa, fb) = (file_facts(&a).unwrap(), file_facts(&b).unwrap());
         assert_eq!((fa.volume, fa.index), (fb.volume, fb.index));
