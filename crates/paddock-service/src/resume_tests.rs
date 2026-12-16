@@ -1324,8 +1324,16 @@ fn a_resume_that_cannot_clear_the_marker_of_the_stop_does_not_say_it_is_done() {
         let mut m = manager(&sim, &sys, dir.path(), "1.1.0").with_record(record.reopen());
         let (result, _) = resume(&mut m);
         let pending = record.resume_pending().is_some();
+        if let Err(e) = &result {
+            // Dyno shows `ServiceError`'s text as it is: it names the cause and the next step (ER-27).
+            let said = e.to_string();
+            assert!(
+                said.contains("could not be cleared") && said.contains("next start"),
+                "{writes} writes allowed: {said}"
+            );
+        }
         assert!(
-            !(matches!(result, Ok(_)) && pending),
+            !(result.is_ok() && pending),
             "{writes} writes allowed: the resume said {result:?} and the marker is still pending"
         );
     }
