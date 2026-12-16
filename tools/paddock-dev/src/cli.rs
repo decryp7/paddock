@@ -2,8 +2,8 @@ use crate::{
     append_driver, audit, check, check_ids, ci_build_env, ci_build_jobs, ci_dev_tool_store, ci_dyno_linux_units, ci_fleet, ci_host,
     ci_isolation, ci_job_model, ci_nextest_exit, ci_playwright_exit, ci_run, ci_runs, ci_rust_pin, ci_s3_guard, ci_setup_rust,
     ci_setup_windows_tests, debrief_test_setup, deny_policy, deps_cache, disk, gates, generators, heavy_cmd, heavy_install, hook,
-    input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places, probe,
-    plan_cmd, port, port_retire, pr, pre_push, queue, registrations, release_isolation, rules_number, scaffold, slots, test_cache,
+    input_hash, ipc_endpoints, lessons_driver, lists_driver, load, local_sccache, locks, locks_guard, merge_check, mutants_gate, places,
+    plan_cmd, port, port_retire, pr, pre_push, probe, queue, registrations, release_isolation, rules_number, scaffold, slots, test_cache,
     test_features, wait, worktree,
 };
 use clap::{Args, Parser, Subcommand};
