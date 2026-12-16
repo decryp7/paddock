@@ -78,6 +78,15 @@ The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` 
 ignore every environment variable). The hooks, which run before any binary is built, have the one copy,
 `.claude/hooks/lib/paddockpaths.py` (docs/known-copies.toml, `dev-places`; a parity test runs both on one table).
 
+**Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
+mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
+"elevated, not measured"); `./dev probe run <name>` runs one by hand, never in CI. The table is `tools/paddock-dev/src/probe.rs`; the code of a probe is
+an `#[ignore]`d test that only this command runs. A probe needs no register entry (user decision 476): `./dev gates check` (C100) reads the
+probe table `PROBES` as the proof that the test is run, so its test carries no `[[ignored]]` entry and no date; an entry that still names it is a finding, and so is
+a `PROBES` row whose test does not exist or is not `#[ignore]`d (a test that returns at once without the probe's own variable, `model-replay`, counts as its gate). A
+probe takes its variables from the caller's environment, which the child inherits (ER-47): `./dev probe list` names each one (`required` or `optional`), and a
+required one that is unset stops `probe run` before it starts (`MODEL_REPLAY='<path>' ./dev probe run model-replay`).
+
 The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and backups are on another disk, which no tool reads):
 
 | Name | Folder |
@@ -563,7 +572,16 @@ disk and are signed for when they do touch the volume; add `chrome-headless-shel
 path and the path holds Playwright's revision), and for `pitcrew-service` (CI runs it only as a child of the runner).
 **Rotating the certificate** (it is valid for 10 years) means: move the keychain away, `create`, then steps 2 and 3 again.
 
-## Runner health alert (user decision 412)
+### The volume access check (user decision 419)
+
+On 2026-12-14 the runner lost its access to `/Volumes/vault-dev` in the middle of a job: `Operation not permitted`, even in the
+runner's own teardown (rule 54 run 10353). The cause is macOS privacy control (Removable Volumes), not code. The first step of every
+macOS job, the `acquire` of the `job-isolation` action, first reads and writes the work folder, the job temp folder and the CI
+home (`volume_check` in `conformance/ci/job-isolation.sh` and `ci_isolation/volume.rs`), and when it cannot it fails at once with one line, `::error::job-isolation: Removable Volumes access lost
+for the runner: <what> (<the system's words>); re-grant it in System Settings > Privacy & Security ..., then rerun`. After you re-grant
+it (Removable Volumes, and Full Disk Access for the runner), rerun the job. Playwright's browsers already have one fixed folder on the
+boot disk (`conformance/ci/playwright-browsers.sh`, see the table above), so a browser update never creates a new process identity on
+the volume.
 
 A runner that is down says nothing, so the probe runs off the runners: a LaunchAgent on this Mac. Every 5 minutes it runs
 `./dev ci runner-health --once` (`tools/paddock-dev/src/ci_runner_health.rs`). That reads each runner's status from the Gitea API

@@ -1,5 +1,6 @@
 //! paddock-dev's integration tests, one binary (C37): the command line, the planner against its recorded answers, the
 //! `inputs.txt` list, the slot commands with the real binary, the CI kit's job-isolation.sh over it and the `./dev` wrapper.
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 mod append_merge;
 mod audit_npm;
 mod benchmarks_merge;
@@ -10,9 +11,42 @@ mod build_jobs_golden;
 mod cargo_target_lint;
 mod check;
 mod check_allow_list;
-// `mod check_c<n>;` for every tests/it/check_c<n>.rs: written by build.rs from the file names (user decision 2026-11-28, ER-40), so a new
-// check's test file needs no line here.
-include!(concat!(env!("OUT_DIR"), "/check_test_mods.rs"));
+mod check_c06;
+mod check_c112;
+mod check_c120;
+mod check_c123;
+mod check_c131;
+mod check_c139;
+mod check_c145;
+mod check_c15;
+mod check_c16;
+mod check_c173;
+mod check_c174;
+mod check_c175;
+mod check_c176;
+mod check_c177;
+mod check_c178;
+mod check_c179;
+mod check_c180;
+mod check_c181;
+mod check_c182;
+mod check_c183;
+mod check_c184;
+mod check_c186;
+mod check_c187;
+mod check_c188;
+mod check_c189;
+mod check_c190;
+mod check_c191;
+mod check_c192;
+mod check_c194;
+mod check_c195;
+mod check_c24;
+mod check_c31;
+mod check_c34;
+mod check_c57;
+mod check_c58;
+mod check_c79;
 mod check_engine;
 mod check_growth_approval;
 mod check_ids;
@@ -26,7 +60,9 @@ mod ci_fleet;
 mod ci_isolation;
 mod ci_isolation_windows;
 mod cli;
+mod cmd_registry;
 mod contracts;
+mod coverage_gate;
 mod deny_flags;
 mod dev_bin;
 mod dev_prebuild_job;
@@ -62,9 +98,11 @@ mod packages;
 mod parity_corpus;
 mod plan_graph_ci;
 mod plan_reach;
+mod port_retire;
 mod ported;
 mod pr;
 mod pre_push;
+mod queued_wait_lint;
 mod recorded;
 mod release_isolation;
 mod repo_graph_net;
@@ -77,14 +115,17 @@ mod setup_rust;
 mod slots;
 mod sparse;
 mod state_folders;
+mod svg_drift;
 mod test_features;
 mod test_markers;
+mod test_results_producers;
 mod tree;
 mod wait_worktree;
 mod workflow_steps;
 mod worktree;
 mod wrapper;
 mod wrapper_download;
+// generated-mods:end
 
 /// The repository root, after checking that the tree around it is whole: the tests that read the repository fail with one
 /// clear line in a sparse worktree (`sparse worktree: ...`), not with a missing file deep inside a test.
@@ -93,38 +134,4 @@ pub(crate) fn full_tree(root: &std::path::Path) -> std::path::PathBuf {
         panic!("{m}");
     }
     root.to_path_buf()
-}
-
-/// The `mod` lines above are hand-written (Rust has no glob of modules), so a test file under `tests/it/` that they do not name is
-/// never compiled and its tests never run: every `tests/it/<name>.rs` and `tests/it/<name>/mod.rs` must have its line (ER-42). The
-/// one exception is a check's own `check_c<n>.rs`, whose line build.rs writes (the `include!` above), so it cannot be missing.
-#[test]
-#[allow(clippy::unwrap_used)]
-fn every_test_file_in_tests_it_is_a_module_of_main() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/it");
-    let main = std::fs::read_to_string(dir.join("main.rs")).unwrap();
-    let declared: Vec<&str> = main.lines().filter_map(|l| l.strip_prefix("mod ")?.strip_suffix(';')).collect();
-    let mut missing: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .filter_map(|e| {
-            let e = e.ok()?;
-            let name = e.file_name().into_string().ok()?;
-            let module = match name.strip_suffix(".rs") {
-                Some("main") => return None,
-                Some(m) => m.to_string(),
-                None if e.path().join("mod.rs").is_file() => name,
-                None => return None,
-            };
-            let generated = module
-                .strip_prefix("check_c")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-            (!generated && !declared.contains(&module.as_str())).then_some(module)
-        })
-        .collect();
-    missing.sort();
-    assert!(
-        missing.is_empty(),
-        "tests/it/main.rs does not compile these test files; add the lines\n{}",
-        missing.iter().map(|m| format!("mod {m};")).collect::<Vec<_>>().join("\n")
-    );
 }

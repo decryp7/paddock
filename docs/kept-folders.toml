@@ -28,7 +28,7 @@ owner = "./dev worktree (owner record kind worktree)"
 cap = "none per worktree; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB"
 eviction = "./dev worktree drop (its own or a free one) and ./dev worktree clean (merged, clean, unlocked); a locked one too when its owner's session is proven gone (the lock note's `session=<pid>@<start>`, paddock_proc identity) or unknown for 7+ days AND its HEAD is on a remote, it is clean, has no stash and no process inside (user decision 380, 2026-12-11: 215 of 235 were locked); `./dev disk clean` runs the same release first; never --force"
 per_worktree = true
-sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
+sites = ["tools/paddock-dev/src/worktree/mod.rs", "tools/paddock-dev/src/worktree/ops.rs", "tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
 id = "gen-check"
@@ -64,7 +64,7 @@ owner = "./dev merge ready-check (merge_check/ready_check/scratch.rs)"
 cap = "20 GiB per workspace (scratch::CAP_BYTES, the push gates' kept-folder cap; measured 2026-12-12: crates 9.3 to 20 GiB, tools/paddock-dev 11 to 15 GiB, apps/dyno 7.3 GiB; docs/benchmarks.md, \"ready-check lane build folders\"), applied by Lane::cap_builds when the lane is done, still under its lock: the incremental caches first, then the folder"
 eviction = "`./dev worktree drop` removes the lane with all of them (the in-tree ones inside it, the others through their owner records); the gen-check cap (gen_check::enforce) takes a lane as one unit, its gen-check folder, its in-tree build folders and its other recorded folders together, only under the lane's lock, never while a run holds it; worktree::expiry::held_reason counts a held lane as held for every eviction"
 per_worktree = false
-sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs"]
+sites = ["tools/paddock-dev/src/merge_check/ready_check/mod.rs", "tools/paddock-dev/src/merge_check/ready_check/command.rs"]
 
 [[entry]]
 id = "worktree-ready"
@@ -111,7 +111,7 @@ lock = "one lock file per build folder (build-locks/), taken for the whole row, 
 owner = "./dev check --pre-push (pre_push/kept.rs)"
 cap = "20 GiB per folder (kept::CAP_GB, the CI host runners' cap_folder: incremental caches first, then the folder)"
 eviction = "after a gate run, at most once an hour: incremental folders not written for 3 days, then the cap; a folder a build holds is skipped and said"
-sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates.rs"]
+sites = ["tools/paddock-dev/src/pre_push/mod.rs", "tools/paddock-dev/src/pre_push/gates/clippy.rs"]
 
 [[entry]]
 id = "pre-push-trees"
@@ -192,6 +192,17 @@ eviction = "sccache's own LRU"
 sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]
+id = "playwright-browsers"
+path = "<PADDOCK_PLAYWRIGHT_BROWSERS or ~/Library/Caches/paddock-ci/ms-playwright> (macOS CI runners only; the boot disk, never the work volume)"
+shared_by = "every CI job of the Mac runner (conformance/ci/playwright-browsers.sh, the one place that installs Playwright's browsers)"
+key = "Playwright's own revision folders (one build per browser and revision), so jobs of different Playwright versions never meet each other's build"
+lock = "Playwright's own directory lock for an install (it holds it for the whole install); a build is immutable once installed, and the job then signs it and runs it from the same folder"
+owner = "conformance/ci/playwright-browsers.sh (Playwright installs, tools/mac-ci-signing.sh signs)"
+cap = "one build per browser revision in use (a few hundred MiB each); the volume check of the runner (ci isolation) refuses a job when the boot disk is full"
+eviction = "Playwright's own: `playwright install` removes the builds no installed Playwright uses"
+sites = ["conformance/ci/playwright-browsers.sh"]
+
+[[entry]]
 id = "trial-clone"
 path = "<dev-targets>/trials/{merge,trusted,clone.lock}"
 shared_by = "every agent's `ci dispatch --trial`, `merge sync-member` and `ci trial-prune`, and the parked queue"
@@ -200,7 +211,7 @@ lock = "one advisory file lock (clone.lock) taken by GitTrain::open and held for
 owner = "./dev ci (queue/real.rs GitTrain)"
 cap = "one clone and one worktree of main (the size of the repository's objects)"
 eviction = "the trial refs it pushed are deleted by `ci trial-prune`; the clone itself is not removed"
-sites = ["tools/paddock-dev/src/merge_check/trial_dispatch.rs", "tools/paddock-dev/src/merge_check/sync_member.rs", "tools/paddock-dev/src/ci_runs/mod.rs", "tools/paddock-dev/src/ci_runs/rule54/real.rs"]
+sites = ["tools/paddock-dev/src/merge_check/trial_dispatch.rs", "tools/paddock-dev/src/merge_check/sync_member.rs", "tools/paddock-dev/src/ci_runs/mod.rs", "tools/paddock-dev/src/cmd/ci/dispatch.rs", "tools/paddock-dev/src/cmd/ci/nightly_ack.rs", "tools/paddock-dev/src/cmd/ci/trial_prune.rs", "tools/paddock-dev/src/ci_runs/rule54/real.rs"]
 
 [[entry]]
 id = "mutants-scratch"
@@ -297,12 +308,20 @@ file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/svg_drift.rs"
+why = "`./dev svg-drift` exports into one tempfile folder per run under the repository's state folder (`SVG_DRIFT_TMP` replaces it) and removes it on every exit; it keeps nothing"
+
+[[derivation]]
 file = "tools/paddock-dev/src/cargo_target.rs"
 why = "passes a folder it is given to cargo as `--config build.target-dir`; it picks none"
 
 [[derivation]]
 file = "tools/paddock-dev/src/load.rs"
 why = "reads the free space of the dev-targets folder's disk; it creates nothing"
+
+[[derivation]]
+file = "tools/paddock-dev/src/pre_push/open_records.rs"
+why = "reads the pass-record store in the state folder for `./dev branches open`; it creates nothing"
 
 [[derivation]]
 file = "tools/paddock-dev/src/setup.rs"
@@ -315,6 +334,18 @@ why = "hands the dev-targets folder to throttle (which keeps its runs there: ent
 [[derivation]]
 file = "tools/paddock-dev/src/disk/config.rs"
 why = "the roots `./dev disk` tracks and cleans; it creates nothing"
+
+[[derivation]]
+file = "conformance/ci/dev-tool-cache.sh"
+why = "reads the tool home (PADDOCK_DEV_HOME) to find a cached `./dev` binary for a CI step; it creates nothing (entry dev-tool-cache)"
+
+[[derivation]]
+file = "conformance/ci/kit.sh"
+why = "points a CI job's `./dev` at the job's own tools folder by exporting PADDOCK_DEV_HOME and PADDOCK_DEV_TARGET_DIR; the folders are made and removed by the job isolation (entries ci-runner-kept and dev-self-build)"
+
+[[derivation]]
+file = "conformance/ci/job-isolation.sh"
+why = "starts `./dev` with the job's own tools folder (PADDOCK_DEV_HOME, PADDOCK_DEV_TARGET_DIR) for the isolation steps; the folder is the job slot's, made and swept by `ci isolation` (entry ci-runner-kept)"
 
 [[derivation]]
 file = "tools/paddock-dev/src/ci_runner_health.rs"

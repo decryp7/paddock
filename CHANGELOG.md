@@ -4,6 +4,27 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C172 and C189 block (ER-41; rules 101 and decision 270)
+- C172 (local gate code starts no VM or container) is a gate. Its four findings were name comparisons, not starts (`is_container_command`, the throttle `mask_args` tool match, the disk cleaner's protected-name list); each now carries its `conformance: no-local-vm` reason. C189 (an app test that reads outside its app declares it in `textAudits`) is a gate; it had no finding. First green run: FIRST_GREEN_RUN. C192 stays report-only (268 live-tree findings; user to decide).
+
+### Pitcrew: the Windows service checks the caller of every request (user decision 445; rule 77, ER-38)
+- pitcrew-v1.0.1's LocalSystem service authorised by its pipe ACL alone, which admitted every interactive user. Now every request passes
+  `caller::authorise`; the supervisor accepts only the `AuthorisedRequest` that function builds (decision 433, fail closed by type). A request that
+  changes what runs (`Request::requires_admin`) needs an elevated administrator read from the pipe client's token; any other change needs an
+  identified caller; a refusal is `PermissionDenied`, logged with the account and the request's name. Until the app asks for elevation itself,
+  changing runners on Windows needs Pitcrew started as administrator.
+- The pipe's ACL gives interactive users `0x12019b` (no `FILE_CREATE_PIPE_INSTANCE`); the app opens the pipe with the same mask at identification
+  level (`pitcrew_core::service_paths::open_pipe_options`). `paddock-ipc`: `identity::group_is_elevated` (the Administrators group must be enabled,
+  not only not deny-only) and `endpoint::raw_peer_of_pipe` (Windows) for a service that serves its own pipe.
+
+### Every e2e leg serves the production build; `./dev ci trace` fetches a failed try's trace (user decision 389)
+- `@decryp7/paddock-e2e`: `ngServeArgs()` gives `--configuration production --no-hmr --no-live-reload` on every run, Chromium too (decision 366 did it
+  for WebKit only); `WEBKIT_SERVE_ARGS` is now `SERVE_ARGS`, `isWebkitRun` is gone. Pitcrew's e2e config joins Dyno, Spotter and the ui reference apps
+  (Debrief and Pitwall already build and serve static files). No module is compiled on the first request any more.
+- New `./dev ci trace <run> <test> --out <folder>`: downloads the run's results artifacts (`<app>-<leg>-results-<n>`, `e2e-webkit-results`; read-only,
+  the token is never printed) and writes the trace and error context of the failed tries of the test whose title it names, with the
+  `npx playwright show-trace` line. An expired artifact, a run with no results artifact and a title no folder matches are said (exit 6).
+
 ### C175 blocks (decision 373)
 - C175 (a `PADDOCK_` variable is named by its declaration in paddock-ci-config, never by a string literal in tools/paddock-dev) is a gate. The 187 literal names were migrated to `declared::PADDOCK_*.name` in five branches; `set_in_child` names a declared variable for a child process; `input_hash` takes the embedded hash from a file `build.rs` writes to OUT_DIR (`option_env!` takes only a literal). First green run: ci.yml trial run 10157 on trial/chore/c175-blocking (2026-12-12).
 

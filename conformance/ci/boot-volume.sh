@@ -56,6 +56,7 @@ nearest_existing() {
 volume_is_external() {
   local base dir mount plist
   base="$(nearest_existing "$1")"
+  # probe-quiet: the failure branch below names the folder and what to do
   dir="$(CDPATH='' cd -- "$base" 2>/dev/null && pwd -P)" || {
     echo "boot-volume: cannot judge $1: its folder $base cannot be entered; treated as internal" >&2
     return 1

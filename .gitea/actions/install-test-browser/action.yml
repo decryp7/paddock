@@ -13,6 +13,9 @@ inputs:
   env-prefix:
     description: Upper-case app prefix for the REQUIRE variable (DEBRIEF gives DEBRIEF_REQUIRE_TEST_BROWSER).
     required: true
+  zip-out:
+    description: "With `catalogue`: also keep the verified archive itself at this path (a test that extracts the pinned archive on its own reads the zip)."
+    default: ""
   dir:
     description: Where to install it.
     default: ${{ runner.temp }}/paddock-test-browser
@@ -26,6 +29,7 @@ runs:
         RUST_SOURCE: ${{ inputs.rust-source }}
         PREFIX: ${{ inputs.env-prefix }}
         DIR: ${{ inputs.dir }}
+        ZIP_OUT: ${{ inputs.zip-out }}
         INSTALLER: ${{ github.action_path }}/../../../conformance/ci/install-test-browser.mjs
       run: |
         set -euo pipefail
@@ -33,6 +37,7 @@ runs:
         if [ -n "$CATALOGUE" ]; then args+=(--catalogue "$CATALOGUE"); fi
         if [ -n "$PIN" ]; then args+=(--pin "$PIN"); fi
         if [ -n "$RUST_SOURCE" ]; then args+=(--rust-source "$RUST_SOURCE"); fi
+        if [ -n "${ZIP_OUT:-}" ]; then args+=(--zip-out "$ZIP_OUT"); fi
         # The installer prints CHROMIUM_TEST_PATH and appends it to $GITHUB_ENV. A run that exits 0 without it (as when Node did not
         # see the script as its main module through a linked work folder) would leave the tests to fail later with a misleading
         # message: fail here instead.

@@ -25,7 +25,9 @@ runs:
       id: node
       if: runner.os == 'Linux'
       shell: bash
-      run: echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
+      run: |
+        # probe-quiet: no node answers `none`, which the cache key records
+        echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
     - name: npm download cache
       id: npm-cache
       # Skipped when the job's probe found the Actions cache service not answering (dev-tool-cache, the first step of this action).

@@ -34,7 +34,9 @@ on:
   # after the nightly's longest run (05:30 + 123 min = 07:33); it still yields to a train. There is no daily run that ends with only its plan
   # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    # Nightly again (user decision 431, 2026-12-16: the product apps' release builds run once a night on main during the foundation phase; it
+    # was weekly since decision 193). Same time of day, 08:03 UTC+8, after the nightly's longest run; `max-gap-hours` below follows.
+    - cron: "3 0 * * *" # 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -131,13 +133,13 @@ jobs:
           saved: n/a
 
       # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a nightly workflow again since decision 431; it was weekly, 192 h, under decision 193). It does not end for an
       # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
@@ -227,6 +229,12 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/debrief-v')
         working-directory: .
         run: ./dev gates ratchet --release-tag "$GITHUB_REF_NAME"
+
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/debrief-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C07,C08 --paddock .
 
   # The checks run as parallel jobs; the installers and smoke tests (full runs only) wait for rust-lint. Each Rust job ends
   # with sccache-stats (the hit rate in its log).
@@ -323,6 +331,7 @@ jobs:
           # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
           # into jobs (a since_run rerun reads the job names from it; tools/paddock-dev/tests/it/tree.rs checks it).
           want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src-tauri/src/browser/runtime.rs)
+          # probe-quiet: a browser that does not run answers empty, which is not the pinned version: the pin is installed next, with a notice
           have=$("${CHROMIUM_TEST_PATH:-/nonexistent}" --version 2>/dev/null | awk '{ print $NF }' || true)
           if [ -n "$want" ] && [ "$have" = "$want" ]; then
             echo "Chrome for Testing $have from the CI image: $CHROMIUM_TEST_PATH"
@@ -617,7 +626,7 @@ jobs:
 
       - name: Third-party notices are up to date
         run: |
-          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-weight.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
+          node --test app/scripts/build-info.test.mjs app/scripts/whats-new.test.mjs app/scripts/build-sidecars.test.mjs app/scripts/libduckdb.test.mjs app/scripts/lint-styles.test.mjs app/scripts/lint-effects.test.mjs app/scripts/window-budgets.test.mjs scripts/ci/check-icons.test.mjs scripts/ci/check-temp-leaks.test.mjs scripts/ci/check-index.test.mjs scripts/ci/check-smoke-dialogs.test.mjs scripts/ci/check-quarantine.test.mjs scripts/ci/scan-fixtures.test.mjs scripts/ci/startup-bench.test.mjs ../../scripts/bench/busy-host.test.mjs scripts/ci/libduckdb-env.test.mjs app/e2e/retried-reporter.test.mjs
           node scripts/ci/check-quarantine.mjs
           node scripts/ci/scan-fixtures.mjs
           node scripts/ci/check-icons.mjs
@@ -701,15 +710,13 @@ jobs:
         if: needs.plan.outputs.frontend_include == ''
         run: npx ng build --stats-json
 
-      # Paddock rule 35: the JS the main window loads before first paint (static closure of main, bootstrap, app and
-      # app.config) stays under its budget (measured + 10%, docs/performance.md); pop-out and dialog are reported, the
-      # About dialog window is bounded too.
+      # Paddock rule 35: the JS each window loads before first paint (static closure of main, bootstrap, app and
+      # app.config) stays under its budget (measured + 10%, docs/performance.md). The windows and their budgets are
+      # `windowWeight` in apps/debrief/paddock.conformance.json, the one place (no number here: scripts/window-budgets.test.mjs
+      # fails on one); the pop-out window is reported and has no budget yet.
       - name: First-paint JS budget (main window)
         if: needs.plan.outputs.frontend_include == ''
-        run: |
-          node scripts/window-weight.mjs main --max 1355
-          node scripts/window-weight.mjs popout
-          node scripts/window-weight.mjs about --max 480
+        run: node ../../../conformance/bin/paddock-conformance.mjs window-weight --app debrief --root ..
 
       # No inline <style>/<script> (Tauri's CSP nonce would disable the app's styles) and the start-up splash is present.
       - name: Built index.html (no inline elements, splash present)
@@ -1003,7 +1010,7 @@ jobs:
         if: failure() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         run: |
-          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: the folder may not exist when the run failed before it was made: the loop then has no log to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
           tasklist //FI "IMAGENAME eq debrief-app.exe" || true
@@ -1026,9 +1033,10 @@ jobs:
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
         run: |
-          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: no such log is the answer after a run that failed early: the loop then has nothing to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
+          # probe-quiet: dmesg is unreadable without privileges on most runners; this is context after a failure, never a verdict
           dmesg 2>/dev/null | tail -n 30 || true
 
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).

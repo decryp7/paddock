@@ -62,6 +62,8 @@ paddock-slots = { path = "../../crates/paddock-slots" }
 # pre_push: the queue status channel a row's `./dev` child writes when it queues for a slot (`status`, one definition for writer and reader, ER-22).
 paddock-throttle = { path = "../../crates/paddock-throttle" }
 yaml-rust2 = "0.13"
+# svg-drift: its scratch export folder, removed on every exit
+tempfile = "3"
 # disk: the usage index, as cargo's own global cache tracker is SQLite too (cargo clean gc). Bundled: no system library needed; MIT, SQLite is public domain.
 rusqlite = { version = "0.41", features = ["bundled"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
@@ -83,7 +85,6 @@ ctrlc = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
-tempfile = "3"
 paddock-testkit = { path = "../../crates/paddock-testkit" }
 paddock-testkit-start = { path = "../../crates/paddock-testkit-start" }
 

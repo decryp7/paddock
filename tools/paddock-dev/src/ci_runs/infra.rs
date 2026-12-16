@@ -39,6 +39,11 @@ pub const FOLLOW_ON_WHAT: &str =
 /// What the one rule calls its fault.
 pub const SERVER_WHAT: &str = "infra: server (the job has no failed test and no failure of its own: it never ran, ran no step, or failed only in an upload or a runner step)";
 
+/// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
+/// runner's work root answered `Operation not permitted`. It is a fault of the runner's machine that the job's own log shows, so the one
+/// rule ([`server_fault`]) cannot see it; it is read from the log by [`disk_access_lost`] and rerun as that job alone.
+pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
+
 /// The runner's line when it finished a job and reported it green.
 pub const SUCCEEDED_LINE: &str = "Job succeeded";
 
@@ -90,11 +95,20 @@ impl Fault {
         matches!(self, Fault::Infra(_))
     }
 
+    /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the runner of that job lost
+    /// its disk access (user decision 421), not something the whole run's failed jobs share. The server fault is rerun as the whole run.
+    pub fn reruns_alone(&self) -> bool {
+        matches!(self, Fault::Infra(DISK_ACCESS_WHAT))
+    }
+
     /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
     /// train tools) prints, so they agree on what is rerun.
     pub fn next_step(&self) -> Option<String> {
         match self {
             Fault::Real => None,
+            Fault::Infra(DISK_ACCESS_WHAT) => Some(format!(
+                "{DISK_ACCESS_WHAT}; next step: re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
+            )),
             Fault::Infra(_) => Some(format!(
                 "{self}; next step: rerun the whole run once, its plan job included (`./dev ci rule54` does this itself)"
             )),
@@ -115,11 +129,42 @@ impl std::fmt::Display for Fault {
 
 /// The one classification of a failed `job` from its `log` (`None`: the server has none).
 pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
-    if server_fault(job, log) {
+    if disk_access_lost(log) {
+        Fault::Infra(DISK_ACCESS_WHAT)
+    } else if server_fault(job, log) {
         Fault::Infra(SERVER_WHAT)
     } else {
         Fault::Real
     }
+}
+
+/// The part of a path act (the runner's job engine) puts after a job's own work folder: `<work root>/<job>/act/workflow/<file>`.
+const ACT_WORKFLOW: &str = "/act/workflow/";
+
+/// The job's own work root, read from its log: the folder in front of `/act/workflow/` in an error annotation (`::error::`, or the
+/// runner's `##[error]`) that says `Operation not permitted` (EPERM) about a file there (user decision 421, run 10366: act could not
+/// write its own `outputcmd.txt`). Whatever disk the runner's work root is on, the log names it; no mount point is assumed (ER-62).
+/// `None` for a log without such a line, test output that happens to print the words, or a path that is not absolute.
+pub fn work_root_without_access(log: Option<&str>) -> Option<String> {
+    log?.lines().find_map(|line| {
+        let line = plain(line);
+        let lower = line.to_ascii_lowercase();
+        if !(lower.contains("::error::") || lower.contains("##[error]")) || !lower.contains("operation not permitted") {
+            return None;
+        }
+        line.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | ':' | ',')))
+            .find_map(|w| {
+                let root = &w[..w.find(ACT_WORKFLOW)?];
+                (root.starts_with('/') && root.len() > 1).then(|| root.to_string())
+            })
+    })
+}
+
+/// A runner that lost its access to the disk (user decision 421, run 10366): [`work_root_without_access`] finds the job's work root in
+/// the log. Keyed on the error and the job's own work folder, never on one file or on where the disk is mounted.
+pub fn disk_access_lost(log: Option<&str>) -> bool {
+    work_root_without_access(log).is_some()
 }
 
 /// The rule (see the module): no caller, and either nothing ran with no log, or a readable log with no job-owned failure in it.

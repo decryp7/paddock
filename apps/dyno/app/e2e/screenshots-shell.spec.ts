@@ -1,15 +1,18 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { mkdirSync } from 'node:fs';
 import { dialogWindowUrl } from '@decryp7/paddock-e2e';
 import { chartsDrawn } from './charts-drawn';
 
 // Every Dyno page and shell surface, light and dark, for the independent review (rule 22). The dialogs are in
 // screenshots-dialogs.spec.ts (contract widths, both button orders). Only on request:
-// `SCREENSHOTS=1 SHELL_SHOTS_DIR=<dir> PW_PORT=<port> npx playwright test --project=screenshots e2e/screenshots-shell.spec.ts`.
+// `SCREENSHOTS=1 SHELL_SHOTS_DIR=<dir> PW_PORT=<port> npx playwright test --project=capture e2e/screenshots-shell.spec.ts`.
 const OUT = process.env['SHELL_SHOTS_DIR'] ?? '';
 const PAGES = ['dashboard', 'processes', 'why-slow', 'throttling', 'issues', 'inventory', 'network', 'counters', 'benchmarks', 'alarms', 'reports', 'recorder', 'health', 'extras', 'lifespan', 'diagnostics', 'cpu'];
-test.describe('Dyno shell screenshots', () => {
-  test.skip(!OUT, 'set SHELL_SHOTS_DIR');
+test.describe('Dyno shell screenshots', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!OUT) throw new Error('set SHELL_SHOTS_DIR to a folder (the capture project: npm run shots)');
+  });
   for (const scheme of ['light', 'dark'] as const) {
     test.describe(scheme, () => {
       test.use({ colorScheme: scheme });
@@ -70,7 +73,7 @@ test.describe('Dyno shell screenshots', () => {
 });
 
 // The pages WP-14 changed, at the widths a window really has, light and dark. Only on request:
-// `SCREENSHOTS=1 SHELL_SHOTS_DIR=<dir> SHELL_SHOTS_SIZES=1280x800,1920x1080 npx playwright test --project=screenshots e2e/screenshots-shell.spec.ts -g "sized"`.
+// `SCREENSHOTS=1 SHELL_SHOTS_DIR=<dir> SHELL_SHOTS_SIZES=1280x800,1920x1080 npx playwright test --project=capture e2e/screenshots-shell.spec.ts -g "sized"`.
 // Every capture is repeatable: reduced motion (no entry animation), a pinned clock and a seeded Math.random (so both themes and both
 // sizes show the same data), and it waits for the charts to be drawn (bars and axis present, pixels stable), never for a delay.
 const SIZES = (process.env['SHELL_SHOTS_SIZES'] ?? '').split(',').filter(Boolean).map((s) => s.split('x').map(Number) as [number, number]);
@@ -84,8 +87,10 @@ const SIZED_PAGES: [string, string][] = [
 const PINNED = new Date('2026-11-10T12:00:00');
 /** At least this many painted device pixels in every chart canvas: a bars-and-axis chart, not the empty frame before the first draw. */
 const CHART_PIXELS = 300;
-test.describe('Dyno shell screenshots, sized', () => {
-  test.skip(!OUT || SIZES.length === 0, 'set SHELL_SHOTS_DIR and SHELL_SHOTS_SIZES');
+test.describe('Dyno shell screenshots, sized', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!OUT || SIZES.length === 0) throw new Error('set SHELL_SHOTS_DIR and SHELL_SHOTS_SIZES (the capture project: npm run shots)');
+  });
   for (const scheme of ['light', 'dark'] as const) {
     for (const [w, h] of SIZES) {
       test.describe(`${w}x${h} ${scheme}`, () => {

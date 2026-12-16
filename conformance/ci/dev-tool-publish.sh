@@ -78,6 +78,7 @@ ci_tier() {
   name="paddock-dev-$host$exe"
 
   # A hash the main store holds needs no copy (the reader finds it there first). A read token, not the write one.
+  # probe-quiet: the redirect only hides bash's own trace line of `set +x`, which would print the token
   code=$({ set +x; } 2>/dev/null; printf 'header = "Authorization: token %s"\n' "${PADDOCK_DEV_TOKEN:-}" | curl -sS -K - --connect-timeout 10 --max-time 60 -o /dev/null -w '%{http_code}' "$main_base/paddock-dev/$hash/$name.sha256" 2>/dev/null) || code=000
   [ "$code" != 200 ] || done_with "already (main store)"
 

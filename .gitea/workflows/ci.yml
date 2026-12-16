@@ -930,7 +930,7 @@ jobs:
         run: ./dev ci run tools hooks
 
       # ER-40: a committed SVG is generated from its .drawio and never hand-edited. The check re-exports every diagram with the pinned
-      # draw.io (ci-image/Dockerfile: DRAWIO_VERSION) and fails on a difference that is not the host's fonts (scripts/svg-drift.mjs).
+      # draw.io (ci-image/Dockerfile: DRAWIO_VERSION) and fails on a difference that is not the host's fonts (`./dev svg-drift`, tools/paddock-dev/src/svg_drift.rs).
       # A diagram or SVG change marks this job through the graph's declared inputs (docs/repo-graph.toml, the `doc-images` input).
       - name: draw.io for the SVG drift check
         run: |
@@ -1014,7 +1014,7 @@ jobs:
       # runs in re-executed test binaries that are often ended by force (no coverage data), like paddock-proc's test child.
       # paddock-dialogs' `probe.rs` (feature `probe`) is the ADR 0026 section 6 real-window harness: it opens real webview windows and
       # runs only where there is a window system (PADDOCK_REAL_WINDOWS=1: the `dialog-window-probe` job), so no ordinary test reaches it.
-      # The gate (scripts/coverage-gate.mjs) leaves out only the `#[tauri::command]` attribute lines: llvm-cov charges every
+      # The gate (`./dev coverage-gate`, tools/paddock-dev/src/coverage_gate.rs) leaves out only the `#[tauri::command]` attribute lines: llvm-cov charges every
       # region of the macro's generated wrapper to that line, which no test can all reach.
       # This is also Linux's all-features test run (the crate leg skips its own on Linux): the real-browser tests of
       # paddock-chromium must find the image's Chrome for Testing instead of skipping.
@@ -1608,8 +1608,10 @@ jobs:
           # The hash and the source are in the launcher's own lines (found, downloaded or built: `paddock-dev <hash>`); only when it
           # printed none (the tool was already in the host's tools folder) is the wrapper asked, which prints the hash and stops.
           source="host folder"
+          # probe-quiet: no matching line is the answer: the source is then `host folder`, a label of the job summary
           line=$(grep -m1 "downloaded paddock-dev [0-9a-f]\{40\}" "$blog" 2>/dev/null)
           [ -z "$line" ] || source="downloaded"
+          # probe-quiet: no matching line is the answer: the source stays what the lines above set, a label of the job summary
           built=$(grep -m1 "built paddock-dev [0-9a-f]\{40\} in" "$blog" 2>/dev/null)
           [ -z "$built" ] || { source="built"; line=$built; }
           if [ -n "$line" ]; then
