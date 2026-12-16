@@ -49,6 +49,7 @@ npx playwright install chromium webkit
 npx playwright test --workers=1                      # flows against `ng serve` on port 4352 with the mock backend
 npx playwright test --workers=1 --project=chromium   # one browser
 npm run screenshots                                  # docs/screenshots/<screen>-<dark|light>.png (SCREENSHOTS=1, project "screenshots")
+DIALOG_SHOTS_DIR=<dir> npm run shots                 # the review captures tagged @shot (project "capture"), each into the folder its own variable names
 ```
 
 The screenshot spec freezes the clock and fixes locale and timezone so images are deterministic.

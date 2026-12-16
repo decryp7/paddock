@@ -161,3 +161,71 @@ fn a_branch_the_train_never_pulled_is_left_alone() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("nothing to re-land"));
     assert_eq!(ok(&root, &["rev-parse", "HEAD"]), head);
 }
+
+/// The e2e-prod-build-all case of train bp: the train's revert is the one `git revert -m 1` writes (`Revert "Merge ... into ..."`, with the
+/// `This reverts commit` line), so the reader finds it by that line and not by a pull subject. The member has two commits.
+fn template_default_revert() -> PathBuf {
+    template("merge-reland-default-revert", include_str!("merge_reland.rs"), |build, _ready| {
+        ok(build, &["init", "-q", "-b", "main"]);
+        lf_only(build);
+        std::fs::write(build.join("a.txt"), "base\n").unwrap();
+        ok(build, &["add", "-A"]);
+        ok(build, &["commit", "-q", "-m", "base"]);
+        ok(build, &["checkout", "-q", "-b", "feat/x"]);
+        for (f, c) in [("x.txt", "the work\n"), ("y.txt", "more work\n")] {
+            std::fs::write(build.join(f), c).unwrap();
+            ok(build, &["add", "-A"]);
+            ok(build, &["commit", "-q", "-m", "feat: work"]);
+        }
+        ok(build, &["checkout", "-q", "-b", "train/t", "main"]);
+        ok(
+            build,
+            &[
+                "merge",
+                "--no-ff",
+                "-q",
+                "-m",
+                "Merge feat/x into train/t",
+                "-m",
+                "Paddock-Member: feat/x",
+                "feat/x",
+            ],
+        );
+        ok(build, &["revert", "--no-edit", "-m", "1", "HEAD"]);
+        ok(build, &["checkout", "-q", "feat/x"]);
+    })
+}
+
+#[test]
+fn a_default_git_revert_of_the_train_merge_is_found_and_reland_restores_every_commit() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("repo");
+    copy_tree(&template_default_revert(), &root);
+    let old_tip = ok(&root, &["rev-parse", "HEAD"]);
+    ok(&root, &["merge", "-q", "--no-edit", "train/t"]);
+    assert!(!root.join("y.txt").exists(), "the control: the revert reaches the branch (ER-33)");
+    ok(&root, &["reset", "-q", "--hard", &old_tip]);
+    let out = reland(&root, &[]);
+    assert!(
+        out.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(root.join("x.txt")).unwrap(), "the work\n");
+    assert_eq!(std::fs::read_to_string(root.join("y.txt")).unwrap(), "more work\n");
+    assert!(git(&root, &["merge-base", "--is-ancestor", &old_tip, "HEAD"]).status.success());
+}
+
+#[test]
+fn a_dirty_tree_is_refused_with_one_error_line_and_nothing_changes() {
+    let (_s, root) = copy();
+    std::fs::write(root.join("a.txt"), "edited\n").unwrap();
+    let head = ok(&root, &["rev-parse", "HEAD"]);
+    let out = reland(&root, &[]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(err.lines().filter(|l| l.contains("::error::")).count(), 1, "{err}");
+    assert!(err.contains("uncommitted changes") && err.contains("Next step"), "{err}");
+    assert_eq!(ok(&root, &["rev-parse", "HEAD"]), head);
+}

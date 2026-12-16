@@ -1,10 +1,11 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { mkdirSync } from 'node:fs';
 import { FIXTURES as DIALOG_FIXTURES } from './dialog-fixtures';
 import { dialogContracts, dialogWindowUrl, newPinnedContext, type DialogContractEntry } from '@decryp7/paddock-e2e';
 
 // Every Dyno dialog at its fitted size, light and dark, in the macOS and the Windows button order, for the independent
-// review (rule 22). Only on request: `SCREENSHOTS=1 DIALOG_SHOTS_DIR=<dir> npx playwright test --project=screenshots e2e/screenshots-dialogs.spec.ts`.
+// review (rule 22). Only on request: `SCREENSHOTS=1 DIALOG_SHOTS_DIR=<dir> npx playwright test --project=capture e2e/screenshots-dialogs.spec.ts`.
 const UI = '../../../ui/projects/paddock-ui/shell';
 const CONTRACTS = dialogContracts('src/app/generated/dialog-contracts.ts', ...['about', 'confirm'].map((p) => `${UI}/${p}/generated/dialog-contracts.ts`));
 const OUT = process.env['DIALOG_SHOTS_DIR'] ?? '';
@@ -32,8 +33,10 @@ const LOADED: Record<string, string> = {
   'dy.alert-rule': '[aria-label="Name"]',
 };
 
-test.describe('Dyno dialog screenshots', () => {
-  test.skip(!OUT, 'set DIALOG_SHOTS_DIR');
+test.describe('Dyno dialog screenshots', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!OUT) throw new Error('set DIALOG_SHOTS_DIR to a folder (the capture project: npm run shots)');
+  });
   for (const [id, contract] of Object.entries(CONTRACTS) as [string, DialogContractEntry][]) {
     for (const scheme of ['light', 'dark'] as const) {
       for (const [os, p] of Object.entries(PLATFORMS)) {

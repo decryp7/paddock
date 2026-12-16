@@ -13,7 +13,6 @@ const OUT = join(__dirname, '..', 'docs', 'review');
 const THEMES = ['dark', 'light'] as const;
 
 test.describe('contact sheet', () => {
-  test.skip(!process.env['CONTACT_SHEET'], 'set CONTACT_SHEET=1 to rewrite docs/review');
   test.use({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
 
   const shots: { theme: string; title: string; file: string }[] = [];

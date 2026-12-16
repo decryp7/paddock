@@ -47,6 +47,7 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 pub mod active_apps;
 pub mod append_driver;
 pub mod audit;
@@ -73,13 +74,12 @@ pub mod ci_server;
 pub mod ci_setup_rust;
 pub mod ci_setup_windows_tests;
 pub mod ci_tool;
-mod cli;
+pub mod cmd;
+pub mod cmd_scan;
+pub mod coverage_gate;
 pub mod curl_config;
-pub mod debrief_test_setup;
 pub mod deny_policy;
-pub mod deps_cache;
 pub mod disk;
-pub mod escape;
 pub mod escape_ci;
 pub mod full_tree;
 pub mod gate_rows;
@@ -88,7 +88,6 @@ pub mod generators;
 pub mod git;
 pub mod git_diff;
 pub mod git_env;
-pub mod health;
 pub mod heavy_cmd;
 pub mod heavy_install;
 pub mod heavy_tool;
@@ -98,7 +97,7 @@ pub mod http;
 pub mod input_hash;
 pub mod ipc_endpoints;
 pub mod job_outcome;
-pub mod kept_folders;
+pub mod js_value;
 pub mod known_copies;
 pub mod lessons_driver;
 pub mod light;
@@ -109,7 +108,6 @@ pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
 pub mod merge_check;
-pub mod mutants_gate;
 pub mod nextest_log;
 pub mod npm_allow;
 pub mod os_placement;
@@ -121,7 +119,6 @@ pub mod plan_cargo_lock;
 pub mod plan_ci;
 pub mod plan_cmd;
 pub mod plan_gitea;
-pub mod plan_graph;
 pub mod plan_repo;
 pub mod plan_since;
 pub mod port;
@@ -136,22 +133,18 @@ pub mod registers;
 pub mod registrations;
 pub mod release_isolation;
 pub mod repo_inputs;
-pub mod repo_model;
 pub mod repo_root;
+pub mod rfc3339;
 pub mod rules_number;
-pub mod run_scope;
-pub mod safe_remove;
 pub mod scaffold;
 pub mod setup;
 pub mod slots;
 pub mod stop_signals;
 pub mod subject;
+pub mod svg_drift;
 pub mod test_cache;
 pub mod test_cost;
 pub mod test_features;
-// Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
-#[cfg(all(test, unix))]
-mod test_sleeper;
 pub mod text_audits;
 pub mod throttle;
 pub mod tool_cache;
@@ -159,5 +152,23 @@ pub mod trailers;
 pub mod wait;
 pub mod wait_lock;
 pub mod worktree;
+// generated-mods:end
+// The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
+// beside it, so these are declared here, plainly.
+pub mod debrief_test_setup;
+pub mod deps_cache;
+pub mod escape;
+pub mod health;
+pub mod kept_folders;
+pub mod mutants_gate;
+pub mod plan_graph;
+pub mod repo_model;
+pub mod run_scope;
+pub mod safe_remove;
+// Private: its parts are `pub(crate)`, and `run` is re-exported below.
+mod cli;
+// Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
+#[cfg(all(test, unix))]
+mod test_sleeper;
 
 pub use cli::run;
