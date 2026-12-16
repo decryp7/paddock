@@ -42,8 +42,8 @@ function summary(patch: Partial<HomeSummary> = {}): HomeSummary {
     errorTrend: [0, 2, 1],
     warningTrend: [1, 2, 1],
     markers: [
-      { kind: 'start', ts: 1000, count: 1 },
-      { kind: 'custom', ts: 3000, count: 3 },
+      { kind: 'start', severity: 0, ts: 1000, count: 1, kinds: [{ kind: 'start', count: 1 }] },
+      { kind: 'custom', severity: 2, ts: 3000, count: 3, kinds: [{ kind: 'custom', count: 3 }] },
     ],
     anomalyCount: 1,
     anomalies: [{ kind: 'errorSpike', from: 2000, to: 3000, message: 'Error spike' }],
@@ -191,6 +191,51 @@ describe('feedItems', () => {
   });
 });
 
+/** A bucket's marker as the engine sends it (`severity` and the list of kinds follow `marker_severity`); `others` are the lesser kinds in the bucket. */
+function marker(kind: string, ts: number, others: [string, number][] = [], count = 1): HomeSummary['markers'][number] {
+  const SEVERITY: Record<string, number> = { fatal: 6, error: 5, exception: 4, warning: 3, stop: 1, start: 0 };
+  return { kind, severity: SEVERITY[kind] ?? 2, ts, count, kinds: [{ kind, count }, ...others.map(([k, n]) => ({ kind: k, count: n }))] };
+}
+
+describe('one marker per bucket: the most severe kind, every kind in its tooltip (user decision 428)', () => {
+  type Lane = { id: string; type: string; symbol?: string; data: { value: number[]; tooltip?: { formatter: string }; itemStyle?: { color?: string } }[] };
+  const lanes = (m: HomeSummary['markers']) =>
+    (historyOption(summary({ markers: m, anomalies: [] }), { ...TOKENS, markers: { fatal: '#f', error: '#e', exception: '#x', warning: '#w', start: '#s', stop: '#o' } }, 'utc', labels) as unknown as { series: Lane[] })
+      .series.filter((x) => x.type === 'scatter');
+
+  it('shows Error for a bucket with Error and Warning, and lists both with their counts in its tooltip', () => {
+    const shown = lanes([marker('error', 2000, [['warning', 4]], 2)]).flatMap((l) => l.data);
+    expect(shown).toHaveLength(1);
+    expect(shown[0]!.itemStyle?.color).toBe('#e');
+    expect(shown[0]!.tooltip?.formatter).toContain('M:error');
+    expect(shown[0]!.tooltip?.formatter).toContain('×2');
+    expect(shown[0]!.tooltip?.formatter).toContain('M:warning');
+    expect(shown[0]!.tooltip?.formatter).toContain('×4');
+  });
+
+  it('draws the kinds in the severity order, the most severe last so it ends on top: fatal, error, exception, warning, other, stop, start', () => {
+    const order = ['fatal', 'error', 'exception', 'warning', 'custom', 'stop', 'start'];
+    const markers = order.map((k, i) => marker(k, 1000 + i * 100));
+    // Handed in the opposite order, drawn in the same one.
+    const drawn = lanes([...markers].reverse())
+      .filter((l) => l.data.length)
+      .map((l) => l.data.map((d) => d.itemStyle?.color));
+    expect(drawn.flat()).toEqual(['#s', '#o', TOKENS.muted, '#w', '#x', '#e', '#f']);
+  });
+
+  it('keeps one shape inside a series and names each series, so a series keeps its identity between draws', () => {
+    const drawn = lanes([marker('fatal', 1000), marker('exception', 1100), marker('error', 1200), marker('warning', 1300), marker('start', 1400)]);
+    const ids = drawn.map((l) => l.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const l of drawn.filter((x) => x.data.length)) expect(typeof l.symbol).toBe('string');
+    const shapes = new Map(drawn.filter((l) => l.data.length).map((l) => [l.id, l.symbol]));
+    expect(shapes.get('marker-6-diamond')).toBe('diamond');
+    expect(shapes.get('marker-5-circle')).toBe('circle');
+    expect(shapes.get('marker-3-triangle')).toBe('triangle');
+    expect(shapes.get('marker-0-rect')).toBe('rect');
+  });
+});
+
 describe('the markers lane draws the same stack whatever was drawn before', () => {
   /** Draws `options` in turn on one ECharts instance (server-side SVG: no DOM) and reads the marker symbols' stacking order, bottom first. */
   async function stackAfter(options: Record<string, unknown>[]): Promise<string[]> {
@@ -212,7 +257,7 @@ describe('the markers lane draws the same stack whatever was drawn before', () =
   // range) stacked its markers differently from the same data drawn first. 2026-12-15, Debrief home goldens under lazy ECharts.
   it('draws markers over each other in one order, drawn first or after other data', async () => {
     const kinds = ['start', 'warn', 'crash', 'other'];
-    const markers = (n: number, shift: number) => Array.from({ length: n }, (_, i) => ({ kind: kinds[(i + shift) % kinds.length]!, ts: 1000 + i * 40, count: 1 }));
+    const markers = (n: number, shift: number) => Array.from({ length: n }, (_, i) => marker(kinds[(i + shift) % kinds.length]!, 1000 + i * 40, [], 1));
     const colours = { ...TOKENS, markers: { start: '#s', warn: '#w', crash: '#c' } };
     const draw = (m: HomeSummary['markers']) => historyOption(summary({ markers: m, anomalies: [] }), colours, 'utc', labels) as Record<string, unknown>;
     const fresh = await stackAfter([draw(markers(24, 0))]);

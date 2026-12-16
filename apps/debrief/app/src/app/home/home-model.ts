@@ -51,15 +51,19 @@ export function bucketAt(summary: Pick<HomeSummary, 'from' | 'bucketMs' | 'histo
 /** Height of the marker lane under the history plot, in px. */
 const MARKER_LANE = 14;
 
-/** The marker shapes in the order they are stacked on the lane, first at the bottom. */
-const MARKER_SHAPES = ['circle', 'rect', 'triangle', 'diamond'] as const;
-
 /** Shape of a marker on the lane: shape tells the kind apart besides colour. */
 function markerSymbol(kind: string): string {
   if (/crash|fatal|exception/i.test(kind)) return 'diamond';
   if (/warn/i.test(kind)) return 'triangle';
   if (/start|stop/i.test(kind)) return 'rect';
   return 'circle';
+}
+
+/** The text of a bucket marker's tooltip: its time, then every kind in the bucket with its count, the most severe first. ECharts reads it as HTML. */
+function markerTooltip(m: HomeSummary['markers'][number], tz: TimeZoneMode, labels: HistoryLabels): string {
+  const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const lines = m.kinds.map((k) => `${escape(labels.marker(k.kind))} ×${formatNumber(k.count)}`);
+  return [escape(formatDateTime(m.ts, tz)), ...lines].join('<br/>');
 }
 
 /** Levels in the history chart's stack, from the baseline: the one order of every level chart. */
@@ -116,32 +120,46 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     // A zero is empty data: an outline would draw a zero-height bar as a line.
     data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
   }));
-  // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars. One series per shape, in a fixed order:
-  // ECharts keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so one series of
-  // mixed shapes stacked overlapping neighbours by the history of what was drawn before; a symbol never changes shape inside its series,
-  // and a series' place in the stack is its order here (a test draws after other data and expects the same stack).
-  const markerSeries = (shape: string, index: number) => ({
-    name: labels.markerLane,
+  // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars. One marker per bucket, the most severe
+  // kind in it (the engine picks it: `HomeMarker.severity`, user decision 428), so none hides another. Neighbours still overlap by a pixel
+  // or two, so the series are stacked in severity order, the most severe last and on top. A series is one severity and one shape: ECharts
+  // keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so a series that mixed shapes
+  // stacked neighbours by the history of what was drawn before; each has an id, so it keeps its place between draws (a test draws after
+  // other data and expects the same stack). The anomaly band is a series of its own: it is drawn once, whatever markers there are.
+  const markerStyle = {
     type: 'scatter',
     xAxisIndex: 1,
     yAxisIndex: 1,
-    symbol: shape,
     symbolSize: 9,
     // A 1 px edge in the chart surface keeps touching markers apart (the paddock theme used to supply it).
     itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
-    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272). The first
-    // series carries it (it is drawn once); every shape has its series even without markers, so a series keeps its index between draws.
-    markArea: index === 0 && summary.anomalies.length ? markArea : undefined,
-    data: summary.markers
-      .filter((m) => markerSymbol(m.kind) === shape)
-      .map((m) => ({
-        value: [m.ts, 0],
-        itemStyle: { color: t.markers[m.kind] ?? t.muted },
-        tooltip: { formatter: `${labels.marker(m.kind)} · ${formatDateTime(m.ts, tz)}${m.count > 1 ? ` ×${m.count}` : ''}` },
+  };
+  const groups = new Map<string, { severity: number; shape: string; markers: HomeSummary['markers'] }>();
+  for (const m of summary.markers) {
+    const shape = markerSymbol(m.kind);
+    const key = `marker-${m.severity}-${shape}`;
+    const group = groups.get(key) ?? { severity: m.severity, shape, markers: [] };
+    group.markers.push(m);
+    groups.set(key, group);
+  }
+  const markers = [
+    // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272).
+    { ...markerStyle, id: 'marker-anomalies', name: labels.markerLane, data: [], markArea: summary.anomalies.length ? markArea : undefined },
+    ...[...groups.entries()]
+      .sort(([, a], [, b]) => a.severity - b.severity || a.shape.localeCompare(b.shape))
+      .map(([id, g]) => ({
+        ...markerStyle,
+        id,
+        name: labels.markerLane,
+        symbol: g.shape,
+        data: g.markers.map((m) => ({
+          value: [m.ts, 0],
+          itemStyle: { color: t.markers[m.kind] ?? t.muted },
+          tooltip: { formatter: markerTooltip(m, tz, labels) },
+        })),
       })),
-  });
-  const markers = MARKER_SHAPES.map(markerSeries);
+  ];
   const laneH = summary.markers.length || summary.anomalies.length ? MARKER_LANE : 0;
   return {
     animation: false,

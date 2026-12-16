@@ -50,14 +50,44 @@ impl Default for HomeRequest {
     }
 }
 
-/// Markers of one kind in one history bucket.
+/// How many markers of one kind a history bucket holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeMarkerCount {
+    pub kind: String,
+    pub count: u32,
+}
+
+/// The marker a history bucket shows: the most severe kind present in it (nothing hides another, user decision 428),
+/// with every kind and its count for the tooltip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HomeMarker {
+    /// The most severe kind in the bucket.
     pub kind: String,
-    /// The first marker's time (Unix ms).
+    /// [`marker_severity`] of `kind`: higher is more severe.
+    pub severity: u8,
+    /// The first marker's time of `kind` in the bucket (Unix ms).
     pub ts: i64,
+    /// Markers of `kind` in the bucket.
     pub count: u32,
+    /// Every kind in the bucket with its count, most severe first (the first is `kind`).
+    pub kinds: Vec<HomeMarkerCount>,
+}
+
+/// How severe a marker kind is, 0 (least) to 6: fatal > error > exception > warning > any other kind > stop > start.
+/// The one definition of the order; the history chart stacks and picks by it (user decision 428). A kind the profile or a
+/// plugin adds outranks the lifecycle kinds and yields to the built-in problem kinds.
+pub fn marker_severity(kind: &str) -> u8 {
+    match kind {
+        "fatal" => 6,
+        "error" => 5,
+        "exception" => 4,
+        "warning" => 3,
+        "stop" => 1,
+        "start" => 0,
+        _ => 2,
+    }
 }
 
 /// One anomaly to mark on the history.
@@ -169,24 +199,43 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     })
 }
 
-/// The timeline's marker clusters merged over the lanes: one per kind and bucket, by time, at most
-/// [`MAX_HOME_MARKS`].
+/// The timeline's marker clusters merged over the lanes into one marker per history bucket: the most severe kind in it
+/// ([`marker_severity`]; equal severity by kind name), with every kind's count. By time, at most [`MAX_HOME_MARKS`].
 fn markers_of(t: &Timeline) -> Vec<HomeMarker> {
-    let mut merged: BTreeMap<(usize, &str), HomeMarker> = BTreeMap::new();
+    // Per bucket and kind: the first time and the count over the lanes.
+    let mut merged: BTreeMap<usize, BTreeMap<&str, (i64, u32)>> = BTreeMap::new();
     for m in t.lanes.iter().flat_map(|l| &l.markers) {
         merged
-            .entry((m.bucket, m.kind.as_str()))
+            .entry(m.bucket)
+            .or_default()
+            .entry(m.kind.as_str())
             .and_modify(|e| {
-                e.ts = e.ts.min(m.ts);
-                e.count = e.count.saturating_add(m.count);
+                e.0 = e.0.min(m.ts);
+                e.1 = e.1.saturating_add(m.count);
             })
-            .or_insert_with(|| HomeMarker {
-                kind: m.kind.clone(),
-                ts: m.ts,
-                count: m.count,
-            });
+            .or_insert((m.ts, m.count));
     }
-    let mut out: Vec<HomeMarker> = merged.into_values().collect();
+    let mut out: Vec<HomeMarker> = merged
+        .into_values()
+        .filter_map(|kinds| {
+            let mut ranked: Vec<(&str, (i64, u32))> = kinds.into_iter().collect();
+            ranked.sort_by(|a, b| marker_severity(b.0).cmp(&marker_severity(a.0)).then_with(|| a.0.cmp(b.0)));
+            let &(kind, (ts, count)) = ranked.first()?;
+            Some(HomeMarker {
+                kind: kind.to_owned(),
+                severity: marker_severity(kind),
+                ts,
+                count,
+                kinds: ranked
+                    .iter()
+                    .map(|&(k, (_, n))| HomeMarkerCount {
+                        kind: k.to_owned(),
+                        count: n,
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
     out.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.kind.cmp(&b.kind)));
     out.truncate(MAX_HOME_MARKS);
     out
@@ -246,34 +295,87 @@ mod tests {
         }
     }
 
-    #[test]
-    fn markers_merge_over_lanes_per_kind_and_bucket() {
-        let t = Timeline {
+    fn timeline_of(lanes: Vec<Lane>) -> Timeline {
+        Timeline {
             from: 0,
             to: 100,
             bucket_ms: 10.0,
             histogram: Vec::new(),
-            lanes: vec![
-                lane(vec![cluster("start", 1, 15, 1), cluster("crash", 5, 55, 2)]),
-                lane(vec![cluster("start", 1, 12, 3)]),
-            ],
+            lanes,
             truncated_lanes: 0,
-        };
+        }
+    }
+
+    fn counts(kinds: &[(&str, u32)]) -> Vec<HomeMarkerCount> {
+        kinds
+            .iter()
+            .map(|&(kind, count)| HomeMarkerCount { kind: kind.into(), count })
+            .collect()
+    }
+
+    #[test]
+    fn markers_merge_over_lanes_per_kind_and_bucket() {
+        let t = timeline_of(vec![
+            lane(vec![cluster("start", 1, 15, 1), cluster("crash", 5, 55, 2)]),
+            lane(vec![cluster("start", 1, 12, 3)]),
+        ]);
         assert_eq!(
             markers_of(&t),
             vec![
                 HomeMarker {
                     kind: "start".into(),
+                    severity: 0,
                     ts: 12,
-                    count: 4
+                    count: 4,
+                    kinds: counts(&[("start", 4)]),
                 },
                 HomeMarker {
                     kind: "crash".into(),
+                    severity: 2,
                     ts: 55,
-                    count: 2
+                    count: 2,
+                    kinds: counts(&[("crash", 2)]),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_bucket_shows_its_most_severe_kind_and_lists_every_kind() {
+        // Error and Warning in one bucket: Error is shown, both are listed (user decision 428, test 1).
+        let t = timeline_of(vec![
+            lane(vec![cluster("warning", 3, 31, 4), cluster("error", 3, 35, 2)]),
+            lane(vec![cluster("error", 3, 33, 1), cluster("start", 3, 30, 1)]),
+        ]);
+        let got = markers_of(&t);
+        assert_eq!(
+            got,
+            vec![HomeMarker {
+                kind: "error".into(),
+                severity: 5,
+                ts: 33,
+                count: 3,
+                kinds: counts(&[("error", 3), ("warning", 4), ("start", 1)]),
+            }]
+        );
+    }
+
+    #[test]
+    fn the_severity_order_is_fatal_error_exception_warning_other_stop_start() {
+        // Test 2: the whole order, whatever order the clusters arrive in.
+        let order = ["fatal", "error", "exception", "warning", "plugin/custom", "stop", "start"];
+        let ranks: Vec<u8> = order.iter().map(|k| marker_severity(k)).collect();
+        assert!(ranks.windows(2).all(|w| w[0] > w[1]), "strictly descending: {ranks:?}");
+        for (i, top) in order.iter().enumerate() {
+            let mut kinds: Vec<&str> = order[i..].to_vec();
+            kinds.reverse();
+            let t = timeline_of(vec![lane(kinds.iter().map(|k| cluster(k, 0, 5, 1)).collect())]);
+            let got = markers_of(&t);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].kind, *top);
+            let listed: Vec<&str> = got[0].kinds.iter().map(|k| k.kind.as_str()).collect();
+            assert_eq!(listed, order[i..].to_vec(), "most severe first");
+        }
     }
 
     #[test]

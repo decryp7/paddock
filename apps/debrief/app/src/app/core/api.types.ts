@@ -2528,12 +2528,27 @@ export interface HomeRequest {
   analyses?: boolean;
 }
 
-/** Markers of one kind in one history bucket. */
-export interface HomeMarker {
+/** How many markers of one kind a history bucket holds (Rust `home::HomeMarkerCount`). */
+export interface HomeMarkerCount {
   kind: string;
-  /** The first marker's time (Unix ms). */
-  ts: number;
   count: number;
+}
+
+/**
+ * The marker one history bucket shows: the most severe kind in it, so no marker hides another (user decision 428;
+ * Rust `home::HomeMarker`, the engine picks it with `home::marker_severity`).
+ */
+export interface HomeMarker {
+  /** The most severe kind in the bucket. */
+  kind: string;
+  /** Severity of `kind`, 0 (least: start) to 6 (fatal); higher is more severe. */
+  severity: number;
+  /** The first marker's time of `kind` in the bucket (Unix ms). */
+  ts: number;
+  /** Markers of `kind` in the bucket. */
+  count: number;
+  /** Every kind in the bucket with its count, most severe first (the first is `kind`). */
+  kinds: HomeMarkerCount[];
 }
 
 /** One anomaly to mark on the Home history. */
