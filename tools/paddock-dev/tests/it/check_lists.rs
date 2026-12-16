@@ -65,6 +65,21 @@ fn copy_of_the_lists() -> tempfile::TempDir {
         "{\n  \"review_by\": \"2026-12-26\",\n  \"allow\": [\n    {\n      \"path\": \"conformance/README.md\",\n      \"site\": \"tooling file\",\n      \"reason\": \"kept\"\n    }\n  ]\n}\n",
     )
     .unwrap();
+    // The module files whose `generated-mods` regions `check lists` keeps (tools/paddock-dev/src and tests/it/main.rs).
+    fn copy_rs(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            let (p, t) = (e.path(), to.join(e.file_name()));
+            if p.is_dir() {
+                copy_rs(&p, &t);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                std::fs::copy(&p, &t).unwrap();
+            }
+        }
+    }
+    let dev = Path::new("tools/paddock-dev");
+    copy_rs(&root.join(dev).join("src"), &d.path().join(dev).join("src"));
+    copy_rs(&root.join(dev).join("tests/it"), &d.path().join(dev).join("tests/it"));
     let js = d.path().join(lists::JS_CHECKS);
     std::fs::create_dir_all(&js).unwrap();
     for id in lists::js_module_ids(&root).unwrap() {
@@ -95,7 +110,15 @@ fn a_new_check_file_reaches_the_registry_and_the_test_module_lines() {
     touch(&checks, "c999.rs");
     touch(&tests, "check_c999.rs");
     let after = scan::registry_source(&checks).unwrap();
-    assert!(after.contains("pub mod c999;") && after.contains("Box::new(c999::C999)"), "{after}");
+    assert!(
+        !before.contains("pub mod c"),
+        "the mod lines are committed in src/check/mod.rs, not generated: {before}"
+    );
+    assert!(
+        scan::mod_lines(&checks).unwrap().contains("pub mod c999;"),
+        "a new check file is a new mod line"
+    );
+    assert!(after.contains("Box::new(c999::C999)"), "{after}");
     assert!(
         after.contains("(c999::C999.id(), \"tools/paddock-dev/src/check/c999.rs\")"),
         "{after}"

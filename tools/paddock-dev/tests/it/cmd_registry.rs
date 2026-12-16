@@ -223,6 +223,7 @@ fn has_mod_line(text: &str) -> bool {
 }
 
 /// What rustfmt visits from `entry` (its own parser, `-v`), with `--check`'s verdict: `(visited files, check passed)`.
+#[allow(clippy::disallowed_methods)] // a test starts the pinned toolchain's rustfmt in a folder it owns (ER-14: no user data)
 fn rustfmt_walk(dir: &Path, entries: &[&str]) -> (Vec<PathBuf>, bool) {
     let mut cmd = std::process::Command::new("rustfmt");
     cmd.args(["--edition", "2024", "--check", "-v"]).args(entries).current_dir(dir);
@@ -256,14 +257,14 @@ fn rustfmt_walks_every_module_and_an_unformatted_one_fails() {
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let (seen, _) = rustfmt_walk(root, &["src/lib.rs", "src/main.rs", "tests/it/main.rs"]);
-    let seen: std::collections::BTreeSet<PathBuf> = seen.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+    let seen: std::collections::BTreeSet<PathBuf> = seen.iter().cloned().collect();
     let mut all = Vec::new();
     rust_files(&root.join("src"), &mut all);
     all.retain(|p| !p.ends_with("test_sleeper.rs"));
     assert!(all.iter().filter(|p| p.starts_with(root.join("src/cmd"))).count() > 100);
     let missed: Vec<String> = all
         .iter()
-        .filter(|p| !seen.contains(&p.canonicalize().unwrap()))
+        .filter(|p| !seen.contains(*p))
         .map(|p| p.strip_prefix(root).unwrap().display().to_string())
         .collect();
     assert!(
