@@ -35,6 +35,8 @@ pub struct HangWatch {
     next_sample_us: u64,
     bytes: u64,
     cpu_us: Option<u64>,
+    /// The longest stretch so far that ended in activity (output or CPU): the quiet gap the detector would have measured.
+    longest_us: u64,
 }
 
 fn micros(d: Duration) -> u64 {
@@ -52,7 +54,32 @@ impl HangWatch {
             next_sample_us: now_us.saturating_add(micros(sample)),
             bytes: 0,
             cpu_us: None,
+            longest_us: 0,
         }
+    }
+
+    /// A watch that only measures: it never calls the command hung, and says how long its longest quiet stretch was
+    /// ([`HangWatch::longest_quiet`]), so the limits of [`crate::quiet`] come from evidence (decision 411, ER-12). It reads the CPU at
+    /// most once per [`MAX_SAMPLE`] while the output is quiet.
+    pub fn measuring(now_us: u64) -> HangWatch {
+        HangWatch::new(Duration::MAX, now_us)
+    }
+
+    /// Something moved at `now_us`: the quiet stretch before it is a candidate for the longest, and a new one starts.
+    fn activity(&mut self, now_us: u64) {
+        self.longest_us = self
+            .longest_us
+            .max(now_us.saturating_sub(self.last_activity_us));
+        self.last_activity_us = now_us;
+    }
+
+    /// The longest stretch with no output and no CPU change seen so far, the one still running at `now_us` included. A stretch is
+    /// only as exact as the looks: output is seen at every look, CPU once per sampling interval.
+    pub fn longest_quiet(&self, now_us: u64) -> Duration {
+        Duration::from_micros(
+            self.longest_us
+                .max(now_us.saturating_sub(self.last_activity_us)),
+        )
     }
 
     /// The gap between two CPU readings while the output is quiet: a quarter of the limit, between [`MIN_SAMPLE`] and [`MAX_SAMPLE`].
@@ -62,7 +89,7 @@ impl HangWatch {
 
     /// Something else showed the command is not hung (it is paused by the OS, not stuck): the quiet clock starts again.
     pub fn touch(&mut self, now_us: u64) {
-        self.last_activity_us = now_us;
+        self.activity(now_us);
     }
 
     /// One look: `bytes` is the output written so far; `cpu` reads the tree's CPU time in microseconds (`None`: not measured) and is
@@ -75,7 +102,7 @@ impl HangWatch {
     ) -> Verdict {
         if bytes != self.bytes {
             self.bytes = bytes;
-            self.last_activity_us = now_us;
+            self.activity(now_us);
             return Verdict::Alive;
         }
         if now_us < self.next_sample_us {
@@ -83,12 +110,13 @@ impl HangWatch {
         }
         self.next_sample_us = now_us.saturating_add(self.sample_us);
         let Some(c) = cpu() else {
+            // Not measured is never idle: the stretch is not counted as a quiet one (ER-33), so the measure can only fall short.
             self.last_activity_us = now_us;
             return Verdict::NotMeasured;
         };
         if self.cpu_us != Some(c) {
             self.cpu_us = Some(c);
-            self.last_activity_us = now_us;
+            self.activity(now_us);
             return Verdict::Alive;
         }
         let quiet = now_us.saturating_sub(self.last_activity_us);
@@ -122,6 +150,24 @@ mod tests {
             t += S / 10;
         }
         None
+    }
+
+    #[test]
+    fn a_measuring_watch_never_calls_hung_and_reports_its_longest_quiet_stretch() {
+        let mut w = HangWatch::measuring(0);
+        let mut longest_seen = Duration::ZERO;
+        for t in (0..=900u64).map(|s| s * S) {
+            // Output at 100 s, CPU moves at 400 s; between them it is quiet and idle (a 300 s stretch), then 500 s to the end.
+            let bytes = u64::from(t >= 100 * S);
+            let cpu = if t >= 400 * S { 9 } else { 5 };
+            assert_eq!(w.observe(t, bytes, || Some(cpu)), Verdict::Alive, "at {t}");
+            longest_seen = w.longest_quiet(t);
+        }
+        // The first CPU reading at ~1 s is the baseline; the quiet stretches are 0..100 (~100 s), 100..400 (~300 s), 400..900 (~500 s).
+        assert!(
+            longest_seen >= Duration::from_secs(499) && longest_seen <= Duration::from_secs(501),
+            "{longest_seen:?}"
+        );
     }
 
     #[test]
