@@ -695,7 +695,7 @@ impl Check for C191 {
                             shell_findings(f, &s.text, s.first_line, &mut findings);
                         }
                     }
-                    None => findings.push(Finding::warn(
+                    None => findings.push(Finding::error(
                         "C191",
                         RULE,
                         f,
@@ -713,10 +713,10 @@ impl Check for C191 {
                             } else {
                                 (RUST_MESSAGE, RUST_FIX)
                             };
-                            findings.push(Finding::warn("C191", RULE, f, line, msg, fix));
+                            findings.push(Finding::error("C191", RULE, f, line, msg, fix));
                         }
                     }
-                    Err(e) => findings.push(Finding::warn(
+                    Err(e) => findings.push(Finding::error(
                         "C191",
                         RULE,
                         f,
@@ -755,10 +755,10 @@ fn shell_findings(file: &str, text: &str, first: usize, out: &mut Vec<Finding>) 
         } else {
             (SHELL_MESSAGE, SHELL_FIX)
         };
-        out.push(Finding::warn("C191", RULE, file, at(l), msg, fix));
+        out.push(Finding::error("C191", RULE, file, at(l), msg, fix));
     }
     if scan.unparsed {
-        out.push(Finding::warn(
+        out.push(Finding::error(
             "C191",
             RULE,
             file,
