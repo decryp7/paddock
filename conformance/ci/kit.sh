@@ -72,6 +72,7 @@ if [ "${1:-}" = portable ]; then
         elif gnu_stat; then find "$d" -type f -exec stat -c '%d:%i %s %b %B' {} +
         else find "$d" -type f -exec stat -f '%d:%i %z %b' {} +
         fi
+      # probe-quiet: the listing is a best-effort size measure of a folder the caller then checks for an empty answer
       } 2>/dev/null | grep -E '^[0-9]+:[0-9]+ [0-9]+ [0-9]+( [0-9]+)?$' | sort -u |
         awk -v what="$2" '{ b += $2; a += $3 * ($4 == "" ? 512 : $4) }
           END { if (what == "file-bytes") printf "%.0f\n", b; else if (what == "file-allocated") printf "%.0f\n", a; else printf "%.0f %.0f\n", b, a }'
