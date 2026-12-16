@@ -2387,6 +2387,42 @@ fn the_crash_model_explores_the_configuration_named_in_the_environment() {
     check_model(&configs, None);
 }
 
+/// What a run says about how far it got: nothing when it reached a fixed point, `NOT FINISHED` when it hit the state ceiling (the
+/// caller fails it), and `PARTIAL` when a depth bound (`MODEL_DEPTH`) left states unexpanded. A depth-bounded run is never called
+/// finished: it checks every state it reached and says how many it did not expand (decision 471, user, 2026-12-16).
+fn completeness(finished: bool, states: usize, depth_cut: usize) -> String {
+    if !finished {
+        "  NOT FINISHED".to_string()
+    } else if depth_cut > 0 {
+        format!(
+            "  PARTIAL: {states} states explored, {depth_cut} left unexpanded by the depth bound, no fixed point"
+        )
+    } else {
+        String::new()
+    }
+}
+
+#[test]
+fn a_depth_bounded_run_reports_partial_and_never_finished() {
+    assert_eq!(completeness(true, 10, 0), "", "a fixed point says nothing");
+    assert!(
+        completeness(true, 332_541, 227_534)
+            .contains("PARTIAL: 332541 states explored, 227534 left unexpanded")
+    );
+    assert!(
+        !completeness(true, 1, 1).contains("FINISHED"),
+        "never called finished"
+    );
+    assert!(
+        completeness(false, 400_000, 0).contains("NOT FINISHED"),
+        "the state ceiling is not a pass"
+    );
+    assert!(
+        completeness(false, 400_000, 5).contains("NOT FINISHED"),
+        "a ceiling beats a depth cut"
+    );
+}
+
 fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
     silence_crashes();
     let started = Instant::now();
@@ -2417,7 +2453,7 @@ fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
             ex.crash_edges,
             ex.depth_cut,
             ex.fingerprint,
-            if ex.finished { "" } else { "  NOT FINISHED" },
+            completeness(ex.finished, ex.states, ex.depth_cut),
             ex.allocs as f64 / ex.edges.max(1) as f64
         );
         if floor.is_some() {

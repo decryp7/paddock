@@ -595,16 +595,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/src-tauri/src/link/model.rs"
-tests = ["the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound"]
-gate = "not-gated"
-reason = "ignored or env-gated: the full bound takes minutes in a loaded test build; the CI bound runs on every leg"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/src-tauri/src/tray_model.rs"
 tests = ["measure_32_graph_items"]
 gate = "not-gated"

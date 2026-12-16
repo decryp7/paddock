@@ -101,6 +101,33 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-16, deep model checks (chore/gates-review-deadline-b, user decisions 446 and 471)
+
+- **Commit:** 296d70ebe6 (the measured tests are unchanged by it)
+- **Machine:** Mac mini, Apple M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 5.7 to 20 (other agents' builds and tests)
+- **Build:** Dyno: debug (`cargo nextest run`, the `default` profile); paddock-service: release (`--release`, profile with a 300 s period, 12 periods), Rust as pinned by rust-toolchain.toml
+- **Command (Dyno):** `cd apps/dyno && cargo nextest run --locked -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-capture`
+- **Command (paddock-service):** `cd crates && MODEL_DEEP=1 MODEL_CONFIG=<Caps>/<Resp> MODEL_DEPTH=<n> cargo nextest run --release -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-capture`
+- **Runs:** one run each; wall time of the test itself (nextest), not CPU time
+- **Numbers:**
+
+  | Check | Bound | States | Result | Test time |
+  |---|---|---|---|---|
+  | Dyno link model | the full bound | 1,078,606 | passes | 6.9 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=5` | 332,541 (227,534 left unexpanded) | two violation kinds | 32.5 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=6` | 400,000 | state ceiling reached, not finished | 89.6 s |
+  | paddock-service `Mac/Slow` | `MODEL_DEPTH=7`, `8`, `10` | 400,000 | state ceiling reached, not finished | 102.6 s, 106.0 s, 106.0 s |
+  | paddock-service `Mac/Late` | `MODEL_DEPTH=5` | 284,437 (193,090 left unexpanded) | two violation kinds | 27.7 s |
+  | paddock-service `Linux/Fast` | `MODEL_DEPTH=5` | 176,291 (116,920 left unexpanded) | one violation kind | 14.3 s |
+
+- **Read:** Dyno's full bound is cheap, so the nightly runs it under the `ci` profile's own limits (about 9 times the measured time). paddock-service's long run
+  reaches the model's 400,000-state ceiling from depth 6 on (it never reaches a fixed point), and at depth 5, a partial check, every configuration finds
+  violations that `KNOWN_FAILING` does not list ("a resume completed and its marker is still pending"; on `Slow` and `Late` also "the record says this version is
+  registered but the OS holds another registration"). `KNOWN_FAILING` may only shrink (ER-46), so the paddock-service run is not in the nightly until the state-key redesign
+  (decision 471) and the two findings are dealt with. The run now prints `PARTIAL: <states> states explored, <n> left unexpanded` for a depth-bounded run and never "finished".
+
+
 ### 2026-12-12, Dyno's Chromium e2e leg on the dev server and on the production build (feat/e2e-prod-build-all, user decision 389)
 
 - **Commit:** 69bf9e835 plus the change (A/B: `ngServeArgs()` empty, the dev server, against `--configuration production --no-hmr --no-live-reload`; the dev side by a temporary local switch, reverted before the commit)
