@@ -840,6 +840,52 @@ mod tests {
         }
     }
 
+    /// The shim over an installed stand-in script `body` (no `exec`: the shim reads the binary's exit code): its exit code and standard output.
+    #[cfg(unix)]
+    fn shim_over_script(f: &Fixture, body: &str) -> (Option<i32>, String) {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let shim = f.root.join(SHIM_PATH);
+        std::fs::write(&shim, SHIM).unwrap();
+        let dir = f.root.join(".git/paddock/hooks");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("paddock-dev");
+        std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut child = std::process::Command::new("/bin/sh")
+            .arg(&shim)
+            .env_clear()
+            .env("PATH", "/nonexistent")
+            .env("CLAUDE_PROJECT_DIR", &f.root)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(BASH_LS.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    }
+
+    /// Review of feat/infra-server-family (P2-5): the shim used `exec`, so a binary that panicked (exit 101) or failed left the call
+    /// allowed (Claude Code treats any exit but 2 as a non-blocking error). Any non-zero exit of the binary now denies.
+    #[cfg(unix)]
+    #[test]
+    fn the_shim_denies_and_exits_2_when_the_installed_binary_panics_or_fails() {
+        let f = fixture();
+        for body in ["echo 'thread main panicked' >&2; exit 101", "exit 1", "echo '{}'; exit 3"] {
+            let (code, out) = shim_over_script(&f, body);
+            assert_eq!(code, Some(2), "{body}: {out}");
+            let last = out.lines().last().unwrap_or_default();
+            let v: serde_json::Value = serde_json::from_str(last).unwrap_or_else(|e| panic!("{body}: {e}: {out}"));
+            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{body}");
+        }
+        // The controls: a binary that exits 0 passes its own answer through (nothing, or its own deny).
+        assert_eq!(shim_over_script(&f, "read -r line"), (Some(0), String::new()));
+        let own = r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#;
+        assert_eq!(shim_over_script(&f, &format!("echo '{own}'")), (Some(0), format!("{own}\n")));
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_shim_also_finds_a_binary_with_the_windows_name() {
