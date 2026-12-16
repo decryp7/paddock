@@ -852,9 +852,10 @@ mod tests {
         let bin = dir.join("paddock-dev");
         std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let mut child = std::process::Command::new("/bin/sh")
+        let mut cmd = paddock_proc::command("/bin/sh");
+        paddock_proc::clean_env(&mut cmd, &[]);
+        let mut child = cmd
             .arg(&shim)
-            .env_clear()
             .env("PATH", "/nonexistent")
             .env("CLAUDE_PROJECT_DIR", &f.root)
             .stdin(std::process::Stdio::piped())

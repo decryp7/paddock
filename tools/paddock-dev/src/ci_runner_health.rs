@@ -561,7 +561,7 @@ impl Probe<'_> {
 }
 
 /// The variable the probe's token is read from: a token of its own (user decision of the review of feat/infra-server-family, P1-6).
-pub const TOKEN_VARIABLE: &str = "PADDOCK_RUNNER_HEALTH_TOKEN";
+pub const TOKEN_VARIABLE: &str = paddock_ci_config::settings::PADDOCK_RUNNER_HEALTH_TOKEN.name;
 
 /// The probe's token: `PADDOCK_RUNNER_HEALTH_TOKEN`, never `GITEA_TOKEN`. The probe needs `read:admin` (the instance's runners) and
 /// `read:repository` (the artifact read of the storage watch) and nothing that writes. Gitea has no endpoint that tells a token its own

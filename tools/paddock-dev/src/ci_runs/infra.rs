@@ -485,7 +485,10 @@ mod tests {
         assert!(infra(&j, Some(REAL_UPLOAD_TIMEOUT)));
         // A step named like an upload is the server's too: its exit line inside its span is discounted.
         let mut up = job(&["Upload the bundle"], &["Upload the bundle"]);
-        up.failed_spans = vec![StepSpan { name: "Upload the bundle".into(), ..report_span() }];
+        up.failed_spans = vec![StepSpan {
+            name: "Upload the bundle".into(),
+            ..report_span()
+        }];
         let log = "2026-12-15T14:23:47.5000000Z ::error::Failed to CreateArtifact: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact\n2026-12-15T14:25:55.7000000Z ##[error]Process completed with exit code 1.\n";
         assert!(infra(&up, Some(log)));
     }
@@ -554,11 +557,22 @@ mod tests {
         assert!(infra(&only, Some(REAL_UPLOAD_TIMEOUT)));
         // The failed step's span cannot be cut (no times): its exit line cannot be told from the upload's, so it counts as real.
         let mut uncut = job(&["Lint", "Test report (JUnit)"], &["Lint", "Test report (JUnit)"]);
-        uncut.failed_spans = vec![StepSpan { started: None, completed: None, ..lint }, report_span()];
+        uncut.failed_spans = vec![
+            StepSpan {
+                started: None,
+                completed: None,
+                ..lint
+            },
+            report_span(),
+        ];
         assert!(!infra(&uncut, Some(&log)));
         // The upload step's own span cannot be cut: nothing says its exit line is the server's.
         let mut blind = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
-        blind.failed_spans = vec![StepSpan { started: None, completed: None, ..report_span() }];
+        blind.failed_spans = vec![StepSpan {
+            started: None,
+            completed: None,
+            ..report_span()
+        }];
         assert!(!infra(&blind, Some(REAL_UPLOAD_TIMEOUT)));
         // An exit line outside every failed step's span (a failed step the step list does not show) is real.
         let mut extra = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
@@ -570,7 +584,10 @@ mod tests {
     #[test]
     fn an_upload_with_its_own_error_stays_real() {
         let mut up = job(&["Upload report"], &["Upload report"]);
-        up.failed_spans = vec![super::super::step_log::StepSpan { name: "Upload report".into(), ..report_span() }];
+        up.failed_spans = vec![super::super::step_log::StepSpan {
+            name: "Upload report".into(),
+            ..report_span()
+        }];
         let mine = "2026-12-15T14:23:00.0Z ##[error]No files were found with the provided path: report/. No artifacts will be uploaded.\n";
         assert!(!infra(&up, Some(mine)), "{:?}", own_failure(&up, mine));
     }

@@ -1760,29 +1760,74 @@ const CLASSIFIED: &[(&str, u64, &str, &str)] = &[
     ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)", "infra: server"),
     ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)", "infra: server"),
     ("infra-exit-beside-upload-timeout", 10398, "rust tests", "real"),
-    ("infra-matrix-outputs", 10400, "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})", "infra: server"),
+    (
+        "infra-matrix-outputs",
+        10400,
+        "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})",
+        "infra: server",
+    ),
     ("infra-storage-createartifact", 10398, "rust tests", "infra: server"),
     ("infra-storage-createartifact", 10398, "end-to-end (shard 3/4)", "real"),
-    ("lost-log-quick-failed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
-    ("lost-log-record-all-passed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
-    ("lost-log-record-step-failed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
-    ("lost-report-ui-failed", 9501, "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)", "infra: server"),
+    (
+        "lost-log-quick-failed",
+        9502,
+        "quick checks (C99, audit, heavy tool)",
+        "infra: server",
+    ),
+    (
+        "lost-log-record-all-passed",
+        9502,
+        "quick checks (C99, audit, heavy tool)",
+        "infra: server",
+    ),
+    (
+        "lost-log-record-step-failed",
+        9502,
+        "quick checks (C99, audit, heavy tool)",
+        "infra: server",
+    ),
+    (
+        "lost-report-ui-failed",
+        9501,
+        "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)",
+        "infra: server",
+    ),
     ("lost-report-ui-failed", 9501, "paddock-dev (windows-latest)", "real"),
     ("nightly", 9103, "installers verdict (the nightly built them, or it fails)", "real"),
     ("nightly", 9103, "reference apps in WebKit (Linux)", "real"),
     ("nightly", 9103, "app dyno (macos-latest)", "real"),
     ("nightly", 9103, "bundle (macos-latest)", "real"),
-    ("nightly-red-scheduled", 10023, "escapes (did a plan drop a target that fails tonight?)", "real"),
+    (
+        "nightly-red-scheduled",
+        10023,
+        "escapes (did a plan drop a target that fails tonight?)",
+        "real",
+    ),
     ("nightly-red-scheduled", 10023, "paddock-dev (macos-latest)", "real"),
     ("nightly-red-scheduled", 10023, "reference apps in WebKit (Linux)", "real"),
-    ("nightly-red-scheduled", 10023, "crates (fmt, workspace hack, unused deps, coverage, deny)", "real"),
+    (
+        "nightly-red-scheduled",
+        10023,
+        "crates (fmt, workspace hack, unused deps, coverage, deny)",
+        "real",
+    ),
     ("nightly-red-scheduled", 10023, "quick checks (C99, audit, heavy tool)", "real"),
     ("red-one-flaky", 9168, "crate (windows-latest)", "real"),
     ("runner-lost", 10237, "app spotter (windows-latest)", "infra: server"),
-    ("runner-lost-disk-access", 10366, "real-app smoke (macos-latest)", "infra: runner lost disk access"),
+    (
+        "runner-lost-disk-access",
+        10366,
+        "real-app smoke (macos-latest)",
+        "infra: runner lost disk access",
+    ),
     ("teardown-stall", 9795, "paddock-dev (ubuntu-latest, 2/3)", "infra: server"),
     ("teardown-stall", 9795, "paddock-dev (windows-latest)", "real"),
-    ("teardown-stall", 9837, "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)", "infra: server"),
+    (
+        "teardown-stall",
+        9837,
+        "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)",
+        "infra: server",
+    ),
     ("trial-flaky-dyno-windows", 10218, "app dyno (windows-latest)", "real"),
     ("trial-flaky-spotter-render", 10216, "app spotter (windows-latest)", "real"),
     ("trial-playwright-flaky-e2e", 10212, "paddock-dev (windows-latest)", "real"),
@@ -1814,7 +1859,10 @@ fn classified_failed_jobs() -> Vec<(String, u64, String, String)> {
             let mut c = client(&mut f);
             let Ok(Some(jobs)) = c.timed_jobs(run) else { continue };
             // per-item: one log per failed job of a recording (a test over fixtures, no server)
-            for j in jobs.iter().filter(|j| j.outcome == crate::job_outcome::JobOutcome::Failed && !j.is_caller()) {
+            for j in jobs
+                .iter()
+                .filter(|j| j.outcome == crate::job_outcome::JobOutcome::Failed && !j.is_caller())
+            {
                 let log = c.log(j.id).unwrap();
                 let fault = super::infra::classify(j, log.as_deref()).to_string();
                 let kind = fault.split(" (").next().unwrap_or_default().to_string();
@@ -1832,7 +1880,10 @@ fn every_failed_job_of_every_recorded_run_is_classified_as_written_down() {
         .iter()
         .map(|(a, b, c, d)| (a.to_string(), *b, c.to_string(), d.to_string()))
         .collect();
-    assert_eq!(got, want, "a failed job of a recording with no row, a row with no job, or a changed fault");
+    assert_eq!(
+        got, want,
+        "a failed job of a recording with no row, a row with no job, or a changed fault"
+    );
 }
 
 /// The control (ER-33): the sweep sees the real reds. At least one recorded failed job reads `real` and at least one `infra:`, so a sweep
@@ -1842,7 +1893,12 @@ fn the_sweep_over_the_recordings_sees_real_reds_and_infra_faults() {
     let got = classified_failed_jobs();
     assert!(got.iter().any(|g| g.3 == "real"), "no real red swept: {got:?}");
     assert!(got.iter().any(|g| g.3.starts_with("infra:")), "no infra fault swept");
-    for known in ["runner-lost", "infra-storage-createartifact", "infra-exit-beside-upload-timeout", "teardown-stall"] {
+    for known in [
+        "runner-lost",
+        "infra-storage-createartifact",
+        "infra-exit-beside-upload-timeout",
+        "teardown-stall",
+    ] {
         assert!(got.iter().any(|g| g.0 == known), "{known} is not swept");
     }
 }
