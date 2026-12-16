@@ -16,7 +16,6 @@ const THEMES = ['dark', 'light'] as const;
 const GLYPHS = ['file', 'file-text', 'file-code', 'archive', 'reveal', 'folder'] as const;
 
 test.describe('contact sheet: files and storage', () => {
-  test.skip(!process.env['CONTACT_SHEET'], 'set CONTACT_SHEET=1 to rewrite docs/review/x31-x32-files-storage');
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 
   const shots: { theme: string; title: string; file: string }[] = [];

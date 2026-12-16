@@ -176,6 +176,14 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   resolves. Every reader of a train merge (sync-member's own-revert logic, the trial reader, stale-base, `--write-reverted`) reads the trailers
   through the one function `trailers::merge_member` (git's own trailer parser, `%(trailers:only,unfold)`); the old reading of the subject is only its
   fallback for merges made by hand (ER-22, ER-42). Do not write a train merge by hand. **It refuses a member whose own merge the train reverted** (decision 407, train bq: a plain merge of `feat/e2e-prod-build-all` after revert `808b0186e` kept 684 reverted lines and the check passed) unless the member re-applied the revert (`git revert <revert>`, found from its history) or `--reland <revert>` names it; `merge check` reports the same as a finding (exit 5) unless the merge's `Paddock-Reland` trailer names it (`merge_check/reverted_base.rs`, `own_open`). A member that only holds another branch's reverted merge stays a warning.
+- **`./dev merge reland <branch> [--base origin/main]` brings back a member the train pulled (user decision 407).** In the member's worktree, with the
+  branch checked out and no uncommitted change to a tracked file (a dirty tree, a merge in progress or another branch is one `::error::` line): it finds
+  the live reverts of this branch's train merges on the base through the reverted-base reader `merge sync-member` uses (`merge_check::reverted_base`, which
+  reads the merge trailers through `trailers::merge_member`; both a `git revert -m 1` and a hand-made `revert: pull <branch> from <train>`), reverts each
+  onto the base, merges the branch's old tip through the one merge entry (`merge member --reland` writes the same `Paddock-Reland` lines), and moves the
+  branch to the result, so a plain `git push` is a fast-forward. No live revert on the base is "nothing to re-land" and changes nothing. A conflict is
+  undone and named; it resolves nothing and never pushes. Tests: `tools/paddock-dev/tests/it/merge_reland.rs` (the charts-attempt-records and the
+  e2e-prod-build-all shapes, in git fixtures).
 - **Old-base block (user, 2026-11-25).** `./dev merge check` refuses a train member that lacks the train's base (the newest commit of
   main, or of the earlier train, the train has merged) with one `::error::`: merge origin/main into the member and rerun its gate;
   `--old-base-anyway "<reason>"` is the logged emergency override (`tools/paddock-dev/src/merge_check/stale_base.rs`).
@@ -206,6 +214,8 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (below); the nightly keeps WebKit, runs the product apps' installers (`installers-*`, Debrief's own `debrief.yml`) and every OS, and a red still stops the line
   (decision 410). **A product tag needs a full rule 54 on its exact commit:** `ci rule54 --apps <app>` (an explicit list is built whatever the phase says) and
   `conformance/ci/request-tag.mjs` refuses an app tag without a full green run of the app's release workflow on that commit.
+  The push and member gates also run an inactive app's declared security tests when a shared input they read changes (user decision 447, which widens
+  decision 270's text audits; BUILT(leg) does not count as built). The ADRs that assumed a product release build per train or member: [docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md](docs/adr/amendments/rule-54-foundation-phase-2026-12-16.md).
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).

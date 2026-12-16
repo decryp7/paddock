@@ -130,11 +130,82 @@ pub fn ignored_tests(path: &str, text: &str) -> Vec<TestSite> {
     out
 }
 
-/// Rust tests whose first statements return when an environment variable is missing.
+static CHILD_HALF: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*///.*\bchild half of `([A-Za-z0-9_]+)`"));
+
+/// The `#[test]` functions of a file that are not ignored: the ones CI runs, with their line. Lexical, like the rest.
+fn plain_tests(lines: &[&str]) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    let (mut is_test, mut ignored) = (false, false);
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim_start();
+        if t.starts_with("#[test]") {
+            is_test = true;
+            continue;
+        }
+        if t.starts_with("#[ignore") || t.starts_with("#[cfg_attr(") && t.contains("ignore") {
+            ignored = true;
+            continue;
+        }
+        if t.starts_with("#[") || t.starts_with("//") || t.is_empty() {
+            continue;
+        }
+        if let Some(c) = FN_NAME.captures(l)
+            && is_test
+            && !ignored
+        {
+            out.push((c[1].to_string(), i));
+        }
+        (is_test, ignored) = (false, false);
+    }
+    out
+}
+
+/// The child probes of a file: a function whose doc comment says it is the "child half of `parent`", where `parent` is a plain test
+/// of the same file (one CI runs) that starts the child by its path (`"<module>::<child>"`) as a test of its own binary. Such a function
+/// returns at once without the parent's environment, and the parent is what CI counts (docs/gates.toml batch E, user decision 446).
+/// Anything short of that (no parent, a parent that is ignored, a parent that never names the child) is not a child probe, so the test
+/// stays an env-gated one and C100 asks for its entry: fail closed.
+fn child_probes(lines: &[&str]) -> Vec<String> {
+    let parents = plain_tests(lines);
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(c) = CHILD_HALF.captures(l) else { continue };
+        // The function this doc comment belongs to: skip more comments and attributes.
+        let Some(child) = lines[i + 1..]
+            .iter()
+            .find(|n| {
+                let n = n.trim_start();
+                !(n.starts_with("//") || n.starts_with("#[") || n.is_empty())
+            })
+            .and_then(|n| FN_NAME.captures(n))
+            .map(|c| c[1].to_string())
+        else {
+            continue;
+        };
+        let Some((_, at)) = parents.iter().find(|(name, _)| *name == c[1]) else {
+            continue;
+        };
+        let named = Regex::new(&format!(r#""[A-Za-z0-9_:]*\b{}""#, regex::escape(&child))).ok();
+        if named.is_some_and(|r| lines[*at..].iter().any(|n| r.is_match(n))) {
+            out.push(child);
+        }
+    }
+    out
+}
+
+/// Rust tests whose first statements return when an environment variable is missing, except the child probes of a plain test of the
+/// same file (`child_probes`).
 pub fn env_gated_rust(path: &str, text: &str) -> Vec<TestSite> {
     if !text.contains("env::var") {
         return Vec::new();
     }
+    let probes = child_probes(&text.lines().collect::<Vec<_>>());
+    let mut sites = env_gated_rust_all(path, text);
+    sites.retain(|s| !probes.contains(&s.name));
+    sites
+}
+
+fn env_gated_rust_all(path: &str, text: &str) -> Vec<TestSite> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut is_test = false;
@@ -288,6 +359,25 @@ mod tests {
         assert!(env_gated_rust("a.rs", good).is_empty());
         // not a test: a helper
         assert!(env_gated_rust("a.rs", "fn helper() {\n    if std::env::var(\"X\").is_err() { return; }\n}\n").is_empty());
+    }
+
+    #[test]
+    fn a_child_probe_of_a_plain_parent_is_not_env_gated_and_anything_less_is() {
+        // crates/paddock-slots/tests/it/holder.rs: the child half of a test CI runs, started by its path
+        let child = "/// The child half of `parent_test`: holds a slot.\n#[test]\nfn the_child() {\n    let Ok(r) = std::env::var(\"ROOT\") else {\n        return;\n    };\n    run(r);\n}\n";
+        let parent = "#[test]\nfn parent_test() {\n    spawn([\"holder::the_child\"]);\n}\n";
+        let both = format!("{child}\n{parent}");
+        assert!(env_gated_rust("a.rs", &both).is_empty(), "good: counted through its parent");
+        // bad: the same child with its doc comment's claim removed is an env-gated test again (the positive control)
+        let unmarked = both.replace("The child half of", "The other half of");
+        assert_eq!(names(&env_gated_rust("a.rs", &unmarked)), vec![("the_child", Some("ROOT"))]);
+        // bad: no such parent, a parent CI does not run, a parent that never starts the child
+        let orphan = format!("{child}\n#[test]\nfn other() {{}}\n");
+        assert_eq!(env_gated_rust("a.rs", &orphan).len(), 1);
+        let ignored = format!("{child}\n#[test]\n#[ignore = \"slow\"]\nfn parent_test() {{\n    spawn([\"holder::the_child\"]);\n}}\n");
+        assert_eq!(env_gated_rust("a.rs", &ignored).len(), 1);
+        let silent = format!("{child}\n#[test]\nfn parent_test() {{\n    spawn([\"holder::something_else\"]);\n}}\n");
+        assert_eq!(env_gated_rust("a.rs", &silent).len(), 1);
     }
 
     #[test]

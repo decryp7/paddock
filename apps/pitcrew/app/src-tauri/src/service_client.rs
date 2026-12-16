@@ -43,7 +43,7 @@ fn connect() -> Result<Box<dyn Stream>, ClientError> {
         const ERROR_PIPE_BUSY: i32 = 231;
         let started = std::time::Instant::now();
         loop {
-            match std::fs::OpenOptions::new().read(true).write(true).open(r"\\.\pipe\pitcrew") {
+            match pitcrew_core::service_paths::open_pipe_options().open(r"\\.\pipe\pitcrew") {
                 Ok(f) => return Ok(Box::new(f)),
                 Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && started.elapsed() < Duration::from_secs(3) => {
                     std::thread::sleep(Duration::from_millis(50));

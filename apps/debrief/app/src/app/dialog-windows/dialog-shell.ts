@@ -28,6 +28,7 @@ import { errorMessage } from '../tools/tool-errors';
 import { DIALOG_REF, DialogRef } from '../ui/dialog.service';
 import { DialogComponent, DialogModality } from './dialog-def';
 import { DIALOG_CLOSE_REQUESTED_EVENT, DIALOG_IO } from './dialog-io';
+import { fontsSettled, nextFrame } from './dialog-fit-fonts';
 import { dialogKeyAction, findDefaultAction, hasCloseAction } from './dialog-keys';
 import { DIALOG_LOOKUP } from './dialog-registry';
 import { DIALOG_ROUTE } from './dialog-route';
@@ -260,10 +261,12 @@ export class DialogShell {
       () => {
         // One first fit, once the fonts are ready (they change the text's height): fitting before them and again after
         // made the window jump. A font is only requested when layout first needs it, so the layout is taken first (the
-        // measure does that); then the fit waits for what it requested. Content that arrives later grows the window
+        // measure does that); then the fit waits for what it requested, and for what the first drawn frame asks for in turn (fontsSettled). Content that arrives later grows the window
         // (grow-only), it never shrinks.
         this.neededHeight();
-        void (document.fonts?.ready ?? Promise.resolve()).then(fit, fit);
+        void fontsSettled(document.fonts, nextFrame, (frames) =>
+          this.logger.warn('ui.dialog', 'Dialog fit went ahead with a font still loading', { Dialog: this.route.id, Frames: frames }),
+        ).then(fit, fit);
         const content = this.body().nativeElement.firstElementChild;
         if (content && typeof ResizeObserver !== 'undefined') {
           const observer = new ResizeObserver(schedule);

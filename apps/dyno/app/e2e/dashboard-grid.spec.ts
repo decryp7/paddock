@@ -1,4 +1,5 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { axeInThemes } from '@decryp7/paddock-e2e';
 import type { Locator, Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
@@ -299,9 +300,11 @@ test.describe('dashboard grid', () => {
   });
 });
 
-// Screenshots for the independent review (ER-23): SHOTS_DIR=<folder> npx playwright test dashboard-grid --project=chromium -g screenshots
-test.describe('dashboard grid screenshots', () => {
-  test.skip(!process.env['SHOTS_DIR'], 'set SHOTS_DIR to take them');
+// Screenshots for the independent review (ER-23): SCREENSHOTS=1 SHOTS_DIR=<folder> npx playwright test dashboard-grid --project=capture
+test.describe('dashboard grid screenshots', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!process.env['SHOTS_DIR']) throw new Error('set SHOTS_DIR to a folder (the capture project: npm run shots)');
+  });
   for (const theme of ['light', 'dark'] as const) {
     test(`screenshots ${theme}`, async ({ page }) => {
       const dir = process.env['SHOTS_DIR'] ?? '';
