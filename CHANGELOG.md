@@ -4,6 +4,9 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### C172 and C189 block (ER-41; rules 101 and decision 270)
+- C172 (local gate code starts no VM or container) is a gate. Its four findings were name comparisons, not starts (`is_container_command`, the throttle `mask_args` tool match, the disk cleaner's protected-name list); each now carries its `conformance: no-local-vm` reason. C189 (an app test that reads outside its app declares it in `textAudits`) is a gate; it had no finding. First green run: FIRST_GREEN_RUN. C192 stays report-only (268 live-tree findings; user to decide).
+
 ### Every e2e leg serves the production build; `./dev ci trace` fetches a failed try's trace (user decision 389)
 - `@decryp7/paddock-e2e`: `ngServeArgs()` gives `--configuration production --no-hmr --no-live-reload` on every run, Chromium too (decision 366 did it
   for WebKit only); `WEBKIT_SERVE_ARGS` is now `SERVE_ARGS`, `isWebkitRun` is gone. Pitcrew's e2e config joins Dyno, Spotter and the ui reference apps

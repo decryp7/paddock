@@ -328,6 +328,7 @@ pub fn step_env(
 pub fn is_container_command(cmdline: &str) -> bool {
     cmdline.split_whitespace().any(|t| {
         let base = t.rsplit('/').next().unwrap_or(t);
+        // conformance: no-local-vm — recognises a container command line to run it alone, starts nothing
         matches!(base, "docker" | "podman" | "nerdctl") || base == "linux-container.sh"
     })
 }

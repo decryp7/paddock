@@ -85,7 +85,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C186 | code, workflows and checks name no development machine (ER-62); the project's server only where listed | root | gate | all | born in Rust |
 | C187 | a function does not delete state beside a bare-pid judgement that is not `Gone`, nor make a lock file with create_new(true) (rule 105) | root | gate | all | born in Rust |
 | C188 | a test that prints NOT MEASURED goes through paddock_testkit::not_measured, so its gate never counts it as a pass | root | gate | all | born in Rust |
-| C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | report-only | all | born in Rust |
+| C189 | an app test that reads a file outside its app declares it in textAudits (decision 270) | root | gate | all | born in Rust |
 | C190 | a second name for a program is made by paddock_env::program_file::place, never by a bare hard_link | root | report-only | all | born in Rust |
 | C191 | a probe whose failure cannot reach the log: stderr thrown away on a deciding command, a Command status dropped (decision 291) | root | report-only | all | born in Rust |
 | C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
@@ -137,7 +137,7 @@ The check index (generated from each module's id, title, scope, mode and needs):
 | C167 | A workflow job that runs the merge-base growth tests checks out the history and names the base ref | root | gate | all |
 | C169 | A file is written whole through paddock_env::write_atomic, never a hand-written temporary file and rename | root | gate | all |
 | C171 | Rust tests build absolute paths with paddock_testkit::path, never from a Unix-style literal | root | gate | all |
-| C172 | Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh) | root | report-only | all |
+| C172 | Local gate code never starts a VM or a container (docker, orb, orbctl, vmrun, linux-container.sh) | root | gate | all |
 <!-- checks:end -->
 
 Notes per check (written by hand; the index above is the complete list):

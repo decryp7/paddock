@@ -5203,7 +5203,7 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
   computed, so the reached test was dropped with the app. The planner selects projects and packages, never one app test.
 - **Fix (option B, user decision 270).** The rule that inactive apps run nothing in CI stays. Each such test is declared once in `textAudits` of the
   app's `paddock.ci.json`; the plan names it NOT MEASURED in CI (`::notice::`, `--explain` `textAudits`); the push and member gate run it (row
-  `text-audits`); conformance C189 (report-only) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
+  `text-audits`); conformance C189 (a gate since 2026-12-16) finds an undeclared outside read. 14 tests of 5 apps (Pitwall, Dyno, Pitcrew and the two demos) were found and declared.
 - **Rule of thumb.** What an inactive app's tests read from the shared tree is a declared input, never an accident of what the plan kept.
 - **Class (ER-21).** A selection removed by a policy after it was computed: this is the first instance recorded; the rule-54 throwaway run is the
   safety net that found it.
