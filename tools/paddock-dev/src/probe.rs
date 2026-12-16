@@ -14,6 +14,7 @@
 
 use crate::ci_tool::{NETWORK_ENV, Output, ToolCall};
 use clap::{Args, Subcommand};
+use paddock_ci_config::settings::{PADDOCK_SECRETS_REAL, PADDOCK_VM};
 use paddock_cli::{CliError, Exit, Report};
 use serde_json::json;
 use std::collections::HashMap;
@@ -109,7 +110,7 @@ pub const PROBES: &[Probe] = &[
         workspace: "crates",
         file: "crates/paddock-secrets/src/os/native.rs",
         test: "real_round_trip",
-        env: &[("PADDOCK_SECRETS_REAL", "1")],
+        env: &[(PADDOCK_SECRETS_REAL.name, "1")],
         command: "cargo test --locked -p paddock-secrets --features keyring --lib -- --ignored --nocapture os::native::tests::real_round_trip",
     },
     Probe {
@@ -119,7 +120,7 @@ pub const PROBES: &[Probe] = &[
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-agent/tests/helper_vm.rs",
         test: "the_helper_state_and_one_action_on_this_machine",
-        env: &[("PADDOCK_VM", "1")],
+        env: &[(PADDOCK_VM.name, "1")],
         command: "cargo test --locked -p dyno-agent --test helper_vm -- --ignored --nocapture the_helper_state_and_one_action_on_this_machine",
     },
     Probe {
@@ -129,7 +130,7 @@ pub const PROBES: &[Probe] = &[
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-agent/tests/helper_vm.rs",
         test: "the_helper_readers_on_this_machine",
-        env: &[("PADDOCK_VM", "1")],
+        env: &[(PADDOCK_VM.name, "1")],
         command: "cargo test --locked -p dyno-agent --test helper_vm -- --ignored --nocapture the_helper_readers_on_this_machine",
     },
     Probe {
@@ -139,7 +140,7 @@ pub const PROBES: &[Probe] = &[
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-platform/tests/pmset_wakes_vm.rs",
         test: "dynos_wake_is_the_only_one_listed_and_cancelled",
-        env: &[("PADDOCK_VM", "1")],
+        env: &[(PADDOCK_VM.name, "1")],
         command: "cargo test --locked -p dyno-platform --test pmset_wakes_vm -- --ignored --nocapture dynos_wake_is_the_only_one_listed_and_cancelled",
     },
     Probe {
@@ -149,7 +150,7 @@ pub const PROBES: &[Probe] = &[
         workspace: "apps/dyno",
         file: "apps/dyno/crates/dyno-platform/tests/windows_wake_timer_vm.rs",
         test: "a_wake_timer_is_registered_cancelled_and_fires",
-        env: &[("PADDOCK_VM", "1")],
+        env: &[(PADDOCK_VM.name, "1")],
         command: "cargo test --locked -p dyno-platform --test windows_wake_timer_vm -- --ignored --nocapture a_wake_timer_is_registered_cancelled_and_fires",
     },
 ];
@@ -269,7 +270,12 @@ pub fn command(a: &ProbeArgs) -> Result<Report, CliError> {
     match &a.command {
         ProbeCommand::List => {
             let lines: Vec<String> = PROBES.iter().map(list_line).collect();
-            let data = json!(PROBES.iter().map(|p| json!({"name": p.name, "kind": p.kind.word(), "reads": p.reads})).collect::<Vec<_>>());
+            let data = json!(
+                PROBES
+                    .iter()
+                    .map(|p| json!({"name": p.name, "kind": p.kind.word(), "reads": p.reads}))
+                    .collect::<Vec<_>>()
+            );
             Ok(Report::new(data, lines.join("\n")))
         }
         ProbeCommand::Run(r) => {
@@ -292,7 +298,10 @@ pub fn command(a: &ProbeArgs) -> Result<Report, CliError> {
                 call = call.env(*k, *v);
             }
             let ran = call.run(&env, &mut std::io::stdout()).map_err(|e| {
-                CliError::failure(format!("probe {}: cargo could not run: {e}. Next step: install cargo, or run from the repository.", probe.name))
+                CliError::failure(format!(
+                    "probe {}: cargo could not run: {e}. Next step: install cargo, or run from the repository.",
+                    probe.name
+                ))
             })?;
             let text = format!("probe {}: {}", probe.name, ran.how);
             let exit = if ran.success { Exit::Ok } else { Exit::Failure };
@@ -338,7 +347,10 @@ mod tests {
         let plain = |_: &str| Some("#[test]\nfn t() {}\n".to_string());
         assert_eq!(table_problems(&[p], &plain).len(), 1);
         assert_eq!(table_problems(&[p], &|_: &str| None).len(), 1);
-        let unflagged = Probe { command: "cargo test --lib t", ..p };
+        let unflagged = Probe {
+            command: "cargo test --lib t",
+            ..p
+        };
         assert_eq!(table_problems(&[unflagged], &ignored).len(), 1);
         assert_eq!(table_problems(&[p, p], &ignored).len(), 1, "a name twice");
     }
@@ -347,10 +359,20 @@ mod tests {
     fn a_probe_never_runs_in_ci_and_an_elevated_one_needs_the_test_machine() {
         let ci = |k: &str| (k == "GITHUB_ACTIONS").then(|| "true".to_string());
         let none = |_: &str| None;
-        assert!(plan_run("dyno-mounts", false, &ci).unwrap_err().to_string().contains("never runs in CI"));
+        assert!(
+            plan_run("dyno-mounts", false, &ci)
+                .unwrap_err()
+                .to_string()
+                .contains("never runs in CI")
+        );
         assert!(plan_run("dyno-mounts", false, &none).is_ok());
         assert!(plan_run("nope", false, &none).unwrap_err().to_string().contains("probe list"));
-        assert!(plan_run("dyno-pmset-wake", false, &none).unwrap_err().to_string().contains("elevated, not measured"));
+        assert!(
+            plan_run("dyno-pmset-wake", false, &none)
+                .unwrap_err()
+                .to_string()
+                .contains("elevated, not measured")
+        );
         assert!(plan_run("dyno-pmset-wake", true, &none).is_ok());
         assert!(!in_ci(&|k: &str| (k == "CI").then(|| "false".to_string())));
     }
@@ -359,8 +381,8 @@ mod tests {
     fn the_cargo_line_is_the_table_line_with_the_build_folder_in_front() {
         let p = &PROBES[0];
         assert_eq!(cargo_args(p, None)[0], "test");
-        let with = cargo_args(p, Some(Path::new("/b")));
-        assert_eq!(&with[..2], ["--config", "build.target-dir=/b"]);
+        let with = cargo_args(p, Some(Path::new("build-folder")));
+        assert_eq!(&with[..2], ["--config", "build.target-dir=build-folder"]);
     }
 
     #[test]
@@ -368,6 +390,11 @@ mod tests {
         let elevated: Vec<_> = PROBES.iter().filter(|p| p.kind == Kind::ElevatedVm).collect();
         assert!(!elevated.is_empty());
         assert!(elevated.iter().all(|p| list_line(p).contains("elevated, not measured")));
-        assert!(PROBES.iter().filter(|p| p.kind == Kind::RealMachine).all(|p| !list_line(p).contains("elevated")));
+        assert!(
+            PROBES
+                .iter()
+                .filter(|p| p.kind == Kind::RealMachine)
+                .all(|p| !list_line(p).contains("elevated"))
+        );
     }
 }
