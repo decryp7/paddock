@@ -145,7 +145,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   shows them; `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI` for each one of an inactive app; and the push
   gate and the member gate run exactly those tests for an inactive app in the row `text-audits <workspace>` (host target, through the test
   cache and throttle, filterset `package(=<p>) & test(=<t>)`; a missing nextest is not measured, an active app's audits are CI's). Conformance
-  C189 (a gate, first green run FIRST_GREEN_RUN) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
+  C189 (a gate, blocking since its flip commit; `./dev gates list` derives its first green run) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
   `..` literal joined to `CARGO_MANIFEST_DIR`) with no declaration, and a declaration whose test does not exist. A new test that reads an
   outside file adds its entry in the same change. Cost of the row: docs/benchmarks.md, "text-audits row".
 - **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but

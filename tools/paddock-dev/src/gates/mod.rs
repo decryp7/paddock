@@ -9,6 +9,7 @@ pub mod command;
 pub mod docs;
 pub mod edge;
 pub mod evaluate;
+pub mod first_green;
 pub mod gating;
 pub mod inputs;
 pub mod register;

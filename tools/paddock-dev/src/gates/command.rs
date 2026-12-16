@@ -3,11 +3,13 @@
 use super::{
     checks::{Check, Kind},
     ci, edge, evaluate,
+    first_green::{self, FLIP_MARKER},
     register::{self, Date, Register},
 };
 use crate::repo_root::repo_root;
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// `dev gates model`.
@@ -131,12 +133,15 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, pr
 }
 
 /// `dev gates list --json`: every check with its gating.
-/// `dev_commands` and `probes`: as for [`check`].
+/// `dev_commands` and `probes`: as for [`check`]. `resolve` answers, for the flip commit of a check that is blocking now, its first
+/// complete green run (user decision 495: derived from the verdict records, never written; the edge passes the reader of
+/// `./dev ci landing-held`).
 pub fn list(
     root: Option<&Path>,
     base: &str,
     dev_commands: std::collections::BTreeSet<String>,
     probes: Vec<evaluate::ProbeRow>,
+    resolve: &mut dyn FnMut(&str) -> first_green::FirstGreen,
 ) -> Result<Report, CliError> {
     let root = repo_root(root)?;
     let tree = edge::GitTree::open(&root).map_err(CliError::failure)?;
@@ -164,12 +169,37 @@ pub fn list(
     };
     let out = evaluate::evaluate(&input);
     let (reg, _) = register::parse(input.register_text.as_deref().unwrap_or(""));
+    // The flip commit of each check that left `[[report_only]]` (one read of the register's history), and what it stands for.
+    let flips = match edge::register_history(&root, base) {
+        Ok(versions) => Ok(first_green::flip_commits(&versions)),
+        Err(why) => Err(format!("the register's history cannot be read ({why})")),
+    };
+    let mut derived: BTreeMap<String, first_green::FirstGreen> = BTreeMap::new();
+    let mut since_lines = String::new();
     let rows: Vec<Value> = out
         .rows
         .iter()
         .map(|r| {
             let review = review_fields(&reg, &r.check);
+            let blocking_since = if r.state == "gated" && matches!(r.check.kind, Kind::Conformance | Kind::DevCheck) {
+                match &flips {
+                    Ok(f) => f.get(&r.check.id).map(|flip| {
+                        let got = derived.entry(flip.clone()).or_insert_with(|| resolve(flip)).clone();
+                        since_lines.push_str(&format!(
+                            "{} {FLIP_MARKER} {}: {}\n",
+                            r.check.id,
+                            first_green::short(flip),
+                            got.line()
+                        ));
+                        json!({"flip": flip, "first_green": got.json()})
+                    }),
+                    Err(why) => Some(json!({"first_green": {"not_measured": why}})),
+                }
+            } else {
+                None
+            };
             json!({
+                "blocking_since": blocking_since,
                 "kind": r.check.kind.name(), "id": r.check.id, "file": r.check.file, "line": r.check.line, "state": r.state,
                 "review_by": review["review_by"], "since": review["since"], "reason": review["reason"],
                 "gated": r.gating.gated.iter().map(|l| l.name()).collect::<Vec<_>>(),
@@ -179,7 +209,13 @@ pub fn list(
             })
         })
         .collect();
-    let text = evaluate::summary(&out.rows);
+    let mut text = evaluate::summary(&out.rows);
+    if let Err(why) = &flips {
+        text.push_str(&format!("\nblocking since: not measured: {why}\n"));
+    }
+    if !since_lines.is_empty() {
+        text.push_str(&format!("\n{since_lines}"));
+    }
     Ok(Report::new(json!({"checks": rows}), text))
 }
 

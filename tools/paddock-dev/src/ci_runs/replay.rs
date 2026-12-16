@@ -1624,3 +1624,36 @@ fn a_green_run_whose_test_cache_was_not_held_stays_green_and_the_verdict_shows_t
         "no step, no notice"
     );
 }
+
+/// User decision 495: the first green run of a flipped check is derived from the verdict records, on a real run. Run 9180 is a recorded
+/// full green landing run (`green-full-v3`); a flip commit that no run was made for is passed over and the landing that contains it
+/// names the run. Positive control (ER-33): with the run hidden from the server's list, the answer is `not measured` and no run id.
+#[test]
+fn a_flipped_checks_first_green_run_is_derived_from_a_recorded_landing_run() {
+    use crate::gates::first_green::{FirstGreen, Seen, derive};
+    let shape = SHAPES.iter().find(|s| s.name == "green-full-v3").expect("the recorded shape");
+    let landing = run_json(shape.name, shape.run)["head_sha"].as_str().unwrap().to_string();
+    let flip = "f".repeat(40);
+    let ask = |f: &mut Fake, sha: &str| match verdict::landing_verdict_with(&mut client(f), "ci.yml", sha, None, true, &mut |_, _| {
+        Touch::Nothing.read()
+    })
+    .0
+    {
+        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => Seen::Green(run),
+        verdict::Verdict::Red { .. } => Seen::NotGreen,
+        verdict::Verdict::NotMeasured(why) => Seen::NotMeasured(why),
+    };
+    let candidates = vec![flip.clone(), landing.clone()];
+    let mut f = serve(shape.name);
+    assert_eq!(
+        derive(&candidates, &mut |sha| ask(&mut f, sha)),
+        FirstGreen::Run {
+            run: shape.run,
+            sha: landing.clone()
+        }
+    );
+    let mut hidden = serve_edited(shape.name, &|runs| runs.clear());
+    let got = derive(&candidates, &mut |sha| ask(&mut hidden, sha));
+    assert!(matches!(got, FirstGreen::NotMeasured(_)), "no run is named when none can be read: {got:?}");
+    assert!(got.line().starts_with("not measured: "), "{}", got.line());
+}

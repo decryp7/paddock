@@ -264,6 +264,22 @@ fn merge_base(root: &Path, base: &str) -> Result<String, String> {
         .unwrap_or(tip))
 }
 
+/// The commits of `base`'s first-parent line that contain `flip`, oldest first, at most `limit`: the landings that carry a flip commit to
+/// main (user decision 495). A `flip` that is not an ancestor of `base`, or a base that cannot be resolved, gives none (the caller then
+/// has only the flip commit itself to ask about).
+pub fn landings_after(root: &Path, flip: &str, base: &str, limit: usize) -> Result<Vec<String>, String> {
+    let tip = crate::base_ref::resolve(root, base)?;
+    let out = Real
+        .run(
+            "git",
+            &["rev-list", "--first-parent", "--reverse", "--ancestry-path", &format!("{flip}..{tip}")],
+            root,
+            None,
+        )
+        .map_err(|e| format!("git rev-list {flip}..{tip}: {}", e.message))?;
+    Ok(out.lines().take(limit).map(str::to_string).collect())
+}
+
 /// The `--format` that gives a commit's trailers as git's own parser reads them (ER-42: the one reader, `merge_check::trailers`).
 fn trailers_format() -> String {
     format!("--format={}", crate::trailers::TRAILERS_FORMAT)
@@ -605,6 +621,45 @@ mod tests {
                 "{p:?}"
             );
         }
+    }
+
+    /// User decision 495, over real git: the flip commit is the register version that took the entry out, and the landings after it are
+    /// the first-parent commits of the base that contain it, oldest first and capped. A flip that is not on the base has none.
+    #[test]
+    fn the_flip_commit_and_its_landings_are_read_from_real_history() {
+        use crate::gates::first_green::flip_commits;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+        let commit = |msg: &str| git(root, &[&ident[..], &["commit", "-q", "--allow-empty", "-am", msg]].concat());
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(
+            root.join("docs/gates.toml"),
+            "version = 1\n\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-01\nreview_by = 2026-12-14\napproved = \"user\"\n",
+        )
+        .unwrap();
+        git(root, &["add", "."]);
+        commit("feat: C900 report-only");
+        std::fs::write(root.join("docs/gates.toml"), "version = 1\n").unwrap();
+        commit("feat: C900 blocks");
+        let flip = Real.run("git", &["rev-parse", "HEAD"], root, None).unwrap().trim().to_string();
+        commit("chore: one");
+        commit("chore: two");
+        commit("chore: three");
+        let versions = register_history(root, "main").unwrap();
+        assert_eq!(flip_commits(&versions).get("C900"), Some(&flip), "the commit that removed the entry");
+        let land = landings_after(root, &flip, "main", 2).unwrap();
+        assert_eq!(land.len(), 2, "capped: {land:?}");
+        let all = landings_after(root, &flip, "main", 10).unwrap();
+        assert_eq!(all.len(), 3, "{all:?}");
+        assert_eq!(land[..], all[..2], "oldest first");
+        assert!(!all.contains(&flip), "the flip commit is asked on its own");
+        // control: a commit that is not an ancestor of the base has no landing
+        git(root, &["checkout", "-q", "-b", "side", &flip]);
+        commit("side: not on main");
+        let side = Real.run("git", &["rev-parse", "HEAD"], root, None).unwrap().trim().to_string();
+        assert!(landings_after(root, &side, "main", 10).unwrap().is_empty());
     }
 
     #[test]
