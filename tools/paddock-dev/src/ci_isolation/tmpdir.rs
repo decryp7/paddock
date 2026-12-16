@@ -38,6 +38,14 @@ fn my_uid() -> Option<u32> {
     static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *UID.get_or_init(|| {
         let out = paddock_proc::command("id").arg("-u").output().ok()?;
+        if !out.status.success() {
+            eprintln!(
+                "::warning::tmpdir: `id -u` failed ({}): {}. The folder's owner is then not checked.",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+            return None;
+        }
         String::from_utf8_lossy(&out.stdout).trim().parse().ok()
     })
 }

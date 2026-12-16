@@ -325,6 +325,7 @@ jobs:
           # `[&]` and the quoted case pattern below keep this file free of YAML-anchor look-alikes, so the planner can split it
           # into jobs (a since_run rerun reads the job names from it; tools/paddock-dev/tests/it/tree.rs checks it).
           want=$(sed -n 's/.*PINNED_VERSION: [&]str = "\([^"]*\)".*/\1/p' app/src-tauri/src/browser/runtime.rs)
+          # probe-quiet: a browser that does not run answers empty, which is not the pinned version: the pin is installed next, with a notice
           have=$("${CHROMIUM_TEST_PATH:-/nonexistent}" --version 2>/dev/null | awk '{ print $NF }' || true)
           if [ -n "$want" ] && [ "$have" = "$want" ]; then
             echo "Chrome for Testing $have from the CI image: $CHROMIUM_TEST_PATH"
@@ -1003,7 +1004,7 @@ jobs:
         if: failure() && runner.os == 'Windows'
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/app
         run: |
-          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find e2e-tauri/.tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: the folder may not exist when the run failed before it was made: the loop then has no log to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
           tasklist //FI "IMAGENAME eq debrief-app.exe" || true
@@ -1026,9 +1027,10 @@ jobs:
       - name: Debrief logs of the failed smoke run (Linux)
         if: failure() && runner.os == 'Linux'
         run: |
-          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do
+          for f in $(find /tmp -path '*debrief-e2e-*' -name '*.log' 2>/dev/null | sort); do  # probe-quiet: no such log is the answer after a run that failed early: the loop then has nothing to show
             echo "::group::$f"; tail -n 150 "$f"; echo "::endgroup::"
           done
+          # probe-quiet: dmesg is unreadable without privileges on most runners; this is context after a failure, never a verdict
           dmesg 2>/dev/null | tail -n 30 || true
 
       # Screenshots and page sources of failed smoke tests (wdio.conf.ts `afterTest`).

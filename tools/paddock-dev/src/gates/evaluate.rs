@@ -48,6 +48,34 @@ fn approvals(register: &str, base: Option<&str>, stage: paddock_approvals::Stage
     }
 }
 
+/// One row of the probe table (`probe::PROBES`, user decision 476), as C100 reads it: a probe runs one test of the tree by hand, so that test
+/// needs no `[[ignored]]` entry. Handed in by the command, because this module never imports `probe` (which imports the scanners here).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeRow {
+    /// The probe's name (`./dev probe run <name>`).
+    pub name: String,
+    /// The file of the test.
+    pub file: String,
+    /// The test function.
+    pub test: String,
+    /// The caller-environment variables the test may be gated on (for a test that returns without one instead of being `#[ignore]`d).
+    pub vars: Vec<String>,
+}
+
+/// The probe that runs `check`, if one does: its file and test, and (for an env-gated test) a variable it names.
+fn probe_of<'p>(probes: &'p [ProbeRow], check: &Check) -> Option<&'p ProbeRow> {
+    let (file, name) = check.id.split_once("::")?;
+    probes.iter().find(|p| {
+        p.file == file
+            && p.test == name
+            && match check.kind {
+                Kind::IgnoredTest => true,
+                Kind::EnvGatedTest => check.detail.as_ref().is_some_and(|d| p.vars.contains(d)),
+                _ => false,
+            }
+    })
+}
+
 /// Everything C100 reads.
 pub struct Input<'a> {
     /// The tracked files.
@@ -62,6 +90,8 @@ pub struct Input<'a> {
     pub dev_commands: BTreeSet<String>,
     /// `docs/gates.toml`, if it exists.
     pub register_text: Option<String>,
+    /// The probe table: every row covers its test with no register entry, and a row that names no such test is a finding.
+    pub probes: Vec<ProbeRow>,
     /// The register at the base (`origin/main`), if known.
     pub base_register_text: Option<String>,
     /// The register's history, oldest first.
@@ -444,6 +474,12 @@ pub fn evaluate(input: &Input) -> Outcome {
         .filter_map(|p| input.tree.read(p))
         .collect::<Vec<_>>()
         .join("\n");
+    // The tests a probe row may name, kept for the fail-closed check of the table after `all` is consumed.
+    let probe_tests: Vec<Check> = all
+        .iter()
+        .filter(|c| matches!(c.kind, Kind::IgnoredTest | Kind::EnvGatedTest))
+        .cloned()
+        .collect();
     for check in all {
         let g = gating::gating(&check, &env);
         let want = required(&check, &reg);
@@ -553,7 +589,25 @@ pub fn evaluate(input: &Input) -> Outcome {
         }
         if matches!(check.kind, Kind::IgnoredTest | Kind::EnvGatedTest) {
             let (file, name) = check.id.split_once("::").unwrap_or((&check.id, ""));
-            if let Some(e) = reg
+            if let Some(row) = probe_of(&input.probes, &check) {
+                // User decision 476: a probe proves itself (`./dev probe run`), so its test needs no entry; an entry that still names it
+                // is stale (the register only shrinks, ER-46).
+                covered = true;
+                state = "probe";
+                if reg.ignored.iter().any(|e| e.path == file && e.tests.iter().any(|t| t == name)) {
+                    finding(
+                        &mut out,
+                        Some(REGISTER),
+                        None,
+                        &check.id,
+                        format!(
+                            "[[ignored]] {file} lists {name}, which the probe `{}` covers (tools/paddock-dev/src/probe.rs PROBES)",
+                            row.name
+                        ),
+                        "Remove the test from the entry.",
+                    );
+                }
+            } else if let Some(e) = reg
                 .ignored
                 .iter()
                 .find(|e| e.path == file && (e.tests.iter().any(|t| t == name) || e.tests.iter().any(|t| t == "*")))
@@ -697,6 +751,30 @@ pub fn evaluate(input: &Input) -> Outcome {
         out.rows.push(Row { check, gating: g, state });
     }
 
+    // A probe row that names no such test covers nothing: it fails closed (user decision 476, ER-33).
+    for row in &input.probes {
+        let seen = probe_tests.iter().any(|c| probe_of(std::slice::from_ref(row), c).is_some());
+        if !seen {
+            finding(
+                &mut out,
+                Some("tools/paddock-dev/src/probe.rs"),
+                None,
+                &format!("{}::{}", row.file, row.test),
+                format!(
+                    "the probe `{}` names {}::{}, which is no `#[ignore]`d test (nor a test that returns without {}) of the tree",
+                    row.name,
+                    row.file,
+                    row.test,
+                    if row.vars.is_empty() {
+                        "a variable it names".to_string()
+                    } else {
+                        row.vars.join(" or ")
+                    }
+                ),
+                "Fix the PROBES row, or restore the test.",
+            );
+        }
+    }
     // Stale entries.
     for e in &reg.not_gated {
         if !ids.contains(&e.id) {
@@ -885,6 +963,16 @@ mod tests {
     }
 
     fn run_with(register: Option<&str>, files: &[(&str, &str)], contracts: &[(&str, &str)], planner: &dyn gating::Planner) -> Outcome {
+        run_probes(register, files, contracts, planner, Vec::new())
+    }
+
+    fn run_probes(
+        register: Option<&str>,
+        files: &[(&str, &str)],
+        contracts: &[(&str, &str)],
+        planner: &dyn gating::Planner,
+        probes: Vec<ProbeRow>,
+    ) -> Outcome {
         let tree = MemTree::new(files);
         let mut sources = Sources::default();
         sources.workflows.insert(".gitea/workflows/ci.yml".into(), CI.into());
@@ -908,6 +996,7 @@ mod tests {
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
             new_entry_findings: Default::default(),
+            probes,
         })
     }
 
@@ -964,6 +1053,7 @@ mod tests {
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
             new_entry_findings: Default::default(),
+            probes: Vec::new(),
         })
     }
 
@@ -1000,6 +1090,7 @@ mod tests {
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
             new_entry_findings: Default::default(),
+            probes: Vec::new(),
         });
         let m = messages(&o);
         assert!(
@@ -1062,6 +1153,7 @@ mod tests {
             shallow: false,
             stage: paddock_approvals::Stage::Landing,
             new_entry_findings: Default::default(),
+            probes: Vec::new(),
         })
     }
 
@@ -1088,6 +1180,7 @@ mod tests {
             shallow: false,
             stage,
             new_entry_findings: Default::default(),
+            probes: Vec::new(),
         })
     }
 
@@ -1287,6 +1380,85 @@ mod tests {
         let gone = reg.replace("vm_one", "vm_gone");
         let m = messages(&run(Some(&gone), &with_bench, &[]));
         assert!(m.iter().any(|x| x.contains("vm_gone")), "{m:?}");
+    }
+
+    fn probe_row(file: &str, test: &str, vars: &[&str]) -> ProbeRow {
+        ProbeRow {
+            name: "p".into(),
+            file: file.into(),
+            test: test.into(),
+            vars: vars.iter().map(|v| v.to_string()).collect(),
+        }
+    }
+
+    /// User decision 476, with its positive control (ER-33): a probe row covers its `#[ignore]`d test with no register entry; hide the row
+    /// and the register goes red for that test; an entry that still lists a covered test, a row naming a test that is gone or not ignored are findings.
+    #[test]
+    fn a_probe_row_covers_its_ignored_test_and_hiding_the_row_turns_it_red() {
+        let files = [
+            ("crates/a/Cargo.toml", "[workspace]\n"),
+            (
+                "crates/a/tests/it.rs",
+                "#[test]\n#[ignore = \"reads the machine\"]\nfn real_one() {}\n#[test]\nfn plain() {}\n",
+            ),
+        ];
+        let row = probe_row("crates/a/tests/it.rs", "real_one", &[]);
+        // covered: no entry, no finding
+        let o = run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![row.clone()]);
+        assert!(o.findings.is_empty(), "{:?}", messages(&o));
+        assert!(o.rows.iter().any(|r| r.check.id.ends_with("::real_one") && r.state == "probe"));
+        // positive control: the same tree with the row hidden is red for that test
+        let m = messages(&run_probes(Some(REG_HEAD), &files, &[], &AllMarks, Vec::new()));
+        assert!(m.iter().any(|x| x.starts_with("ignored-test") && x.contains("real_one")), "{m:?}");
+        // an entry that still lists the covered test is stale
+        let reg = format!(
+            "{REG_HEAD}\n[[ignored]]\npath = \"crates/a/tests/it.rs\"\ntests = [\"real_one\"]\ngate = \"not-gated\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = 2026-12-06\napproved = \"coordinator\"\n"
+        );
+        let m = messages(&run_probes(Some(&reg), &files, &[], &AllMarks, vec![row]));
+        assert!(m.iter().any(|x| x.contains("which the probe `p` covers")), "{m:?}");
+        // a row naming a test that is gone, or one that is not ignored, fails closed
+        for test in ["gone", "plain"] {
+            let m = messages(&run_probes(
+                Some(REG_HEAD),
+                &files,
+                &[],
+                &AllMarks,
+                vec![probe_row("crates/a/tests/it.rs", test, &[])],
+            ));
+            assert!(
+                m.iter()
+                    .any(|x| x.contains(&format!("the probe `p` names crates/a/tests/it.rs::{test}"))),
+                "{test}: {m:?}"
+            );
+        }
+        // an ignored test with neither a row nor an entry is still a finding
+        let m = messages(&run_probes(
+            Some(REG_HEAD),
+            &files,
+            &[],
+            &AllMarks,
+            vec![probe_row("crates/a/tests/it.rs", "gone", &[])],
+        ));
+        assert!(m.iter().any(|x| x.starts_with("ignored-test") && x.contains("real_one")), "{m:?}");
+    }
+
+    /// A test that returns at once without the probe's own variable is covered by the row that names that variable, and by no other row.
+    #[test]
+    fn a_probe_row_covers_an_env_gated_test_only_for_its_own_variable() {
+        let files = [
+            ("crates/a/Cargo.toml", "[workspace]\n"),
+            (
+                "crates/a/tests/it.rs",
+                "#[test]\nfn replay() {\n    let Ok(spec) = std::env::var(\"MODEL_REPLAY\") else {\n        return;\n    };\n    let _ = spec;\n}\n",
+            ),
+        ];
+        let ok = probe_row("crates/a/tests/it.rs", "replay", &["MODEL_REPLAY"]);
+        let o = run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![ok]);
+        assert!(o.findings.is_empty(), "{:?}", messages(&o));
+        let other = probe_row("crates/a/tests/it.rs", "replay", &["SOMETHING_ELSE"]);
+        let m = messages(&run_probes(Some(REG_HEAD), &files, &[], &AllMarks, vec![other]));
+        assert!(m.iter().any(|x| x.contains("the probe `p` names")), "{m:?}");
+        assert!(m.iter().any(|x| x.starts_with("env-gated-test")), "{m:?}");
     }
 
     #[test]

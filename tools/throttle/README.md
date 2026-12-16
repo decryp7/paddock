@@ -55,11 +55,18 @@ tree, `paddock_proc::kill_tree`; never by name, rule 53) and exits **81**. Outpu
 macOS, Linux and Windows) only after the output has been quiet for a quarter of `S` (at most 1 s). Any change of the CPU sum is activity.
 A CPU time that cannot be read is "not measured" and never counts as idle (ER-33); a stopped (paused) command is not hung.
 
-It is a hang detector, never a speed limit (ER-12): a step that computes or prints is never ended, however long it takes. **It is off
-by default**, because no measurement yet says how long a healthy step can be silent and idle, and some are by design: a `rustc` run
-through sccache waits idle while the sccache server (not in the tree) compiles, cargo waiting for a build-folder lock prints one line
-and then waits, and a test waiting on a network or a container is idle. A caller sets `--stall` from the longest quiet gap it measured
-for its step, with a wide margin (several times that gap; minutes, not seconds), and records the measurement next to the value.
+It is a hang detector, never a speed limit (ER-12): a step that computes or prints is never ended, however long it takes. **It is on by
+default, with a limit per command class** (decision 411): `cargo-build`, `cargo-test`, `cargo`, `npm`, `playwright`, `git` and `other`, told
+from the program and, for cargo, its subcommand (`quiet.rs`, the one declared place of the limits; a class is a unit of measure, not a
+promise about the command). Some steps are quiet and idle by design (a `rustc` run through sccache waits idle while the sccache server,
+not in the tree, compiles; cargo waiting for a build-folder lock prints one line and then waits; a test waiting on a network or a
+container is idle), so the limits are minutes, not seconds. **They are provisional**: 10 times the longest quiet gap measured, at least 30
+minutes, because a few runs on a quiet machine understate the worst gap. Every run measures its longest stretch with no output and no
+CPU (`HangWatch::measuring`, read at most once a second while quiet; not measured when the CPU cannot be read) and writes it, with its
+class, into the end record of its log (`class`, `quiet_max_secs`); **`throttle quiet-report`** shows the longest per class from the logs
+under `<dev-targets>/runs`, and the limits are tightened from that. The figures and their basis are in docs/benchmarks.md, "Throttle
+hang detector default". `--stall S` (or `THROTTLE_STALL`; the flag wins) gives one limit for every class; **`--stall 0` or
+`THROTTLE_STALL=0` turns the detector off**. A run ended by it says its class, its limit, the class default and the basis.
 
 **Queue status, `THROTTLE_STATUS_FILE`.** A caller that wraps a command whose children queue for a slot of their own (the push gate's
 `goldens` row starts `./dev gen check`, whose builds go through throttle) names a file in this variable. Every `throttle run` below it
@@ -259,7 +266,7 @@ the user installs, or a stable path the wrapper finds). `HEAVY_LOCK_DIR` is igno
 | cores counted against the load | `THROTTLE_CPUS` | the OS's count |
 | wait for the command's output pipes after it exited (ms) | `THROTTLE_DRAIN_MS` | 500 |
 | the queue status file of the caller's row: every run below it appends `queued`, `admitted` and `done` as JSON lines | `THROTTLE_STATUS_FILE` | not set: nothing is written |
-| hang detector: no output and no CPU for this many seconds ends the command (exit 81) | `THROTTLE_STALL` (`--stall`) | off |
+| hang detector: no output and no CPU for this many seconds ends the command (exit 81); `0` turns it off | `THROTTLE_STALL` (`--stall`) | the class default (`quiet.rs`, provisional: 1800 s for every class) |
 | the folder of the run logs is `<this>/runs` | `PADDOCK_DEV_TARGETS`, else git config `paddock.worktreeRoot`'s parent, else `PADDOCK_WORKTREE_ROOT`'s | `<lock folder>/runs` |
 | correlation id | `DEVKIT_RUN_ID` is reused as the run id and passed to the command | made per run |
 | log | `THROTTLE_LOG_FILE` (`--log-file`), `THROTTLE_VERBOSE=1` (`--verbose`) | `<folder>/throttle-logs/throttle.<day>.log` |

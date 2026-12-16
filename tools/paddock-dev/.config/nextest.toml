@@ -99,7 +99,7 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 path = "junit.xml"
 
 # The member audits: the repository-wide tests of tests/it, run by the member gate of `./dev merge check --gates` (`--member-gate`) on the
-# merged tree (src/pre_push/gates.rs, `member_audits`). This filter is the one list of them (ER-42); `--no-tests=fail` makes a selection
+# merged tree (src/pre_push/gates/audits.rs, `member_audits`). This filter is the one list of them (ER-42); `--no-tests=fail` makes a selection
 # of nothing a failure, and tests/it/member_audits.rs checks that every clause below selects at least one test of the binary , so a renamed audit shrinks nothing silently. They read every tracked file, so a clash between two members' changes
 # shows here and not first in the train-wide run (ER-8). Measured 2026-11-17 (docs/benchmarks.md): the whole `it` binary minus the replay
 # takes 130 s warm on the merged tree (over the 2 minutes the user was told to expect, with a 120 s stop on one test under load), so the

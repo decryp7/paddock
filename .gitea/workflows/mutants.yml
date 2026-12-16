@@ -129,6 +129,7 @@ jobs:
         if: ${{ steps.yield.outputs.skip != 'true' }}
         run: |
           pin=$(./dev mutants pin)
+          # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
             cargo install cargo-mutants --version "$pin" --locked
           fi
@@ -186,6 +187,7 @@ jobs:
         if: ${{ steps.yield.outputs.skip != 'true' }}
         run: |
           pin=$(./dev mutants pin)
+          # probe-quiet: a missing cargo-mutants answers empty, which differs from the pin: it is installed on the next line
           if [ "$(cargo mutants --version 2>/dev/null | cut -d' ' -f2)" != "$pin" ]; then
             cargo install cargo-mutants --version "$pin" --locked
           fi
