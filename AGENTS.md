@@ -176,6 +176,14 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   resolves. Every reader of a train merge (sync-member's own-revert logic, the trial reader, stale-base, `--write-reverted`) reads the trailers
   through the one function `trailers::merge_member` (git's own trailer parser, `%(trailers:only,unfold)`); the old reading of the subject is only its
   fallback for merges made by hand (ER-22, ER-42). Do not write a train merge by hand. **It refuses a member whose own merge the train reverted** (decision 407, train bq: a plain merge of `feat/e2e-prod-build-all` after revert `808b0186e` kept 684 reverted lines and the check passed) unless the member re-applied the revert (`git revert <revert>`, found from its history) or `--reland <revert>` names it; `merge check` reports the same as a finding (exit 5) unless the merge's `Paddock-Reland` trailer names it (`merge_check/reverted_base.rs`, `own_open`). A member that only holds another branch's reverted merge stays a warning.
+- **`./dev merge reland <branch> [--base origin/main]` brings back a member the train pulled (user decision 407).** In the member's worktree, with the
+  branch checked out and no uncommitted change to a tracked file (a dirty tree, a merge in progress or another branch is one `::error::` line): it finds
+  the live reverts of this branch's train merges on the base through the reverted-base reader `merge sync-member` uses (`merge_check::reverted_base`, which
+  reads the merge trailers through `trailers::merge_member`; both a `git revert -m 1` and a hand-made `revert: pull <branch> from <train>`), reverts each
+  onto the base, merges the branch's old tip through the one merge entry (`merge member --reland` writes the same `Paddock-Reland` lines), and moves the
+  branch to the result, so a plain `git push` is a fast-forward. No live revert on the base is "nothing to re-land" and changes nothing. A conflict is
+  undone and named; it resolves nothing and never pushes. Tests: `tools/paddock-dev/tests/it/merge_reland.rs` (the charts-attempt-records and the
+  e2e-prod-build-all shapes, in git fixtures).
 - **Old-base block (user, 2026-11-25).** `./dev merge check` refuses a train member that lacks the train's base (the newest commit of
   main, or of the earlier train, the train has merged) with one `::error::`: merge origin/main into the member and rerun its gate;
   `--old-base-anyway "<reason>"` is the logged emergency override (`tools/paddock-dev/src/merge_check/stale_base.rs`).
