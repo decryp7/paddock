@@ -6,10 +6,14 @@
 use crate::analysis::Anomaly;
 use crate::api::{QueryRequest, Timeline, TimelineRequest};
 use crate::model::Level;
+use crate::plugin::markers::MarkerRole;
 use crate::ports::{Analysis, Analyzed, Coverage, Query as QueryPort, StoreResult};
 use crate::query::Query;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[cfg(feature = "ts")]
+use ts_rs::TS;
 
 /// Fewest and most history buckets a request may ask for (the request is clamped into this range).
 pub const MIN_HOME_BUCKETS: usize = 10;
@@ -50,6 +54,94 @@ impl Default for HomeRequest {
     }
 }
 
+/// What a marker kind means for the history chart, from the most to the least severe (user decision 428). The one
+/// definition of the order and of what the chart draws by (its shape, its stack position); the UI never matches a kind's
+/// name. The generated `core/generated/home.ts` carries the table for the browser mock.
+#[cfg_attr(feature = "ts", derive(TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HomeMarkerRole {
+    Fatal,
+    Error,
+    Exception,
+    Warning,
+    /// A kind the profile or a plugin adds without a lifecycle role: outranks stop and start, yields to the problem kinds.
+    Other,
+    Stop,
+    Start,
+}
+
+impl HomeMarkerRole {
+    /// Every role, most severe first.
+    pub const ALL: [HomeMarkerRole; 7] = [
+        HomeMarkerRole::Fatal,
+        HomeMarkerRole::Error,
+        HomeMarkerRole::Exception,
+        HomeMarkerRole::Warning,
+        HomeMarkerRole::Other,
+        HomeMarkerRole::Stop,
+        HomeMarkerRole::Start,
+    ];
+
+    /// The built-in kinds and their roles (the default profile's `[[marker]]` kinds).
+    pub const BUILT_IN: [(&'static str, HomeMarkerRole); 6] = [
+        ("fatal", HomeMarkerRole::Fatal),
+        ("error", HomeMarkerRole::Error),
+        ("exception", HomeMarkerRole::Exception),
+        ("warning", HomeMarkerRole::Warning),
+        ("stop", HomeMarkerRole::Stop),
+        ("start", HomeMarkerRole::Start),
+    ];
+
+    /// How severe the role is, 0 (start) to 6 (fatal): higher is more severe.
+    pub fn severity(self) -> u8 {
+        match self {
+            HomeMarkerRole::Fatal => 6,
+            HomeMarkerRole::Error => 5,
+            HomeMarkerRole::Exception => 4,
+            HomeMarkerRole::Warning => 3,
+            HomeMarkerRole::Other => 2,
+            HomeMarkerRole::Stop => 1,
+            HomeMarkerRole::Start => 0,
+        }
+    }
+
+    /// The role of a kind: the lifecycle role its profile or plugin declares (a crash is fatal), else the built-in kind of that
+    /// name, else [`HomeMarkerRole::Other`].
+    pub fn of_kind(kind: &str, declared: Option<MarkerRole>) -> HomeMarkerRole {
+        match declared {
+            Some(MarkerRole::Crash) => HomeMarkerRole::Fatal,
+            Some(MarkerRole::Stop) => HomeMarkerRole::Stop,
+            Some(MarkerRole::Start) => HomeMarkerRole::Start,
+            None => Self::BUILT_IN
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .map_or(HomeMarkerRole::Other, |&(_, r)| r),
+        }
+    }
+}
+
+/// The text of the generated `core/generated/home.ts`: the role type and the table the browser mock reads, from the one
+/// definition above (`generated_types` in the app writes it).
+#[cfg(feature = "ts")]
+pub fn generated_ts(header: &str) -> String {
+    let role = |r: HomeMarkerRole| serde_json::to_string(&r).unwrap_or_default();
+    let severity: Vec<String> = HomeMarkerRole::ALL
+        .iter()
+        .map(|&r| format!("  {}: {},", role(r).trim_matches('"'), r.severity()))
+        .collect();
+    let built_in: Vec<String> = HomeMarkerRole::BUILT_IN
+        .iter()
+        .map(|&(k, r)| format!("  {k}: {},", role(r)))
+        .collect();
+    format!(
+        "{header}export {}\n\n/** Severity of each role, 0 to 6: higher is more severe. */\nexport const HOME_MARKER_SEVERITY: Record<HomeMarkerRole, number> = {{\n{}\n}};\n\n/** The role of each built-in marker kind. */\nexport const HOME_MARKER_BUILT_IN: Record<string, HomeMarkerRole> = {{\n{}\n}};\n",
+        HomeMarkerRole::decl(),
+        severity.join("\n"),
+        built_in.join("\n"),
+    )
+}
+
 /// How many markers of one kind a history bucket holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -63,31 +155,20 @@ pub struct HomeMarkerCount {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HomeMarker {
-    /// The most severe kind in the bucket.
+    /// The most severe kind in the bucket (equal severity: the first by name).
     pub kind: String,
-    /// [`marker_severity`] of `kind`: higher is more severe.
+    /// What `kind` means ([`HomeMarkerRole::of_kind`]): the chart draws its shape and its stack position by it.
+    pub role: HomeMarkerRole,
+    /// [`HomeMarkerRole::severity`] of `role`: higher is more severe.
     pub severity: u8,
-    /// The first marker's time of `kind` in the bucket (Unix ms).
+    /// The history bucket the marker sits in; the chart draws it at the bucket's centre, like the bars.
+    pub bucket: usize,
+    /// The first marker's time of `kind` in the bucket (Unix ms), for the tooltip.
     pub ts: i64,
     /// Markers of `kind` in the bucket.
     pub count: u32,
     /// Every kind in the bucket with its count, most severe first (the first is `kind`).
     pub kinds: Vec<HomeMarkerCount>,
-}
-
-/// How severe a marker kind is, 0 (least) to 6: fatal > error > exception > warning > any other kind > stop > start.
-/// The one definition of the order; the history chart stacks and picks by it (user decision 428). A kind the profile or a
-/// plugin adds outranks the lifecycle kinds and yields to the built-in problem kinds.
-pub fn marker_severity(kind: &str) -> u8 {
-    match kind {
-        "fatal" => 6,
-        "error" => 5,
-        "exception" => 4,
-        "warning" => 3,
-        "stop" => 1,
-        "start" => 0,
-        _ => 2,
-    }
 }
 
 /// One anomaly to mark on the history.
@@ -148,8 +229,13 @@ fn not_run<T>() -> Analyzed<Vec<T>> {
 pub trait HomeStore: QueryPort + Analysis {}
 impl<T: QueryPort + Analysis + ?Sized> HomeStore for T {}
 
-/// The Home dashboard's summary of everything matching `req.query`.
-pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> StoreResult<HomeSummary> {
+/// The Home dashboard's summary of everything matching `req.query`. `declared` gives the lifecycle role a marker kind declares
+/// (its profile's or plugin's), which sets how severe the kind is.
+pub fn home_summary<S: HomeStore + ?Sized>(
+    store: &S,
+    req: &HomeRequest,
+    declared: &dyn Fn(&str) -> Option<MarkerRole>,
+) -> StoreResult<HomeSummary> {
     let summary = store.summary()?;
     let level = |l: Level| summary.levels.get(&l).copied().unwrap_or(0);
     let analysis = QueryRequest { query: req.query.clone() };
@@ -170,7 +256,7 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
     };
     let (bucket_ms, histogram, markers) = match timeline {
         Some(t) => {
-            let markers = markers_of(&t);
+            let markers = markers_of(&t, declared);
             (t.bucket_ms, t.histogram, markers)
         }
         None => (0.0, Vec::new(), Vec::new()),
@@ -200,8 +286,8 @@ pub fn home_summary<S: HomeStore + ?Sized>(store: &S, req: &HomeRequest) -> Stor
 }
 
 /// The timeline's marker clusters merged over the lanes into one marker per history bucket: the most severe kind in it
-/// ([`marker_severity`]; equal severity by kind name), with every kind's count. By time, at most [`MAX_HOME_MARKS`].
-fn markers_of(t: &Timeline) -> Vec<HomeMarker> {
+/// ([`HomeMarkerRole::severity`]; equal severity by kind name), with every kind's count. By time, at most [`MAX_HOME_MARKS`].
+fn markers_of(t: &Timeline, declared: &dyn Fn(&str) -> Option<MarkerRole>) -> Vec<HomeMarker> {
     // Per bucket and kind: the first time and the count over the lanes.
     let mut merged: BTreeMap<usize, BTreeMap<&str, (i64, u32)>> = BTreeMap::new();
     for m in t.lanes.iter().flat_map(|l| &l.markers) {
@@ -216,14 +302,18 @@ fn markers_of(t: &Timeline) -> Vec<HomeMarker> {
             .or_insert((m.ts, m.count));
     }
     let mut out: Vec<HomeMarker> = merged
-        .into_values()
-        .filter_map(|kinds| {
+        .into_iter()
+        .filter_map(|(bucket, kinds)| {
+            let role_of = |k: &str| HomeMarkerRole::of_kind(k, declared(k));
             let mut ranked: Vec<(&str, (i64, u32))> = kinds.into_iter().collect();
-            ranked.sort_by(|a, b| marker_severity(b.0).cmp(&marker_severity(a.0)).then_with(|| a.0.cmp(b.0)));
+            ranked.sort_by(|a, b| role_of(b.0).severity().cmp(&role_of(a.0).severity()).then_with(|| a.0.cmp(b.0)));
             let &(kind, (ts, count)) = ranked.first()?;
+            let role = role_of(kind);
             Some(HomeMarker {
                 kind: kind.to_owned(),
-                severity: marker_severity(kind),
+                role,
+                severity: role.severity(),
+                bucket,
                 ts,
                 count,
                 kinds: ranked
@@ -313,6 +403,11 @@ mod tests {
             .collect()
     }
 
+    /// No kind declares a lifecycle role.
+    fn undeclared(_: &str) -> Option<MarkerRole> {
+        None
+    }
+
     #[test]
     fn markers_merge_over_lanes_per_kind_and_bucket() {
         let t = timeline_of(vec![
@@ -320,18 +415,22 @@ mod tests {
             lane(vec![cluster("start", 1, 12, 3)]),
         ]);
         assert_eq!(
-            markers_of(&t),
+            markers_of(&t, &undeclared),
             vec![
                 HomeMarker {
                     kind: "start".into(),
+                    role: HomeMarkerRole::Start,
                     severity: 0,
+                    bucket: 1,
                     ts: 12,
                     count: 4,
                     kinds: counts(&[("start", 4)]),
                 },
                 HomeMarker {
                     kind: "crash".into(),
+                    role: HomeMarkerRole::Other,
                     severity: 2,
+                    bucket: 5,
                     ts: 55,
                     count: 2,
                     kinds: counts(&[("crash", 2)]),
@@ -347,12 +446,13 @@ mod tests {
             lane(vec![cluster("warning", 3, 31, 4), cluster("error", 3, 35, 2)]),
             lane(vec![cluster("error", 3, 33, 1), cluster("start", 3, 30, 1)]),
         ]);
-        let got = markers_of(&t);
         assert_eq!(
-            got,
+            markers_of(&t, &undeclared),
             vec![HomeMarker {
                 kind: "error".into(),
+                role: HomeMarkerRole::Error,
                 severity: 5,
+                bucket: 3,
                 ts: 33,
                 count: 3,
                 kinds: counts(&[("error", 3), ("warning", 4), ("start", 1)]),
@@ -364,18 +464,59 @@ mod tests {
     fn the_severity_order_is_fatal_error_exception_warning_other_stop_start() {
         // Test 2: the whole order, whatever order the clusters arrive in.
         let order = ["fatal", "error", "exception", "warning", "plugin/custom", "stop", "start"];
-        let ranks: Vec<u8> = order.iter().map(|k| marker_severity(k)).collect();
-        assert!(ranks.windows(2).all(|w| w[0] > w[1]), "strictly descending: {ranks:?}");
+        let severities: Vec<u8> = HomeMarkerRole::ALL.iter().map(|r| r.severity()).collect();
+        assert!(severities.windows(2).all(|w| w[0] > w[1]), "strictly descending: {severities:?}");
         for (i, top) in order.iter().enumerate() {
             let mut kinds: Vec<&str> = order[i..].to_vec();
             kinds.reverse();
             let t = timeline_of(vec![lane(kinds.iter().map(|k| cluster(k, 0, 5, 1)).collect())]);
-            let got = markers_of(&t);
+            let got = markers_of(&t, &undeclared);
             assert_eq!(got.len(), 1);
             assert_eq!(got[0].kind, *top);
             let listed: Vec<&str> = got[0].kinds.iter().map(|k| k.kind.as_str()).collect();
             assert_eq!(listed, order[i..].to_vec(), "most severe first");
         }
+    }
+
+    #[test]
+    fn equal_severity_kinds_in_one_bucket_pick_the_first_by_name() {
+        // Two kinds of the role Other: the marker is the same whichever lane or cluster comes first (the mock follows this rule).
+        for kinds in [["plugin/custom", "crash"], ["crash", "plugin/custom"]] {
+            let t = timeline_of(vec![lane(kinds.iter().map(|k| cluster(k, 2, 25, 1)).collect())]);
+            let got = markers_of(&t, &undeclared);
+            assert_eq!(got[0].kind, "crash");
+            assert_eq!(got[0].role, HomeMarkerRole::Other);
+            assert_eq!(got[0].kinds, counts(&[("crash", 1), ("plugin/custom", 1)]));
+        }
+    }
+
+    #[test]
+    fn a_declared_role_sets_the_severity_not_the_name() {
+        // A plugin kind that declares the Crash role is fatal and outranks an error; a kind merely named `crash` is not.
+        let declared = |k: &str| (k == "app/halt").then_some(MarkerRole::Crash);
+        let t = timeline_of(vec![lane(vec![
+            cluster("error", 0, 1, 1),
+            cluster("app/halt", 0, 2, 1),
+            cluster("crash", 1, 11, 1),
+            cluster("warning", 1, 12, 1),
+        ])]);
+        let got = markers_of(&t, &declared);
+        assert_eq!(
+            (got[0].kind.as_str(), got[0].role, got[0].severity),
+            ("app/halt", HomeMarkerRole::Fatal, 6)
+        );
+        assert_eq!((got[1].kind.as_str(), got[1].role), ("warning", HomeMarkerRole::Warning));
+    }
+
+    #[test]
+    fn roles_of_declared_lifecycle_kinds_and_built_in_names() {
+        assert_eq!(HomeMarkerRole::of_kind("x", Some(MarkerRole::Start)), HomeMarkerRole::Start);
+        assert_eq!(HomeMarkerRole::of_kind("x", Some(MarkerRole::Stop)), HomeMarkerRole::Stop);
+        assert_eq!(HomeMarkerRole::of_kind("x", Some(MarkerRole::Crash)), HomeMarkerRole::Fatal);
+        for (kind, role) in HomeMarkerRole::BUILT_IN {
+            assert_eq!(HomeMarkerRole::of_kind(kind, None), role);
+        }
+        assert_eq!(HomeMarkerRole::of_kind("warn", None), HomeMarkerRole::Other);
     }
 
     #[test]
@@ -389,7 +530,7 @@ mod tests {
             lanes: vec![lane(many)],
             truncated_lanes: 0,
         };
-        assert_eq!(markers_of(&t).len(), MAX_HOME_MARKS);
+        assert_eq!(markers_of(&t, &undeclared).len(), MAX_HOME_MARKS);
         let anomalies: Vec<Anomaly> = (0..MAX_HOME_MARKS + 5)
             .rev()
             .map(|i| Anomaly {

@@ -1,4 +1,5 @@
-import { HomeMarker, HomeRequest, HomeSummary } from '../../core/api.types';
+import { HomeMarker, HomeMarkerRole, HomeRequest, HomeSummary } from '../../core/api.types';
+import { HOME_MARKER_BUILT_IN, HOME_MARKER_SEVERITY } from '../../core/generated/home';
 import { AnalysisBackend } from '../../core/analysis-backend';
 import { DebriefBackend } from '../../core/backend';
 import { HomeBackend } from '../home-backend';
@@ -6,9 +7,9 @@ import { HomeBackend } from '../home-backend';
 /** Most markers and anomalies the engine sends for the history. */
 const MAX_MARKS = 200;
 
-/** The mock's copy of the engine's `home::marker_severity` (the Rust core is the reference): higher is more severe. */
-function markerSeverity(kind: string): number {
-  return { fatal: 6, error: 5, exception: 4, warning: 3, stop: 1, start: 0 }[kind] ?? 2;
+/** The role of a marker kind: the engine's `HomeMarkerRole::of_kind` for kinds without a declared role (the generated table). */
+function markerRole(kind: string): HomeMarkerRole {
+  return HOME_MARKER_BUILT_IN[kind] ?? 'other';
 }
 
 /**
@@ -33,7 +34,8 @@ export class MockHomeBackend extends HomeBackend {
     const timed = summary.from !== null && summary.to !== null;
     const timeline = timed ? await this.debrief.queryTimeline({ query: request.query, buckets: Math.min(240, Math.max(10, request.buckets)), alwaysShowLifecycle: true }) : null;
     const histogram = timeline?.histogram ?? [];
-    // One marker per bucket like the engine's `markers_of`: the most severe kind, with every kind and its count.
+    // One marker per bucket like the engine's `markers_of`: the most severe kind (equal severity: the first by name), with every kind and its count.
+    const severity = (kind: string) => HOME_MARKER_SEVERITY[markerRole(kind)];
     const perBucket = new Map<number, Map<string, { ts: number; count: number }>>();
     for (const m of timeline?.lanes.flatMap((l) => l.markers) ?? []) {
       const kinds = perBucket.get(m.bucket) ?? new Map<string, { ts: number; count: number }>();
@@ -41,10 +43,11 @@ export class MockHomeBackend extends HomeBackend {
       kinds.set(m.kind, known ? { ts: Math.min(known.ts, m.ts), count: known.count + m.count } : { ts: m.ts, count: m.count });
       perBucket.set(m.bucket, kinds);
     }
-    const markers: HomeMarker[] = [...perBucket.values()].map((kinds) => {
-      const ranked = [...kinds].sort(([a], [b]) => markerSeverity(b) - markerSeverity(a) || a.localeCompare(b));
+    const markers: HomeMarker[] = [...perBucket].map(([bucket, kinds]) => {
+      const ranked = [...kinds].sort(([a], [b]) => severity(b) - severity(a) || (a < b ? -1 : a > b ? 1 : 0));
       const [kind, top] = ranked[0]!;
-      return { kind, severity: markerSeverity(kind), ts: top.ts, count: top.count, kinds: ranked.map(([k, v]) => ({ kind: k, count: v.count })) };
+      const role = markerRole(kind);
+      return { kind, role, severity: HOME_MARKER_SEVERITY[role], bucket, ts: top.ts, count: top.count, kinds: ranked.map(([k, v]) => ({ kind: k, count: v.count })) };
     });
     return {
       sources: summary.sources.length,

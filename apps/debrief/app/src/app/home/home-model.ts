@@ -5,7 +5,7 @@
  */
 import { PD_AXIS_TOOLTIP, PD_LEGEND_LAYOUT } from '@decryp7/paddock-ui';
 import type { EChartsCoreOption } from 'echarts/core';
-import { HomeSummary, Level, LEVELS } from '../core/api.types';
+import { HomeMarkerRole, HomeSummary, Level, LEVELS } from '../core/api.types';
 import { formatDateTime, formatNumber, TimeZoneMode } from '../core/format';
 import type { Breadcrumb } from '../core/activity/types';
 import type { ChartTokens } from '../metrics/chart-theme';
@@ -51,13 +51,19 @@ export function bucketAt(summary: Pick<HomeSummary, 'from' | 'bucketMs' | 'histo
 /** Height of the marker lane under the history plot, in px. */
 const MARKER_LANE = 14;
 
-/** Shape of a marker on the lane: shape tells the kind apart besides colour. */
-function markerSymbol(kind: string): string {
-  if (/crash|fatal|exception/i.test(kind)) return 'diamond';
-  if (/warn/i.test(kind)) return 'triangle';
-  if (/start|stop/i.test(kind)) return 'rect';
-  return 'circle';
-}
+/**
+ * The symbol of each marker role on the lane: the shape tells the kind apart besides colour (WCAG 1.4.1), and every role has its
+ * own, Fatal included. The engine sends the role (`HomeMarker.role`); the shape is never read from the kind's name.
+ */
+const MARKER_SYMBOL: Record<HomeMarkerRole, string> = {
+  fatal: 'pin',
+  error: 'circle',
+  exception: 'diamond',
+  warning: 'triangle',
+  other: 'arrow',
+  stop: 'rect',
+  start: 'rect',
+};
 
 /** The text of a bucket marker's tooltip: its time, then every kind in the bucket with its count, the most severe first. ECharts reads it as HTML. */
 function markerTooltip(m: HomeSummary['markers'][number], tz: TimeZoneMode, labels: HistoryLabels): string {
@@ -121,8 +127,8 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     data: summary.histogram.map((b, x) => ({ value: [mid(x), outcomeCount(b[LEVELS.indexOf(level)] ?? 0)], itemStyle: { borderRadius: stackCorners(tops, i, x, 2) } })),
   }));
   // Markers sit on their own lane under the plot, shape-coded, never as rules through the bars. One marker per bucket, the most severe
-  // kind in it (the engine picks it: `HomeMarker.severity`, user decision 428), so none hides another. Neighbours still overlap by a pixel
-  // or two, so the series are stacked in severity order, the most severe last and on top. A series is one severity and one shape: ECharts
+  // kind in it (the engine picks it: `HomeMarker.role` and `.severity`, user decision 428), so none hides another. Neighbours still overlap by a pixel
+  // or two, so the series are stacked in severity order, the most severe last and on top. A series is one role, so one shape: ECharts
   // keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so a series that mixed shapes
   // stacked neighbours by the history of what was drawn before; each has an id, so it keeps its place between draws (a test draws after
   // other data and expects the same stack). The anomaly band is a series of its own: it is drawn once, whatever markers there are.
@@ -135,26 +141,25 @@ export function historyOption(summary: HomeSummary, t: ChartTokens, tz: TimeZone
     itemStyle: { borderColor: t.surface, borderWidth: 1 },
     z: 4,
   };
-  const groups = new Map<string, { severity: number; shape: string; markers: HomeSummary['markers'] }>();
+  const groups = new Map<HomeMarkerRole, { severity: number; markers: HomeSummary['markers'] }>();
   for (const m of summary.markers) {
-    const shape = markerSymbol(m.kind);
-    const key = `marker-${m.severity}-${shape}`;
-    const group = groups.get(key) ?? { severity: m.severity, shape, markers: [] };
+    const group = groups.get(m.role) ?? { severity: m.severity, markers: [] };
     group.markers.push(m);
-    groups.set(key, group);
+    groups.set(m.role, group);
   }
   const markers = [
     // Anomalies are a band on this lane, not a tint behind the bars: a bar on the tint lost its 3:1 (Error 2.62:1, decision 272).
     { ...markerStyle, id: 'marker-anomalies', name: labels.markerLane, data: [], markArea: summary.anomalies.length ? markArea : undefined },
     ...[...groups.entries()]
-      .sort(([, a], [, b]) => a.severity - b.severity || a.shape.localeCompare(b.shape))
-      .map(([id, g]) => ({
+      .sort(([, a], [, b]) => a.severity - b.severity)
+      .map(([role, g]) => ({
         ...markerStyle,
-        id,
+        id: `marker-${role}`,
         name: labels.markerLane,
-        symbol: g.shape,
+        symbol: MARKER_SYMBOL[role],
         data: g.markers.map((m) => ({
-          value: [m.ts, 0],
+          // At the bucket's centre, where its bars are: neighbours are one bucket apart, never on top of each other.
+          value: [mid(m.bucket), 0],
           itemStyle: { color: t.markers[m.kind] ?? t.muted },
           tooltip: { formatter: markerTooltip(m, tz, labels) },
         })),

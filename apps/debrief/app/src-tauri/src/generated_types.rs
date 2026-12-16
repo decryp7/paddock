@@ -89,6 +89,7 @@ fn files() -> Vec<(&'static str, String)> {
                 decl(crate::paths::PickRequest::decl())
             ),
         ),
+        ("home.ts", debrief_core::home::generated_ts(header)),
         ("plugins.ts", crate::plugin_packages::dto::generated(header)),
         ("parsers.ts", crate::parsers::dto::generated(header)),
         ("store.ts", {

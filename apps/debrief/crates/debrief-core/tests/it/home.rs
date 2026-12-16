@@ -28,7 +28,7 @@ fn store() -> &'static WorkspaceStore {
 #[test]
 fn counts_agree_with_the_store_queries() {
     let s = store();
-    let home = home_summary(s, &HomeRequest::default()).unwrap();
+    let home = home_summary(s, &HomeRequest::default(), &|_| None).unwrap();
     let summary = s.summary().unwrap();
     assert!(home.events > 0);
     assert_eq!(home.events, summary.total);
@@ -47,7 +47,7 @@ fn counts_agree_with_the_store_queries() {
 #[test]
 fn history_covers_every_timed_event_with_the_trends() {
     let s = store();
-    let home = home_summary(s, &HomeRequest::default()).unwrap();
+    let home = home_summary(s, &HomeRequest::default(), &|_| None).unwrap();
     let summary = s.summary().unwrap();
     assert_eq!(home.histogram.len(), 60);
     let timed: u64 = home.histogram.iter().flatten().map(|&n| u64::from(n)).sum();
@@ -71,6 +71,7 @@ fn bucket_counts_are_clamped() {
             buckets: 0,
             analyses: true,
         },
+        &|_| None,
     )
     .unwrap();
     assert_eq!(few.histogram.len(), MIN_HOME_BUCKETS);
@@ -81,6 +82,7 @@ fn bucket_counts_are_clamped() {
             buckets: 100_000,
             analyses: true,
         },
+        &|_| None,
     )
     .unwrap();
     assert_eq!(many.histogram.len(), MAX_HOME_BUCKETS);
@@ -89,7 +91,7 @@ fn bucket_counts_are_clamped() {
 #[test]
 fn an_empty_store_has_no_history() {
     let s = WorkspaceStore::new(Workspace::new(Profile::default_profile()).unwrap());
-    let home = home_summary(&s, &HomeRequest::default()).unwrap();
+    let home = home_summary(&s, &HomeRequest::default(), &|_| None).unwrap();
     assert_eq!((home.sources, home.events, home.anomaly_count, home.exception_groups), (0, 0, 0, 0));
     assert_eq!((home.from, home.to), (None, None));
     assert!(home.histogram.is_empty() && home.error_trend.is_empty() && home.markers.is_empty());
@@ -107,19 +109,20 @@ fn an_invalid_query_is_a_typed_error() {
         buckets: 60,
         analyses: true,
     };
-    assert!(home_summary(s, &req).is_err());
+    assert!(home_summary(s, &req, &|_| None).is_err());
 }
 
 #[test]
 fn without_analyses_the_counts_and_history_come_back_and_the_slow_parts_are_skipped() {
     let s = store();
-    let full = home_summary(s, &HomeRequest::default()).unwrap();
+    let full = home_summary(s, &HomeRequest::default(), &|_| None).unwrap();
     let fast = home_summary(
         s,
         &HomeRequest {
             analyses: false,
             ..HomeRequest::default()
         },
+        &|_| None,
     )
     .unwrap();
     assert!(full.analysed && !fast.analysed);

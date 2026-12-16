@@ -464,8 +464,16 @@ pub(crate) async fn home_summary<R: Runtime>(
     request: debrief_core::home::HomeRequest,
 ) -> CmdResult<debrief_core::home::HomeSummary> {
     let ql = request.query.ql.clone();
+    // The lifecycle role each marker kind declares (a profile's or a plugin's), which sets how severe its marker is on the history.
+    let declared: std::collections::HashMap<String, debrief_core::plugin::markers::MarkerRole> = state
+        .host
+        .compiled()
+        .markers
+        .iter()
+        .filter_map(|m| m.role.map(|r| (m.kind.clone(), r)))
+        .collect();
     crate::insights::analysis(&app, &state, "Summarise the data", "home", &ql, move |s| {
-        debrief_core::home::home_summary(s, &request)
+        debrief_core::home::home_summary(s, &request, &|kind| declared.get(kind).copied())
     })
     .await
 }

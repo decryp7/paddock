@@ -1,5 +1,6 @@
 import { gridLayoutProblems } from '@decryp7/paddock-ui/testing';
 import { HomeSummary } from '../core/api.types';
+import { HOME_MARKER_BUILT_IN, HOME_MARKER_SEVERITY } from '../core/generated/home';
 import { ChartTokens } from '../metrics/chart-theme';
 import type { Breadcrumb } from '../core/activity/types';
 import { bucketAt, bucketRange, feedItems, historyOption, historyTicks, sparklinePath } from './home-model';
@@ -42,8 +43,8 @@ function summary(patch: Partial<HomeSummary> = {}): HomeSummary {
     errorTrend: [0, 2, 1],
     warningTrend: [1, 2, 1],
     markers: [
-      { kind: 'start', severity: 0, ts: 1000, count: 1, kinds: [{ kind: 'start', count: 1 }] },
-      { kind: 'custom', severity: 2, ts: 3000, count: 3, kinds: [{ kind: 'custom', count: 3 }] },
+      { kind: 'start', role: 'start', severity: 0, bucket: 0, ts: 1000, count: 1, kinds: [{ kind: 'start', count: 1 }] },
+      { kind: 'custom', role: 'other', severity: 2, bucket: 2, ts: 3000, count: 3, kinds: [{ kind: 'custom', count: 3 }] },
     ],
     anomalyCount: 1,
     anomalies: [{ kind: 'errorSpike', from: 2000, to: 3000, message: 'Error spike' }],
@@ -191,20 +192,28 @@ describe('feedItems', () => {
   });
 });
 
-/** A bucket's marker as the engine sends it (`severity` and the list of kinds follow `marker_severity`); `others` are the lesser kinds in the bucket. */
-function marker(kind: string, ts: number, others: [string, number][] = [], count = 1): HomeSummary['markers'][number] {
-  const SEVERITY: Record<string, number> = { fatal: 6, error: 5, exception: 4, warning: 3, stop: 1, start: 0 };
-  return { kind, severity: SEVERITY[kind] ?? 2, ts, count, kinds: [{ kind, count }, ...others.map(([k, n]) => ({ kind: k, count: n }))] };
+/** The first bucket starts at the summary's `from`; a marker's time is late in its bucket, so it is never at the bucket's centre. */
+const BUCKET_MS = 1000;
+const FROM = 1000;
+
+/** A bucket's marker as the engine sends it (role and severity from the generated table, the list of kinds most severe first); `others` are the lesser kinds in the bucket. */
+function marker(kind: string, bucket: number, others: [string, number][] = [], count = 1): HomeSummary['markers'][number] {
+  const role = HOME_MARKER_BUILT_IN[kind] ?? 'other';
+  return { kind, role, severity: HOME_MARKER_SEVERITY[role], bucket, ts: FROM + bucket * BUCKET_MS + 900, count, kinds: [{ kind, count }, ...others.map(([k, n]) => ({ kind: k, count: n }))] };
 }
+
+/** A history of 40 buckets, so every marker's bucket is inside the plot. */
+const WIDE = { to: FROM + 40 * BUCKET_MS, histogram: Array.from({ length: 40 }, () => [0, 0, 1, 0, 0, 0]) } as Partial<HomeSummary>;
+
+const MARKER_COLOURS = { fatal: '#f', error: '#e', exception: '#x', warning: '#w', start: '#s', stop: '#o' };
 
 describe('one marker per bucket: the most severe kind, every kind in its tooltip (user decision 428)', () => {
   type Lane = { id: string; type: string; symbol?: string; data: { value: number[]; tooltip?: { formatter: string }; itemStyle?: { color?: string } }[] };
   const lanes = (m: HomeSummary['markers']) =>
-    (historyOption(summary({ markers: m, anomalies: [] }), { ...TOKENS, markers: { fatal: '#f', error: '#e', exception: '#x', warning: '#w', start: '#s', stop: '#o' } }, 'utc', labels) as unknown as { series: Lane[] })
-      .series.filter((x) => x.type === 'scatter');
+    (historyOption(summary({ ...WIDE, markers: m, anomalies: [] }), { ...TOKENS, markers: MARKER_COLOURS }, 'utc', labels) as unknown as { series: Lane[] }).series.filter((x) => x.type === 'scatter');
 
   it('shows Error for a bucket with Error and Warning, and lists both with their counts in its tooltip', () => {
-    const shown = lanes([marker('error', 2000, [['warning', 4]], 2)]).flatMap((l) => l.data);
+    const shown = lanes([marker('error', 1, [['warning', 4]], 2)]).flatMap((l) => l.data);
     expect(shown).toHaveLength(1);
     expect(shown[0]!.itemStyle?.color).toBe('#e');
     expect(shown[0]!.tooltip?.formatter).toContain('M:error');
@@ -213,9 +222,9 @@ describe('one marker per bucket: the most severe kind, every kind in its tooltip
     expect(shown[0]!.tooltip?.formatter).toContain('×4');
   });
 
-  it('draws the kinds in the severity order, the most severe last so it ends on top: fatal, error, exception, warning, other, stop, start', () => {
+  it('draws the roles in the severity order, the most severe last so it ends on top: fatal, error, exception, warning, other, stop, start', () => {
     const order = ['fatal', 'error', 'exception', 'warning', 'custom', 'stop', 'start'];
-    const markers = order.map((k, i) => marker(k, 1000 + i * 100));
+    const markers = order.map((k, i) => marker(k, i));
     // Handed in the opposite order, drawn in the same one.
     const drawn = lanes([...markers].reverse())
       .filter((l) => l.data.length)
@@ -223,16 +232,33 @@ describe('one marker per bucket: the most severe kind, every kind in its tooltip
     expect(drawn.flat()).toEqual(['#s', '#o', TOKENS.muted, '#w', '#x', '#e', '#f']);
   });
 
-  it('keeps one shape inside a series and names each series, so a series keeps its identity between draws', () => {
-    const drawn = lanes([marker('fatal', 1000), marker('exception', 1100), marker('error', 1200), marker('warning', 1300), marker('start', 1400)]);
+  it('draws each role with a symbol of its own (Fatal included), from the role the engine sends and never from the kind name, one series per role with an id', () => {
+    const drawn = lanes([marker('fatal', 0), marker('exception', 1), marker('error', 2), marker('warning', 3), marker('custom', 4), marker('stop', 5), marker('start', 6)]).filter((l) => l.data.length);
     const ids = drawn.map((l) => l.id);
     expect(new Set(ids).size).toBe(ids.length);
-    for (const l of drawn.filter((x) => x.data.length)) expect(typeof l.symbol).toBe('string');
-    const shapes = new Map(drawn.filter((l) => l.data.length).map((l) => [l.id, l.symbol]));
-    expect(shapes.get('marker-6-diamond')).toBe('diamond');
-    expect(shapes.get('marker-5-circle')).toBe('circle');
-    expect(shapes.get('marker-3-triangle')).toBe('triangle');
-    expect(shapes.get('marker-0-rect')).toBe('rect');
+    const symbols = new Map(drawn.map((l) => [l.id, l.symbol]));
+    expect(symbols.get('marker-fatal')).toBe('pin');
+    expect(symbols.get('marker-error')).toBe('circle');
+    expect(symbols.get('marker-exception')).toBe('diamond');
+    expect(symbols.get('marker-warning')).toBe('triangle');
+    expect(symbols.get('marker-other')).toBe('arrow');
+    // The roles that must differ by shape alone (WCAG 1.4.1): every problem kind has its own symbol.
+    expect(new Set(['fatal', 'error', 'exception', 'warning', 'other'].map((r) => symbols.get(`marker-${r}`))).size).toBe(5);
+    // A kind named like a built-in one but with another role follows its role: `crash` is `other`, drawn as `other`.
+    const named = lanes([{ ...marker('crash', 0), role: 'other' }]).find((l) => l.data.length);
+    expect(named?.symbol).toBe('arrow');
+  });
+
+  it('draws a marker at the centre of its bucket, one bucket from its neighbour, whatever time its first event has', () => {
+    // Buckets 0 and 1: the first marker's event is at the end of its bucket, the second's at the start of the next (2 ms apart).
+    const early = { ...marker('error', 0), ts: FROM + BUCKET_MS - 1 };
+    const late = { ...marker('exception', 1), ts: FROM + BUCKET_MS + 1 };
+    const [a, b] = lanes([early, late]).flatMap((l) => l.data).map((d) => d.value[0]!).sort((x, y) => x - y);
+    expect(b! - a!).toBe(BUCKET_MS);
+    expect(a).toBe(FROM + BUCKET_MS / 2);
+    // The bars sit at the same centres.
+    const option = historyOption(summary({ ...WIDE, markers: [early], anomalies: [] }), TOKENS, 'utc', labels) as unknown as { series: { type: string; data: { value: number[] }[] }[] };
+    expect(option.series.find((x) => x.type === 'bar')!.data[0]!.value[0]).toBe(a);
   });
 });
 
@@ -252,17 +278,29 @@ describe('the markers lane draws the same stack whatever was drawn before', () =
     }
   }
 
+  const colours = { ...TOKENS, markers: MARKER_COLOURS };
+  const draw = (m: HomeSummary['markers']) => historyOption(summary({ ...WIDE, markers: m, anomalies: [] }), colours, 'utc', labels) as Record<string, unknown>;
+
+  // Fatal over Error over Exception, as rendered: the SVG's paint order, not the option's series order.
+  it('paints Fatal over Error over Exception over Warning over the lifecycle kinds, whatever order the markers come in', async () => {
+    const order = ['fatal', 'error', 'exception', 'warning', 'stop', 'start'];
+    const markers = order.map((k, i) => marker(k, i));
+    const expected = ['#s', '#o', '#w', '#x', '#e', '#f'];
+    // Only the marker symbols' fills: the stacked bars share the z of the lane's first series.
+    const painted = async (m: HomeSummary['markers']) => (await stackAfter([draw(m)])).filter((fill) => expected.includes(fill));
+    expect(await painted(markers)).toEqual(expected);
+    expect(await painted([...markers].reverse())).toEqual(expected);
+  });
+
   // ECharts keeps an updated symbol where it was in its group and adds a re-made one (its shape changed) at the end, so with every
   // symbol at the same z2 the overlap of neighbours followed the history: a chart drawn after the placeholder (or after another time
   // range) stacked its markers differently from the same data drawn first. 2026-12-15, Debrief home goldens under lazy ECharts.
   it('draws markers over each other in one order, drawn first or after other data', async () => {
-    const kinds = ['start', 'warn', 'crash', 'other'];
-    const markers = (n: number, shift: number) => Array.from({ length: n }, (_, i) => marker(kinds[(i + shift) % kinds.length]!, 1000 + i * 40, [], 1));
-    const colours = { ...TOKENS, markers: { start: '#s', warn: '#w', crash: '#c' } };
-    const draw = (m: HomeSummary['markers']) => historyOption(summary({ markers: m, anomalies: [] }), colours, 'utc', labels) as Record<string, unknown>;
+    const kinds = ['start', 'warning', 'fatal', 'error', 'exception'];
+    const markers = (n: number, shift: number) => Array.from({ length: n }, (_, i) => marker(kinds[(i + shift) % kinds.length]!, i));
     const fresh = await stackAfter([draw(markers(24, 0))]);
-    // Before: the same markers but every third one of another shape, so some symbols are kept and some are made again.
-    const before = markers(30, 0).map((m, i) => (i % 3 === 0 ? { ...m, kind: 'crash' } : m));
+    // Before: the same markers but every third one of another role, so some symbols are kept and some are made again.
+    const before = markers(30, 0).map((m, i) => (i % 3 === 0 ? marker('fatal', i) : m));
     const afterOther = await stackAfter([draw(before), draw(markers(24, 0))]);
     expect(fresh.length).toBeGreaterThan(0);
     expect(afterOther).toEqual(fresh);

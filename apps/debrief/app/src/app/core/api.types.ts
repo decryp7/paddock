@@ -53,6 +53,8 @@
  * splitBy, conditions): "@level", "@message", "@exception", "@template",
  * "@source" (file name), "@line".
  */
+import type { HomeMarkerRole } from './generated/home';
+
 
 export type Level = 'Verbose' | 'Debug' | 'Information' | 'Warning' | 'Error' | 'Fatal';
 export const LEVELS: Level[] = ['Verbose', 'Debug', 'Information', 'Warning', 'Error', 'Fatal'];
@@ -2528,6 +2530,9 @@ export interface HomeRequest {
   analyses?: boolean;
 }
 
+// The role of a Home marker kind: generated from `home::HomeMarkerRole`.
+export type { HomeMarkerRole } from './generated/home';
+
 /** How many markers of one kind a history bucket holds (Rust `home::HomeMarkerCount`). */
 export interface HomeMarkerCount {
   kind: string;
@@ -2539,11 +2544,15 @@ export interface HomeMarkerCount {
  * Rust `home::HomeMarker`, the engine picks it with `home::marker_severity`).
  */
 export interface HomeMarker {
-  /** The most severe kind in the bucket. */
+  /** The most severe kind in the bucket (equal severity: the first by name). */
   kind: string;
-  /** Severity of `kind`, 0 (least: start) to 6 (fatal); higher is more severe. */
+  /** What `kind` means: the chart draws its shape and stack position by it, never by matching the kind's name. */
+  role: HomeMarkerRole;
+  /** Severity of `role`, 0 (start) to 6 (fatal); higher is more severe. */
   severity: number;
-  /** The first marker's time of `kind` in the bucket (Unix ms). */
+  /** The history bucket the marker sits in; the chart draws it at the bucket's centre, like the bars. */
+  bucket: number;
+  /** The first marker's time of `kind` in the bucket (Unix ms), for the tooltip. */
   ts: number;
   /** Markers of `kind` in the bucket. */
   count: number;
