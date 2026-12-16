@@ -4617,3 +4617,25 @@ per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; rec
 Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
 samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
 it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).
+
+### 2026-12-17, whole-tree test classes left out of a developer's push (perf/gate-cut-450, user decision 450)
+
+- **Commit:** 5bb0b039fe (base 117f81032b); the narrowing is `pre_push/gates/whole_tree.rs`.
+- **Machine:** Mac mini, macOS 27.2 (this host); other agents' gates ran beside it (1-minute load about 15), so wall time is noisy: the CPU
+  columns carry the claim (ER-28).
+- **Command:** `./dev throttle -- cargo nextest run --profile ci --manifest-path tools/paddock-dev/Cargo.toml --locked --no-fail-fast -E <filter>`;
+  A is `package(=paddock-dev)`, B adds `& not (test(/(^|::)graph_[^:]*$/) | test(/(^|::)tree_[^:]*$/))` (`test_cost::Class::filter`, the one definition).
+- **Runs:** 2 pairs, interleaved A B A B. The real push row (`tests tools/paddock-dev` in `./dev check --pre-push`) ran once on the
+  narrowed change: 138.2 s then 117.0 s run.
+
+  | Measure | A, every test (run 1 / 2) | B, classes left out (run 1 / 2) | Change |
+  |---|---|---|---|
+  | Tests run | 4238 | 4138 | -100 |
+  | Run time (nextest summary) | 394.5 s / 330.8 s | 179.1 s / 209.6 s | -55% / -37% |
+  | Queued (throttle) | 63.6 s / 16.0 s | 10.5 s / 47.8 s | host load, not the change |
+  | Wall (`time`) | 459.6 s / 348.3 s | 190.9 s / 258.7 s | -58% / -26% |
+  | CPU, user | 1794.8 s / 1767.0 s | 318.4 s / 330.9 s | -82% |
+  | CPU, sys | 492.1 s / 490.6 s | 365.0 s / 380.8 s | -25% |
+
+- **Notes:** the member gate keeps the classes (unchanged). Raw logs are in the builder's scratchpad, not the repository. The classes
+  come back in a push that touches a planner, graph or manifest input (`reaches_whole_tree`).
