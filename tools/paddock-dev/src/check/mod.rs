@@ -70,6 +70,7 @@ pub mod c191;
 pub mod c192;
 pub mod c194;
 pub mod c195;
+pub mod c196;
 pub mod c24;
 pub mod c31;
 pub mod c34;
