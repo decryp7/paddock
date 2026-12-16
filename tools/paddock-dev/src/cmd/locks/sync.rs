@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Regenerate them (ER-40: never by hand): cargo hakari (manage-deps, generate), `cargo update --workspace`, `npm install --package-lock-only`.
 #[derive(clap::Args)]
 pub(crate) struct Args {

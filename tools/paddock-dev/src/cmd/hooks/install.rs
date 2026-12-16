@@ -4,7 +4,6 @@ use crate::hook;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use.
 #[derive(clap::Args)]
 pub(crate) struct Args {

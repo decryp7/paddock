@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 90;
 
-
 /// Git's merge driver of the generated check lists (`merge=lists`, set by `./dev hooks install`): `./dev merge lists-driver %O %A %B %P`.
 /// Merges `conformance/tooling-files.json` and `paddock.ci.json` by value, takes ours for a conflict hunk inside a generated text list
 /// (`index.mjs`, the README's check tables) and leaves any other hunk a conflict; the result goes to the second file (ours), exit 1

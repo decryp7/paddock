@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// Show which slots are held.
 #[derive(clap::Args)]
 pub(crate) struct Args {

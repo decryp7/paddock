@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 90;
 
-
 /// Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p
 /// dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7.
 #[derive(clap::Args)]

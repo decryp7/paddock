@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// Let a slot go and wait until it is free.
 #[derive(clap::Args)]
 pub(crate) struct Args {

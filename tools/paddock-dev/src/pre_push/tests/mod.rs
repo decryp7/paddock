@@ -116,7 +116,6 @@ fn registrations_is_the_first_row_planned_for_every_kind_of_change() {
     assert_ne!(moved.first().map(String::as_str), Some("registrations"));
 }
 
-
 #[test]
 fn a_crates_change_reaches_every_gate_of_ci_er_9() {
     let planned = plan_gates(

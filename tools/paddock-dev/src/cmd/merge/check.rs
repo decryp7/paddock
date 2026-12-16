@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Did a merge silently drop one side's work? Flags files that go backwards against the first parent, hunks a parent added
 /// that the result lacks (reason: `Hunks-dropped: <path>: <reason>` in the merge message) and tests a parent has that the
 /// result lacks (`Tests-removed: <name>: <reason>`). Given a merge commit that is checked out, it also runs the generator

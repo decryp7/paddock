@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// Remove the holds under `<cache>/held` whose run no longer exists (pid plus start time, never by name), and print
 /// `swept <removed> <unverified>`; `./dev`'s prune runs it before it decides what to evict.
 #[derive(clap::Args)]

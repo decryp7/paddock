@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 190;
 
-
 /// Debrief's developer chores. `test-setup` gives the worktree what the host tests need (the pinned libduckdb, the store worker and
 /// the plugins in the worktree's own build folder, and a git-ignored cargo config with `DUCKDB_LIB_DIR` and `DEBRIEF_PLUGINS`).
 #[derive(clap::Args)]

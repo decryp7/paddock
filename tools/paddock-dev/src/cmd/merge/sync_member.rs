@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// Before merging the train into a member branch: list the commands that re-apply the member's own work the train reverted
 /// (`git revert <sha>`, git's "revert a faulty merge"; run them after `git merge <train>`), and warn about reverts of other
 /// branches' merges the member holds. Run it before the merge of the train: it changes nothing. Run it again after the merge and it

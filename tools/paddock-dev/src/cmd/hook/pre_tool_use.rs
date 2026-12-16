@@ -4,7 +4,6 @@ use crate::hook;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// The PreToolUse guard: reads one tool call as JSON on standard input, prints a deny decision or nothing. Exit 0 always.
 #[derive(clap::Args)]
 pub(crate) struct Args {}

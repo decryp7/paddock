@@ -6,7 +6,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// C100: every check the repository defines is gated by a reachable CI line, or registered with a reason.
 #[derive(clap::Args)]
 pub(crate) struct Args {

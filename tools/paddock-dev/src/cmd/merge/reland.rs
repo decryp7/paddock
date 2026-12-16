@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// Bring back a branch the train pulled (user decision 407): finds the live revert of the train's merge of `<branch>` on `--base` (the
 /// reader `merge sync-member` uses), reverts it onto the base and merges the branch's old tip, so the branch holds the base, its work and
 /// its old tip and a plain push is a fast-forward. Run it in the branch's worktree with the branch checked out. A conflict is undone and

@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 80;
 
-
 /// C100 and the gate register (ADR 0060): is every check run somewhere?
 #[derive(clap::Args)]
 pub(crate) struct Args {

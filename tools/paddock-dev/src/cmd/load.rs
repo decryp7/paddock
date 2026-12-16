@@ -4,7 +4,6 @@ use crate::load;
 #[allow(dead_code)]
 pub const ORDER: u32 = 60;
 
-
 /// One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24).
 #[derive(clap::Args)]
 pub(crate) struct Args {

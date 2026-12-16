@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 70;
 
-
 /// Git's merge driver of docs/lessons.md (`merge=lessons`, set by `./dev hooks install`): `./dev merge lessons-driver %O %A %B`.
 /// Git's union merge of two appended sections, then the blank line it drops before a `## ` heading put back. The result is
 /// written to the second file (ours).

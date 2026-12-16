@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 90;
 
-
 /// The Paddock packages (ADR 0123 section 6): `publish` is the dry run of the crates and npm packages a `v*` tag publishes, and the publish itself in CI.
 #[derive(clap::Args)]
 pub(crate) struct Args {

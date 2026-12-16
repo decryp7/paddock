@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 100;
 
-
 /// Advisory audits (cargo deny, npm audit): `nightly` on main, `compare` judges only what a change adds.
 #[derive(clap::Args)]
 pub(crate) struct Args {

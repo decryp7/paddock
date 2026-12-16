@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 180;
 
-
 /// The rules file: `number` gives every `NEW-<slug>` rule the next free number and rewrites its citations and checks' rule fields.
 #[derive(clap::Args)]
 pub(crate) struct Args {

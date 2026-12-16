@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 110;
 
-
 /// Mutation-testing of the diff (cargo-mutants `--in-diff`), mutants.yml (after a landing): a function whose every mutation passes
 /// the tests is a finding. Report-only for now (warnings, exit 0).
 #[derive(clap::Args)]

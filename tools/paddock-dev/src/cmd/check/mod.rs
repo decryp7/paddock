@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 140;
 
-
 /// Repository checks of the family.
 #[derive(clap::Args)]
 pub(crate) struct Args {

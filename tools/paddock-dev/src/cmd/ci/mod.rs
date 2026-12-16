@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// CI helpers.
 #[derive(clap::Args)]
 pub(crate) struct Args {

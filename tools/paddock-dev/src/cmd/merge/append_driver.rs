@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 80;
 
-
 /// Git's strict merge driver of CHANGELOG.md (`merge=append`, set by `./dev hooks install`): `./dev merge append-driver %O %A %B %P`.
 /// Keeps ours then theirs where both sides only added lines at one place; every other overlap stays a conflict. The result is
 /// written to the second file (ours); exit 1 when a conflict is left. A path with no rule in `append_driver::RULES` is refused.

@@ -4,7 +4,6 @@ use crate::test_cache;
 #[allow(dead_code)]
 pub const ORDER: u32 = 420;
 
-
 /// The test-result cache (ADR 0116): `run` the nextest of a Cargo workspace with each unchanged package's pass reused, `lookup` what
 /// would be reused, or `audit` the local store. Shadow mode (report-only) until docs/test-cache.toml records two green train runs.
 #[derive(clap::Args)]

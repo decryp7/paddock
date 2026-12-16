@@ -4,7 +4,6 @@ use crate::pre_push;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// ER-9's fast gates for what this push changes (fmt, host and Windows Clippy, conformance,
 /// commit-lint, lockfiles `--locked`), the commands CI runs, in parallel and bounded by load. A gate that could not run
 /// is "not measured" (exit 6), never a pass; a failure is one line with its next step (exit 5). The pre-push hook runs it.

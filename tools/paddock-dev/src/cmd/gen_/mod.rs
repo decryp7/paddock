@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 250;
 
-
 /// Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares.
 #[derive(clap::Args)]
 pub(crate) struct Args {

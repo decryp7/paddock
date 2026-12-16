@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 280;
 
-
 /// Put the hook binary and its shim in place.
 #[derive(clap::Args)]
 pub(crate) struct Args {

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Run the checks of the generators a change touches (docs/generators.toml: the lockfiles, catalogues, notices, workspace
 /// hack, baselines and bindings that are derived from other files). Each command and its duration is logged; a stale file
 /// is exit 5 with its regenerate command; a check that could not run (tool missing, file not on this tree) is exit 6, never a pass.

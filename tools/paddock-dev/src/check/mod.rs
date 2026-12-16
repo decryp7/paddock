@@ -38,16 +38,6 @@ pub mod waivers;
 // struct `C<n>` implements [`Check`]; nothing here names it. The registry is in id order (the order of `conformance/src/checks/index.mjs`).
 // generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
 pub mod c06;
-pub mod c15;
-pub mod c16;
-pub mod c24;
-pub mod c31;
-pub mod c34;
-pub mod c39;
-pub mod c53;
-pub mod c57;
-pub mod c58;
-pub mod c79;
 pub mod c112;
 pub mod c120;
 pub mod c123;
@@ -55,8 +45,10 @@ pub mod c131;
 pub mod c139;
 pub mod c141;
 pub mod c145;
+pub mod c15;
 pub mod c154;
 pub mod c155;
+pub mod c16;
 pub mod c173;
 pub mod c174;
 pub mod c175;
@@ -78,6 +70,14 @@ pub mod c191;
 pub mod c192;
 pub mod c194;
 pub mod c195;
+pub mod c24;
+pub mod c31;
+pub mod c34;
+pub mod c39;
+pub mod c53;
+pub mod c57;
+pub mod c58;
+pub mod c79;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 

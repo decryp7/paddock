@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 70;
 
-
 /// The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact,
 /// which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the
 /// server marks a job failed but its log is missing or shows every step passed.

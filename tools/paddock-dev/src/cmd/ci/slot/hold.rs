@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 60;
 
-
 /// The detached holder that `acquire` starts. Not for people.
 #[derive(clap::Args)]
 #[command(hide = true)]

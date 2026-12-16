@@ -5,7 +5,6 @@ use paddock_cli::Report;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Print `export` lines for the shell: `eval "$(./dev sccache env)"`.
 #[derive(clap::Args)]
 pub(crate) struct Args {}

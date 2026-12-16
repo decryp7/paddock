@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 130;
 
-
 /// The conformance checks on the Rust host, with the command line, output and exit codes of `paddock-conformance`
 /// (`--app`, `--root`, `--only`, `--strict`, `--json`, `--out`, `--summary`, `list`, `commands`). It runs the checks ported so far;
 /// `node conformance/bin/paddock-conformance.mjs` keeps the rest.

@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 260;
 
-
 /// Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`.
 #[derive(clap::Args)]
 pub(crate) struct Args {

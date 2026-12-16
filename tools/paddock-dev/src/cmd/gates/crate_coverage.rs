@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// The workspace members no gated clippy or nextest command with `--all-features` covers (ADR 0123 section 6; C37's member-tested half; use --json).
 #[derive(clap::Args)]
 pub(crate) struct Args {

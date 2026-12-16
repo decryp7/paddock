@@ -42,7 +42,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "tools/paddock-dev/src/pre_push/mod.rs",
         "the push gate's own throw-away worktree of the pushed commit (git worktree remove of the path it added)",
     ),
-    ("tools/paddock-dev/src/pre_push/tests/worktrees.rs", "a unit test's own temp folders"),
+    (
+        "tools/paddock-dev/src/pre_push/tests/worktrees.rs",
+        "a unit test's own temp folders",
+    ),
     (
         "tools/paddock-dev/src/hook/rules/no_unscoped_cleanup.rs",
         "the guard rule matches the `worktree remove` words of a command; it deletes nothing",

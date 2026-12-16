@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Job-isolation slots held by kernel file locks.
 #[derive(clap::Args)]
 pub(crate) struct Args {

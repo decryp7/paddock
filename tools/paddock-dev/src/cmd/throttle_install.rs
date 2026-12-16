@@ -4,7 +4,6 @@ use crate::heavy_install;
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version.
 #[derive(clap::Args)]
 #[command(alias = "heavy-install")]

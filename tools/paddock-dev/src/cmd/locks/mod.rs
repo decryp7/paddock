@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 120;
 
-
 /// Lockfiles: are they all current, and regenerate them with cargo, cargo-hakari and npm (never by hand).
 #[derive(clap::Args)]
 pub(crate) struct Args {

@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 40;
 
-
 /// Check that this job still holds its slot (the lock file is the one it locked, its holder lives; a lost lane is an error).
 #[derive(clap::Args)]
 pub(crate) struct Args {
