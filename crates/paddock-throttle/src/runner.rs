@@ -103,6 +103,30 @@ pub fn run_nested(
     code
 }
 
+/// A declared light command that ran `secs` over its class limit ([`crate::gate::LIGHT_LIMIT_SECS`]) is said and logged: it is not
+/// stopped (it may be a one-off), but never silent (ER-33). Returns whether it was over.
+pub fn report_light_over(h: &Throttle, req: &Request, secs: f64) -> bool {
+    if !crate::gate::light_over(req.light, secs) {
+        return false;
+    }
+    (h.say)(&format!(
+        "::warning::throttle: {} was declared light (class limit {} s) and ran {secs:.1} s: `{}`. Next: make it cheaper, or take it out of the light commands (tools/paddock-dev/src/light.rs) so it queues as a heavy step",
+        req.name,
+        crate::gate::LIGHT_LIMIT_SECS,
+        req.cmdline
+    ));
+    h.log.warn(
+        "throttle.light-over",
+        "a light command ran over its class limit",
+        &[
+            ("Command", json!(req.cmdline)),
+            ("RanSeconds", json!(secs)),
+            ("LimitSeconds", json!(crate::gate::LIGHT_LIMIT_SECS)),
+        ],
+    );
+    true
+}
+
 /// Whether a CI system is running us (`CI` set and not 0/false).
 pub fn ci() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
@@ -525,6 +549,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         desc,
         tail,
         hung,
+        quiet_max,
     } = exec(h, args, opts, stop, Some(&mut acq), run_log.clone());
     let ran = h.now().saturating_sub(t2);
     status_event(
@@ -548,7 +573,16 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
     (h.say)(&summary);
     if let Some(l) = &run_log {
         l.note(&format!("throttle: {summary}"));
+        // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
+        l.finish(&crate::capture::RunEnd {
+            exit: code,
+            seconds: t_run.elapsed().as_secs_f64(),
+            hung,
+            class: Some(crate::quiet::classify(args).name().to_string()),
+            quiet_max_secs: quiet_max,
+        });
     }
+    report_light_over(h, &req, t_run.elapsed().as_secs_f64());
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row
@@ -693,6 +727,8 @@ struct Ended {
     tail: Option<String>,
     /// Ended by the hang detector.
     hung: bool,
+    /// The longest stretch with no output and no CPU change, in seconds; `None` when the CPU could not be read (not measured).
+    quiet_max: Option<f64>,
 }
 
 /// Copies one output pipe of the command to throttle's own stream and the run log, counting the bytes (the hang detector's output
@@ -746,7 +782,10 @@ fn exec(
     acq: Option<&mut Acquirer<'_>>,
     run_log: Option<Arc<RunLog>>,
 ) -> Ended {
+    // Set once the wait loop has ended; every later way out of this function carries it.
+    let quiet_cell: std::cell::Cell<Option<f64>> = std::cell::Cell::new(None);
     let ended = |code: i32, desc: String, tail: Option<String>| Ended {
+        quiet_max: quiet_cell.get(),
         code,
         desc,
         tail,
@@ -860,15 +899,22 @@ fn exec(
     let mut over_run = false;
     let t_start = Instant::now();
     let since_start = || u64::try_from(t_start.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let mut hang = opts.stall.map(|d| HangWatch::new(d, since_start()));
+    // Always watched: with a limit it ends a hung command, without one it only measures the longest quiet stretch (decision 411).
+    let class = crate::quiet::classify(args);
+    let mut hang = Some(match opts.stall {
+        Some(d) => HangWatch::new(d, since_start()),
+        None => HangWatch::measuring(since_start()),
+    });
     let mut hung = false;
     let mut hang_noted = false;
     if hang.is_some() && id.is_none() {
         // No identity, no CPU reading (and nothing to end by): the detector is not measured, never a silent pass (ER-33).
         hang = None;
-        let msg = "--stall: the command's start time cannot be read, so its CPU time cannot be either; the hang detector is off for this run";
-        (h.say)(msg);
-        h.log.warn("throttle.hang", msg, &[]);
+        if opts.stall.is_some() {
+            let msg = "--stall: the command's start time cannot be read, so its CPU time cannot be either; the hang detector is off for this run";
+            (h.say)(msg);
+            h.log.warn("throttle.hang", msg, &[]);
+        }
     }
     let status = loop {
         match child.try_wait() {
@@ -914,7 +960,7 @@ fn exec(
             }) {
                 Verdict::Alive => {}
                 Verdict::NotMeasured => {
-                    if !hang_noted {
+                    if !hang_noted && opts.stall.is_some() {
                         hang_noted = true;
                         let msg = "--stall: the CPU time of the command's processes cannot be read now; \
                                    the hang detector waits (unknown is never idle)";
@@ -939,7 +985,10 @@ fn exec(
                         hung = true;
                         let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
                         let msg = format!(
-                            "hung: no output and no CPU for {limit} s; ending the command and everything it started"
+                            "hung: no output and no CPU for {limit} s (class {}, default {} s, {}); ending the command and everything it started",
+                            class.name(),
+                            crate::quiet::default_limit(class).as_secs(),
+                            crate::quiet::BASIS
                         );
                         (h.say)(&msg);
                         h.log.warn(
@@ -948,6 +997,7 @@ fn exec(
                             &[
                                 ("QuietSeconds", json!(quiet.as_secs_f64())),
                                 ("StallSeconds", json!(limit)),
+                                ("Class", json!(class.name())),
                                 ("OutputBytes", json!(bytes.load(Ordering::SeqCst))),
                             ],
                         );
@@ -967,6 +1017,10 @@ fn exec(
         }
         std::thread::sleep(Duration::from_millis(25));
     };
+    quiet_cell.set(
+        hang.as_ref()
+            .map(|w| w.longest_quiet(since_start()).as_secs_f64()),
+    );
     // The command ended, but a background process it started may still hold an output pipe open. Never wait for that
     // for long: give the pipes `drain` to run dry, keep watching for a stop request, then leave the readers behind.
     let closed = || open.load(Ordering::SeqCst) == 0;
@@ -1017,9 +1071,14 @@ fn exec(
         let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
         return Ended {
             code: exit::HUNG,
-            desc: format!("hung: no output and no CPU for {limit} s, so it was ended"),
+            desc: format!(
+                "hung: no output and no CPU for {limit} s (class {}, {}), so it was ended",
+                class.name(),
+                crate::quiet::BASIS
+            ),
             tail: tail_str,
             hung: true,
+            quiet_max: quiet_cell.get(),
         };
     }
     if over_run {

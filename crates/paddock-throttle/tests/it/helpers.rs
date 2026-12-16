@@ -252,6 +252,7 @@ pub fn req(name: &str) -> Request {
         high: false,
         expected_secs: None,
         row: None,
+        light: false,
     }
 }
 

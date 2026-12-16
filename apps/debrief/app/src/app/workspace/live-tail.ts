@@ -49,6 +49,8 @@ export class LiveTail {
   private sink: LiveSink | null = null;
   /** Bumped by every user change (on/off, settings), so a late `live_state` answer does not undo it. */
   private changes = 0;
+  /** `set_live(false)` has been sent and not answered: `enabled` is still true, but nothing may tell the engine "on" again meanwhile. */
+  private stopping = false;
 
   constructor() {
     inject(DestroyRef).onDestroy(() => this.unsubscribe?.());
@@ -57,7 +59,7 @@ export class LiveTail {
     effect(() => {
       const count = this.store.summary()?.sources.length ?? 0;
       untracked(() => {
-        if (this.enabled() && count !== this.watchedSources) {
+        if (this.enabled() && !this.stopping && count !== this.watchedSources) {
           this.watchedSources = count;
           void this.backend.setLive(true, this.options()).catch((e) => this.fail(e));
         }
@@ -131,7 +133,13 @@ export class LiveTail {
       } else {
         this.unsubscribe?.();
         this.unsubscribe = null;
-        await this.backend.setLive(false);
+        // A source that appears before the engine answers (a rotated file) must not make the effect above send "on" after this "off".
+        this.stopping = true;
+        try {
+          await this.backend.setLive(false);
+        } finally {
+          this.stopping = false;
+        }
       }
       this.enabled.set(on);
       this.logger.info('ui.live', on ? 'Live tail on' : 'Live tail off');

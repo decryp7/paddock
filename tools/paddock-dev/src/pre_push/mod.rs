@@ -47,6 +47,7 @@ pub mod kept;
 pub mod known;
 pub mod landing_held;
 pub mod main_guard;
+pub mod open_records;
 pub mod outcome;
 pub mod overlap;
 pub mod push_shape;
@@ -409,7 +410,7 @@ fn command_in(
             ),
             _ => Report::new(
                 json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
-                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ that hold a blob (check-id reservations, no commit); nothing to check."
+                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ or refs/paddock/ports/ that hold a blob (reservations, no commit); nothing to check."
                     .to_string(),
             ),
         });

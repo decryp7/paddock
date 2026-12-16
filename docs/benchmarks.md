@@ -61,6 +61,20 @@ that quotes a result links to the block instead of carrying the only copy.
 - **Notes:** noise, anomalies, what is not measured, where the raw output is kept
 ```
 
+## build-env git limit
+
+### 2026-12-15, `git rev-parse HEAD` limit of `build-env` (fix/build-env-test-no-git-race)
+
+- **What:** the time `dev ci build-env` and `conformance/ci/build-env.mjs` give `git rev-parse HEAD` when `GITHUB_SHA` is not a sha.
+- **Before:** 5 s in both. On a loaded Windows runner one side answered and the other timed out: the two printed different commits
+  (a sha against `unknown`) in run 10212 and run 10373 (`build_env::the_rust_command_and_the_script_append_and_print_the_same`; the whole
+  test took 9 s in run 10212, two git starts and two node/dev starts).
+- **Measured here (macOS, idle host):** `git rev-parse HEAD` under 10 ms, five runs. The Windows runner's git start time under load is
+  **not measured here** (no Windows host, CI cannot be dispatched while the NAS is down); the only Windows figure is the 9 s above.
+- **Limit set:** 120 s, more than 10 times the largest figure seen, as a hang detector (ER-12). A real hang still ends the step; a slow
+  git no longer makes a build stamp `unknown`. The release workflows pass `GITHUB_SHA` to the step explicitly, so the fallback is for local builds.
+- **Test:** `tests/it/build_env.rs`: a git stand-in that answers after 6 s gives the commit in both; the two constants are equal.
+
 ## Timing benchmarks on a busy host
 
 A benchmark that gives a verdict on the shared Mac does not gate on the 1-minute load average (ER-24: it counts OrbStack and
@@ -86,6 +100,27 @@ uses it, results in
   (`pre_push/exec.rs`).
 
 ## Results of shared tooling
+
+### 2026-12-12, Dyno's Chromium e2e leg on the dev server and on the production build (feat/e2e-prod-build-all, user decision 389)
+
+- **Commit:** 69bf9e835 plus the change (A/B: `ngServeArgs()` empty, the dev server, against `--configuration production --no-hmr --no-live-reload`; the dev side by a temporary local switch, reverted before the commit)
+- **Machine:** Mac mini M4 Pro, 14 cores, 64 GB, macOS 27.2
+- **Load:** 1-minute load 12.9 to 28.3 at the start of the four runs (A 14.5, B 28.3, dev 19.0, prod 12.9); the machine was shared (agents and CI), so the CPU time is the load-independent figure
+- **Build:** Angular 21 `ng serve` with the app's `development` (default) and `production` configurations; Playwright Chromium, the version the repository pins
+- **Corpus:** Dyno's mock backend (`?mock=`), the 248 specs of shard 1 of 2, 242 passed and 6 skipped in every run
+- **Command:** `cd apps/dyno/app && PW_PORT=4361 npx playwright test --project=chromium --workers=1 --fully-parallel --shard=1/2` (the `e2e` row of `apps/dyno/paddock.ci.json`), through `./dev throttle`; the second pair under `/usr/bin/time -l`
+- **Runs:** 2 pairs, prod then dev then dev then prod (A/B/B/A order, never rebuilt between runs); the leg's wall time and, for the second pair, user plus system CPU of the whole process tree
+- **Numbers:**
+
+  | Measure | Dev server | Production build | Change |
+  |---|---|---|---|
+  | Playwright test time, pair 1 | 10.4 min | 8.2 min | 21% less |
+  | Playwright test time, pair 2 | 10.2 min | 8.2 min | 20% less |
+  | Wall time of the command, pair 2 | 612 s | 492 s | 20% less |
+  | CPU time (user + sys), pair 2 | 916 s (788.6 + 127.7) | 614 s (525.8 + 88.4) | 33% less |
+
+- **CI reference (before only):** run 10161, job 68019 (`app dyno (ubuntu-latest, e2e-1)`, the same shard, the dev server), the Playwright phase 20:50:32 to 21:03:52, 13 min 20 s; one test (`flows.spec.ts:54`, the tray route) took 8.6 s on its first try and 0.5 s on its retry. The CI figure after needs a trial, which waits for train bk (the runners are the bottleneck).
+- **Notes:** the production build is compiled as a whole, where the dev server compiles a route's modules when a test first asks for it (the first-request wait the flake showed; this measurement shows the leg-level effect, not the per-request one). The e2e server printed \"ready after 4.9 s\" in both modes, so that line is not the build time. One server start per run is included in both columns. Not measured: Spotter, Pitcrew and the ui reference apps, the WebKit legs (decision 366's own numbers are in the rule 120), a Linux runner.
 
 ### 2026-12-12, hang-detector limits of the vitest specs and of the dyno-platform stand-in tests (chore/shared-vitest-limits, user decision 392)
 
@@ -4438,3 +4473,147 @@ from the runs API; the run before the change is 10233 (head 075ebd160, which car
 Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over branch (only Linux drops the shell path there), 10241 on main's base (every
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
+
+## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
+
+What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and
+idle. Every run now measures its longest stretch with no output and no CPU change (`HangWatch::measuring`; CPU read at most once a second
+while the output is quiet; "not measured" when it cannot be read) and writes it with its class into the end record of its log
+(`quiet_max_secs`, `class`). `throttle quiet-report` prints the longest per class. The default limit of a class is read from one table,
+`DEFAULT_SECS` in `crates/paddock-throttle/src/quiet.rs`. `THROTTLE_STALL=0` or `--stall 0` turns the detector off.
+
+Existing run logs hold no per-line times and no `row-timings.tsv` exists under `<dev-targets>/runs`, so a quiet gap could not be read
+from them; the measure is new and these are its first figures.
+
+Result, **provisional** (16 runs of 8 commands, 2 rounds, a debug build of the throttle binary, taken on 2026-12-15 on the shared Mac
+mini under its normal agent load, warm build folder; reproduce with the commands below):
+
+| class | runs | longest quiet gap | default limit |
+| --- | --- | --- | --- |
+| cargo-build (`cargo check`, `cargo metadata`) | 4 | 0.5 s | 1800 s |
+| cargo-test (`cargo nextest run`) | 2 | 1.0 s | 1800 s |
+| cargo (`cargo --version`) | 2 | 0.0 s | 1800 s |
+| npm (`npm ls`) | 2 | 1.0 s | 1800 s |
+| playwright | 0 | not measured | 1800 s |
+| git (`git status`, `git fetch`) | 4 | 0.2 s | 1800 s |
+| other (`./dev plan`) | 2 | 1.0 s | 1800 s |
+
+The sample is small and the builds were warm, so it understates the worst gap (a cold compile behind sccache, a build-folder lock wait,
+a test waiting on a container). The limits are therefore not 10 times these figures but the floor: **10 times the measured maximum, at
+least 30 minutes (1800 s), for every class**, labelled provisional in `quiet.rs` (`PROVISIONAL`, `BASIS`) and in the line of a run the
+detector ends. They are tightened from `throttle quiet-report` once the logs of real pre-push and train runs have filled it; at that
+point `PROVISIONAL` goes and the table gets its own figures. Commands (from a worktree, with `PADDOCK_DEV_TARGETS` pointing at an empty
+folder): `throttle run --no-gate M -- cargo check ...`, `... cargo nextest run -p paddock-throttle`, `... cargo metadata --no-deps`,
+`... git fetch origin`, `... npm ls --depth 0`, `... ./dev plan origin/main`, then `throttle quiet-report`.
+
+## Throttle: nested `./dev` entries and the light lane (2026-12-14, feat/throttle-light-lane, decision 418)
+
+Two questions from the 40 to 60 minute queue waits of 2026-12-14: do light commands (config loads, `playwright test --list`, one project's `tsc --noEmit`,
+an eslint of touched files, a `command -v` probe) have to queue behind builds, and does a command started under a `throttle` slot take a second slot for a
+`./dev` entry that queues its own rows (ER-43)? Machine: the 14-core Mac, shared with the other agents' gates, 1-minute load 9 to 40 during these runs.
+
+### Cost of each light kind (declared in `tools/paddock-dev/src/light.rs`)
+
+`/usr/bin/time -p`, three runs each in `ui/` of a worktree with `node_modules` (the first run of the day reads cold files). CPU is user plus sys, the number
+that does not move with the load; the class limit is 120 s of wall time, about a CPU-minute for a command that uses one core.
+
+| kind | command | wall s (3 runs) | CPU s (3 runs) |
+|---|---|---|---|
+| playwright-list | `npx playwright test --list` | 1.64, 0.75, 0.88 | 2.04, 0.83, 0.85 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/paddock-ui/tsconfig.spec.json` | 3.15 (one run) | 5.89 |
+| tsc-no-emit | `npx tsc --noEmit -p projects/gallery/tsconfig.app.json`, `apps/dyno/app/tsconfig.app.json` | 1.06 to 1.10, 1.40 to 1.49 | 2.2 to 2.3, 2.9 to 3.1 |
+| eslint-files | `npx eslint` of the 3 files of `paddock-ui/chart` | 0.61, 0.35, 0.30 | 0.39, 0.32, 0.32 |
+| command-v | `sh -c 'command -v cargo-about'` | under 0.01 | under 0.01 |
+
+Not measured: a `tsc --noEmit` that type-checks a whole app with `ui/dist` built (the worktree had none, so the projects above stop at their first errors, which is the
+cheap end); a cold file cache. A kind whose cost grows past the class limit is reported by throttle on its own run, which is how a wrong declaration shows.
+
+### Queue wait of a light command, before and after
+
+The built `throttle` of this tree, a private lock folder (`THROTTLE_DIR`), `THROTTLE_SLOTS=2` as on the Mac (auto is at most 2), one long step holding the only slot
+the load allows (`sleep 45`), then a one-second command with and without `--light`, `--queue-max 20`:
+
+| command | result |
+|---|---|
+| `throttle run --light` (twice) | admitted to the quick lane after 5 s and 6 s (the first poll has no CPU-idle reading yet, so the lane waits one poll), ran |
+| `throttle run` (the control) | no slot in 20 s, exit 79 (the holder had 45 s) |
+
+`THROTTLE_SLOTS=1` has no quick lane by design (one step at a time). Under the 1-minute load limit of twice the cores the lane is closed too: a light command
+waits like any other then (ER-33), it does not run beside an overloaded machine. One run each.
+
+### A command started under a slot takes no second slot for a `./dev` entry (ER-43)
+
+Design choice: jobserver-style inheritance, which throttle already had. `throttle run` sets `THROTTLE_HELD=<run id>:<pid>` (and the legacy `HEAVY_HELD`) for its
+command; a `throttle run` below it that finds the marker with a live holder runs inside that slot (`runner::run_nested`: no ticket, no queue, no load gate), as
+GNU make's children share the parent's job tokens. It could work for the gate, and it does: the push gate's rows are `throttle run` children, and the gate
+bounds its own heavy rows by its workers (`heavy_limit`), so a nested gate does not run unbounded. The alternative (refuse to wrap such a `./dev` entry with one
+`::error::`) would make every agent re-type a command that works.
+
+Measured on this tree (`THROTTLE_DIR` private for the outer run, the rows use the shared queue with 6 other gates waiting in it):
+
+| run | result |
+|---|---|
+| `throttle run exp1 -- ./dev check --pre-push --base origin/main` (docs-only change, 6 rows passed) | the gate ended after 105.7 s; its 2 heavy rows (`conformance` paddock tests and the member audits) logged `nested run inside a held slot` with `HeldBy` the outer run and did not queue; the other rows take no slot |
+| control, outer then a `throttle run` row with `unset THROTTLE_HELD HEAVY_HELD`, `--queue-max 15` | the row waits for the slot its parent holds: exit 79 after 16 s (it would wait until the parent ended) |
+| the same with the marker | the row ran at once, the outer ended after under 1 s |
+
+So the waiting-parent case is closed for the gate and for `./dev ci run`. What was open: the marker reached the gate's rows only through the legacy `HEAVY_*` pattern of
+`child_env::PASS`, which goes when the `HEAVY_*` aliases are retired; `PASS` names `THROTTLE_HELD` now, and a test (`a_rows_child_sees_the_marker_of_the_slot_its_gate_runs_in`)
+fails without it. Not the cause of today's long waits: the shared queue had 1 slot busy and 1 free while 5 to 6 steps queued (5-minute load 16 to 20 against the
+11.9 limit of a second slot), so the waits are the load rule and the cost of the steps in front, which the light lane takes the light ones out of.
+
+### The second slot follows the 5-minute load: how long rows waited with the machine idle (2026-12-14)
+
+Source: the throttle log of the day (`throttle.2026-12-14.log`, UTC), every `throttle.admit` event of the slot lane (761 admissions) and every "waiting: the lock is held" line. The rule in tools/throttle/README.md, "Slots follow the load" (`gate::allowed_slots`): a second slot needs the **5-minute** load under 0.85 of the cores (11.9 on 14 cores) and memory for it; the 15-minute load is not read by the slot rule (it is read by nothing in admission; only the quick lane reads the 1-minute load). So the lag that holds rows is the 5-minute average, not the 15-minute one.
+
+| measure | value |
+|---|---|
+| slot admissions that day | 761, 665,839 s of queue wait in all |
+| admitted while only 1 of the 2 slots was allowed | 561 admissions, 551,727 s (83 % of all queue time) |
+| of those, 1-minute load under 8 and CPU idle at least 50 % when admitted | 86 admissions, 92,152 s waited; the longest 3,783 s (1-minute load 7.5, 5-minute 12.7, CPU idle 85 %, 57 GiB available) |
+| admissions that waited 10 minutes or more | 330; 201 of them with a 1-minute load under 12 |
+| wait lines that said "1 running, 1 of at most 2 allowed" | 1,605; in 1,073 (67 %) the CPU was at least 50 % idle with over 20 GiB available (5-minute load under 16 in 379, 16 to 30 in 605, 30 and over in 89) |
+
+Reading: most of the day the second slot was closed by the 5-minute average while the CPU was half idle and the memory free; the queue then ran one step at a time. Caveats: the figures are read at admission or at a wait line, not integrated over time; the 5-minute load includes the steps throttle itself admitted and short bursts of the other agents' non-throttle work (tests that spawn their own workers), which is what the limit is meant to see; whether two steps would have finished the day faster is not measured here (the README measured that three at once finished fewer rows than two).
+
+### Proposal (not changed): admit by free cores and memory now, not by the lagging average
+
+ER-24 says to start agents from the 15-minute load, idle CPU and free memory, never one reading; the same document says a step is admitted by the rule above. A smaller rule that reads what is free now, with the lag handled by counting instead of measuring:
+
+1. `allowed = 1 + floor(free_cores / CORES_PER_SLOT)`, capped at the setting, where `free_cores = cores * idle_now - cores_reserved_by_steps_admitted_in_the_last_ramp_seconds`. A step just admitted has not loaded the CPU yet (the lag of a load average is the same effect), so it is counted at its share (`step_threads`) until a measurement older than its start shows it.
+2. Memory as now (available after the reserve, 3 GiB a step).
+3. Keep the 5-minute load only as a brake against oscillation: a second slot that was refused is not granted on one idle sample, but on two samples a poll apart (hysteresis), and the 1-minute load over twice the cores closes it, as for the quick lane.
+4. Measure before changing: replay the day's log (the admit events carry load, idle, memory and waited seconds) against the new rule to count the slot-seconds it would have opened, then one interleaved A/B day on rows per hour (ER-28), since the README's own measurement is that a third slot lowered throughput.
+
+Common practice: make and ninja admit by a load brake (`-l`) with a job count that does not move; Bazel `--local_resources` by a resource budget. Both are budgets, not a trailing average, which matches the counting in item 1. Cost: about 1 agent-day for the rule and its model tests, 1 for the replay and the A/B day. Risk: two builds at 8 cores each while a test run of another agent is just starting; the hysteresis and the reservation are what keep that bounded.
+
+## Free-core admission: replay of 2026-12-14 (feat/throttle-free-core-admission, decision 420)
+
+Rule built (`gate::allowed_slots`, README "Slots follow the load"): the steps running keep their slots; one more opens per `cpus / 2`
+free cores (`cpus x idle`, minus `cpus / 2` for each step admitted less than `RAMP_SECS` = 20 s ago); idle is the lower of two readings a
+poll apart (a first poll opens nothing); a 5-minute load of `LOAD5_BRAKE_SHARE` (2.0) x cores or more opens nothing; memory unchanged;
+unknown readings open nothing and evict nothing. **Deviation from the approved formula `1 + floor(free_cores / CORES_PER_SLOT)`:** the
+step size is `cpus / MAX_AUTO_SLOTS` (7 of 14), not `CORES_PER_SLOT` (2.0). The count is capped at 2 and each of two steps gets 7 threads
+(ER-48), so a second step needs the half of the machine it will use; with 2.0, 2 free cores would open it. The replay compares both.
+
+Tool: `cargo run -p paddock-throttle --example replay -- <log>` (`replay.rs`: the shipped `allowed_slots_with` over the "the lock is held"
+wait lines; tests in the module). Source: `throttle.2026-12-14.log` (copied about 15:20 UTC), 900 runs admitted to a full slot, 552 with
+head-of-queue wait lines.
+
+| step size | runs waited >= 60 s | recorded wait | predicted wait | runs let in earlier | longest |
+|---|---|---|---|---|---|
+| `CORES_PER_SLOT` 2.0 | 649 | 728,016 s | 679,616 s (-6.6%) | 208 | 6,413 s to 5,882 s |
+| `cpus / 2` (7.0, shipped) | 649 | 728,016 s | 688,693 s (-5.4%) | 153 | 6,413 s to 5,946 s |
+
+Reading it: this is a floor, not the gain. A wait line is written once a minute and only while the run is the head of the queue, so a
+run is let in at its second quiet look at the earliest; runs behind others show no looks while they queue; and a run let in earlier frees
+nobody else's queue in the replay (nothing is simulated). Part of the day had a 5-minute load above the brake of 28 (the 1-minute load
+reached 170 while many agents built), where the rule keeps one step by design. So the log supports at least 5 to 7% of the recorded
+queue time; the real effect is measured by the next step.
+
+**Next step: the interleaved A/B day after this lands** (old rule against new, alternating by hour on the same machine, ER-28): queue wait
+per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; recorded here.
+
+Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
+samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
+it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).

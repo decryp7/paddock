@@ -47,111 +47,25 @@
 
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-pub mod active_apps;
-pub mod append_driver;
-pub mod audit;
-pub mod base_ref;
-pub mod cargo_target;
-pub mod check;
-pub mod check_ids;
-pub mod child_env;
-pub mod ci_build_env;
-pub mod ci_build_jobs;
-pub mod ci_dev_tool_store;
-pub mod ci_dyno_linux_units;
-pub mod ci_fleet;
-pub mod ci_host;
-pub mod ci_isolation;
-pub mod ci_job_model;
-pub mod ci_nextest_exit;
-pub mod ci_playwright_exit;
-pub mod ci_run;
-pub mod ci_runs;
-pub mod ci_rust_pin;
-pub mod ci_s3_guard;
-pub mod ci_server;
-pub mod ci_setup_rust;
-pub mod ci_setup_windows_tests;
-pub mod ci_tool;
-mod cli;
-pub mod curl_config;
+// `pub mod <name>;` for every file of src/ (and every folder with a mod.rs): written by build.rs from the file names (user decision 417,
+// ER-40), so a new module edits no list here. The one module with an attribute is declared below.
+include!(concat!(env!("OUT_DIR"), "/lib_mods.rs"));
+// The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
+// beside it, so these are declared here, plainly.
 pub mod debrief_test_setup;
-pub mod deny_policy;
 pub mod deps_cache;
-pub mod disk;
 pub mod escape;
-pub mod escape_ci;
-pub mod full_tree;
-pub mod gate_rows;
-pub mod gates;
-pub mod generators;
-pub mod git;
-pub mod git_diff;
-pub mod git_env;
 pub mod health;
-pub mod heavy_cmd;
-pub mod heavy_install;
-pub mod heavy_tool;
-pub mod hook;
-pub mod host_tests;
-pub mod http;
-pub mod input_hash;
-pub mod ipc_endpoints;
-pub mod job_outcome;
 pub mod kept_folders;
-pub mod lessons_driver;
-pub mod lists_driver;
-pub mod load;
-pub mod local_sccache;
-pub mod locks;
-pub mod locks_guard;
-pub mod log_text;
-pub mod merge_check;
 pub mod mutants_gate;
-pub mod nextest_log;
-pub mod npm_allow;
-pub mod os_placement;
-pub mod packages;
-pub mod pathfind;
-pub mod places;
-pub mod plan;
-pub mod plan_cargo_lock;
-pub mod plan_ci;
-pub mod plan_cmd;
-pub mod plan_gitea;
 pub mod plan_graph;
-pub mod plan_repo;
-pub mod plan_since;
-pub mod pr;
-pub mod pre_push;
-pub mod prerequisites;
-pub mod priority;
-pub mod process_env;
-pub mod queue;
-pub mod registers;
-pub mod release_isolation;
-pub mod repo_inputs;
 pub mod repo_model;
-pub mod repo_root;
-pub mod rules_number;
 pub mod run_scope;
 pub mod safe_remove;
-pub mod setup;
-pub mod slots;
-pub mod stop_signals;
-pub mod subject;
-pub mod test_cache;
-pub mod test_cost;
-pub mod test_features;
+// Private: its parts are `pub(crate)`, and `run` is re-exported below.
+mod cli;
 // Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
 #[cfg(all(test, unix))]
 mod test_sleeper;
-pub mod text_audits;
-pub mod throttle;
-pub mod tool_cache;
-pub mod trailers;
-pub mod wait;
-pub mod wait_lock;
-pub mod worktree;
 
 pub use cli::run;
