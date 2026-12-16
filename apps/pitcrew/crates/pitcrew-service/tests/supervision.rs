@@ -18,6 +18,7 @@ use pitcrew_core::process_track::ATTRIBUTION_SLACK;
 use pitcrew_core::protocol::{Request, Response, RunnerSnapshot, Secret};
 use pitcrew_core::time::Timestamp;
 use pitcrew_core::update::{LocalMoment, TimeOfDay, Weekday};
+use pitcrew_service::caller::{authorise, Caller};
 use pitcrew_service::launcher::OsLauncher;
 use pitcrew_service::supervisor::{Env, Msg, Supervisor};
 use pitcrew_service::work::Sources;
@@ -305,7 +306,8 @@ impl Harness {
 
     fn ask(&mut self, req: Request) -> Response {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.sup.handle(Msg::Request(Box::new(req), tx));
+        self.sup
+            .handle(Msg::Request(Box::new(authorise(req, &Caller::local()).unwrap()), tx));
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Ok(r) = rx.try_recv() {
@@ -318,7 +320,8 @@ impl Harness {
 
     fn status(&mut self) -> RunnerSnapshot {
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        self.sup.handle(Msg::Request(Box::new(Request::Status), tx));
+        self.sup
+            .handle(Msg::Request(Box::new(authorise(Request::Status, &Caller::local()).unwrap()), tx));
         match rx.try_recv().unwrap() {
             Response::Status { runners, .. } => runners.into_iter().next().unwrap(),
             other => panic!("{other:?}"),
