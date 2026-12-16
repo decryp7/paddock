@@ -104,6 +104,15 @@ pub struct WaitNote {
 /// What [`Throttle::wait_hook`] holds.
 pub type WaitHook = Arc<dyn Fn(&WaitNote) + Send + Sync>;
 
+/// The CPU idle share read in the poll in progress and in the one before it.
+#[derive(Debug, Default, Clone, Copy)]
+struct IdleHist {
+    poll: u64,
+    seen_poll: u64,
+    now: Option<f64>,
+    prev: Option<f64>,
+}
+
 /// One participant: its settings, ports, identity and log.
 pub struct Throttle {
     /// Settings.
@@ -129,6 +138,9 @@ pub struct Throttle {
     /// The lock folder's operations (the real folder; a test puts an in-memory store here).
     pub store: Arc<dyn Store>,
     seq: AtomicU64,
+    /// The number of the poll in progress ([`Acquirer::poll`] bumps it) and the CPU idle readings of this and the previous poll: the
+    /// second slot's hysteresis (user decision 420). Reading the pressure several times in one poll gives the same pair.
+    idle_hist: Mutex<IdleHist>,
 }
 
 /// What a request to run is.
@@ -147,13 +159,19 @@ pub struct Request {
     pub expected_secs: Option<f64>,
     /// The row's key in the history (`THROTTLE_ROW`: the caller's name for the row plus its workspace); `None`: no history is read or kept.
     pub row: Option<String>,
+    /// The caller declared the command light (`--light`, user decision 418): it takes a place in the quick lane like a row the history
+    /// says is quick, with no history needed.
+    pub light: bool,
 }
 
 impl Request {
-    /// Whether this row is expected to be quick: it has a history and the history says under `CHEAP_SECS`. A container run never is.
+    /// Whether this row may take a place in the quick lane: it is declared light, or it has a history that says under `CHEAP_SECS`.
+    /// A container run never is.
     pub fn is_quick(&self) -> bool {
-        self.expected_secs
-            .is_some_and(|s| s < crate::gate::CHEAP_SECS)
+        (self.light
+            || self
+                .expected_secs
+                .is_some_and(|s| s < crate::gate::CHEAP_SECS))
             && !is_container_command(&self.cmdline)
     }
 }
@@ -211,6 +229,8 @@ impl Throttle {
         pid: u32,
         say: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Throttle {
+        // The first idle reading is taken now, so the first poll already has a previous one to confirm (user decision 420).
+        let first_idle = load.idle_percent();
         Throttle {
             cfg,
             clock,
@@ -224,6 +244,10 @@ impl Throttle {
             fs_kind: Arc::new(fsinfo::of),
             store: Arc::new(RealStore),
             seq: AtomicU64::new(0),
+            idle_hist: Mutex::new(IdleHist {
+                now: first_idle,
+                ..IdleHist::default()
+            }),
         }
     }
 
@@ -713,7 +737,7 @@ impl Throttle {
     /// How many steps may run together now for `req`, and what the rule saw (for the wait line and the log). A step that is a
     /// container run counts as holding the machine alone; so does any live container holder.
     pub fn allowed(&self, req: &Request, held: &[Holder]) -> (u32, String) {
-        let p = self.pressure();
+        let p = self.pressure_of(held);
         let a = core::admission(&Inputs {
             max_slots: self.cfg.slots,
             cpus: self.cfg.cpus,
@@ -741,15 +765,50 @@ impl Throttle {
         (n, seen)
     }
 
-    /// What the machine looks like now: the load averages, the CPU idle share and the memory available.
+    /// A new poll starts: the next pressure reading is the one a poll later than the last (the idle hysteresis).
+    fn begin_poll(&self) {
+        if let Ok(mut h) = self.idle_hist.lock() {
+            h.poll += 1;
+        }
+    }
+
+    /// What the machine looks like now: the load averages, the CPU idle share (and the one of the previous poll) and the memory available.
     pub fn pressure(&self) -> Pressure {
+        self.pressure_of(&self.held_holders())
+    }
+
+    /// [`Throttle::pressure`] for holders already read: `recent_steps` counts those admitted less than `RAMP_SECS` ago (a holder whose
+    /// record is not there yet was admitted just now).
+    pub fn pressure_of(&self, held: &[Holder]) -> Pressure {
         let l = self.load.load();
+        let idle = self.load.idle_percent();
+        let (idle_now, idle_prev) = match self.idle_hist.lock() {
+            Ok(mut h) => {
+                if h.seen_poll != h.poll {
+                    h.seen_poll = h.poll;
+                    h.prev = h.now;
+                    h.now = idle;
+                }
+                (h.now.or(idle), h.prev)
+            }
+            Err(_) => (idle, None),
+        };
+        let now = self.now();
+        let recent = held
+            .iter()
+            .filter(|x| {
+                x.epoch
+                    .is_none_or(|e| now.saturating_sub(e) < crate::gate::RAMP_SECS)
+            })
+            .count();
         Pressure {
             load1: l.map(|l| l[0]),
             load5: l.map(|l| l[1]),
             load15: l.map(|l| l[2]),
-            idle: self.load.idle_percent(),
+            idle: idle_now,
             memory_mb: self.load.available_memory_mb(),
+            idle_prev,
+            recent_steps: u32::try_from(recent).unwrap_or(u32::MAX),
         }
     }
 
@@ -1197,6 +1256,7 @@ impl<'a> Acquirer<'a> {
     /// One attempt. Call again after a poll interval while it says `Waiting`.
     pub fn poll(&mut self) -> Poll {
         let h = self.h;
+        h.begin_poll();
         let name = self.req.name.clone();
         {
             if self.held.is_some() {
@@ -1287,7 +1347,7 @@ impl<'a> Acquirer<'a> {
             let held = h.held_slots();
             let cheap = h.held_cheap();
             let holders = holders_of(&held);
-            let pressure = h.pressure();
+            let pressure = h.pressure_of(&holders);
             let mut inputs = Inputs {
                 max_slots: h.cfg.slots,
                 cpus: h.cfg.cpus,

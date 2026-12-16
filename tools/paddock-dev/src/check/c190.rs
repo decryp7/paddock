@@ -108,7 +108,11 @@ impl Check for C190 {
                     "fn g(a: &Path, b: &Path) {\n    // conformance: not-a-program — a lock file, never run\n    std::fs::hard_link(a, b).unwrap();\n    let _ = e.is_hard_link();\n    let _ = \"std::fs::hard_link(a, b)\";\n}\n",
                 ),
             ],
-            expect: vec![("crates/a/src/install.rs", 3), ("crates/a/src/install.rs", 4), ("crates/a/src/install.rs", 5)],
+            expect: vec![
+                ("crates/a/src/install.rs", 3),
+                ("crates/a/src/install.rs", 4),
+                ("crates/a/src/install.rs", 5),
+            ],
         }
     }
 
@@ -135,7 +139,14 @@ impl Check for C190 {
                     )
                 };
                 findings.push(view.waiver(line, TAG).apply(site(), || {
-                    Finding::warn("C190", RULE, f, line, "`conformance: not-a-program` without a reason after the dash", FIX)
+                    Finding::warn(
+                        "C190",
+                        RULE,
+                        f,
+                        line,
+                        "`conformance: not-a-program` without a reason after the dash",
+                        FIX,
+                    )
                 }));
             }
         }

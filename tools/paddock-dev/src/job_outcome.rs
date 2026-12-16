@@ -32,14 +32,18 @@ pub enum JobOutcome {
 }
 
 impl JobOutcome {
-    /// Parses the API's `conclusion` word (empty or absent: [`JobOutcome::Unfinished`]).
+    /// Parses the API's `conclusion` word, or the `status` word of a job with none (empty, absent, `queued`, `waiting`, `in_progress`:
+    /// [`JobOutcome::Unfinished`]).
     pub fn from_api(conclusion: &str) -> JobOutcome {
         match conclusion {
             "success" => JobOutcome::Passed,
             "failure" => JobOutcome::Failed,
             "cancelled" => JobOutcome::Cancelled,
             "skipped" => JobOutcome::Skipped,
-            "" => JobOutcome::Unfinished,
+            // A job that is not done has no conclusion: Gitea lists it with the status `queued`, `waiting` or `in_progress` alone, and
+            // the job readers fall back to that word (nightly 10364: the escape monitor's own running job was read as an unknown
+            // conclusion and counted as a failure).
+            "" | "queued" | "waiting" | "in_progress" => JobOutcome::Unfinished,
             other => JobOutcome::Unknown(other.to_string()),
         }
     }
@@ -80,6 +84,15 @@ mod tests {
             assert_eq!(JobOutcome::from_api(word), outcome, "{word:?}");
             assert_eq!(outcome.as_api(), word);
         }
+    }
+
+    /// The status words of a job that is not done read as unfinished, never as an unknown conclusion (nightly 10364).
+    #[test]
+    fn the_status_words_of_a_job_that_is_not_done_are_unfinished() {
+        for word in ["queued", "waiting", "in_progress"] {
+            assert_eq!(JobOutcome::from_api(word), JobOutcome::Unfinished, "{word}");
+        }
+        assert_eq!(JobOutcome::from_api("timed_out"), JobOutcome::Unknown("timed_out".into()));
     }
 
     /// Every conclusion in the recorded job lists is one of Gitea's known words: none parses to `Unknown`.

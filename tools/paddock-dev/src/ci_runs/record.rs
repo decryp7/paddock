@@ -16,11 +16,32 @@ use crate::log_text::plain;
 use crate::wait::CurlHttp;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The server name every recording carries instead of the real one.
 pub const PLACEHOLDER_HOST: &str = "gitea.invalid";
 /// The account and owner name a recording carries.
 pub const PLACEHOLDER_OWNER: &str = "example";
+
+/// Arguments of `ci record-fixture`.
+#[derive(clap::Args)]
+pub struct RecordArgs {
+    /// The finished runs to record (ids from the runs' URLs).
+    #[arg(required = true)]
+    runs: Vec<u64>,
+    /// The folder the files are written to (create it under the test folder of the tool that reads them).
+    #[arg(long, conflicts_with = "name", required_unless_present = "name")]
+    out: Option<PathBuf>,
+    /// Record a replay shape: the files go to `tools/paddock-dev/tests/fixtures/runs/<name>/` (docs/testing/ci-replay.md).
+    #[arg(long)]
+    name: Option<String>,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = super::SERVER)]
+    server: String,
+}
 
 /// Replaces the identities in an API answer with invented values, in place. `runners` keeps one `runner-N` per real runner name
 /// across the answers of one recording, so a recording still tells two runners apart.
@@ -295,7 +316,7 @@ pub fn valid_shape(name: &str) -> bool {
 }
 
 /// The folder to write: `--out`, or the shape's folder below the repository root.
-fn out_dir(a: &super::RecordArgs) -> Result<std::path::PathBuf, paddock_cli::CliError> {
+fn out_dir(a: &RecordArgs) -> Result<std::path::PathBuf, paddock_cli::CliError> {
     use paddock_cli::CliError;
     match (&a.out, &a.name) {
         (Some(out), None) => Ok(out.clone()),
@@ -313,7 +334,7 @@ fn out_dir(a: &super::RecordArgs) -> Result<std::path::PathBuf, paddock_cli::Cli
 }
 
 /// `ci record-fixture`, against the real server.
-pub fn command(a: &super::RecordArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
+pub fn command(a: &RecordArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     let out = out_dir(a)?;
     let token = super::token()?;
     let mut http = CurlHttp;

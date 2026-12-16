@@ -843,23 +843,6 @@ adr = "0012"
 # =====================================================================================================================
 
 [[mechanism]]
-id = "release-publish-script"
-title = "Publishing a Gitea release for a tag through the API"
-canonical = "@decryp7/paddock-conformance"
-paths = ["conformance/release/publish.mjs"]
-status = "built"
-
-  [[mechanism.copy]]
-  paths = ["apps/pacenotes/scripts/release/publish.mjs"]
-  owner = "pacenotes"
-  delete_by = "pacenotes-v1.0.0"
-
-  [[mechanism.copy]]
-  paths = ["apps/sighter/scripts/release/publish.mjs"]
-  owner = "sighter"
-  delete_by = "sighter-v1.0.0"
-
-[[mechanism]]
 id = "icon-check-script"
 title = "Checking an app's icon set (sizes, formats, the family style)"
 canonical = "icons"
@@ -908,7 +891,7 @@ status = "built"
   note = "Byte-identical to the canonical."
 
   [[mechanism.copy]]
-  paths = ["scripts/svg-drift.mjs"]
+  paths = ["tools/paddock-dev/src/svg_drift.rs"]
   symbols = ["text:EXPORT_ARGS"]
   owner = "paddock"
   delete_by = "v0.5.0"

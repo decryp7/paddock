@@ -961,6 +961,7 @@ mod tests {
         let f = SecretFile::new(d.path().join("admin.key"));
         f.write(&s("pw_x")).unwrap();
         let other = d.path().join("kept");
+        // conformance: not-a-program — a key file the test links to prove the read refuses it, never run
         fs::hard_link(f.path(), &other).unwrap();
         let e = f.read().unwrap_err().to_string();
         assert!(e.contains("more than one name"), "{e}");

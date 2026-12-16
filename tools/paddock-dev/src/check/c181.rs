@@ -518,7 +518,8 @@ mod tests {
 
     #[test]
     fn every_assert_macro_and_both_sides_of_an_equality_count() {
-        let t = "fn t() {\n    assert_eq!(is_held_now(&p), false);\n    assert_ne!(true, is_locked(&p));\n    debug_assert!(is_held(&p));\n}\n";
+        let t =
+            "fn t() {\n    assert_eq!(is_held_now(&p), false);\n    assert_ne!(true, is_locked(&p));\n    debug_assert!(is_held(&p));\n}\n";
         assert_eq!(lines(t, true).len(), 3);
     }
 
@@ -571,7 +572,10 @@ mod tests {
         let got: Vec<(usize, String)> = lines(t, true);
         assert_eq!(
             got,
-            vec![(5, "drop(builder) then try_hit()".to_string()), (9, "drop(holder) then evict()".to_string())]
+            vec![
+                (5, "drop(builder) then try_hit()".to_string()),
+                (9, "drop(holder) then evict()".to_string())
+            ]
         );
     }
 
