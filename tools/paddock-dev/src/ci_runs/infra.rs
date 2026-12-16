@@ -36,10 +36,6 @@ pub const VERDICT_STEP: &str = "release-verdict";
 pub const FOLLOW_ON_WHAT: &str =
     "it only reports the failure of another job of the run, which was an infra fault (the release verdict after a failed bundle job)";
 
-/// What a job Gitea marked failed against its own log is called in a report (user decision 388): the readers report it as not measured
-/// when no result record proves the job passed, with one rerun of that job alone as the next step.
-pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log";
-
 /// What the one rule calls its fault.
 pub const SERVER_WHAT: &str = "infra: server (the job has no failed test and no failure of its own: it never ran, ran no step, or failed only in an upload or a runner step)";
 
@@ -293,7 +289,6 @@ mod tests {
     fn a_failed_job_whose_log_ends_job_succeeded_with_no_failed_step_is_a_state_mismatch() {
         let j = with_skips(&["Install", "Windows only", "Lint"], &[], &["Windows only"]);
         assert!(state_mismatch(&j, Some(&succeeded())));
-        assert!(STATE_MISMATCH_WHAT.starts_with("infra: Gitea state disagrees with the log"));
     }
 
     /// Run 10144's `app dyno (ubuntu-latest, e2e-1)`: no log, and every step the server lists took no time at all (nothing ran).

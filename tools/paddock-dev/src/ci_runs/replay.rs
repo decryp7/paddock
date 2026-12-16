@@ -938,6 +938,44 @@ const INFRA_SHAPES: &[InfraShape] = &[
     },
 ];
 
+/// Decision 438: the verdict readers and rule 54 give one answer for a server fault. For each recorded shape of Gitea's state against its
+/// log, rule 54 reads `infra: server`; the verdict reader (`job_record::lost_report`) either names exactly that fault with the same next step
+/// (a whole-run rerun, never a pass) or, when the job's own result record proves it green (run 10149, decision 172), proves the report lost.
+#[test]
+fn the_verdict_readers_and_rule_54_give_the_same_answer_for_each_recorded_server_fault() {
+    use super::job_record::{Lost, lost_report};
+    for (name, run, named) in [("gitea-state-log-succeeded", 10149u64, false), ("gitea-state-no-log", 10144, true)] {
+        let mut f = serve(name);
+        let read = super::rule54::read_run(&mut client(&mut f), run).unwrap();
+        assert_eq!(read.failed.len(), 1, "{name}: {:?}", read.failed);
+        let fault = read.failed[0].fault.to_string();
+        assert!(fault.starts_with("infra: server"), "{name}: {fault}");
+        let (info, job, log) = {
+            let mut c = client(&mut f);
+            let info = c.run(run).unwrap().unwrap();
+            let job = c
+                .timed_jobs(run)
+                .unwrap()
+                .unwrap()
+                .into_iter()
+                .find(|j| j.id == read.failed[0].id)
+                .unwrap();
+            let log = c.log(job.id).unwrap();
+            (info, job, log)
+        };
+        let l = lost_report(&mut client(&mut f), &info, info.run_attempt.max(1), &job, log.as_deref());
+        match (&l, named) {
+            (Some(Lost::NotMeasured(w)), true) => {
+                assert!(w.starts_with(&fault), "{name}: the reader names `{fault}`: {w}");
+                assert!(w.contains("rerun the whole run once"), "{name}: {w}");
+                assert!(!w.contains("alone"), "{name}: no per-job rerun is named: {w}");
+            }
+            (Some(Lost::Proven(note)), false) => assert!(note.contains("report lost"), "{name}: {note}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
 #[test]
 fn a_recorded_run_that_failed_for_the_servers_own_fault_names_it_infra_and_nothing_else() {
     for shape in INFRA_SHAPES {
