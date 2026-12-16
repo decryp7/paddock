@@ -133,6 +133,14 @@ pub enum Notice {
         /// The folder probed.
         dir: String,
     },
+    /// A run failed only on `infra: server` faults and `ci rule54` is rerunning it as a whole (user decision 438): the same channel as the
+    /// other watches, sent by the reader that found it.
+    InfraServer {
+        /// The run.
+        run: u64,
+        /// The failed jobs' names.
+        jobs: Vec<String>,
+    },
     /// The CI storage (artifact reads, the CI cache store) is slow or failing: what the readings said.
     StorageBad {
         /// The readings that were over the limit or failed, in words.
@@ -158,6 +166,13 @@ impl Notice {
             Notice::DiskBack { dir } => (
                 "Paddock: dev disk access back".into(),
                 format!("The dev disk is readable and writable again ({dir})."),
+            ),
+            Notice::InfraServer { run, jobs } => (
+                "Paddock: CI server fault, run rerun".into(),
+                format!(
+                    "Run {run} failed only on infra: server ({}): rule 54 reruns the whole run once. If it fails again, check Gitea and the NAS.",
+                    jobs.join(", ")
+                ),
             ),
             Notice::StorageBad { detail } => (
                 "Paddock: CI storage slow or failing".into(),
@@ -521,6 +536,7 @@ impl Probe<'_> {
                 }
                 Notice::StorageBad { .. } => next.storage_bad = false,
                 Notice::StorageBack => next.storage_bad = true,
+                Notice::InfraServer { .. } => {}
                 Notice::Back { .. } => {}
             }
         }

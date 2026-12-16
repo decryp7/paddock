@@ -633,10 +633,10 @@ measured>` to `~/Library/Application Support/paddock-runner-health/storage-laten
 can be read after the fact. `runner-health` exits 5 while the storage is bad. Nothing needs to be re-installed: the plist runs the same
 command; update the checkout it runs from to a commit that has this change. Review date: 2027-01-15 (delete it if it caught nothing real).
 
-The matching readers: a job that failed only in its artifact upload step with `Failed to CreateArtifact` and `Request timeout` in its
-log is `infra: storage`, and a matrix job that Gitea never expanded (no runner, no step, its name still `${{ matrix.` ...) is
-`infra: gitea matrix outputs` (`tools/paddock-dev/src/ci_runs/infra.rs`); `ci rule54` reruns each once and `ci triage` names them, neither
-is ever a pass.
+The matching reader is one rule (user decision 438, `tools/paddock-dev/src/ci_runs/infra.rs`): a failed job with no job-owned failure
+evidence (never ran, ran no step, or failed only in an upload or runner step; no failed test, no step with its own error) is
+`infra: server`. `ci rule54` reruns the whole run once, plan job included, tells you through the runner-health notice and notifier, and
+`ci triage` names it; it is never a pass. It replaced the recognisers of runs 9795, 10149, 10237, 10396/10398 and 10400.
 
 #### Detailed privacy (TCC) logging, to find out why access is lost
 

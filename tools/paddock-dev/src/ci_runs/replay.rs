@@ -546,12 +546,12 @@ const SHAPES: &[Shape] = &[
         run: 10237,
         asking: None,
         touched: Touch::Nothing,
-        on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        on_scope: V::NotMeasured("ended without its summary"),
         on_line: V::Red(None, "plan verdict: complete="),
-        on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        on_landing: V::NotMeasured("ended without its summary"),
         reuse: None,
         trial: None,
-        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the red names the runner (`runners.json` is the fake runners API)",
+        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the verdict readers grade it as before (a cut nextest log is not measured); the rule 54 reader calls it `infra: server` from the log alone (`runners.json` is no longer read)",
     },
     Shape {
         name: "gitea-state-log-succeeded",
@@ -901,15 +901,39 @@ struct InfraShape {
 /// The infra shapes. Add one when a new fault of the server is recognised in `ci_runs::infra`.
 const INFRA_SHAPES: &[InfraShape] = &[
     InfraShape {
+        name: "runner-lost",
+        run: 10237,
+        failed: &[("app spotter (windows-latest)", "infra: server")],
+        why: "case of the one rule (decision 438): the runner went away, the log stops inside the test step with no failure line",
+    },
+    InfraShape {
+        name: "teardown-stall",
+        run: 9837,
+        failed: &[("ui (", "infra: server")],
+        why: "case of the one rule: every step passed and the log ends at the container clean-up",
+    },
+    InfraShape {
+        name: "gitea-state-log-succeeded",
+        run: 10149,
+        failed: &[("crate (ubuntu-latest, 1/3)", "infra: server")],
+        why: "case of the one rule: the log ran clean to `Job succeeded` and Gitea closed steps as failed minutes later",
+    },
+    InfraShape {
+        name: "gitea-state-no-log",
+        run: 10144,
+        failed: &[("app dyno (ubuntu-latest, e2e-1)", "infra: server")],
+        why: "case of the one rule: no log and every step took no time (nothing ran)",
+    },
+    InfraShape {
         name: "infra-storage-createartifact",
         run: 10398,
-        failed: &[("rust tests", "infra: storage"), ("end-to-end (shard 3/4)", "real")],
+        failed: &[("rust tests", "infra: server"), ("end-to-end (shard 3/4)", "real")],
         why: "debrief rule 54 on train bq (2026-12-15, NAS disk rebuild): `rust tests` passed its tests and failed only at `Test report (JUnit)`, whose action's CreateArtifact timed out five times (a step not named like an upload); beside it the e2e shard failed for real (the live-tail FLAKY), which no rerun of the storage fault explains",
     },
     InfraShape {
         name: "infra-matrix-outputs",
         run: 10400,
-        failed: &[("app ${{ matrix.app }}", "infra: gitea matrix outputs")],
+        failed: &[("app ${{ matrix.app }}", "infra: server")],
         why: "pitwall-release's gates on train bq: the plan job succeeded at 15:14:19Z and the matrix job `app ${{ matrix.app }} (...)` failed at the same second with no runner, no step, no log and an epoch start (Gitea expanded the deferred matrix from outputs that were not all stored yet); `gates`, the caller, fails with it and is not a job of its own",
     },
 ];
