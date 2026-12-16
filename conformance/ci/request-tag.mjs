@@ -132,6 +132,13 @@ export async function runChecks({ tag, sha, read, git, verdict, dryRun = false }
     // An app's tag names the app: the deciding run must have planned it (docs/ci-active-apps.toml; `./dev ci verdict --app`).
     return `${wf} full run ${checkVerdict(await verdict(wf, sha, parsed.app))}`;
   });
+  // A product app's tag needs its full rule 54 on exactly this commit (user decision 431): while the foundation phase builds only the demos
+  // in a train, nothing else has built the app's installers on the commit, so its own release workflow must have a full green run on it.
+  // An app whose gate workflow is its release workflow (Debrief's debrief.yml) is checked above already.
+  const release = parsed.app && `${parsed.app}-release.yml`;
+  if (release && read(`.gitea/workflows/${release}`) != null && release !== gateWorkflow(parsed.app, read)) {
+    await step(`full rule 54 of ${parsed.app} on exactly this commit`, async () => `${release} full run ${checkVerdict(await verdict(release, sha, parsed.app))}`);
+  }
   return results;
 }
 

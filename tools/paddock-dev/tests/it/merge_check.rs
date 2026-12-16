@@ -1052,26 +1052,37 @@ fn a_file_found_only_by_the_moved_test_search_that_does_not_parse_is_skipped_not
 #[test]
 fn findings_print_one_line_each_and_json_keeps_them_structured() {
     let r = stale_tree_merge("Merge feature");
-    let (code, out) = r.check(&["HEAD"]);
-    assert_eq!(code, 5, "{out}");
-    let lines: Vec<&str> = out.lines().collect();
-    assert!(lines[0].starts_with("error: merge check: "), "{out}");
-    assert!(
-        lines
-            .iter()
-            .filter(|l| l.contains("[backwards]"))
-            .all(|l| l.starts_with("  [backwards] ")),
-        "{out}"
-    );
+    // The findings themselves, typed: their kind, subject and detail come from the structured answer.
     let (code, out) = r.check(&["HEAD", "--json"]);
     assert_eq!(code, 5, "{out}");
     let json = out.lines().find(|l| l.starts_with('{')).unwrap();
     let v: serde_json::Value = serde_json::from_str(json).unwrap();
     assert_eq!(v["ok"], false);
     assert_eq!(v["kind"], "findings");
-    assert_eq!(v["findings"][0]["kind"], "backwards");
-    assert_eq!(v["findings"][0]["subject"], "src/a.txt");
-    assert!(v["findings"][0]["detail"].as_str().is_some());
+    let found = v["findings"].as_array().unwrap();
+    assert_eq!(found[0]["kind"], "backwards");
+    assert_eq!(found[0]["subject"], "src/a.txt");
+    assert!(found[0]["detail"].as_str().is_some());
+    // The printed answer is only those findings formatted: one indented line each, and the same text in the one `::error::` line, which
+    // names kind, path and reason and not only a count (ER-27). Each expected line is built from the typed fields and compared whole.
+    let (code, out) = r.check(&["HEAD"]);
+    assert_eq!(code, 5, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("error: merge check: "), "{out}");
+    let error = lines.iter().find(|l| l.starts_with("::error::")).expect("an error line");
+    for f in found {
+        let cause = format!(
+            "[{}] {}: {}",
+            f["kind"].as_str().unwrap(),
+            f["subject"].as_str().unwrap(),
+            f["detail"].as_str().unwrap()
+        );
+        assert!(
+            lines.contains(&format!("  {cause}").as_str()),
+            "{cause} is printed as one indented line: {out}"
+        );
+        assert!(error.contains(&cause), "{cause} is in the error line: {out}");
+    }
 }
 
 #[test]
@@ -1775,6 +1786,70 @@ fn a_reland_by_revert_of_revert_does_not_warn() {
     let (code, text) = r.check(&["--branch", "member", "--target", "main", "--no-generators"]);
     assert_eq!(code, 0, "{text}");
     assert!(!text.contains(WARNING), "{text}");
+}
+
+/// main merges `feat/x` (M) and reverts it (R); `feat/x` then gets a new commit, as `feat/e2e-prod-build-all` did after train bp's
+/// revert 808b0186e. A plain merge of it brings only that new commit: the revert stays in force and the work is lost without a word.
+/// Returns the repository (on main) and R.
+fn own_merge_reverted() -> (Repo, String) {
+    let r = Repo::new();
+    r.write("base.txt", "base\n");
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "feat/x"]);
+    r.write("x.txt", "x\n");
+    r.commit("feat: x");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x"]);
+    let m = r.git(&["rev-parse", "HEAD"]);
+    let revert = revert_merge(&r, &m);
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("x2.txt", "x2\n");
+    r.commit("feat: x again");
+    r.git(&["checkout", "-q", "main"]);
+    (r, revert)
+}
+
+const OWN_ARGS: [&str; 5] = ["--branch", "feat/x", "--target", "main", "--no-generators"];
+
+#[test]
+fn a_member_whose_own_merge_the_target_reverted_is_refused_without_a_reland() {
+    let (r, revert) = own_merge_reverted();
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 5, "a plain merge would keep the revert in force: {text}");
+    let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(errors[0].contains(&revert[..9]), "names the revert: {text}");
+    assert!(
+        errors[0].contains("merge member") && errors[0].contains("--reland"),
+        "names the command: {text}"
+    );
+}
+
+#[test]
+fn a_member_that_re_applied_the_revert_passes() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("reapply.txt", "x is back\n");
+    r.commit(&format!("revert: reapply x\n\nThis reverts commit {revert}.\n"));
+    r.git(&["checkout", "-q", "main"]);
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("::error::"), "{text}");
+}
+
+#[test]
+fn a_train_merge_that_names_the_reland_passes_and_one_that_does_not_is_refused() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge feat/x into main", "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{text}");
+    assert!(text.contains("::error::") && text.contains(&revert[..9]), "{text}");
+    r.git(&["reset", "-q", "--hard", "HEAD^"]);
+    let msg = format!("Merge feat/x into main\n\nPaddock-Member: feat/x\nPaddock-Reland: {revert}\n");
+    r.git(&["merge", "-q", "--no-ff", "-m", &msg, "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 0, "named in the trailer, so the merge is accepted: {text}");
+    assert!(!text.contains("::error::"), "{text}");
 }
 
 #[test]

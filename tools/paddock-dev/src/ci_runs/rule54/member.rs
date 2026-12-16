@@ -12,7 +12,7 @@
 //! line past merges of main (or of the train it joins), the rule the trials use ([`chain`]), and the plan is read from the plan base
 //! ([`plan_base`]).
 
-use super::{AtRev, Target, active_apps, reached_apps, release_workflows};
+use super::{AtRev, Target, active_apps, reached_apps, release_workflows_in_phase};
 use crate::git::Git;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,7 +147,7 @@ fn tree_facts(git: &Git, head: &str) -> Result<TreeFacts, String> {
         .map(|t| t.trim().to_string())
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
     let src = AtRev { git, rev: full.clone() };
-    let release = release_workflows(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
+    let release = release_workflows_in_phase(&src).map_err(|e| format!("the release workflows could not be read ({e})"))?;
     let active = active_apps(&src)?;
     Ok((full, release, active))
 }
@@ -194,5 +194,5 @@ fn release_at(root: &Path, head: &str) -> Result<BTreeMap<String, Target>, Strin
         .text(&["rev-parse", "--verify", &format!("{head}^{{commit}}")])
         .map(|t| t.trim().to_string())
         .map_err(|e| format!("the member's head could not be read ({e})"))?;
-    release_workflows(&AtRev { git: &git, rev: full })
+    release_workflows_in_phase(&AtRev { git: &git, rev: full })
 }
