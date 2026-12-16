@@ -853,6 +853,10 @@ Options:
           Notify when a runner has been offline for more than this many minutes [default: 10]
       --state <STATE>
           The state file (default: `~/Library/Application Support/paddock-runner-health/state.json`)
+      --repo <REPO>
+          The repository whose artifacts the storage watch reads [default: decryp7/paddock]
+      --storage-limit-secs <STORAGE_LIMIT_SECS>
+          Notify when one CI storage reading takes longer than this many seconds (a hang detector: docs/benchmarks.md, "CI storage watch") [default: 20]
   -h, --help
           Print help
 

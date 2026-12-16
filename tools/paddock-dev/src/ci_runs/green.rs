@@ -561,8 +561,14 @@ pub fn read_failures(
             }
             Some(Lost::Failing(why)) => red.push(why),
             Some(Lost::NotMeasured(why)) => unread.push(why),
+            // A runner that lost its disk access (user decision 421): the red says so, "infra: runner lost disk access" (it is still red;
+            // the train tools rerun that job alone once, `ci rule54`). Read from the job's own log by the one classifier (`infra::classify`).
             None => {
                 let log = read.as_ref().ok().and_then(|l| l.as_deref());
+                if let fault @ super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT) = super::infra::classify(j, log) {
+                    red.push(format!("job {:?}: {fault}", j.name));
+                    continue;
+                }
                 failed.push(FailedJob {
                     name: j.name.clone(),
                     id: j.id,
