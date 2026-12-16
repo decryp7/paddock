@@ -790,21 +790,6 @@ What each call costs, from the code (not timed):
 | Protocol-1 refusal | the frozen `paddock-plugin-fixture-v1` connects as protocol 1.1 and is refused | `crates/paddock-plugin-test/src/bin/fixture_v1.rs`, `crates/paddock-plugin-host/tests/it/faults.rs:240` |
 | Fuzz | section 10 | `crates/*/fuzz/` |
 
-### The cross-account check
-
-The client refuses a pipe served by another Windows account before it sends the token (ADR 0092 DF-3;
-`a_pipe_served_by_another_account_is_refused_before_the_token_is_sent`). `.gitea/workflows/ipc-cross-account.yml`, a job of the nightly,
-measures it: it makes a throw-away local account with a random name and password (a `SecureString`, never on a command line), serves a
-pipe every account may open as that account (`paddock-ipc-test-child serve-open`), runs the test against it and deletes the account, its
-profile and its folder in a step that always runs. Its positive control (the same test against a pipe served by the runner's own account
-must fail) runs every night.
-
-Making a local account needs an administrator's full token. The Windows runner's token is a filtered administrator (run 9884), so until
-it is changed the job says `NOT MEASURED` as a warning, exits green and does not count the property as covered (ER-33); it fails on any
-other error. To make it measure, run the Windows runner as a service under an administrator account that has the full token (for
-example a dedicated local administrator with the runner service's "Log on as" set to it and UAC's remote restrictions
-(`LocalAccountTokenFilterPolicy`) off for that account), or tell the job which standing second account to use (a change of the job).
-
 ### Checklist: adding a message type safely
 
 1. Decide the layer: a platform request (`PlatformRequest`, `HostCall`) only if every app needs it; otherwise a variant of

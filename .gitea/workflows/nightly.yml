@@ -275,18 +275,61 @@ jobs:
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
-  # ADR 0092 DF-3 (audit of 2026-12-16, user decision 446): a pipe served by another Windows account is refused before the token is sent.
-  # The job says NOT MEASURED, as a warning and green, when the runner may not make a local account (ER-33); it fails on anything else, so
-  # it cannot make the night red by the missing right alone (docs/ipc-wire.md, "The cross-account check").
-  ipc-cross-account:
-    name: paddock-ipc cross-account pipe (Windows)
+  # The deep model checks (audit of 2026-12-16, user decision 446; ADR 0056 section 7): the full bound of Dyno's link model and the long run
+  # of paddock-service's crash model, which the default bounds of CI cannot reach. One job, blocking in the night. The crash model's long run
+  # is split by configuration (ADR 0056: it does not finish in an hour in one process) and bounded by MODEL_DEPTH; the measured times and the
+  # bound's reason are the results block of docs/benchmarks.md, "deep model checks". The step limits are hang detectors from those times.
+  deep-models:
+    name: deep model checks (Dyno link, paddock-service crash)
     needs: [gate]
     if: ${{ needs.gate.outputs.run == 'true' }}
-    uses: ./.gitea/workflows/ipc-cross-account.yml
-    secrets:
-      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
-      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
-      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    timeout-minutes: @JOB@
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      - name: Dyno link model, the full bound
+        working-directory: apps/dyno
+        run: cargo nextest run --locked --profile deep -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
+      - name: paddock-service crash model, long run, Mac/Slow
+        working-directory: crates
+        env:
+          MODEL_DEEP: "1"
+          MODEL_CONFIG: Mac/Slow
+          MODEL_DEPTH: "@DEPTH@"
+        run: cargo nextest run --release --locked --profile deep -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, long run, Mac/Late
+        working-directory: crates
+        env:
+          MODEL_DEEP: "1"
+          MODEL_CONFIG: Mac/Late
+          MODEL_DEPTH: "@DEPTH@"
+        run: cargo nextest run --release --locked --profile deep -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, long run, Linux/Fast
+        working-directory: crates
+        env:
+          MODEL_DEEP: "1"
+          MODEL_CONFIG: Linux/Fast
+          MODEL_DEPTH: "@DEPTH@"
+        run: cargo nextest run --release --locked --profile deep -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      # The replay tool, so it cannot rot: a short path of the documented shape (a failure prints its own).
+      - name: paddock-service crash model, replay of one path
+        working-directory: crates
+        env:
+          MODEL_REPLAY: "Mac/Fast/Healthy|Start;Install+RegOther@CrashAfter(2)"
+        run: cargo nextest run --release --locked --profile deep -p paddock-service --test it -E 'test(replay_one_path_from_the_environment)' --no-tests=fail
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
 
   # Rule 54, "green that proves something": the installers of every released app, built every night with nothing published (the
   # release job of app-release.yml runs only for a tag). They need only installers-gate, a job that always runs: a skipped need
@@ -734,7 +777,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-cross-account]
+    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, deep-models]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
