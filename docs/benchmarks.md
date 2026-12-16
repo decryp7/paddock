@@ -122,10 +122,13 @@ uses it, results in
   | paddock-service `Linux/Fast` | `MODEL_DEPTH=5` | 176,291 (116,920 left unexpanded) | one violation kind | 14.3 s |
 
 - **Read:** Dyno's full bound is cheap, so the nightly runs it under the `ci` profile's own limits (about 9 times the measured time). paddock-service's long run
-  reaches the model's 400,000-state ceiling from depth 6 on (it never reaches a fixed point), and at depth 5, a partial check, every configuration finds
-  violations that `KNOWN_FAILING` does not list ("a resume completed and its marker is still pending"; on `Slow` and `Late` also "the record says this version is
-  registered but the OS holds another registration"). `KNOWN_FAILING` may only shrink (ER-46), so the paddock-service run is not in the nightly until the state-key redesign
-  (decision 471) and the two findings are dealt with. The run now prints `PARTIAL: <states> states explored, <n> left unexpanded` for a depth-bounded run and never "finished".
+  reaches the model's 400,000-state ceiling from depth 6 on (it never reaches a fixed point), and at depth 5, a partial check, the configurations find
+  two violation kinds ("a resume completed and its marker is still pending" on all three; "the record says this version is registered but the OS holds another
+  registration" on `Slow` and `Late`). The nightly's `ipc-endpoints` job runs the three depth-5 configurations as steps (`Mac/Slow`, `Mac/Late`, `Linux/Fast`;
+  `MODEL_DEEP=1 MODEL_DEPTH=5`, `--release`, the `ci` profile). The limit is an override in `crates/.config/nextest.toml`: 30 s periods, stopped after 12 (360 s), 11 times the slowest measured
+  time (32.5 s) and a hang detector, not a speed limit (ER-12). Both kinds are in `KNOWN_FAILING` with an owner and a removal date (2026-12-23); a run after that date fails. The run prints
+  `PARTIAL: <states> states explored, <n> left unexpanded` and never "finished", and a partial run cannot judge an entry fixed. The `[[ignored]]` entry of `docs/gates.toml` is gone: the full run (to a fixed
+  point) waits for the state-key redesign (decision 471).
 
 
 ### 2026-12-12, Dyno's Chromium e2e leg on the dev server and on the production build (feat/e2e-prod-build-all, user decision 389)

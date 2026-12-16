@@ -815,16 +815,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "crates/paddock-service/tests/it/model.rs"
-tests = ["the_crash_model_explores_the_configuration_named_in_the_environment", "replay_one_path_from_the_environment"]
-gate = "not-gated"
-reason = "model-check depth knobs (MODEL_DEPTH, MODEL_DEEP, MODEL_REAL_CRASHES): the default depth runs in CI, the deep and real-crash runs are by hand"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "crates/paddock-slots/tests/it/holder.rs"
 tests = ["killed_holder_child"]
 gate = "not-gated"

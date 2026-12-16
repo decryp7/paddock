@@ -72,8 +72,8 @@ jobs:
   # Also the deep model checks of the audit of 2026-12-16 (user decisions 446 and 471): Dyno's link model at its full bound, 1.08 M states in 6.9 s of
   # test time in a debug build (docs/benchmarks.md, "deep model checks"), so the `ci` profile's own limits are its hang detector. It is a step of this job
   # and not a job of its own: a new job's container image is one more site of the project's server in this file, and the count of
-  # conformance/c186-allow.json may only shrink (ER-46). paddock-service's long run is not here: its depth-bounded form finds violations KNOWN_FAILING
-  # does not list, and unbounded it hits the state ceiling (benchmarks.md). The job is a need of the green night.
+  # conformance/c186-allow.json may only shrink (ER-46). paddock-service's depth-5 model runs are here (three steps, partial checks); its unbounded run is not: it hits the state ceiling and
+  # waits for the state-key redesign (decision 471, benchmarks.md). The job is a need of the green night.
   ipc-endpoints:
     name: endpoint register (C102) and the deep model checks
     needs: [gate]
@@ -97,6 +97,22 @@ jobs:
       - name: Dyno link model, the full bound
         working-directory: apps/dyno
         run: cargo nextest run --locked --profile ci -p dyno-app --lib --run-ignored only -E 'test(the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound)' --no-tests=fail
+      # paddock-service's crash model at MODEL_DEPTH=5: a PARTIAL check (every state reached is checked, the deeper ones are not expanded, no fixed point;
+      # the run prints how many it left). Depth 6 and up reach the 400,000-state ceiling (docs/benchmarks.md, "deep model checks"). One step per
+      # configuration, a release build, the limit from crates/.config/nextest.toml (11x the slowest measured time). The bugs it finds are listed in
+      # KNOWN_FAILING (tests/it/model.rs) with an owner and a removal date; a kind not listed fails the step.
+      - name: paddock-service crash model, depth 5 (Mac/Slow)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Slow, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, depth 5 (Mac/Late)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Mac/Late, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
+      - name: paddock-service crash model, depth 5 (Linux/Fast)
+        working-directory: crates
+        env: { MODEL_DEEP: '1', MODEL_CONFIG: Linux/Fast, MODEL_DEPTH: '5' }
+        run: cargo nextest run --locked --release --profile ci -p paddock-service --test it -E 'test(the_crash_model_explores_the_configuration_named_in_the_environment)' --no-tests=fail
 
   ci:
     name: everything
