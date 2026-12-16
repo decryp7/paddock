@@ -130,7 +130,12 @@ mod tests {
 
     #[test]
     fn the_flip_commit_is_the_version_that_took_the_report_only_entry_out() {
-        let versions = [v("a1", &[]), v("b2", &["C172", "C189"]), v("c3", &["C172", "C189", "C190"]), v("d4", &["C190"])];
+        let versions = [
+            v("a1", &[]),
+            v("b2", &["C172", "C189"]),
+            v("c3", &["C172", "C189", "C190"]),
+            v("d4", &["C190"]),
+        ];
         let flips = flip_commits(&versions);
         assert_eq!(flips.get("C172").map(String::as_str), Some("d4"));
         assert_eq!(flips.get("C189").map(String::as_str), Some("d4"));
@@ -161,7 +166,10 @@ mod tests {
         );
         assert_eq!(asked, ["flip", "land1"], "the later landing is never asked");
         // the flip commit's own green run wins
-        assert!(matches!(derive(&c(&["flip", "l"]), &mut |_| Seen::Green(7)), FirstGreen::Run { run: 7, .. }));
+        assert!(matches!(
+            derive(&c(&["flip", "l"]), &mut |_| Seen::Green(7)),
+            FirstGreen::Run { run: 7, .. }
+        ));
     }
 
     #[test]
@@ -171,7 +179,10 @@ mod tests {
         assert_eq!(nm, FirstGreen::NotMeasured("GITEA_TOKEN is not set".into()));
         assert!(nm.line().starts_with("not measured: "));
         let none = derive(&c, &mut |_| Seen::NotGreen);
-        assert!(matches!(&none, FirstGreen::NotMeasured(w) if w.contains("complete green CI run")), "{none:?}");
+        assert!(
+            matches!(&none, FirstGreen::NotMeasured(w) if w.contains("complete green CI run")),
+            "{none:?}"
+        );
         assert!(matches!(derive(&[], &mut |_| Seen::Green(1)), FirstGreen::NotMeasured(_)));
         // a later green run still wins over an earlier unreadable one
         let mut n = 0;

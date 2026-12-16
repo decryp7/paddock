@@ -27,14 +27,18 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             Ok(l) => candidates.extend(l),
             Err(why) => return gates::first_green::FirstGreen::NotMeasured(format!("the landings of {flip} cannot be listed ({why})")),
         }
-        gates::first_green::derive(&candidates, &mut |sha| {
-            match crate::ci_runs::landing_verdict(crate::ci_runs::SERVER, crate::ci_server::REPO, "ci.yml", sha, &root) {
-                crate::ci_runs::verdict::Verdict::Green { run } | crate::ci_runs::verdict::Verdict::GreenWithFixItems { run, .. } => {
-                    gates::first_green::Seen::Green(run)
-                }
-                crate::ci_runs::verdict::Verdict::Red { .. } => gates::first_green::Seen::NotGreen,
-                crate::ci_runs::verdict::Verdict::NotMeasured(why) => gates::first_green::Seen::NotMeasured(why),
+        gates::first_green::derive(&candidates, &mut |sha| match crate::ci_runs::landing_verdict(
+            crate::ci_runs::SERVER,
+            crate::ci_server::REPO,
+            "ci.yml",
+            sha,
+            &root,
+        ) {
+            crate::ci_runs::verdict::Verdict::Green { run } | crate::ci_runs::verdict::Verdict::GreenWithFixItems { run, .. } => {
+                gates::first_green::Seen::Green(run)
             }
+            crate::ci_runs::verdict::Verdict::Red { .. } => gates::first_green::Seen::NotGreen,
+            crate::ci_runs::verdict::Verdict::NotMeasured(why) => gates::first_green::Seen::NotMeasured(why),
         })
     };
     Flow::Report(gates::command::list(

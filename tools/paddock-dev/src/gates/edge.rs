@@ -272,7 +272,13 @@ pub fn landings_after(root: &Path, flip: &str, base: &str, limit: usize) -> Resu
     let out = Real
         .run(
             "git",
-            &["rev-list", "--first-parent", "--reverse", "--ancestry-path", &format!("{flip}..{tip}")],
+            &[
+                "rev-list",
+                "--first-parent",
+                "--reverse",
+                "--ancestry-path",
+                &format!("{flip}..{tip}"),
+            ],
             root,
             None,
         )
@@ -630,7 +636,14 @@ mod tests {
         use crate::gates::first_green::flip_commits;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let ident = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+        let ident = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
         let commit = |msg: &str| git(root, &[&ident[..], &["commit", "-q", "--allow-empty", "-am", msg]].concat());
         git(root, &["init", "-q", "-b", "main"]);
         std::fs::create_dir_all(root.join("docs")).unwrap();
@@ -648,7 +661,11 @@ mod tests {
         commit("chore: two");
         commit("chore: three");
         let versions = register_history(root, "main").unwrap();
-        assert_eq!(flip_commits(&versions).get("C900"), Some(&flip), "the commit that removed the entry");
+        assert_eq!(
+            flip_commits(&versions).get("C900"),
+            Some(&flip),
+            "the commit that removed the entry"
+        );
         let land = landings_after(root, &flip, "main", 2).unwrap();
         assert_eq!(land.len(), 2, "capped: {land:?}");
         let all = landings_after(root, &flip, "main", 10).unwrap();

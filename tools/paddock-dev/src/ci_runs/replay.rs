@@ -1654,6 +1654,9 @@ fn a_flipped_checks_first_green_run_is_derived_from_a_recorded_landing_run() {
     );
     let mut hidden = serve_edited(shape.name, &|runs| runs.clear());
     let got = derive(&candidates, &mut |sha| ask(&mut hidden, sha));
-    assert!(matches!(got, FirstGreen::NotMeasured(_)), "no run is named when none can be read: {got:?}");
+    assert!(
+        matches!(got, FirstGreen::NotMeasured(_)),
+        "no run is named when none can be read: {got:?}"
+    );
     assert!(got.line().starts_with("not measured: "), "{}", got.line());
 }
