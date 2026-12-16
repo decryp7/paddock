@@ -30,6 +30,30 @@ pub fn near(root: &Path, today: Date) -> Result<Vec<Ahead>, String> {
     Ok(register::review_ahead(&reg, today))
 }
 
+/// The lines `./dev check --pre-push` prints for the register entries due within a week of `today` (user decision 505): one warning
+/// per entry, from the one reader the filing uses, and never a refusal (ER-36). A register that cannot be read is one `not measured`
+/// line, never silence (ER-33).
+pub fn pre_push_notes(root: &Path, today: Date) -> Vec<String> {
+    const SHOWN: usize = 8;
+    match near(root, today) {
+        Err(why) => vec![format!("::warning::register review dates not measured: {why}")],
+        Ok(a) if a.is_empty() => Vec::new(),
+        Ok(a) => {
+            let mut list: Vec<String> = a.iter().take(SHOWN).map(|x| format!("{} {} ({})", x.kind, x.id, x.review_by)).collect();
+            if a.len() > SHOWN {
+                list.push(format!("and {} more: `./dev gates due --days 7` lists all", a.len() - SHOWN));
+            }
+            vec![format!(
+                "::warning::{} register entr{} due within {} days: {}. Next: delete each entry, or move its date with a `Gates-date:` trailer and a user decision (ER-41); never blocks this push.",
+                a.len(),
+                if a.len() == 1 { "y" } else { "ies" },
+                super::register::REMINDER_DAYS,
+                list.join(", ")
+            )]
+        }
+    }
+}
+
 /// How a review date near its end is named in the lessons bullet: the key that dedupes it (register id plus `review_by`, user decision 298).
 fn review_key(a: &Ahead) -> String {
     format!("`[[{}]] {}` review_by {}", a.kind, a.id, a.review_by)
@@ -139,6 +163,27 @@ mod tests {
         assert!(more.contains("`[[not_gated]] C20` review_by 2026-12-14") && more.contains("`[[not_gated]] C06` review_by 2026-12-20"));
         assert!(crate::check::c145::lessons_sites(&more).iter().all(|s| s.kind != "glued"));
         assert_eq!(add_review_to_lessons(lessons, &[]), None);
+    }
+
+    /// User decision 505, positive control: an entry due in 6 days turns the pre-push warning on; one due in 8 days does not; an
+    /// unreadable register is a `not measured` line. NEAR_REGISTER's entry is due 2026-12-13.
+    #[test]
+    fn the_pre_push_warns_for_an_entry_due_within_a_week_and_only_then() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+        let day = |s: &str| Date::parse(s).unwrap();
+        std::fs::write(dir.path().join(REGISTER), NEAR_REGISTER).unwrap();
+        let six = pre_push_notes(dir.path(), day("2026-12-07"));
+        assert_eq!(six.len(), 1, "{six:?}");
+        assert!(
+            six[0].starts_with("::warning::") && six[0].contains("C06") && six[0].contains("2026-12-13") && six[0].contains("Gates-date:"),
+            "{six:?}"
+        );
+        assert_eq!(pre_push_notes(dir.path(), day("2026-12-06")).len(), 1, "seven days: the edge");
+        assert!(pre_push_notes(dir.path(), day("2026-12-05")).is_empty(), "eight days ahead: no warning");
+        std::fs::write(dir.path().join(REGISTER), "not = toml = at all").unwrap();
+        let broken = pre_push_notes(dir.path(), day("2026-12-07"));
+        assert!(broken.len() == 1 && broken[0].contains("not measured"), "{broken:?}");
     }
 
     #[test]

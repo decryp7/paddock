@@ -31,7 +31,8 @@ citation and sets the rule field of each check that names it (a check with an un
    gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
    2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
    later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
-   before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
+   before, on every push (`./dev check --pre-push` prints one `::warning::` line naming the entries due within 7 days, never a refusal) and in the
+   nightly, whose `./dev ci fix-items --nightly` files each entry once as a fix item (user decision 505, 2026-12-17); after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
    The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
    by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
    Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).

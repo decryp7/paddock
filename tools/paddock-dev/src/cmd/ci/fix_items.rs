@@ -109,16 +109,42 @@ fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict:
     }
 }
 
+/// The nightly's fix items plus the register entries due within a week (user decision 505): the dates are filed first and whatever the
+/// nightly says, once per entry and date ([`crate::gates::review_ahead::file`]), so a green or unreadable nightly still files them. A
+/// register that cannot be read is `not measured`, never nothing.
+fn nightly_with_dates(
+    root: &std::path::Path,
+    today: crate::gates::register::Date,
+    n: Result<nightly_hold::Nightly, Report>,
+) -> Result<Report, CliError> {
+    let dates = crate::gates::review_ahead::file(root, today);
+    let mut report = match n {
+        Err(r) => r,
+        Ok(n) => nightly_report(root, n)?,
+    };
+    match dates {
+        Ok(k) => report.text.push_str(&format!("\n{k} review date(s) filed in {}", crate::registers::LESSONS)),
+        Err(why) => {
+            report.text.push_str(&format!("\nreview dates not measured: {why}"));
+            if report.exit == Exit::Ok {
+                report.exit = Exit::NotMeasured;
+            }
+        }
+    }
+    Ok(report)
+}
+
 /// `ci fix-items --nightly`: one fix item per red job of the nightly, with its first error, in the lessons file, once per run and job.
 fn nightly_fix_items(a: &Args) -> Result<Report, CliError> {
     let root = a
         .root
         .clone()
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")));
-    let n = match nightly_of(a.run, &a.server, &a.repo) {
-        Ok(n) => n,
-        Err(r) => return Ok(r),
-    };
+    nightly_with_dates(&root, crate::gates::register::Date::today(), nightly_of(a.run, &a.server, &a.repo))
+}
+
+/// The fix items of one nightly: a fix item per red job, once per run and job.
+fn nightly_report(root: &std::path::Path, n: nightly_hold::Nightly) -> Result<Report, CliError> {
     if n.red.is_empty() {
         return Ok(Report::new(
             serde_json::json!({"run": n.run, "items": 0}),
@@ -158,6 +184,38 @@ mod tests {
     /// `ci fix-items` records only the FLAKY fix items of a green landing (user decision 406, ER-45): never the gates-register review
     /// dates, which `./dev gates review-ahead --file` files as a land-train step of its own, and nothing for a red or not-measured
     /// verdict. Each case starts from a register with a date near its end, so a filing would show.
+    /// User decision 505: the nightly fix items also file the register entries due within a week, once per entry and date, also when the
+    /// nightly is green or cannot be read. Positive control: with no entry near, the lessons file is untouched.
+    #[test]
+    fn the_nightly_fix_items_file_the_review_dates_due_within_a_week() {
+        let near = crate::gates::register::Date::parse("2026-12-07").unwrap();
+        let far = crate::gates::register::Date::parse("2026-12-05").unwrap();
+        let checkout = || {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::create_dir_all(dir.path().join("docs")).unwrap();
+            std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
+            std::fs::write(dir.path().join(crate::gates::review_ahead::REGISTER), crate::gates::review_ahead::NEAR_REGISTER).unwrap();
+            dir
+        };
+        let green = || Ok(crate::ci_runs::nightly_hold::Nightly { run: 1, sha: "a".repeat(40), red: vec![] });
+        let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
+        let dir = checkout();
+        let r = nightly_with_dates(dir.path(), near, green()).unwrap();
+        assert!(lessons(&dir).contains("`[[not_gated]] C06` review_by 2026-12-13"), "{}", lessons(&dir));
+        assert!(r.text.contains("1 review date(s) filed"), "{}", r.text);
+        let again = nightly_with_dates(dir.path(), near, green()).unwrap();
+        assert!(again.text.contains("0 review date(s) filed"), "once, not per night: {}", again.text);
+        // an unreadable nightly still files the dates and stays not measured
+        let dir = checkout();
+        let unread = Report::new(serde_json::json!({"verdict": "not_measured"}), "no token".to_string()).with_exit(Exit::NotMeasured);
+        let r = nightly_with_dates(dir.path(), near, Err(unread)).unwrap();
+        assert!(lessons(&dir).contains("review_by 2026-12-13") && r.text.contains("no token"), "{}", r.text);
+        // control: eight days ahead files nothing
+        let dir = checkout();
+        nightly_with_dates(dir.path(), far, green()).unwrap();
+        assert_eq!(lessons(&dir), "# Lessons\n");
+    }
+
     #[test]
     fn fix_items_writes_only_the_fix_items_of_a_green_landing() {
         let sha = "b3c254a2d0000000000000000000000000000000";

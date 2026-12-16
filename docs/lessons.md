@@ -5557,3 +5557,13 @@ Cause: the register took every skipped test and every unrun `check-*` script as 
 Fix: make the kind structural, so no date is needed. A capture is tagged `@shot` and leaves the test projects (`grepInvert`); a `capture` project runs it on request and a capture without its folder variable fails (never skips). A measurement is `gate = "measurement"` with a results block that names it (rule 48); wall-clock asserts became recordings (ER-12). A child probe says it is the "child half of `parent`" and C100 counts it through the parent when the parent is a test CI runs and starts the child by its path (`scan::child_probes`, fail closed). C07 and C08 run in the release workflow of each app on the tagged commit. A test that guards something runs, and a check never reads a pass from a missing input.
 
 **Rule:** before a skipped test or an unrun script goes into the register, name its kind; only a guard that should run and does not belongs there, and it is fixed or deleted, not dated.
+
+## `gates review-ahead` listed 50 of the 61 entries that came due, and the 11 it missed stopped train bu (2026-12-17, user decision 505, ER-41, ER-22, ER-33)
+
+Symptom: land-train step 0 (`./dev gates due --days 7`) stopped train bu on 2026-12-17 with 11 entries due 2026-12-20: ten `[[ignored]]` entries of gate `measurement` (Dyno 1.1.1) and the `[[report_only]]` entry C190. `./dev gates review-ahead --file` (decisions 298 and 406) had been run: on train bq it filed 50 entries, all due 2026-12-20, and the file was restored and not committed (review/ci-speed-2026-12/data/bq-review-ahead-lessons.diff).
+
+Cause (confirmed by running `review-ahead` on origin/main 02b19d11d5: "no register entry has its review date within a week", while `gates due` lists 11): two readers of "near". `register::review_ahead` took the kinds `check_dates` blocks on, and only the `[[ignored]]` entries of gate `not_gated`; `due_dates` (step 0) takes every dated entry. It also was a land-train step after the landing (11a), so a skipped step had no effect on the push in front of it.
+
+Fix: `review_ahead` lists every dated entry (one reader; a test asserts it lists what `due_dates` lists); every `./dev check --pre-push` prints one `::warning::` line for entries due within 7 days (never a refusal, ER-36); `./dev ci fix-items --nightly` files them once per entry and date.
+
+**Rule:** a reminder and the check that later blocks on the same date read the same entries, through one function.

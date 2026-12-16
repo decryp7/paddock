@@ -619,8 +619,8 @@ pub fn check_dates(r: &Register, today: Date) -> Vec<Problem> {
     out
 }
 
-/// A dated entry other than a `[[report_only]]` one (the sunset rule's, [`sunset`]) whose `review_by` is within [`REMINDER_DAYS`] and
-/// has not passed: the reminder before the date blocks (user decision 298; ER-41).
+/// A dated entry whose `review_by` is within [`REMINDER_DAYS`] and has not passed: the reminder before the date (user decisions 298 and
+/// 505; ER-41).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ahead {
     /// The table (`not_gated`, `defect`, ...).
@@ -646,8 +646,11 @@ impl Ahead {
     }
 }
 
-/// The entries of [`check_dates`]' kinds (not `report_only`) that come within [`REMINDER_DAYS`] of their `review_by` and have not
-/// passed it. Pure: `today` is passed in (ER-12).
+/// Every dated entry that comes within [`REMINDER_DAYS`] of its `review_by` and has not passed it: the one reader of "near" (user
+/// decision 505, ER-22). It lists the same entries `./dev gates due` does (every table with a stamp, `[[report_only]]` and every
+/// `[[ignored]]` gate included); until 2026-12-17 it saw only the kinds [`check_dates`] blocks on, and so missed the 11 entries that
+/// stopped train bu at step 0. A `report_only` entry also gets the sunset rule's warning ([`sunset`]); the callers that print it skip
+/// that kind. Pure: `today` is passed in (ER-12).
 pub fn review_ahead(r: &Register, today: Date) -> Vec<Ahead> {
     let mut out = Vec::new();
     let mut add = |kind: &'static str, id: &str, s: &Stamp| {
@@ -660,7 +663,12 @@ pub fn review_ahead(r: &Register, today: Date) -> Vec<Ahead> {
             });
         }
     };
-    for (kind, list) in [("not_gated", &r.not_gated), ("conditional", &r.conditional), ("level", &r.level)] {
+    for (kind, list) in [
+        ("not_gated", &r.not_gated),
+        ("conditional", &r.conditional),
+        ("report_only", &r.report_only),
+        ("level", &r.level),
+    ] {
         for e in list {
             add(kind, &e.id, &e.stamp);
         }
@@ -671,7 +679,7 @@ pub fn review_ahead(r: &Register, today: Date) -> Vec<Ahead> {
     for d in &r.defects {
         add("defect", &d.path, &d.stamp);
     }
-    for e in r.ignored.iter().filter(|e| e.gate == Gate::NotGated) {
+    for e in &r.ignored {
         add("ignored", &e.path, &e.stamp);
     }
     out
@@ -1296,9 +1304,28 @@ approved = "user"
         // past the date: no reminder any more, a problem as before
         assert!(review_ahead(&r, d("2026-12-09")).is_empty());
         assert!(check_dates(&r, d("2026-12-09")).iter().any(|p| p.message.contains("has passed")));
-        // report-only is the sunset rule's, never listed twice
+        // report-only is listed too (decision 505: one reader of "near"); the push gate skips that kind, the sunset rule warns for it
         let ro = parse(&report_only("C900", "", "2026-11-25", "2026-12-08")).0;
-        assert!(review_ahead(&ro, d("2026-12-07")).is_empty());
+        assert_eq!(review_ahead(&ro, d("2026-12-07")).iter().map(|a| a.kind).collect::<Vec<_>>(), ["report_only"]);
+    }
+
+    /// User decision 505, root cause of train bu's step-0 stop (2026-12-17): `review_ahead` saw only three kinds and the `[[ignored]]`
+    /// entries of gate `not_gated`, while `due_dates` (`./dev gates due`, land-train step 0) sees every dated entry. So `gates
+    /// review-ahead --file` filed 50 of the 61 and missed the 11 that stopped the train: ten `[[ignored]]` entries of gate
+    /// `measurement` and one `[[report_only]]` (C190). One reader of "near" now: every `review_ahead` entry is an entry `due_dates` lists.
+    #[test]
+    fn review_ahead_misses_no_entry_that_gates_due_lists() {
+        let src = "version = 1\n\n[[not_gated]]\nid = \"C06\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = 2026-12-20\napproved = \"user\"\n\n\
+                   [[ignored]]\npath = \"a/b.rs\"\ntests = [\"t\"]\ngate = \"measurement\"\nreason = \"r\"\nowner = \"Dyno 1.1.1\"\nsince = 2026-11-08\nreview_by = 2026-12-20\napproved = \"coordinator\"\n\n\
+                   [[report_only]]\nid = \"C190\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-06\nreview_by = 2026-12-20\napproved = \"user\"\n";
+        let (r, errs) = parse(src);
+        assert!(errs.is_empty(), "{errs:?}");
+        let today = d("2026-12-16");
+        let due: Vec<String> = due_dates(&r, &[], today, REMINDER_DAYS).into_iter().map(|x| x.key).collect();
+        assert_eq!(due, ["C06", "C190", "a/b.rs"], "the fixture has three dated entries 4 days out");
+        let mut ahead: Vec<String> = review_ahead(&r, today).into_iter().map(|a| a.id).collect();
+        ahead.sort();
+        assert_eq!(ahead, due, "review_ahead lists every entry gates due lists");
     }
 
     /// The sunset rule's dates: within a week of the expiry date is a reminder, after it overdue; a passed report-only date is the
