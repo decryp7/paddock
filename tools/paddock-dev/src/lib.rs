@@ -52,6 +52,7 @@
 include!(concat!(env!("OUT_DIR"), "/lib_mods.rs"));
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
+pub mod ci_runner_health;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod escape;

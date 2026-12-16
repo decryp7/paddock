@@ -53,6 +53,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             return finish(format, Err(CliError::usage(first).with_hint(hint)), out, err).code();
         }
     };
+    // The worktree root must be readable before anything touches it (user decision 421).
+    if !skips_the_root_check(&cli.command)
+        && let Err(e) = crate::root_access::check_at_start(&std::env::current_dir().unwrap_or_default(), &|k| std::env::var(k).ok())
+    {
+        return finish(if cli.json { Format::Json } else { Format::Text }, Err(e), out, err).code();
+    }
     let json = cli.json;
     let flow = cli.command.run(&mut Io {
         out: &mut *out,
@@ -63,6 +69,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         Flow::Exit(code) => code,
         Flow::Report(result) => finish(if json { Format::Json } else { Format::Text }, result, out, err).code(),
     }
+}
+
+/// The commands that run without the start check of the worktree root (`root_access`): `ci runner-health` is the program that reports a
+/// lost disk, so it runs regardless.
+fn skips_the_root_check(command: &Command) -> bool {
+    matches!(command, Command::CiCmd(ci) if ci.skips_the_root_check())
 }
 
 /// Every visible subcommand path of `./dev` (`ci run`, `gates check`, ...), read from the command tree this module defines: what the gate
@@ -202,5 +214,29 @@ mod command_tree_snapshot {
         let out = out.replace("/private/tmp/", "<tmp>/");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cli/help.txt");
         paddock_testkit::golden::assert_golden(&path, &out);
+    }
+}
+
+#[cfg(test)]
+mod start_check_exemption_tests {
+    use super::{Cli, skips_the_root_check};
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("dev").chain(args.iter().copied())).expect("the arguments parse")
+    }
+
+    /// Only the lost-disk reporter skips the start check. The slot holder runs it too: `paddock_proc::note_inherited` (first line of
+    /// `main`) makes its `close_inherited` close just the descriptors it inherited, so the check's own file and pipe stay open.
+    #[test]
+    fn only_the_runner_health_probe_skips_the_start_check() {
+        assert!(skips_the_root_check(&parse(&["ci", "runner-health", "--once"]).command));
+        assert!(!skips_the_root_check(
+            &parse(&["ci", "slot", "hold", "--max", "1", "--owner", "x", "--root", "y"]).command
+        ));
+        assert!(!skips_the_root_check(
+            &parse(&["ci", "slot", "status", "--max", "1", "--root", "y"]).command
+        ));
+        assert!(!skips_the_root_check(&parse(&["worktree", "list"]).command));
     }
 }
