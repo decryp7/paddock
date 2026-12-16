@@ -36,7 +36,7 @@ jobs:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5
     env:
       # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       # The garage image has only `stable`, which is a different name to rustup than the pinned version: this names the image's compiler
       # until setup-rust (the first step) settles the toolchain pinned in rust-toolchain.toml for every later step (the image's `stable`
@@ -107,7 +107,7 @@ jobs:
     # macOS and Windows run on the host runners.
     env:
       # A release job builds the tool from source: it never runs a prebuilt binary (ADR 0022, release jobs bypass every cache).
-      PADDOCK_DEV_DOWNLOAD: "0"
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
     defaults:
       run:

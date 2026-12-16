@@ -32,8 +32,7 @@
                 "input": "public"
               }
             ],
-            "styles": ["../../../ui/dist/paddock-ui/css/fonts.css", "../../../ui/dist/paddock-ui/css/tokens.css", "src/styles.scss"],
-            "polyfills": ["@angular/localize/init"]
+            "styles": ["src/styles.scss"]
           },
           "configurations": {
             "production": {
@@ -85,6 +84,8 @@
             "tsConfig": "tsconfig.spec.json",
             "buildTarget": "::development",
             "runner": "vitest",
+            "reporters": ["default", ["json", { "outputFile": ".angular/vitest-results/vitest-app.json" }]],
+            "runnerConfig": "vitest-base.config.mts",
             "coverageReporters": ["text-summary", "lcov"],
             "coverageExclude": ["src/**/*.spec.ts", "src/main.ts", "src/test-setup.ts"],
             "setupFiles": ["src/test-setup.ts"]

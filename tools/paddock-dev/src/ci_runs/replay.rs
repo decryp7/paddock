@@ -73,6 +73,12 @@ enum T {
     NotMeasured(&'static str),
 }
 
+/// The apps a shape's trial must have tested (`--needs-apps`), by shape name; a shape not listed needs none.
+const TRIAL_NEEDS: &[(&str, &[&str])] = &[(
+    "trial-own-workflow-debrief",
+    &["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"],
+)];
+
 /// One recorded shape and what every reader must answer on it.
 struct Shape {
     /// The folder below `tests/fixtures/runs`.
@@ -327,6 +333,97 @@ const SHAPES: &[Shape] = &[
         why: "a trial whose `crates` job was marked failed on attempt 1: its log ran clean to `Job succeeded` at 15:31:19, and the server closed its steps (the orphan guardian, cargo deny) as `failure` six minutes later. User decision 388 (2026-12-12) over 137 (which had called it a real failure): Gitea's state disagrees with the log, so with no result record the first attempt proves nothing, and the rerun in which that job passed decides: green, one notice",
     },
     Shape {
+        name: "trial-flaky-dyno-windows",
+        workflow: "ci.yml",
+        run: 10218,
+        asking: None,
+        touched: Touch::Everything,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Red("a job of the run failed")),
+        why: "member m2's trial, 4 FLAKY dyno-platform tests on Windows (each failed once, passed its retry): the plan reaches the code, so the trial is red (ER-12, decision 96)",
+    },
+    Shape {
+        name: "trial-flaky-dyno-windows",
+        workflow: "ci.yml",
+        run: 10218,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "the same run when the plan reaches nothing of dyno: FLAKY tests in untouched code are fix items, the trial is green, not red as before",
+    },
+    Shape {
+        name: "trial-playwright-flaky-e2e",
+        workflow: "ci.yml",
+        run: 10212,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "a trial whose dyno e2e job failed once in a Playwright test that passed its retry (`1 flaky`), and a Windows paddock-dev test that did too: both are test runners, the plan reaches neither test, so the trial is green; the tool's `command failed (exit N): ... npx playwright test` annotation was read as a step that is no test",
+    },
+    Shape {
+        name: "trial-plan-log-truncated",
+        workflow: "ci.yml",
+        run: 10253,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::NotMeasured("logged no \"plan scope: \" line")),
+        why: "a green trial whose plan job's log ended after the checkout step (the server kept 7.8 KB) and which saved no scope in its plan record: the scope cannot be read from either place, so not measured, never green (ER-33)",
+    },
+    Shape {
+        name: "trial-own-workflow-debrief",
+        workflow: "ci.yml",
+        run: 10255,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "a member that reaches debrief and six apps whose legs are ci.yml's: debrief's leg is its own workflow (`workflow` in apps/debrief/paddock.ci.json), so the debrief.yml trial of the same member (run 10258, green) is that app's leg and the trial is green",
+    },
+    Shape {
+        name: "trial-flaky-spotter-render",
+        workflow: "ci.yml",
+        run: 10216,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::Green),
+        why: "member m2's trial, one FLAKY spotter-render real_browser test on Windows, the plan not reaching spotter: green with a fix item",
+    },
+    Shape {
+        name: "trial-flaky-spotter-render",
+        workflow: "ci.yml",
+        run: 10216,
+        asking: None,
+        touched: Touch::Unread,
+        on_scope: V::Red(None, "no ci.yml run for"),
+        on_line: V::Red(None, "no ci.yml run for"),
+        on_landing: V::Red(None, "no ci.yml run for"),
+        reuse: None,
+        trial: Some(T::NotMeasured("")),
+        why: "the same run when the plan cannot be read: a FLAKY test is not measured, never untouched (ER-33)",
+    },
+    Shape {
         name: "lost-report-ui-failed",
         workflow: "ci.yml",
         run: 9501,
@@ -444,6 +541,32 @@ const SHAPES: &[Shape] = &[
         why: "the same stall in the `ui` job of fix/no-exec-via-shared-hard-link's trial (all 19 steps success, the log ends at the container clean-up, closed as failed 5.5 minutes later); its job record proves a lost report, so the trial is green",
     },
     Shape {
+        name: "runner-lost-disk-access",
+        workflow: "debrief.yml",
+        run: 10366,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(Some(10366), "infra: runner lost disk access"),
+        on_line: V::Red(Some(10366), "infra: runner lost disk access"),
+        on_landing: V::Red(Some(10366), "infra: runner lost disk access"),
+        reuse: None,
+        trial: None,
+        why: "Debrief's rule 54 run on a throwaway ref (user decision 421): the macOS runner lost its disk access, so job-isolation could not read kept-folders.txt and act could not write outputcmd.txt (`Operation not permitted` under the runner's work root). The one failed job is infra, rerun alone once; the verdict and release jobs were skipped",
+    },
+    Shape {
+        name: "runner-lost",
+        workflow: "ci.yml",
+        run: 10237,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
+        reuse: None,
+        trial: None,
+        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the red names the runner (`runners.json` is the fake runners API)",
+    },
+    Shape {
         name: "gitea-state-log-succeeded",
         workflow: "ci.yml",
         run: 10149,
@@ -544,9 +667,15 @@ fn dir_of(name: &str) -> PathBuf {
 
 /// The server of a shape: the recorded files plus the lists the readers ask for (`head_sha=`, `event=workflow_dispatch`).
 fn serve(name: &str) -> Fake {
+    serve_edited(name, &|_| {})
+}
+
+/// [`serve`] with the recorded run list changed by `edit` first (a run taken out, or set back to running).
+fn serve_edited(name: &str, edit: &dyn Fn(&mut Vec<Value>)) -> Fake {
     let mut f = Fake::from_dir(&dir_of(name), "example/paddock");
     let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
-    let runs = f.take_runs();
+    let mut runs = f.take_runs();
+    edit(&mut runs);
     let mut shas: Vec<String> = runs.iter().filter_map(|r| r["head_sha"].as_str().map(str::to_string)).collect();
     shas.sort();
     shas.dedup();
@@ -651,7 +780,22 @@ fn every_shape_is_answered_as_written_down() {
             let commit: Value = serde_json::from_slice(&commit).unwrap();
             let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
             let mut f = serve(s.name);
-            let got = verdict::trial(&mut client(&mut f), s.workflow, &branch, &member);
+            let needs: Vec<String> = TRIAL_NEEDS
+                .iter()
+                .find(|(n, _)| *n == s.name)
+                .map(|(_, a)| a.iter().map(|a| a.to_string()).collect())
+                .unwrap_or_default();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let got = verdict::trial_with_own_workflows(
+                &mut client(&mut f),
+                s.workflow,
+                &branch,
+                &member,
+                &needs,
+                None,
+                &|app| verdict::own_workflow(&root, app),
+                &mut |_, _| s.touched.read(),
+            );
             let ok = match (&got, want) {
                 (verdict::Trial::Green { run }, T::Green) => *run == s.run,
                 (verdict::Trial::Red { run, reason }, T::Red(phrase)) => *run == s.run && reason.contains(phrase),
@@ -664,6 +808,143 @@ fn every_shape_is_answered_as_written_down() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Decision 405: the trial of a branch that reaches only Debrief, whose CI is its own workflow, on the real runs of
+/// `trial-own-workflow-debrief` with no `ci.yml` trial of the head made (`merge ready-check` dispatches only `debrief.yml` for it).
+/// `running` sets the debrief.yml run back to still running.
+fn debrief_only_trial(running: bool) -> verdict::Trial {
+    let name = "trial-own-workflow-debrief";
+    let mut f = serve_edited(name, &|runs: &mut Vec<Value>| {
+        runs.retain(|r| r["path"].as_str().is_some_and(|p| p.starts_with("debrief.yml@")));
+        if running {
+            for r in runs.iter_mut() {
+                r["status"] = json!("running");
+                r["conclusion"] = Value::Null;
+            }
+        }
+    });
+    let run = run_json(name, 10258);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit: Value =
+        serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
+            .unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(&mut f),
+        "ci.yml",
+        &branch,
+        &member,
+        &["debrief".to_string()],
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| Some(Touched::default()),
+    )
+}
+
+/// A branch that needs only Debrief is answered by its debrief.yml trial: green when that run is green, though no `ci.yml` trial of
+/// the head exists (it would have no Debrief leg); before decision 405 the missing `ci.yml` part made it "no trial run of this head".
+#[test]
+fn a_trial_needing_only_an_app_with_its_own_workflow_is_its_workflow_s_run() {
+    assert_eq!(debrief_only_trial(false), verdict::Trial::Green { run: 10258 });
+}
+
+/// While that debrief.yml run is going, the trial says which run covers Debrief and that it is not measured yet, never "no trial run"
+/// (decision 405); the wire state stays `running`, so `merge ready-check` says `waiting: trial 10258`.
+#[test]
+fn a_running_own_workflow_trial_names_the_run_that_covers_the_app() {
+    let t = debrief_only_trial(true);
+    assert_eq!(
+        t,
+        verdict::Trial::OwnLeg {
+            apps: "debrief".into(),
+            workflow: "debrief.yml".into(),
+            run: Some(10258)
+        }
+    );
+    let report = super::trial_report(&t, "chore/shared-vitest-limits");
+    assert_eq!(report.data["state"], "running");
+    assert_eq!(report.data["run"], 10258);
+    assert!(
+        report
+            .text
+            .contains("not measured: debrief has no ci.yml leg; covered by debrief.yml run 10258"),
+        "{}",
+        report.text
+    );
+    assert!(!report.text.contains("no trial run"), "{}", report.text);
+}
+
+/// Run 10212's trial with the log of its dyno e2e job (69281) cut to what a lost log leaves: no Playwright lines. `results` is the
+/// job's `results.jsonl` (user decision 398), served as its artifact, or none.
+fn trial_10212_with_cut_log(results: Option<&str>) -> verdict::Trial {
+    let name = "trial-playwright-flaky-e2e";
+    let s = SHAPES.iter().find(|s| s.name == name).unwrap();
+    let mut f = serve(name);
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+    let log = std::fs::read_to_string(dir_of(name).join("log-69281.txt")).unwrap();
+    let kept: Vec<&str> = log
+        .lines()
+        .filter(|l| !super::logfind::reads(&super::super::log_text::plain(l)))
+        .collect();
+    assert!(kept.len() < log.lines().count(), "the cut log must have lost the Playwright lines");
+    f.log(69281, &kept.join("\n"));
+    if let Some(text) = results {
+        super::testutil::serve_results(&mut f, api, 10212, "app dyno (ubuntu-latest, e2e-1)", 990_001, text);
+    }
+    let run = run_json(name, s.run);
+    let branch = run["head_branch"].as_str().unwrap().strip_prefix("trial/").unwrap().to_string();
+    let commit: Value =
+        serde_json::from_slice(&std::fs::read(dir_of(name).join(format!("commit-{}.json", run["head_sha"].as_str().unwrap()))).unwrap())
+            .unwrap();
+    let member = commit["parents"][1]["sha"].as_str().unwrap().to_string();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    verdict::trial_with_own_workflows(
+        &mut client(&mut f),
+        s.workflow,
+        &branch,
+        &member,
+        &[],
+        None,
+        &|app| verdict::own_workflow(&root, app),
+        &mut |_, _| s.touched.read(),
+    )
+}
+
+fn pw_lines(outcome: &str, end: bool) -> String {
+    let mut t = format!(
+        "{{\"v\":1,\"kind\":\"test\",\"tool\":\"playwright\",\"id\":\"[chromium] › e2e/layout.spec.ts:271:7 › no button label wraps\",\"outcome\":\"{outcome}\"}}\n"
+    );
+    if end {
+        t.push_str("{\"v\":1,\"kind\":\"end\",\"tool\":\"playwright\",\"tests\":1}\n");
+    }
+    t
+}
+
+#[test]
+fn a_trial_whose_log_lost_its_playwright_lines_is_read_from_the_results_file() {
+    // Before the results files the cut log showed no flaky test, so the failed e2e step was "not a test" and the trial was red.
+    assert!(matches!(
+        trial_10212_with_cut_log(None),
+        verdict::Trial::Red { .. } | verdict::Trial::NotMeasured(_)
+    ));
+    let green = trial_10212_with_cut_log(Some(&pw_lines("flaky", true)));
+    assert!(matches!(green, verdict::Trial::Green { run: 10212 }), "{green:?}");
+    let red = trial_10212_with_cut_log(Some(&pw_lines("failed", true)));
+    assert!(
+        matches!(&red, verdict::Trial::Red { reason, .. } if reason.contains("failed both tries")),
+        "{red:?}"
+    );
+}
+
+#[test]
+fn a_results_file_cut_before_its_end_line_is_not_measured() {
+    let cut = trial_10212_with_cut_log(Some(&pw_lines("flaky", false)));
+    assert!(
+        matches!(&cut, verdict::Trial::NotMeasured(why) if why.contains("incomplete")),
+        "{cut:?}"
+    );
 }
 
 #[test]
@@ -679,6 +960,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
+        .chain(std::iter::once(TRACE_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -686,6 +968,33 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The
+/// list is Gitea's own shape (copied from `plan-record-artifact`'s recording) with invented names and zips, because no run of the server
+/// has such an artifact in the retention window yet; re-record it from the first real run that has one (docs/testing/ci-replay.md).
+const TRACE_SHAPE: &str = "e2e-trace-artifact";
+
+#[test]
+fn the_trace_reader_finds_the_results_artifacts_in_the_servers_list_shape() {
+    // No run list in this shape (the reader asks for one run's artifacts only), so not `serve`, which reads it.
+    let mut f = Fake::from_dir(&dir_of(TRACE_SHAPE), "example/paddock");
+    let list = client(&mut f).all_run_artifacts(9300).unwrap().unwrap();
+    let names: Vec<(&str, bool)> = list.iter().map(|a| (a.name.as_str(), a.expired)).collect();
+    assert!(names.contains(&("dyno-e2e-results-0", false)), "{names:?}");
+    assert!(
+        names.contains(&("dyno-e2e-results-1", true)),
+        "an expired artifact is listed as expired: {names:?}"
+    );
+    let out = tempfile::tempdir().unwrap();
+    let done = super::trace::fetch(
+        &mut client(&mut f),
+        9300,
+        "the tray dropdown renders the chosen widgets",
+        out.path(),
+    )
+    .unwrap();
+    assert!(matches!(done, super::trace::Outcome::Fetched { .. }), "{done:?}");
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on
@@ -714,13 +1023,19 @@ fn a_recorded_red_nightly_names_each_red_job_and_holds_the_landing() {
     );
     // The hold: every red job open; recording all but one leaves that one; all of them, clear.
     let mut has_rule = |_: &str| Ok(true);
-    match nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(std::collections::BTreeMap::new())) {
+    match nightly_hold::judge(
+        Ok(Some(n.clone())),
+        &mut has_rule,
+        &mut |_| Ok(std::collections::BTreeMap::new()),
+        &mut |_| Ok(false),
+    ) {
         Hold::Held { run, jobs, .. } => assert_eq!((run, jobs.len()), (10023, NIGHTLY_RED.len())),
         other => panic!("{other:?}"),
     }
-    let all: std::collections::BTreeMap<String, String> = n.red.iter().map(|j| (j.job.clone(), "fix/x".to_string())).collect();
+    let all: std::collections::BTreeMap<String, nightly_hold::Ack> =
+        n.red.iter().map(|j| (j.job.clone(), nightly_hold::Ack::branch("fix/x"))).collect();
     assert!(matches!(
-        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone())),
+        nightly_hold::judge(Ok(Some(n.clone())), &mut has_rule, &mut |_| Ok(all.clone()), &mut |_| Ok(false)),
         Hold::Clear(_)
     ));
     // The fix items: one per red job, filed once.
@@ -910,6 +1225,7 @@ fn a_flaky_test_is_a_fix_item_in_untouched_code_and_red_in_reached_code_and_not_
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -969,6 +1285,7 @@ fn a_flaky_test_on_train_aas_real_plan_is_a_fix_item_and_a_code_change_to_its_pa
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -1045,6 +1362,7 @@ fn a_flaky_test_on_train_als_real_plan_is_a_fix_item_and_a_change_to_its_package
     let failed = FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()
@@ -1124,6 +1442,7 @@ fn recorded_failed_job(shape: &str, run: u64) -> (super::green::FailedJob, crate
     let failed = super::green::FailedJob {
         name: job["name"].as_str().unwrap().to_string(),
         id,
+        results: super::results::Fetched::Missing("this shape replays the log only".into()),
         url: job["html_url"].as_str().unwrap().to_string(),
         failed_steps: job["steps"]
             .as_array()

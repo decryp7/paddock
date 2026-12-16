@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cargo-nextest 0.9.152, profile ci with retries = 1 and flaky-result = "fail", on a scratch project: one passing, one flaky and one always failing test. -->
+<testsuites name="nextest-run" tests="3" skipped="0" failures="2" errors="0"  time="0.031">
+    <testsuite name="nxjunit" tests="3" skipped="0" errors="0" failures="2">
+        <testcase name="tests::passes" classname="nxjunit" time="0.014"/>
+        <testcase name="tests::flaky_once" classname="nxjunit" time="0.014">
+            <failure message="test passed on attempt 2/2 but is configured to fail when flaky" type="flaky failure"/>
+            <flakyFailure time="0.012" message="thread &apos;tests::flaky_once&apos; (0) panicked at src/lib.rs:10:13" type="test failure with exit code 101">thread &apos;tests::flaky_once&apos; (0) panicked at src/lib.rs:10:13:
+first try fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test tests::flaky_once ... FAILED
+
+failures:
+
+failures:
+    tests::flaky_once
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;tests::flaky_once&apos; (0) panicked at src/lib.rs:10:13:
+first try fails
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </flakyFailure>
+        </testcase>
+        <testcase name="tests::always_fails" classname="nxjunit" time="0.014">
+            <failure message="thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9" type="test failure with exit code 101">thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9:
+always
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</failure>
+            <rerunFailure time="0.015" message="thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9" type="test failure with exit code 101">thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9:
+always
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+                <system-out>
+running 1 test
+test tests::always_fails ... FAILED
+
+failures:
+
+failures:
+    tests::always_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+                <system-err>
+thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9:
+always
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+            </rerunFailure>
+            <system-out>
+running 1 test
+test tests::always_fails ... FAILED
+
+failures:
+
+failures:
+    tests::always_fails
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s
+
+</system-out>
+            <system-err>
+thread &apos;tests::always_fails&apos; (0) panicked at src/lib.rs:16:9:
+always
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+</system-err>
+        </testcase>
+    </testsuite>
+</testsuites>

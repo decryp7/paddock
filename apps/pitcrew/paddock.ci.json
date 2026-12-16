@@ -15,7 +15,7 @@
   "ui": [
     "npm run build -w ui",
     "cd apps/pitcrew/app",
-    "node ../../../scripts/npm-audit.mjs",
+    "../../../dev audit npm",
     "npm run lint",
     "npm run lint:report",
     "npx ng build",

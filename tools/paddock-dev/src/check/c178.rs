@@ -104,6 +104,20 @@ impl Layers {
         from == to || self.uses[from].contains(&to)
     }
 
+    /// The lowest layer a module of layer `from` may refer to (its own, or one it uses): where a helper it needs from a higher layer can
+    /// live at the least cost to every other module. Layers are declared bottom-up, so this is the smallest index.
+    pub fn lowest_usable(&self, from: usize) -> usize {
+        self.uses[from].iter().copied().chain(std::iter::once(from)).min().unwrap_or(from)
+    }
+
+    /// The first module the table lists in `layer`, in name order: a named place for a moved helper.
+    pub fn first_module(&self, layer: usize) -> Option<&str> {
+        self.of
+            .iter()
+            .find(|(m, l)| **l == layer && m.as_str() != "lib")
+            .map(|(m, _)| m.as_str())
+    }
+
     /// The name of a layer.
     pub fn name(&self, layer: usize) -> &str {
         &self.names[layer]
@@ -406,10 +420,17 @@ impl Check for C178 {
                             layers.name(to_layer),
                             layers.name(from_layer)
                         ),
-                        format!(
-                            "Move what `{from}` needs from `{}` into a layer `{from}` may use (or into a trait `{from}` owns, with the implementation in `{}`), so the reference points to a used layer; move `{from}` only if it belongs in another layer.",
-                            e.target, e.target
-                        ),
+                        {
+                            let low = layers.lowest_usable(from_layer);
+                            let home = layers.first_module(low).filter(|m| *m != e.target);
+                            format!(
+                                "Move the helper out of `crate::{}` into `crate::{}` (the lowest layer `{}` that `{from}` may use; any module of that layer or a lower one works, as long as the helper refers to nothing above it), then refer to it from both; or give `{from}` a trait of its own with the implementation in `{}`. Move `{from}` only if it belongs in another layer.",
+                                e.target,
+                                home.unwrap_or(&from),
+                                layers.name(low),
+                                e.target
+                            )
+                        },
                     ));
                 }
             }

@@ -1,9 +1,9 @@
 import { patchState, signalStore, withMethods, withState } from '@ngrx/signals';
 import { TimeZoneMode } from '../format';
 import { isThemeId } from '../../theme/themes';
-import { SCHEME_MODES, SchemeMode, ThemeId } from '../../theme/theme.types';
+import { SCHEME_MODES, SchemeMode, ThemeId, UI_FONTS, UiFont } from '../../theme/theme.types';
 
-export type { SchemeMode, ThemeId } from '../../theme/theme.types';
+export type { SchemeMode, ThemeId, UiFont } from '../../theme/theme.types';
 
 interface UiPrefsState {
   timezone: TimeZoneMode;
@@ -12,6 +12,8 @@ interface UiPrefsState {
   theme: ThemeId | null;
   /** Light, dark, or follow the operating system. */
   scheme: SchemeMode;
+  /** The interface font: the operating system's (native feel, ADR 0028) or the theme's. */
+  uiFont: UiFont;
   /** Grid sort order (not persisted). */
   descending: boolean;
   extraColumns: string[];
@@ -19,9 +21,9 @@ interface UiPrefsState {
 
 const PREFS_KEY = 'debrief.prefs.v1';
 /** The preferences kept across sessions. */
-export type Prefs = Pick<UiPrefsState, 'timezone' | 'theme' | 'scheme' | 'extraColumns' | 'alwaysShowLifecycle'>;
+export type Prefs = Pick<UiPrefsState, 'timezone' | 'theme' | 'scheme' | 'uiFont' | 'extraColumns' | 'alwaysShowLifecycle'>;
 
-const DEFAULTS: Prefs = { timezone: 'utc', alwaysShowLifecycle: true, theme: null, scheme: 'system', extraColumns: [] };
+const DEFAULTS: Prefs = { timezone: 'utc', alwaysShowLifecycle: true, theme: null, scheme: 'system', uiFont: 'system', extraColumns: [] };
 
 /** Narrows stored (untrusted) preferences: unknown or malformed values fall back to the defaults. */
 export function sanitizePrefs(raw: unknown): Prefs {
@@ -31,8 +33,14 @@ export function sanitizePrefs(raw: unknown): Prefs {
     alwaysShowLifecycle: typeof r['alwaysShowLifecycle'] === 'boolean' ? r['alwaysShowLifecycle'] : DEFAULTS.alwaysShowLifecycle,
     theme: isThemeId(r['theme']) ? r['theme'] : null,
     scheme: isSchemeMode(r['scheme']) ? r['scheme'] : DEFAULTS.scheme,
+    uiFont: isUiFont(r['uiFont']) ? r['uiFont'] : DEFAULTS.uiFont,
     extraColumns: Array.isArray(r['extraColumns']) ? r['extraColumns'].filter((c): c is string => typeof c === 'string') : DEFAULTS.extraColumns,
   };
+}
+
+/** Narrows untrusted input to an interface font choice. */
+export function isUiFont(v: unknown): v is UiFont {
+  return (UI_FONTS as readonly unknown[]).includes(v);
 }
 
 /** Narrows untrusted input to a scheme choice. */
@@ -69,6 +77,7 @@ export const UiPrefsStore = signalStore(
     setAlwaysShowLifecycle: (alwaysShowLifecycle: boolean) => patchState(store, { alwaysShowLifecycle }),
     setTheme: (theme: ThemeId | null) => patchState(store, { theme }),
     setScheme: (scheme: SchemeMode) => patchState(store, { scheme }),
+    setUiFont: (uiFont: UiFont) => patchState(store, { uiFont }),
     toggleSort: () => patchState(store, (s) => ({ descending: !s.descending })),
     addColumn(field: string) {
       if (!store.extraColumns().includes(field)) patchState(store, { extraColumns: [...store.extraColumns(), field] });
@@ -81,6 +90,7 @@ export const UiPrefsStore = signalStore(
       timezone: store.timezone(),
       theme: store.theme(),
       scheme: store.scheme(),
+      uiFont: store.uiFont(),
       extraColumns: store.extraColumns(),
       alwaysShowLifecycle: store.alwaysShowLifecycle(),
     }),

@@ -299,6 +299,15 @@ jobs:
       run:
         working-directory: .
     steps:
+      # The cache-report action below is read from the checkout (a job with no checkout fails "can't find 'action.yml'", debrief.yml 10245):
+      # only the actions and the report script it runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .gitea/actions
+            conformance/ci
+
       - name: Marker file
         run: |
           mkdir -p .nightly-green

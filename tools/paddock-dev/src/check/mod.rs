@@ -36,6 +36,49 @@ pub mod waivers;
 // The registry and the `pub mod c<n>;` lines are written by build.rs from the file names `src/check/c<n>.rs` (user decision, 2026-11-28:
 // each check declares itself once, in its own `impl Check`, and the lists are generated, ER-40). A new check is one new file whose unit
 // struct `C<n>` implements [`Check`]; nothing here names it. The registry is in id order (the order of `conformance/src/checks/index.mjs`).
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+pub mod c06;
+pub mod c112;
+pub mod c120;
+pub mod c123;
+pub mod c131;
+pub mod c139;
+pub mod c141;
+pub mod c145;
+pub mod c15;
+pub mod c154;
+pub mod c155;
+pub mod c16;
+pub mod c173;
+pub mod c174;
+pub mod c175;
+pub mod c176;
+pub mod c177;
+pub mod c178;
+pub mod c179;
+pub mod c180;
+pub mod c181;
+pub mod c182;
+pub mod c183;
+pub mod c184;
+pub mod c186;
+pub mod c187;
+pub mod c188;
+pub mod c189;
+pub mod c190;
+pub mod c191;
+pub mod c192;
+pub mod c194;
+pub mod c195;
+pub mod c24;
+pub mod c31;
+pub mod c34;
+pub mod c39;
+pub mod c53;
+pub mod c57;
+pub mod c58;
+pub mod c79;
+// generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 
 use config::Config;
@@ -180,6 +223,11 @@ impl<'a> Ctx<'a> {
         self.tree.read(rel)
     }
 
+    /// A file's bytes (an image), or `None` when it cannot be read.
+    pub fn read_bytes(&self, rel: &str) -> Option<Vec<u8>> {
+        self.tree.read_bytes(rel)
+    }
+
     /// Whether the path exists in the tree.
     pub fn exists(&self, rel: &str) -> bool {
         self.tree.exists(rel)
@@ -275,6 +323,20 @@ pub struct CheckOutput {
 }
 
 impl CheckOutput {
+    /// A run that could not look at everything it meant to (a file it listed but could not read, a file it could not parse): what it
+    /// found stays, but the run is `not measured` and never a pass (ER-33). `unread` names each thing and why; empty leaves `self` as it is.
+    pub fn unless_blind(mut self, unread: &[String]) -> CheckOutput {
+        if unread.is_empty() {
+            return self;
+        }
+        self.completed = false;
+        self.precondition = Precondition {
+            met: false,
+            detail: format!("not measured: {}", unread.join("; ")),
+        };
+        self
+    }
+
     /// A check that does not apply to this run (a check that judges the Paddock repository only): no findings, and no error for having
     /// looked at nothing. It counts as one probe so the host does not call the run empty; the precondition says why it is empty.
     pub fn not_applicable(why: &str) -> CheckOutput {

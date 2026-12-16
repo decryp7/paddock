@@ -361,7 +361,8 @@ pub fn with_build_folder(line: &str, folder: &str) -> String {
 /// `env` is the whole environment; the one clearing function keeps its restricting variables as the job has them (ER-47) before
 /// the rest is set.
 fn line_command(text: &str, dir: &Path, env: &HashMap<String, String>, heavy: &[String]) -> std::process::Command {
-    let mut argv: Vec<String> = heavy.to_vec();
+    // A line that only probes for a tool is declared light (`crate::light`, decision 418): it does not queue behind a build.
+    let mut argv: Vec<String> = crate::throttle::with_light(heavy, crate::light::is_light_line(text));
     argv.extend(["bash", "-euo", "pipefail", "-c", text].map(String::from));
     let mut cmd = paddock_proc::command(&argv[0]);
     cmd.args(&argv[1..]).current_dir(dir);
@@ -384,9 +385,10 @@ fn run_line(
 ) -> (i32, String) {
     let _ = writeln!(out, "::group::{text}");
     let _ = out.flush();
-    let cmd = line_command(text, dir, env, heavy);
+    let (heavy, limit) = crate::throttle::run_time_only(heavy, Duration::from_secs(max_secs));
+    let cmd = line_command(text, dir, env, &heavy);
     let start = Instant::now();
-    let result = run_waited_cancellable(cmd, Duration::from_secs(max_secs), Sink::Inherit, stop);
+    let result = run_waited_cancellable(cmd, limit, Sink::Inherit, stop);
     let secs = start.elapsed().as_secs_f64();
     let (code, how) = match result {
         Ok((Outcome::Exited(s), _)) => (s.code().unwrap_or(1), describe_status(s)),
@@ -405,6 +407,31 @@ mod tests;
 #[cfg(test)]
 mod line_command_tests {
     use super::*;
+
+    /// Decision 418: a probe line goes through the quick lane; a build line (the control) and a prefix that is not our `throttle` do not.
+    #[test]
+    fn a_probe_line_gets_the_light_flag_and_a_build_line_does_not() {
+        let env: HashMap<String, String> = HashMap::new();
+        let ours: Vec<String> = ["/t/throttle", "run", "pre-push", "--"].map(String::from).to_vec();
+        let argv = |text: &str, heavy: &[String]| -> Vec<String> {
+            let c = line_command(text, Path::new("."), &env, heavy);
+            std::iter::once(c.get_program().to_string_lossy().into_owned())
+                .chain(c.get_args().map(|a| a.to_string_lossy().into_owned()))
+                .collect()
+        };
+        assert_eq!(
+            argv("command -v cargo-about >/dev/null", &ours)[..4],
+            ["/t/throttle", "run", "--light", "pre-push"]
+        );
+        assert!(
+            !argv("cargo build", &ours).iter().any(|a| a == "--light"),
+            "control: a build line queues as before"
+        );
+        assert!(
+            !argv("command -v x", &[]).iter().any(|a| a == "--light"),
+            "no throttle prefix, no flag"
+        );
+    }
 
     #[test]
     fn a_restricting_variable_in_the_map_reaches_the_built_command() {

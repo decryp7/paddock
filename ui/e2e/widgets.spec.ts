@@ -1,4 +1,5 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { stablePressPoint, type Page, axeViolations } from '@decryp7/paddock-e2e';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -49,8 +50,8 @@ for (const theme of THEMES) {
 
   test.describe(`review screenshots (${theme})`, () => {
     test.use({ deviceScaleFactor: 2 });
-    test(`Widgets: review screenshots (${theme})`, async ({ page }) => {
-      test.skip(!SHOTS, 'set WIDGETS_SHOTS to a folder');
+    test(`Widgets: review screenshots (${theme})`, { tag: SHOT }, async ({ page }) => {
+      if (!SHOTS) throw new Error('set WIDGETS_SHOTS to a folder (the capture project)');
       const shot = (loc: ReturnType<Page['locator']>, name: string) => loc.screenshot({ path: join(SHOTS as string, `widgets-${name}-${theme}.png`) });
       mkdirSync(SHOTS as string, { recursive: true });
       await open(page, theme);
