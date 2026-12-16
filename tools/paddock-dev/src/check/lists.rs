@@ -41,6 +41,8 @@ pub const README_BEGIN: &str =
 pub const README_END: &str = "<!-- rust-checks:end -->";
 /// The command that regenerates both lists, as an error shows it.
 pub const REGENERATE: &str = "./dev check lists";
+/// The crate whose module lists `generate` keeps (the `generated-mods` regions).
+const PADDOCK_DEV: &str = "tools/paddock-dev";
 
 /// The ids of the JavaScript check modules: the file names `C<n>-*.mjs` of [`JS_CHECKS`] (names only; `index.mjs` and other files are
 /// not modules). Sorted.
@@ -178,6 +180,54 @@ pub fn generate(root: &Path, registry: &[Box<dyn Check>]) -> Result<Vec<(&'stati
     ])
 }
 
+/// The module files of `tools/paddock-dev` that carry a `generated-mods` region, with their text as it must be (user decision 417: the
+/// `mod` lines are committed, never `include!`d, so rustfmt reads every module).
+fn mod_regions(root: &Path) -> Result<Vec<(String, String)>, CliError> {
+    let crate_dir = root.join(PADDOCK_DEV);
+    let fail = |e: String| {
+        CliError::failure(format!("::error::check lists: {PADDOCK_DEV}: {e}."))
+            .with_hint("Fix what it names, then run `./dev check lists` again.")
+    };
+    let mut out = Vec::new();
+    for (rel, lines) in region_files(&crate_dir).map_err(fail)? {
+        let path = format!("{PADDOCK_DEV}/{rel}");
+        let have = std::fs::read_to_string(root.join(&path)).map_err(|e| fail(format!("cannot read {path}: {e}")))?;
+        out.push((
+            path.clone(),
+            crate::cmd_scan::with_region(&have, &lines).map_err(|e| fail(format!("{path}: {e}")))?,
+        ));
+    }
+    Ok(out)
+}
+
+/// The module files that carry a region, with the lines each must hold, relative to the crate folder `root`: every command group's
+/// own file (`src/cmd/mod.rs`, `src/cmd/<group>/mod.rs`), `src/lib.rs` and `tests/it/main.rs`.
+pub fn region_files(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut out = Vec::new();
+    for (_, folder) in crate::cmd_scan::group_files(&root.join("src/cmd"))? {
+        // In module-name order, not `--help` order: a changed ORDER never rewrites the list.
+        let mut names: Vec<String> = crate::cmd_scan::entries(&folder)?.into_iter().map(|e| e.module).collect();
+        names.sort();
+        let lines: String = names.iter().map(|n| format!("mod {n};\n")).collect();
+        let rel = folder
+            .join("mod.rs")
+            .strip_prefix(root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        out.push((rel, lines));
+    }
+    out.push((
+        "src/lib.rs".into(),
+        crate::cmd_scan::mods_source(&root.join("src"), "pub", &["lib", "main", "test_sleeper", "cli"])?,
+    ));
+    out.push((
+        "tests/it/main.rs".into(),
+        crate::cmd_scan::mods_source(&root.join("tests/it"), "", &["main"])?,
+    ));
+    Ok(out)
+}
+
 /// The lines that differ between `have` and `want`, as `- old` and `+ new` (by line, not by position), at most 12.
 pub fn line_diff(have: &str, want: &str) -> Vec<String> {
     let h: BTreeSet<&str> = have.lines().collect();
@@ -208,14 +258,16 @@ pub fn command_with(root: Option<PathBuf>, check: bool, ci: bool) -> Result<Repo
     let out = generate(&root, &registry).map_err(|e| {
         CliError::failure(format!("::error::check lists: {e}.")).with_hint("Fix what it names, then run `./dev check lists` again.")
     })?;
-    let mut stale = Vec::new();
+    let mut out: Vec<(String, String)> = out.into_iter().map(|(p, t)| (p.to_string(), t)).collect();
+    out.extend(mod_regions(&root)?);
+    let mut stale: Vec<String> = Vec::new();
     let mut lines = String::new();
     for (path, want) in &out {
         let have = std::fs::read_to_string(root.join(path)).unwrap_or_default();
         if have == *want {
             continue;
         }
-        stale.push(*path);
+        stale.push(path.clone());
         if check {
             lines.push_str(&format!(
                 "::error file={path}::{path} is stale: run `{REGENERATE}` and commit the result\n"

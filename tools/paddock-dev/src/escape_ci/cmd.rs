@@ -275,6 +275,33 @@ pub fn pick_green(body: &Value, current: u64) -> Option<String> {
         .find_map(|r| r["head_sha"].as_str().map(str::to_string))
 }
 
+/// What [`nightly_to_judge`] answers when no finished nightly is among the newest runs.
+pub const NO_FINISHED_NIGHTLY: &str = "no finished nightly run was found among the newest 50 runs";
+
+/// The nightly the monitor judges (user decision 427): the newest run of `nightly.yml` that has finished with a verdict (`success` or
+/// `failure`; a cancelled run measured nothing and a run still going is never judged), as `(run id, head commit)`. The monitor runs as its own
+/// workflow after the night's usual end, so what it reads has an end and it cannot see itself. `Err` says why none could be chosen.
+pub fn nightly_to_judge(body: &Value) -> Result<(u64, String), String> {
+    let nightly: Vec<&Value> = body["workflow_runs"]
+        .as_array()
+        .ok_or("the runs answer has no workflow_runs")?
+        .iter()
+        .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
+        .collect();
+    let judged = nightly
+        .iter()
+        .filter(|r| r["status"] == "completed" && matches!(r["conclusion"].as_str(), Some("success" | "failure")))
+        .filter_map(|r| Some((r["id"].as_u64()?, r["head_sha"].as_str()?.to_string())))
+        .max_by_key(|(id, _)| *id);
+    judged.ok_or_else(|| {
+        if nightly.iter().any(|r| r["status"] != "completed") {
+            format!("{NO_FINISHED_NIGHTLY}: the newest is still running, so it is not judged (run this monitor after the night ends)")
+        } else {
+            NO_FINISHED_NIGHTLY.to_string()
+        }
+    })
+}
+
 /// `dev plan --escapes --head <sha> --since <sha> (--results <file> | --run <id>) [--bisect-cmd <script>] [--register <run> <date>]`.
 /// Returns what the run saw; [`report_of`] turns it into the exit code.
 pub fn command(
@@ -285,6 +312,7 @@ pub fn command(
     let mut a = args.iter();
     let (mut head, mut since, mut results, mut run, mut bisect) = (None, None, None, None, None);
     let mut register_at: Option<(u64, String)> = None;
+    let mut nightly = false;
     while let Some(k) = a.next() {
         let mut val = || a.next().cloned().ok_or(format!("{k} needs a value"));
         match k.as_str() {
@@ -298,12 +326,38 @@ pub fn command(
                         .map_err(|_| "--run needs a run id (github.run_id, not the run number)".to_string())?,
                 )
             }
+            // The newest finished nightly: its run and its commit (user decision 427).
+            "--nightly" => nightly = true,
             "--bisect-cmd" => bisect = Some(PathBuf::from(val()?)),
             "--register" => {
                 let id = val()?.parse::<u64>().map_err(|_| "--register needs <run> <date>".to_string())?;
                 register_at = Some((id, val()?));
             }
             other => return Err(format!("dev plan --escapes: unknown argument {other:?}")),
+        }
+    }
+    if nightly {
+        if run.is_some() || head.is_some() {
+            return Err("dev plan --escapes: --nightly picks the run and its commit; it takes neither --run nor --head".into());
+        }
+        let mut http = crate::wait::CurlHttp;
+        let server = crate::ci_server::resolve(None, env)?;
+        let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
+        let url = format!("{}/api/v1/repos/{repo}/actions/runs?limit=50", server.trim_end_matches('/'));
+        let body = crate::http::Http::get_json(&mut http, &url, &env("PLAN_TOKEN").unwrap_or_default())
+            .map_err(|e| format!("the nightly runs could not be read ({e})"))?;
+        match nightly_to_judge(&body) {
+            Ok((id, sha)) => {
+                eprintln!("escape monitor: judging nightly run {id} on {sha}");
+                run = Some(id);
+                head = Some(sha);
+            }
+            Err(e) if e.starts_with(NO_FINISHED_NIGHTLY) => {
+                return Ok(nothing_measured(format!(
+                    "::error::escape: not measured: {e}. Next step: look at the nightly's run (it may be stuck); the monitor judges the newest finished one on its next run"
+                )));
+            }
+            Err(e) => return scope_not_measured(&e).ok_or(e),
         }
     }
     let head = head.unwrap_or_else(|| "HEAD".to_string());
@@ -340,7 +394,7 @@ pub fn command(
             read_failures(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?,
             Vec::new(),
         ),
-        (None, Some(id)) => match crate::plan_cmd::read_run(root, env, id, true) {
+        (None, Some(id)) => match crate::plan_cmd::read_run(root, env, id, false) {
             Ok(run) => failures_of(&run),
             Err(e) => return scope_not_measured(&e).ok_or(e),
         },

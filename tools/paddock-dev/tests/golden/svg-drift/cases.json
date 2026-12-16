@@ -1,0 +1,749 @@
+{
+ "pairs": [
+  {
+   "a": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"1\"/><text x=\"1\"><tspan>a b</tspan></text></switch></svg>",
+   "b": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text x=\"9\" fill=\"#000\"><tspan x=\"1\" y=\"2\">a</tspan><tspan x=\"1\" y=\"14\">b</tspan></text></switch></svg>",
+   "na": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>ab</text></switch></svg>",
+   "nb": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>ab</text></switch></svg>",
+   "why": null,
+   "whyRaw": "markup differs near \"switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"#\"/><tex\" (export) against \"switch><foreignObject>x</foreignObject><text x=\"#\" fill=\"#000\"><tspan x=\"#\" y=\"#\">a</tspan><tspan x=\" (committed)"
+  },
+  {
+   "a": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"1\"/><text x=\"1\"><tspan>a b</tspan></text></switch></svg>",
+   "b": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text x=\"1\"><tspan>a c</tspan></text></switch></svg>",
+   "na": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>ab</text></switch></svg>",
+   "nb": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>ac</text></switch></svg>",
+   "why": "markup differs near \"><foreignObject>x</foreignObject><text>ab</text></switch></svg>\" (export) against \"><foreignObject>x</foreignObject><text>ac</text></switch></svg>\" (committed)",
+   "whyRaw": "markup differs near \"switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"#\"/><tex\" (export) against \"switch><foreignObject>x</foreignObject><text x=\"#\"><tspan>a c</tspan></text></switch></svg>\" (committed)"
+  },
+  {
+   "a": "<svg id=\"ge-svg-aB3_x-9\"><style>#ge-svg-aB3_x-9 { a: b }</style></svg>",
+   "b": "<svg id=\"ge-svg-Zz0-q_1\"><style>#ge-svg-Zz0-q_1 { a: b }</style></svg>",
+   "na": "<svg id=\"ge-svg-ID\"><style>#ge-svg-ID { a: b }</style></svg>",
+   "nb": "<svg id=\"ge-svg-ID\"><style>#ge-svg-ID { a: b }</style></svg>",
+   "why": null,
+   "whyRaw": "markup differs near \"<svg id=\"ge-svg-aB3_x-#\"><style>#ge-svg-aB3_x-# { a: b }</style></svg>\" (export) against \"<svg id=\"ge-svg-Zz0-q_1\"><style>#ge-svg-Zz0-q_1 { a: b }</style></svg>\" (committed)"
+  },
+  {
+   "a": "<svg id=\"ge-svg-aB3_x-9\"><style>#ge-svg-aB3_x-9 { a: b }</style></svg>",
+   "b": "<svg id=\"ge-svg-Zz0-q_1\"><style>#ge-svg-Zz0-q_1 { a: c }</style></svg>",
+   "na": "<svg id=\"ge-svg-ID\"><style>#ge-svg-ID { a: b }</style></svg>",
+   "nb": "<svg id=\"ge-svg-ID\"><style>#ge-svg-ID { a: c }</style></svg>",
+   "why": "markup differs near \"g id=\"ge-svg-ID\"><style>#ge-svg-ID { a: b }</style></svg>\" (export) against \"g id=\"ge-svg-ID\"><style>#ge-svg-ID { a: c }</style></svg>\" (committed)",
+   "whyRaw": "markup differs near \"<svg id=\"ge-svg-aB3_x-#\"><style>#ge-svg-aB3_x-# { a: b }</style></svg>\" (export) against \"<svg id=\"ge-svg-Zz0-q_1\"><style>#ge-svg-Zz0-q_1 { a: c }</style></svg>\" (committed)"
+  },
+  {
+   "a": "<svg width=\"300px\"><span style=\"font-size:24px\">Save</span></svg>",
+   "b": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "na": "<svg width=\"300px\"><span style=\"font-size:24px\">Save</span></svg>",
+   "nb": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "why": "number 2 (not an x coordinate) is 24 in the export and 12 in the committed file",
+   "whyRaw": "number 2 (not an x coordinate) is 24 in the export and 12 in the committed file"
+  },
+  {
+   "a": "<svg width=\"300px\"><span style=\"font-size:13px\">Save</span></svg>",
+   "b": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "na": "<svg width=\"300px\"><span style=\"font-size:13px\">Save</span></svg>",
+   "nb": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "why": "number 2 (not an x coordinate) is 13 in the export and 12 in the committed file",
+   "whyRaw": "number 2 (not an x coordinate) is 13 in the export and 12 in the committed file"
+  },
+  {
+   "a": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "b": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "na": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "nb": "<svg width=\"300px\"><span style=\"font-size:12px\">Save</span></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"114\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "na": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"114\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "why": "number 9 (not an x coordinate) is 114 in the export and 100 in the committed file",
+   "whyRaw": "number 9 (not an x coordinate) is 114 in the export and 100 in the committed file"
+  },
+  {
+   "a": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"101\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "na": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"101\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "why": "number 9 (not an x coordinate) is 101 in the export and 100 in the committed file",
+   "whyRaw": "number 9 (not an x coordinate) is 101 in the export and 100 in the committed file"
+  },
+  {
+   "a": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"21\" y=\"20\" width=\"105\" height=\"40\" /><rect x=\"171\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "na": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"21\" y=\"20\" width=\"105\" height=\"40\" /><rect x=\"171\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "why": "number 9 (not an x coordinate) is 105 in the export and 100 in the committed file",
+   "whyRaw": "number 9 (not an x coordinate) is 105 in the export and 100 in the committed file"
+  },
+  {
+   "a": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"30\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"180\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "na": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"30\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"180\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"100\" height=\"40\" /><rect x=\"166\" y=\"20\" width=\"60\" height=\"40\"/></svg>",
+   "why": "x coordinates moved by 14 px, more than 12",
+   "whyRaw": "x coordinates moved by 14 px, more than 12"
+  },
+  {
+   "a": "<svg width=\"300px\"><rect x=\"21\" y=\"1\" width=\"9\"/><rect x=\"100\" y=\"1\" width=\"9\"/></svg>",
+   "b": "<svg width=\"300px\"><rect x=\"16\" y=\"1\" width=\"9\"/><rect x=\"100\" y=\"1\" width=\"9\"/></svg>",
+   "na": "<svg width=\"300px\"><rect x=\"21\" y=\"1\" width=\"9\"/><rect x=\"100\" y=\"1\" width=\"9\"/></svg>",
+   "nb": "<svg width=\"300px\"><rect x=\"16\" y=\"1\" width=\"9\"/><rect x=\"100\" y=\"1\" width=\"9\"/></svg>",
+   "why": "x coordinate 2 (after \"<svg width=\"300px\"><rect x=\"\") is 21 in the export and 16 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts",
+   "whyRaw": "x coordinate 2 (after \"<svg width=\"300px\"><rect x=\"\") is 21 in the export and 16 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts"
+  },
+  {
+   "a": "<svg width=\"9px\"><rect x=\"21\" y=\"0\"/><rect x=\"121\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"221\" y=\"3\"/></svg>",
+   "b": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "na": "<svg width=\"9px\"><rect x=\"21\" y=\"0\"/><rect x=\"121\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"221\" y=\"3\"/></svg>",
+   "nb": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "why": "x coordinate 6 (after \"<rect x=\"121\" y=\"1\"/><rect x=\"\") is 300 in the export and 300 in the committed file, but the other x coordinates differ by 5 px: this one moved on its own, not the host's fonts",
+   "whyRaw": "x coordinate 6 (after \"<rect x=\"121\" y=\"1\"/><rect x=\"\") is 300 in the export and 300 in the committed file, but the other x coordinates differ by 5 px: this one moved on its own, not the host's fonts"
+  },
+  {
+   "a": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"305\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "b": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "na": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"305\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "nb": "<svg width=\"9px\"><rect x=\"16\" y=\"0\"/><rect x=\"116\" y=\"1\"/><rect x=\"300\" y=\"2\"/><rect x=\"216\" y=\"3\"/></svg>",
+   "why": "x coordinate 6 (after \"<rect x=\"116\" y=\"1\"/><rect x=\"\") is 305 in the export and 300 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts",
+   "whyRaw": "x coordinate 6 (after \"<rect x=\"116\" y=\"1\"/><rect x=\"\") is 305 in the export and 300 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts"
+  },
+  {
+   "a": "<svg width=\"3px\"><rect x=\"21\" y=\"25\" width=\"9\"/></svg>",
+   "b": "<svg width=\"3px\"><rect x=\"16\" y=\"20\" width=\"9\"/></svg>",
+   "na": "<svg width=\"3px\"><rect x=\"21\" y=\"25\" width=\"9\"/></svg>",
+   "nb": "<svg width=\"3px\"><rect x=\"16\" y=\"20\" width=\"9\"/></svg>",
+   "why": "number 3 (not an x coordinate) is 25 in the export and 20 in the committed file",
+   "whyRaw": "number 3 (not an x coordinate) is 25 in the export and 20 in the committed file"
+  },
+  {
+   "a": "<svg width=\"312px\" height=\"90px\" viewBox=\"0 0 312 90\"><rect x=\"21\" y=\"20\" width=\"60\"/><rect x=\"171\" y=\"20\" width=\"60\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "na": "<svg width=\"312px\" height=\"90px\" viewBox=\"0 0 312 90\"><rect x=\"21\" y=\"20\" width=\"60\"/><rect x=\"171\" y=\"20\" width=\"60\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"313px\" height=\"90px\" viewBox=\"0 0 312 90\"><rect x=\"21\" y=\"20\" width=\"60\"/><rect x=\"171\" y=\"20\" width=\"60\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "na": "<svg width=\"313px\" height=\"90px\" viewBox=\"0 0 312 90\"><rect x=\"21\" y=\"20\" width=\"60\"/><rect x=\"171\" y=\"20\" width=\"60\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "why": "the root size is 313 in the export and 300 in the committed file, more than 12 px apart",
+   "whyRaw": "the root size is 313 in the export and 300 in the committed file, more than 12 px apart"
+  },
+  {
+   "a": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"29\" y=\"20\" width=\"60\"/><rect x=\"179\" y=\"20\" width=\"60\"/></svg>",
+   "b": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "na": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"29\" y=\"20\" width=\"60\"/><rect x=\"179\" y=\"20\" width=\"60\"/></svg>",
+   "nb": "<svg width=\"300px\" height=\"90px\" viewBox=\"0 0 300 90\"><rect x=\"16\" y=\"20\" width=\"60\"/><rect x=\"166\" y=\"20\" width=\"60\"/></svg>",
+   "why": "x coordinates moved by 13 px, more than 12",
+   "whyRaw": "x coordinates moved by 13 px, more than 12"
+  },
+  {
+   "a": "<svg width=\"9px\"><path d=\"M 21 30 L 61 30 Q 71 30 71 38 A 5 5 0 0 1 81 50\"/><rect x=\"21\" y=\"1\"/></svg>",
+   "b": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "na": "<svg width=\"9px\"><path d=\"M 21 30 L 61 30 Q 71 30 71 38 A 5 5 0 0 1 81 50\"/><rect x=\"21\" y=\"1\"/></svg>",
+   "nb": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"9px\"><path d=\"M 21 31 L 61 31 Q 71 31 71 39 A 5 5 0 0 1 81 51\"/><rect x=\"21\" y=\"1\"/></svg>",
+   "b": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "na": "<svg width=\"9px\"><path d=\"M 21 31 L 61 31 Q 71 31 71 39 A 5 5 0 0 1 81 51\"/><rect x=\"21\" y=\"1\"/></svg>",
+   "nb": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "why": "number 3 (not an x coordinate) is 31 in the export and 30 in the committed file",
+   "whyRaw": "number 3 (not an x coordinate) is 31 in the export and 30 in the committed file"
+  },
+  {
+   "a": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 6 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "b": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "na": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 6 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "nb": "<svg width=\"9px\"><path d=\"M 16 30 L 56 30 Q 66 30 66 38 A 5 5 0 0 1 76 50\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "why": "number 10 (not an x coordinate) is 6 in the export and 5 in the committed file",
+   "whyRaw": "number 10 (not an x coordinate) is 6 in the export and 5 in the committed file"
+  },
+  {
+   "a": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"21\"/></svg>",
+   "b": "<svg width=\"9px\"><text x=\"40%\"/><rect x=\"16\"/></svg>",
+   "na": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"21\"/></svg>",
+   "nb": "<svg width=\"9px\"><text x=\"40%\"/><rect x=\"16\"/></svg>",
+   "why": "number 2 (not an x coordinate) is 50 in the export and 40 in the committed file",
+   "whyRaw": "number 2 (not an x coordinate) is 50 in the export and 40 in the committed file"
+  },
+  {
+   "a": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"21\"/></svg>",
+   "b": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"16\"/></svg>",
+   "na": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"21\"/></svg>",
+   "nb": "<svg width=\"9px\"><text x=\"50%\"/><rect x=\"16\"/></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<rect fill=\"#112233\"/>",
+   "b": "<rect fill=\"#112244\"/>",
+   "na": "<rect fill=\"#112233\"/>",
+   "nb": "<rect fill=\"#112244\"/>",
+   "why": "markup differs near \"<rect fill=\"#112233\"/>\" (export) against \"<rect fill=\"#112244\"/>\" (committed)",
+   "whyRaw": "markup differs near \"<rect fill=\"#112233\"/>\" (export) against \"<rect fill=\"#112244\"/>\" (committed)"
+  },
+  {
+   "a": "<rect fill=\"rgb(10, 20, 30)\"/>",
+   "b": "<rect fill=\"rgb(10, 20, 31)\"/>",
+   "na": "<rect fill=\"rgb(10, 20, 30)\"/>",
+   "nb": "<rect fill=\"rgb(10, 20, 31)\"/>",
+   "why": "markup differs near \"<rect fill=\"rgb(10, 20, 30)\"/>\" (export) against \"<rect fill=\"rgb(10, 20, 31)\"/>\" (committed)",
+   "whyRaw": "markup differs near \"<rect fill=\"rgb(10, 20, 30)\"/>\" (export) against \"<rect fill=\"rgb(10, 20, 31)\"/>\" (committed)"
+  },
+  {
+   "a": "<g><rect/><path/></g>",
+   "b": "<g><path/><rect/></g>",
+   "na": "<g><rect/><path/></g>",
+   "nb": "<g><path/><rect/></g>",
+   "why": "markup differs near \"<g><rect/><path/></g>\" (export) against \"<g><path/><rect/></g>\" (committed)",
+   "whyRaw": "markup differs near \"<g><rect/><path/></g>\" (export) against \"<g><path/><rect/></g>\" (committed)"
+  },
+  {
+   "a": "<g>Save</g>",
+   "b": "<g>Safe</g>",
+   "na": "<g>Save</g>",
+   "nb": "<g>Safe</g>",
+   "why": "markup differs near \"<g>Save</g>\" (export) against \"<g>Safe</g>\" (committed)",
+   "whyRaw": "markup differs near \"<g>Save</g>\" (export) against \"<g>Safe</g>\" (committed)"
+  },
+  {
+   "a": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "b": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "na": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "nb": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"9px\"><path d=\"M 6.5 -2 H 25 V 30 C 6 2 8 4 10 6 S 6 2 8 4 T 12 8 Z\"/><div style=\"margin-left: 17px\"/></svg>",
+   "b": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "na": "<svg width=\"9px\"><path d=\"M 6.5 -2 H 25 V 30 C 6 2 8 4 10 6 S 6 2 8 4 T 12 8 Z\"/><div style=\"margin-left: 17px\"/></svg>",
+   "nb": "<svg width=\"9px\"><path d=\"M 1.5 -2 H 20 V 30 C 1 2 3 4 5 6 S 1 2 3 4 T 7 8 Z\"/><div style=\"margin-left: 12px\"/></svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<rect fill=\"rgba(1,2,3,0.5)\" x=\"5\"/>",
+   "b": "<rect fill=\"rgba(1,2,3,0.6)\" x=\"5\"/>",
+   "na": "<rect fill=\"rgba(1,2,3,0.5)\" x=\"5\"/>",
+   "nb": "<rect fill=\"rgba(1,2,3,0.6)\" x=\"5\"/>",
+   "why": "markup differs near \"<rect fill=\"rgba(1,2,3,0.5)\" x=\"#\"/>\" (export) against \"<rect fill=\"rgba(1,2,3,0.6)\" x=\"#\"/>\" (committed)",
+   "whyRaw": "markup differs near \"<rect fill=\"rgba(1,2,3,0.5)\" x=\"#\"/>\" (export) against \"<rect fill=\"rgba(1,2,3,0.6)\" x=\"#\"/>\" (committed)"
+  },
+  {
+   "a": "<rect fill=\"rgb(1,2,3\" x=\"5\"/>",
+   "b": "<rect fill=\"rgb(1,2,3\" x=\"6\"/>",
+   "na": "<rect fill=\"rgb(1,2,3\" x=\"5\"/>",
+   "nb": "<rect fill=\"rgb(1,2,3\" x=\"6\"/>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"9px\">a10-5b 1.5.5 x2 #12 .5 3.</svg>",
+   "b": "<svg width=\"9px\">a10-5b 1.5.5 x2 #12 .5 3.</svg>",
+   "na": "<svg width=\"9px\">a10-5b 1.5.5 x2 #12 .5 3.</svg>",
+   "nb": "<svg width=\"9px\">a10-5b 1.5.5 x2 #12 .5 3.</svg>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"9px\">10-5</svg>",
+   "b": "<svg width=\"9px\">10-6</svg>",
+   "na": "<svg width=\"9px\">10-5</svg>",
+   "nb": "<svg width=\"9px\">10-6</svg>",
+   "why": "number 3 (not an x coordinate) is 5 in the export and 6 in the committed file",
+   "whyRaw": "number 3 (not an x coordinate) is 5 in the export and 6 in the committed file"
+  },
+  {
+   "a": "<svg width=\"9px\"><text>\n<tspan>a</tspan>\n</text></svg>",
+   "b": "<svg width=\"9px\"><text>\n<tspan>b</tspan>\n</text></svg>",
+   "na": "<svg width=\"9px\"><text>\n<tspan>a</tspan>\n</text></svg>",
+   "nb": "<svg width=\"9px\"><text>\n<tspan>b</tspan>\n</text></svg>",
+   "why": "markup differs near \"<svg width=\"#px\"><text>\n<tspan>a</tspan>\n</text></svg>\" (export) against \"<svg width=\"#px\"><text>\n<tspan>b</tspan>\n</text></svg>\" (committed)",
+   "whyRaw": "markup differs near \"<svg width=\"#px\"><text>\n<tspan>a</tspan>\n</text></svg>\" (export) against \"<svg width=\"#px\"><text>\n<tspan>b</tspan>\n</text></svg>\" (committed)"
+  },
+  {
+   "a": "no svg tag here 5",
+   "b": "no svg tag here 6",
+   "na": "no svg tag here 5",
+   "nb": "no svg tag here 6",
+   "why": "number 1 (not an x coordinate) is 5 in the export and 6 in the committed file",
+   "whyRaw": "number 1 (not an x coordinate) is 5 in the export and 6 in the committed file"
+  },
+  {
+   "a": "<rect x=\"1\"/>",
+   "b": "<rect x=\"2\"/>",
+   "na": "<rect x=\"1\"/>",
+   "nb": "<rect x=\"2\"/>",
+   "why": null,
+   "whyRaw": null
+  },
+  {
+   "a": "<svg width=\"1px\"/>",
+   "b": "<svg width=\"1px\"/><g/>",
+   "na": "<svg width=\"1px\"/>",
+   "nb": "<svg width=\"1px\"/><g/>",
+   "why": "markup differs near \"<svg width=\"#px\"/>\" (export) against \"<svg width=\"#px\"/><g/>\" (committed)",
+   "whyRaw": "markup differs near \"<svg width=\"#px\"/>\" (export) against \"<svg width=\"#px\"/><g/>\" (committed)"
+  },
+  {
+   "a": "<svg width=\"9px\"><rect x=\"21\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "b": "<svg width=\"9px\"><rect x=\"16\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "na": "<svg width=\"9px\"><rect x=\"21\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "nb": "<svg width=\"9px\"><rect x=\"16\"/><rect x=\"16\" y=\"1\"/></svg>",
+   "why": "x coordinate 2 (after \"<svg width=\"9px\"><rect x=\"\") is 21 in the export and 16 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts",
+   "whyRaw": "x coordinate 2 (after \"<svg width=\"9px\"><rect x=\"\") is 21 in the export and 16 in the committed file, but the other x coordinates differ by 0 px: this one moved on its own, not the host's fonts"
+  },
+  {
+   "a": "<svg width=\"9px\"><rect x=\"21\"/><rect x=\"31\"/><rect x=\"40\"/></svg>",
+   "b": "<svg width=\"9px\"><rect x=\"16\"/><rect x=\"26\"/><rect x=\"40\"/></svg>",
+   "na": "<svg width=\"9px\"><rect x=\"21\"/><rect x=\"31\"/><rect x=\"40\"/></svg>",
+   "nb": "<svg width=\"9px\"><rect x=\"16\"/><rect x=\"26\"/><rect x=\"40\"/></svg>",
+   "why": "x coordinate 4 (after \"=\"21\"/><rect x=\"31\"/><rect x=\"\") is 40 in the export and 40 in the committed file, but the other x coordinates differ by 5 px: this one moved on its own, not the host's fonts",
+   "whyRaw": "x coordinate 4 (after \"=\"21\"/><rect x=\"31\"/><rect x=\"\") is 40 in the export and 40 in the committed file, but the other x coordinates differ by 5 px: this one moved on its own, not the host's fonts"
+  },
+  {
+   "a": "<svg width=\"9px\"><text>\u00e9\u00e8 12</text></svg>",
+   "b": "<svg width=\"9px\"><text>\u00e9\u00e8 13</text></svg>",
+   "na": "<svg width=\"9px\"><text>\u00e9\u00e8 12</text></svg>",
+   "nb": "<svg width=\"9px\"><text>\u00e9\u00e8 13</text></svg>",
+   "why": "number 2 (not an x coordinate) is 12 in the export and 13 in the committed file",
+   "whyRaw": "number 2 (not an x coordinate) is 12 in the export and 13 in the committed file"
+  },
+  {
+   "a": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"1\"/><text x=\"1\"><tspan>a</tspan></text></switch></svg><svg width=\"100px\"><switch><foreignObject>x</foreignObject><text x=\"1\">z</text></switch></svg>",
+   "b": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>a</text></switch></svg><svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>z</text></switch></svg>",
+   "na": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>a</text></switch></svg><svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>z</text></switch></svg>",
+   "nb": "<svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>a</text></switch></svg><svg width=\"100px\"><switch><foreignObject>x</foreignObject><text>z</text></switch></svg>",
+   "why": null,
+   "whyRaw": "markup differs near \"switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,AAA\" width=\"#\"/><tex\" (export) against \"switch><foreignObject>x</foreignObject><text>a</text></switch></svg><svg width=\"#px\"><switch><foreig\" (committed)"
+  },
+  {
+   "a": "<svg width=\"9px\"><foreignObject>q</foreignObject><text x=\"1\"><tspan>keep me</tspan></text></svg>",
+   "b": "<svg width=\"9px\"><foreignObject>q</foreignObject><text x=\"1\"><tspan>keep me</tspan></text></svg>",
+   "na": "<svg width=\"9px\"><foreignObject>q</foreignObject><text x=\"1\"><tspan>keep me</tspan></text></svg>",
+   "nb": "<svg width=\"9px\"><foreignObject>q</foreignObject><text x=\"1\"><tspan>keep me</tspan></text></svg>",
+   "why": null,
+   "whyRaw": null
+  }
+ ],
+ "scenarios": [
+  {
+   "name": "a re-export that changed nothing is not drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 0,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 0 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a different font is not drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {
+    "FAKE_SHIFT": "5"
+   },
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 0,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 0 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a changed label is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello there\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/svg/a.svg::apps/x/docs/diagrams/svg/a.svg differs from a fresh export of apps/x/docs/diagrams/a.drawio: markup differs near \"=\"#\"/><switch><foreignObject><div>Hello there</div></foreignObject><text>Hellothere</text></switch><\" (export) against \"=\"#\"/><switch><foreignObject><div>Hello world</div></foreignObject><text>Helloworld</text></switch><\" (committed). The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a), then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a hand-patched colour is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcd\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/svg/a.svg::apps/x/docs/diagrams/svg/a.svg differs from a fresh export of apps/x/docs/diagrams/a.drawio: markup differs near \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcc\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (export) against \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcd\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (committed). The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a), then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a coordinate far beyond the tolerance is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"140\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/svg/a.svg::apps/x/docs/diagrams/svg/a.svg differs from a fresh export of apps/x/docs/diagrams/a.drawio: number 10 (not an x coordinate) is 100 in the export and 140 in the committed file. The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a), then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a wider export is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"400\"/></mxfile>\n"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/svg/a.svg::apps/x/docs/diagrams/svg/a.svg differs from a fresh export of apps/x/docs/diagrams/a.drawio: number 10 (not an x coordinate) is 400 in the export and 100 in the committed file. The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a), then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a drawio with no export is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "apps/x/docs/diagrams/b.drawio": "<mxfile/>"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "::error file=apps/x/docs/diagrams/b.drawio::svg-drift: apps/x/docs/diagrams/b.drawio has no committed apps/x/docs/diagrams/svg/b.svg, so its export was not measured. Fix: (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams b) and commit the SVG, or, if the SVGs live elsewhere, declare the folder in EXPORT_DIRS (scripts/svg-drift.mjs); a source without an export on purpose goes in NO_EXPORT.\nsvg-drift: 2 .drawio sources, 1 with a committed SVG, 0 declared without one, 1 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a wrong version never passes",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {
+    "FAKE_VERSION": "9.9.9"
+   },
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\n::error file=ci-image/Dockerfile::svg-drift: draw.io '<SHIM>' is '9.9.9' (exit 0), the pin is 1.2.3. Fix: use the CI image built with DRAWIO_VERSION=1.2.3 (ci-image/README.md), or set DRAWIO to that version of draw.io desktop.\n",
+   "stderr": ""
+  },
+  {
+   "name": "no tool never passes",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "missing",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\n::error file=ci-image/Dockerfile::svg-drift: draw.io '<SHIM>' is not runnable (ENOENT), the pin is 1.2.3. Fix: use the CI image built with DRAWIO_VERSION=1.2.3 (ci-image/README.md), or set DRAWIO to that version of draw.io desktop.\n",
+   "stderr": ""
+  },
+  {
+   "name": "a source with no svg anywhere is not measured",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [
+    "apps/x/docs/diagrams/svg/a.svg"
+   ],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "::error file=apps/x/docs/diagrams/a.drawio::svg-drift: apps/x/docs/diagrams/a.drawio has no committed apps/x/docs/diagrams/svg/a.svg, so its export was not measured. Fix: (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a) and commit the SVG, or, if the SVGs live elsewhere, declare the folder in EXPORT_DIRS (scripts/svg-drift.mjs); a source without an export on purpose goes in NO_EXPORT.\nsvg-drift: 1 .drawio sources, 0 with a committed SVG, 0 declared without one, 1 missing\n::error::svg-drift: no .drawio source has a committed SVG, so the check saw nothing (ER-33). Fix: the layout is <dir>/svg/<name>.svg; see diagrams/README.md.\n",
+   "stderr": ""
+  },
+  {
+   "name": "list only: a source with no export is not measured, so the list exits 1 (ER-33; the script exited 0)",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "apps/x/docs/diagrams/b.drawio": "<mxfile/>"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [
+    "--list"
+   ],
+   "display": true,
+   "exit": 1,
+   "stdout": "::error file=apps/x/docs/diagrams/b.drawio::svg-drift: apps/x/docs/diagrams/b.drawio has no committed apps/x/docs/diagrams/svg/b.svg, so its export was not measured. Fix: (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams b) and commit the SVG, or, if the SVGs live elsewhere, declare the folder in EXPORT_DIRS (scripts/svg-drift.mjs); a source without an export on purpose goes in NO_EXPORT.\nsvg-drift: 2 .drawio sources, 1 with a committed SVG, 0 declared without one, 1 missing\n",
+   "stderr": ""
+  },
+  {
+   "name": "a failing draw.io is an error with the stderr tail",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {
+    "FAKE_FAIL": "1"
+   },
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 3)\n::error file=apps/x/docs/diagrams::svg-drift: draw.io failed on apps/x/docs/diagrams (exit 3). Command: <SHIM> --export --format svg --transparent --embed-svg-fonts false --border 16 --output <TMP>/svg-drift-<T>/0 <ROOT>/apps/x/docs/diagrams --no-sandbox. Tail of stderr: boom two | boom three | boom four. Fix: open the diagram in draw.io and export it by hand to see the error.\n",
+   "stderr": ""
+  },
+  {
+   "name": "draw.io that writes no file is drift",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {
+    "FAKE_SKIP": "1"
+   },
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/a.drawio::svg-drift: draw.io wrote no a.svg for apps/x/docs/diagrams/a.drawio. Fix: open it in draw.io; it may be empty or invalid.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "templates need no export",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "diagrams/templates/t.drawio": "<mxfile/>"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 0,
+   "stdout": "svg-drift: 2 .drawio sources, 1 with a committed SVG, 1 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 0 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "two folders, one drifted",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "apps/y/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Other\" style=\"fillColor=#112233\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/y/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#112233\" stroke-width=\"1\"/><switch><foreignObject><div>Other</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Other</tspan></text></switch></g></svg>",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Changed\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 2 .drawio sources, 2 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/x/docs/diagrams in <N> ms (exit 0)\n::error file=apps/x/docs/diagrams/svg/a.svg::apps/x/docs/diagrams/svg/a.svg differs from a fresh export of apps/x/docs/diagrams/a.drawio: markup differs near \"-width=\"#\"/><switch><foreignObject><div>Changed</div></foreignObject><text>Changed</text></switch></\" (export) against \"-width=\"#\"/><switch><foreignObject><div>Hello world</div></foreignObject><text>Helloworld</text></sw\" (committed). The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/x && scripts/export-diagrams.sh docs/diagrams docs/diagrams a), then commit both.\nsvg-drift: exported apps/y/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a pin line missing",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/x/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/x/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/x/docs/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {
+    "ci-image/Dockerfile": "FROM scratch\n"
+   },
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\n",
+   "stderr": "(a stack trace of the script, not compared)"
+  },
+  {
+   "name": "the sighter layout is read from the table",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/sighter/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/sighter/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/sighter/docs/images/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcc\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 0,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/sighter/docs/diagrams in <N> ms (exit 0)\nsvg-drift: 1 up to date, 0 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "the sighter layout drifts when its export is patched",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "apps/sighter/scripts/export-diagrams.sh": "#!/bin/sh\n",
+    "apps/sighter/docs/diagrams/a.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "apps/sighter/docs/images/diagrams/svg/a.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcd\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported apps/sighter/docs/diagrams in <N> ms (exit 0)\n::error file=apps/sighter/docs/images/diagrams/svg/a.svg::apps/sighter/docs/images/diagrams/svg/a.svg differs from a fresh export of apps/sighter/docs/diagrams/a.drawio: markup differs near \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcc\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (export) against \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcd\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (committed). The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with (cd apps/sighter && scripts/export-diagrams.sh docs/diagrams docs/images/diagrams a), then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "the family drawings are read from docs/images",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "docs/images/src/drawio/p.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n",
+    "docs/images/p.svg": "<svg width=\"200px\" height=\"90px\" viewBox=\"0 0 200 90\"><g data-cell-id=\"1\"><rect x=\"16\" y=\"16\" width=\"100\" height=\"40\" fill=\"#aabbcd\" stroke-width=\"1\"/><switch><foreignObject><div>Hello world</div></foreignObject><text x=\"20\" y=\"30\"><tspan x=\"16\" y=\"20\">Hello world</tspan></text></switch></g></svg>"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "svg-drift: 1 .drawio sources, 1 with a committed SVG, 0 declared without one, 0 missing\nsvg-drift: exported docs/images/src/drawio in <N> ms (exit 0)\n::error file=docs/images/p.svg::docs/images/p.svg differs from a fresh export of docs/images/src/drawio/p.drawio: markup differs near \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcc\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (export) against \" y=\"#\" width=\"#\" height=\"#\" fill=\"#aabbcd\" stroke-width=\"#\"/><switch><foreignObject><div>Hello world\" (committed). The SVG is generated (ER-40), never hand-edited: change the .drawio and regenerate with node docs/images/src/integrations.mjs, then commit both.\nsvg-drift: 0 up to date, 1 drifted (draw.io 1.2.3, display, root and sideways translation tolerance 12 px)\n",
+   "stderr": ""
+  },
+  {
+   "name": "a folder with no app export script names the shared one",
+   "files": {
+    "ci-image/Dockerfile": "ARG DRAWIO_VERSION=1.2.3\n",
+    "misc/d.drawio": "<mxfile><mxCell value=\"Hello world\" style=\"fillColor=#aabbcc\"/><mxGeometry width=\"100\"/></mxfile>\n"
+   },
+   "after": {},
+   "remove": [],
+   "env": {},
+   "drawio": "shim",
+   "args": [],
+   "display": true,
+   "exit": 1,
+   "stdout": "::error file=misc/d.drawio::svg-drift: misc/d.drawio has no committed misc/svg/d.svg, so its export was not measured. Fix: diagrams/scripts/export-diagrams.sh   (adapt: copy it into the app's scripts/ as the other apps do, then run it for d) and commit the SVG, or, if the SVGs live elsewhere, declare the folder in EXPORT_DIRS (scripts/svg-drift.mjs); a source without an export on purpose goes in NO_EXPORT.\nsvg-drift: 1 .drawio sources, 0 with a committed SVG, 0 declared without one, 1 missing\n::error::svg-drift: no .drawio source has a committed SVG, so the check saw nothing (ER-33). Fix: the layout is <dir>/svg/<name>.svg; see diagrams/README.md.\n",
+   "stderr": ""
+  }
+ ],
+ "normalise": [
+  {
+   "s": "<switch><foreignObject>x</foreignObject><text x=\"1\">a</text><text y=\"2\">b</text></switch>",
+   "out": "<switch><foreignObject>x</foreignObject><text>ab</text></switch>"
+  },
+  {
+   "s": "<switch><foreignObject>x</foreignObject><text x=\"1\">a</text><g/><text y=\"2\"> b\n c </text></switch>",
+   "out": "<switch><foreignObject>x</foreignObject><text>abc</text></switch>"
+  },
+  {
+   "s": "<foreignObject>x</foreignObject><text>never closed by a switch</text>",
+   "out": "<foreignObject>x</foreignObject><text>never closed by a switch</text>"
+  },
+  {
+   "s": "<switch><foreignObject>x</foreignObject><image xlink:href=\"data:image/png;base64,Zm9v\" width=\"1\"/><text>t</text></switch>",
+   "out": "<switch><foreignObject>x</foreignObject><text>t</text></switch>"
+  },
+  {
+   "s": "x ge-svg-ab_C-1 y ge-svg-ab_C-1 ge-svg-",
+   "out": "x ge-svg-ID y ge-svg-ID ge-svg-"
+  }
+ ]
+}

@@ -585,3 +585,40 @@ mod exit_codes {
         assert!(r.text.starts_with("::warning::escape:"), "{}", r.text);
     }
 }
+
+fn nightly_run(id: u64, path: &str, status: &str, conclusion: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "path": path, "status": status, "conclusion": conclusion, "head_sha": format!("sha{id}")})
+}
+
+/// User decision 427: the monitor judges the newest FINISHED nightly. A newer run still going is not judged and a cancelled one measured
+/// nothing, so the newest completed night with a verdict is chosen; other workflows' runs never count.
+#[test]
+fn the_newest_completed_nightly_is_judged_and_never_one_still_running() {
+    let body = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(29, "ci.yml@refs/heads/main", "completed", "failure"),
+        nightly_run(28, "nightly.yml@refs/heads/main", "completed", "cancelled"),
+        nightly_run(27, "nightly.yml@refs/heads/main", "completed", "failure"),
+        nightly_run(20, "nightly.yml@refs/heads/main", "completed", "success"),
+    ]});
+    assert_eq!(super::cmd::nightly_to_judge(&body), Ok((27, "sha27".to_string())));
+    // Positive control: the same list with night 27 gone picks the older green one, so the pick follows the data.
+    let older = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(20, "nightly.yml@refs/heads/main", "completed", "success"),
+    ]});
+    assert_eq!(super::cmd::nightly_to_judge(&older), Ok((20, "sha20".to_string())));
+}
+
+#[test]
+fn a_nightly_that_is_still_running_alone_is_refused_not_judged() {
+    let only_running = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(29, "ci.yml@refs/heads/main", "completed", "success"),
+    ]});
+    let e = super::cmd::nightly_to_judge(&only_running).unwrap_err();
+    assert!(e.starts_with(super::cmd::NO_FINISHED_NIGHTLY) && e.contains("still running"), "{e}");
+    let none = serde_json::json!({"workflow_runs": []});
+    assert_eq!(super::cmd::nightly_to_judge(&none).unwrap_err(), super::cmd::NO_FINISHED_NIGHTLY);
+    assert!(super::cmd::nightly_to_judge(&serde_json::json!({})).is_err());
+}

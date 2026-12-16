@@ -17,6 +17,7 @@ modules = [
     "cargo_target",
     "child_env",
     "ci_server",
+    "cmd_scan",
     "curl_config",
     "full_tree",
     "gate_rows",
@@ -26,6 +27,7 @@ modules = [
     "host_tests",
     "http",
     "input_hash",
+    "js_value",
     "job_outcome",
     "light",
     "log_text",
@@ -37,6 +39,7 @@ modules = [
     "process_env",
     "repo_inputs",
     "repo_root",
+    "rfc3339",
     "stop_signals",
     "test_cost",
     "test_sleeper",
@@ -65,6 +68,8 @@ modules = [
     "ci_s3_guard",
     "ci_setup_rust",
     "ci_tool",
+    "coverage_gate",
+    "svg_drift",
     "debrief_test_setup",
     "deny_policy",
     "deps_cache",
@@ -154,6 +159,7 @@ name = "bin"
 uses = ["gates"]
 modules = [
     "cli",
+    "cmd",
     "lib",
     "main",
 ]

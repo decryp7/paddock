@@ -118,7 +118,7 @@ fn the_plan_job_runs_the_check_on_every_run_and_the_member_gate_has_its_row() {
     );
     assert!(
         paddock_dev::gate_rows::row_set().contains(&"job-model"),
-        "the member gate's job-model row (pre_push/gates.rs)"
+        "the member gate's job-model row (pre_push/gates/job_model.rs)"
     );
 }
 
