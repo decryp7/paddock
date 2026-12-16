@@ -98,9 +98,11 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
         load15: Some(0.0),
         idle: Some(100.0),
         memory_mb,
+        idle_prev: Some(100.0),
+        recent_steps: 0,
     };
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(64 * 1024)), false),
+        allowed_slots(5, 14, &p(Some(64 * 1024)), 0, false),
         MAX_AUTO_SLOTS
     );
     assert_eq!(
@@ -108,6 +110,7 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB)),
+            0,
             false
         ),
         2
@@ -117,16 +120,17 @@ fn the_rule_in_numbers_for_memory_and_cheap_rows() {
             5,
             14,
             &p(Some(MEMORY_RESERVE_MB + 2 * MEMORY_PER_SLOT_MB - 1)),
+            0,
             false
         ),
         1
     );
     assert_eq!(
-        allowed_slots(5, 14, &p(Some(0)), false),
+        allowed_slots(5, 14, &p(Some(0)), 0, false),
         1,
         "never below one: the first step runs"
     );
-    assert_eq!(allowed_slots(5, 14, &p(None), false), 1);
+    assert_eq!(allowed_slots(5, 14, &p(None), 0, false), 1);
     // A quick row needs a step's memory above the reserve and an idle CPU; the 15-minute load does not matter.
     assert!(cheap_admitted(14, &p(Some(64 * 1024)), false));
     assert!(!cheap_admitted(14, &p(Some(FEW)), false));
