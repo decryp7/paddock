@@ -15,7 +15,7 @@
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -z "${PADDOCK_TRAIN_CI_LOCK_ROOT:-}" ]; then
-  default="$(cd "$here/.." && bash ./dev places --get lock-root 2>/dev/null)" || { echo "::error::train-ci-hold: the lock folder cannot be derived. Next step: set PADDOCK_TRAIN_CI_LOCK_ROOT" >&2; exit 3; }
+  default="$(cd "$here/.." && bash ./dev places --get lock-root)" || { echo "::error::train-ci-hold: the lock folder cannot be derived. Next step: set PADDOCK_TRAIN_CI_LOCK_ROOT" >&2; exit 3; }
   PADDOCK_TRAIN_CI_LOCK_ROOT="$(dirname "$default")/train-ci"
 fi
 mkdir -p "$PADDOCK_TRAIN_CI_LOCK_ROOT" || exit 3

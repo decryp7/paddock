@@ -495,16 +495,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/src-tauri/src/link/model.rs"
-tests = ["the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound"]
-gate = "not-gated"
-reason = "ignored or env-gated: the full bound takes minutes in a loaded test build; the CI bound runs on every leg"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/src-tauri/src/tray_text.rs"
 tests = ["measure_text"]
 gate = "measurement"
@@ -575,30 +565,10 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/helper_vm.rs"
-tests = ["the_helper_state_and_one_action_on_this_machine", "the_helper_readers_on_this_machine"]
-gate = "not-gated"
-reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/crates/dyno-core/src/intel/tests.rs"
 tests = ["bench_index"]
 gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: bench_index"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/access.rs"
-tests = ["the_real_probe_answers_without_changing_anything"]
-gate = "not-gated"
-reason = "reads the real machine (Full Disk Access): DYNO_REAL_MACHINE_TESTS=1, run by hand on the Mac"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
 review_by = 2026-12-20
@@ -615,101 +585,11 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/macos/pcblist.rs"
-tests = ["the_list_agrees_with_netstat_anv"]
-gate = "not-gated"
-reason = "ignored or env-gated: reads every socket of the machine; run by hand"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/macos/startup.rs"
-tests = ["this_macs_startup_items_list_without_changing_anything"]
-gate = "not-gated"
-reason = "ignored or env-gated: runs sfltool and launchctl on this machine"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/volumes.rs"
-tests = ["real_mounts_are_listed"]
-gate = "not-gated"
-reason = "reads the real machine (its mounts): DYNO_REAL_MACHINE_TESTS=1, run by hand"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/crates/dyno-platform/tests/maintenance_bench.rs"
 tests = ["maintenance_status_cost"]
 gate = "measurement"
 reason = "performance test run by hand: a measurement; run it in release mode"
 owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/pmset_wakes_vm.rs"
-tests = ["dynos_wake_is_the_only_one_listed_and_cancelled"]
-gate = "not-gated"
-reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/windows_firewall_vm.rs"
-tests = ["a_standard_user_reads_profiles_and_rules", "the_os_resolves_the_firewalls_own_indirect_names"]
-gate = "not-gated"
-reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/windows_wake_timer_vm.rs"
-tests = ["a_wake_timer_is_registered_cancelled_and_fires"]
-gate = "not-gated"
-reason = "VM-only rows (PADDOCK_VM or PADDOCK_SETUP_VM, a Windows or macOS guest); no harness line runs them yet"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/spotter/crates/spotter-render/tests/install.rs"
-tests = ["the_real_pinned_archive_extracts_and_runs"]
-gate = "not-gated"
-reason = "ignored or env-gated: needs a downloaded Chrome for Testing archive"
-owner = "Spotter 1.0"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-secrets/src/os/native.rs"
-tests = ["real_round_trip"]
-gate = "not-gated"
-reason = "ignored or env-gated: uses the real credential store"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-service/tests/it/model.rs"
-tests = ["the_crash_model_explores_the_configuration_named_in_the_environment", "replay_one_path_from_the_environment"]
-gate = "not-gated"
-reason = "model-check depth knobs (MODEL_DEPTH, MODEL_DEEP, MODEL_REAL_CRASHES): the default depth runs in CI, the deep and real-crash runs are by hand"
-owner = "ADR 0060 WP-9"
 since = 2026-11-08
 review_by = 2026-12-20
 approved = "coordinator"
@@ -741,24 +621,6 @@ clippy_not_yet = ["keyring::Entry", "keyring_core::Entry"]
 owner = "Debrief 1.2 DBR-LINT (docs/plans/debrief-1-2.md)"
 target = "debrief-v1.2.0"
 blocks_tag = "report-only"
-approved = "user"
-
-[[ignored]]
-path = "crates/paddock-ipc/tests/it/system.rs"
-tests = ["a_pipe_served_by_another_account_is_refused_before_the_token_is_sent"]
-gate = "not-gated"
-reason = "ignored or env-gated: needs a pipe served by a second Windows account; the local VM script sets PADDOCK_OTHER_ACCOUNT_PIPE (ADR 0092 DF-3, VM step in the ADR's test plan)"
-owner = "Dyno 1.1.1"
-since = 2026-11-12
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[report_only]]
-id = "C172"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in C172-no-local-vm.mjs, then flip the mode to gate. It flags a docker, podman, nerdctl, orb, orbctl, vmrun or linux-container.sh call in local gate code (tools/paddock-dev/src/pre_push, tools/githooks, lefthook.yml); CI-only scripts are out of scope. Positive control: the detector must flag its own sample, else check broken"
-owner = "rule 101: local gates never start a VM or a container on the Mac (user 2026-11-26; feat/no-local-linux-container)"
-since = 2026-11-25
-review_by = 2026-12-23
 approved = "user"
 
 # Retired check ids (ADR 0060 section 5): an id that existed, the commit that removed it and where its job went. Docs may still name
@@ -911,22 +773,6 @@ owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of near
 since = 2026-11-27
 review_by = 2026-12-25
 approved = "user"
-
-[[report_only]]
-id = "C191"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c191.rs, then flip the mode to Gate. A probe whose failure cannot reach the log. Shell (tree-sitter-bash, in conformance/ci, conformance/release, scripts/ and the run steps of .gitea YAML): a redirect that discards stderr (2>/dev/null, 2>>/dev/null, &>/dev/null) on a command whose status or output decides something (an if/while condition, an && or || operand, a $(..) or <(..), a pipeline element, a statement followed by one that reads $?); a bare cleanup, `|| true`, `command -v` and the body of the shared `probe` function are not findings. Rust (syn, tools/ and crates/, non-test code): an .output() read for .stdout or .stderr and never for .status, an .output() or .status() consumed by .ok() or .is_ok(), and `let _ =` on either; a function that names probe_failure is exempt. Waiver: `# probe-quiet: <reason>` or `// probe-quiet: <reason>` on or directly above the site, a waiver with no reason is a finding. Lexical: a set -e script whose bare command fails silently, a status read in another function and an .output() passed whole to a helper are documented blind spots. No baseline file (ER-46). Positive control in the check and tests/it/check_c191.rs: every flagged form goes red, every allowed form stays green, and the registered check is deleted-proof. Decision 291 (user, 2026-12-06), relayed by the coordinator; rule 116"
-owner = "ER-27, ER-33 class: a probe whose failure never reached the log (df read as disk full, id -u read as not root, the cargo-nextest version probe, the boot-volume probes; fix/probe-exit-status-logged; decision 291, branch feat/hidden-probe-failure-check)"
-since = 2026-12-06
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[report_only]]
-id = "C189"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c189.rs, then flip the mode to Gate. In test code of an app (apps/<app>), an include_str!/include_bytes! or a string literal with a .. segment that resolves outside apps/<app> must be named by a `reads` entry of `textAudits` in apps/<app>/paddock.ci.json; a textAudits entry whose test function does not exist is flagged too. Lexical (syn): a root made in one function and joined in another is seen as a read of that folder, a root computed at run time is a documented blind spot. Positive control in the check: an include_str! out of the app, a .. literal out of the app and a stale declaration must be flagged, a declared read, a read inside the app and production code must not, else check broken. Decision 270 (user, 2026-12-05, in chat, option B), relayed by the coordinator"
-owner = "ER-21 class: a shared file that an inactive app's test reads as text changes with no test run (Pitwall service::tests, trial 9746 green, rule-54 run 9765 red; decision 270, branch feat/plan-text-audit-inputs)"
-since = 2026-12-05
-review_by = 2026-12-19
-approved = "coordinator"
 
 [[report_only]]
 id = "C190"

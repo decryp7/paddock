@@ -70,7 +70,8 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         shell: bash
         run: |
-          sudo apt-get update -qq 2>/dev/null || apt-get update -qq
+          sudo apt-get update -qq 2>/dev/null || apt-get update -qq  # probe-quiet: the fallback after || runs the same command and reports its own failure
+          # probe-quiet: the fallback after || runs the same command and reports its own failure
           (sudo apt-get install -y -qq gcc-aarch64-linux-gnu 2>/dev/null || apt-get install -y -qq gcc-aarch64-linux-gnu)
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> "$GITHUB_ENV"
 

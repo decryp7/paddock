@@ -56,8 +56,9 @@ pub struct CheckArgs {
 
 /// `dev gates check`.
 /// `dev_commands` is the command tree of `./dev` (every visible subcommand path), handed in by the one place that owns it, `cli`: this
-/// module never imports `cli`, which imports every command (conformance C155 follows import edges).
-pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) -> Result<Report, CliError> {
+/// module never imports `cli`, which imports every command (conformance C155 follows import edges). `probes` is `probe::coverage()`, handed
+/// in for the same reason: `probe` imports the scanners of this module.
+pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>, probes: Vec<evaluate::ProbeRow>) -> Result<Report, CliError> {
     let root = repo_root(a.root.as_deref())?;
     let started = std::time::Instant::now();
     // First, so that a sparse checkout is named by one line before anything reads the tree.
@@ -77,6 +78,7 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) ->
         conformance_list: edge::conformance_json(&root, "list"),
         conformance_commands: edge::conformance_json(&root, "commands").ok(),
         dev_commands,
+        probes,
         register_text,
         base_register_text,
         history: history.clone().unwrap_or_default(),
@@ -129,8 +131,13 @@ pub fn check(a: &CheckArgs, dev_commands: std::collections::BTreeSet<String>) ->
 }
 
 /// `dev gates list --json`: every check with its gating.
-/// `dev_commands`: as for [`check`].
-pub fn list(root: Option<&Path>, base: &str, dev_commands: std::collections::BTreeSet<String>) -> Result<Report, CliError> {
+/// `dev_commands` and `probes`: as for [`check`].
+pub fn list(
+    root: Option<&Path>,
+    base: &str,
+    dev_commands: std::collections::BTreeSet<String>,
+    probes: Vec<evaluate::ProbeRow>,
+) -> Result<Report, CliError> {
     let root = repo_root(root)?;
     let tree = edge::GitTree::open(&root).map_err(CliError::failure)?;
     let sources = edge::load_sources(&root).map_err(CliError::failure)?;
@@ -141,6 +148,7 @@ pub fn list(root: Option<&Path>, base: &str, dev_commands: std::collections::BTr
         conformance_list: edge::conformance_json(&root, "list"),
         conformance_commands: None,
         dev_commands,
+        probes,
         register_text: std::fs::read_to_string(root.join("docs/gates.toml")).ok(),
         base_register_text: edge::base_register(&root, base),
         history: Vec::new(),
