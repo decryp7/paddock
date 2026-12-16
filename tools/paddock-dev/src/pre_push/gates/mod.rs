@@ -39,6 +39,7 @@ pub use not_run::NOT_RUN;
 use port_claims::port_claims;
 use registrations::registrations;
 use rule54::rule54;
+pub use tests_rows::test_cache_command;
 pub use tests_rows::with_filter;
 use tests_rows::{member_tests, overlap_tests, tests_gate};
 use text_audits::text_audits;

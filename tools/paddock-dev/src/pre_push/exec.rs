@@ -635,27 +635,43 @@ fn flaky_graded(row: Row, grading: &super::flaky::Grading, text: &str, gate: &Ga
     }
 }
 
-/// `row` (a run nextest passed) read against the run's not-measured file ([`paddock_env::not_measured`]): `not measured: <n> tests
-/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged. An absent file is a run no test asked about.
-fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
-    let (reason, next) = match paddock_env::not_measured::read(file) {
-        Ok(read) if read.is_clean() => return row,
+/// What the not-measured file of a run says: `Some((reason, next step))` when a test recorded that it could not look or the file cannot
+/// be read (never a pass, ER-33), `None` for a clean read (an absent file is a run no test asked about). The one reading of the file,
+/// shared by the local row ([`not_measured_by_tests`]) and the remote gate job (`ci gate-run`, [`crate::ci_runs::gate_job`]): one verdict
+/// path (ER-22).
+pub(crate) fn unmeasured_by_file(file: &Path) -> Option<(String, String)> {
+    match paddock_env::not_measured::read(file) {
+        Ok(read) if read.is_clean() => None,
         Ok(read) => {
             let next = read
                 .records
                 .iter()
                 .map(|r| r.next.as_str())
                 .find(|n| !n.is_empty())
-                .unwrap_or(DEFAULT_NEXT);
-            (read.summary(), format!("{next}; then re-run {}", gate.rerun()))
+                .unwrap_or(DEFAULT_NEXT)
+                .to_string();
+            Some((read.summary(), next))
         }
-        Err(e) => (
+        Err(e) => Some((
             format!(
                 "not measured: the not-measured file {} cannot be read ({e}), so what the tests recorded is unknown",
                 file.display()
             ),
-            format!("re-run {}", gate.rerun()),
-        ),
+            String::new(),
+        )),
+    }
+}
+
+/// `row` (a run nextest passed) read against the run's not-measured file ([`unmeasured_by_file`]): `not measured: <n> tests
+/// (<names>)` when a test recorded itself or the file cannot be read, else `row` unchanged.
+fn not_measured_by_tests(row: Row, file: &Path, gate: &Gate) -> Row {
+    let Some((reason, next)) = unmeasured_by_file(file) else {
+        return row;
+    };
+    let next = if next.is_empty() {
+        format!("re-run {}", gate.rerun())
+    } else {
+        format!("{next}; then re-run {}", gate.rerun())
     };
     let mut out = Row::not_measured(reason, next);
     out.secs = row.secs;

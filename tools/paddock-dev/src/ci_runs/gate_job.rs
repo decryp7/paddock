@@ -107,10 +107,64 @@ pub fn parse_log(log: &str) -> Vec<(String, Verdict)> {
     out
 }
 
+/// How a row's command ended, as far as the job can tell: the facts the local executor decides a row from (the exit, the not-measured
+/// file of its tests, the nextest log), so the job and the push gate share one verdict path (ER-22).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Ended {
+    /// The exit code (`None`: ended by a signal).
+    pub code: Option<i32>,
+    /// Why the tests could not look, when a test recorded it or the not-measured file cannot be read (never a pass, ER-33).
+    pub unmeasured: Option<String>,
+    /// The failure is explained by FLAKY tests alone: whether they block depends on the change's reach, which only the Mac's graded row
+    /// knows ([`crate::pre_push::flaky`]), so the job reports `not measured` and the Mac decides.
+    pub flaky_only: bool,
+}
+
+/// The facts of an ended row command: its exit, the file the tests record "could not look" in ([`paddock_env::not_measured`], read by the
+/// local executor's own reader [`crate::pre_push::exec::unmeasured_by_file`]) and its whole output.
+pub fn ended_from(code: Option<i32>, not_measured_file: &std::path::Path, output: &str) -> Ended {
+    let unmeasured = if code == Some(0) {
+        crate::pre_push::exec::unmeasured_by_file(not_measured_file).map(|(reason, _)| reason)
+    } else {
+        None
+    };
+    let flaky_only = matches!(code, Some(c) if c != 0 && c != NOT_MEASURED_EXIT)
+        && crate::nextest_log::read(output).is_ok_and(|n| n.explains_failure_by_flaky_only());
+    Ended {
+        code,
+        unmeasured,
+        flaky_only,
+    }
+}
+
+/// The verdict of an ended row command: the exit decides, except that a pass whose tests recorded "could not look" is `not measured`,
+/// and a failure that is only FLAKY tests is `not measured` (the Mac's graded row decides, ER-12), never a pass.
+pub fn verdict_of(e: &Ended) -> Verdict {
+    match e.code {
+        Some(0) => match &e.unmeasured {
+            Some(why) => Verdict::NotMeasured(why.clone()),
+            None => Verdict::Passed,
+        },
+        Some(NOT_MEASURED_EXIT) => Verdict::NotMeasured("the tests could not look (exit 6); see the job log".into()),
+        Some(_) if e.flaky_only => Verdict::NotMeasured(
+            "only FLAKY tests failed (failed once, passed their retry); whether they block depends on the change's reach, so the local graded row decides".into(),
+        ),
+        Some(c) => Verdict::Failed(format!("the tests failed (exit {c}); see the job log")),
+        None => Verdict::NotMeasured("the row's command was ended by a signal".into()),
+    }
+}
+
+/// The arguments of a row's `ci test-cache run`: the push gate's own builder ([`crate::pre_push::gates::test_cache_command`]) with the
+/// app's `nextestConfig` read from its contract in `root`, so the job runs the command the local row builds.
+pub fn row_args(root: &std::path::Path, row: &RowSpec) -> Vec<String> {
+    let cfg = crate::pre_push::nextest_config_of(root, &row.workspace);
+    crate::pre_push::gates::test_cache_command(&row.workspace, None, cfg.as_deref(), &row.filter)
+}
+
 /// A row's command while it runs: the job watches it and may stop it.
 pub trait Running {
-    /// `Some(exit code)` once it ended (`None` code: ended by a signal), `None` while it runs.
-    fn poll(&mut self) -> Option<Option<i32>>;
+    /// How it ended once it did, `None` while it runs.
+    fn poll(&mut self) -> Option<Ended>;
     /// Asks it to stop (through its own handle, ER-51) and waits for it to end.
     fn stop(&mut self);
 }
@@ -155,13 +209,8 @@ pub fn run_rows(rows: &[RowSpec], runner: &mut dyn Runner, check_every: u32) -> 
         };
         let mut ticks = 0u32;
         let verdict = loop {
-            if let Some(code) = running.poll() {
-                break match code {
-                    Some(0) => Verdict::Passed,
-                    Some(NOT_MEASURED_EXIT) => Verdict::NotMeasured("the tests could not look (exit 6); see the job log".into()),
-                    Some(c) => Verdict::Failed(format!("the tests failed (exit {c}); see the job log")),
-                    None => Verdict::NotMeasured("the row's command was ended by a signal".into()),
-                };
+            if let Some(ended) = running.poll() {
+                break verdict_of(&ended);
             }
             runner.tick();
             ticks += 1;
@@ -263,9 +312,12 @@ mod tests {
         stopped: std::rc::Rc<std::cell::Cell<u32>>,
     }
     impl Running for Fake {
-        fn poll(&mut self) -> Option<Option<i32>> {
+        fn poll(&mut self) -> Option<Ended> {
             if self.left == 0 {
-                return Some(self.code);
+                return Some(Ended {
+                    code: self.code,
+                    ..Default::default()
+                });
             }
             self.left -= 1;
             None
@@ -340,6 +392,82 @@ mod tests {
         assert_eq!(stopped.get(), 1, "the running row was asked to stop");
         assert!(matches!(&got[0].1, Verdict::NotMeasured(w) if w.contains("run 9")), "{got:?}");
         assert!(matches!(&got[1].1, Verdict::NotMeasured(_)));
+    }
+
+    fn temp() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn a_row_runs_the_command_the_local_row_builds_with_the_apps_nextest_config() {
+        let d = temp();
+        let app = d.path().join("apps/x");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("paddock.ci.json"), r#"{"nextestConfig":"apps/x/.config/nextest.toml"}"#).unwrap();
+        let row = RowSpec {
+            id: "tests apps/x/app/src-tauri".into(),
+            workspace: "apps/x/app/src-tauri".into(),
+            filter: "package(=a)".into(),
+        };
+        let want =
+            crate::pre_push::gates::test_cache_command("apps/x/app/src-tauri", None, Some("apps/x/.config/nextest.toml"), "package(=a)");
+        assert_eq!(row_args(d.path(), &row), want);
+        assert!(want.iter().any(|a| a == "--nextest-config"), "{want:?}");
+        // A workspace with no contract gets no config argument.
+        let plain = RowSpec {
+            workspace: "crates".into(),
+            ..row
+        };
+        assert!(!row_args(d.path(), &plain).iter().any(|a| a == "--nextest-config"));
+    }
+
+    #[test]
+    fn positive_control_a_test_that_recorded_not_measured_in_a_passing_run_is_not_a_pass() {
+        let d = temp();
+        let file = d.path().join("nm.jsonl");
+        let rec = paddock_env::not_measured::Record {
+            test: "t::needs_a_browser".into(),
+            package: "p".into(),
+            reason: "no browser".into(),
+            next: "install it".into(),
+        };
+        std::fs::write(&file, format!("{}\n", rec.line())).unwrap();
+        let e = ended_from(Some(0), &file, "");
+        assert!(
+            matches!(verdict_of(&e), Verdict::NotMeasured(w) if w.contains("p t::needs_a_browser")),
+            "{e:?}"
+        );
+        // The control: the same exit with no record is a pass, and an absent file is a clean read.
+        assert_eq!(verdict_of(&ended_from(Some(0), &d.path().join("absent"), "")), Verdict::Passed);
+    }
+
+    #[test]
+    fn a_not_measured_file_that_cannot_be_read_is_not_a_pass() {
+        let d = temp();
+        // A directory where the file should be: it exists and cannot be read.
+        let e = ended_from(Some(0), d.path(), "");
+        assert!(
+            matches!(verdict_of(&e), Verdict::NotMeasured(w) if w.contains("cannot be read")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_failure_of_flaky_tests_alone_is_not_measured_so_the_graded_local_row_decides_and_a_real_failure_stays_failed() {
+        let d = temp();
+        let none = d.path().join("absent");
+        let flaky = crate::nextest_log::flaky_only_log("nxflaky", "t::flaky_once");
+        assert!(matches!(verdict_of(&ended_from(Some(100), &none, &flaky)), Verdict::NotMeasured(_)));
+        let real = flaky.replace(
+            "PASS [   0.063s] (1/2) nxflaky t::passes",
+            "FAIL [   0.063s] (1/2) nxflaky t::passes",
+        );
+        assert_ne!(real, flaky);
+        assert!(matches!(verdict_of(&ended_from(Some(100), &none, &real)), Verdict::Failed(_)));
+        assert!(matches!(
+            verdict_of(&ended_from(Some(101), &none, "no nextest run here")),
+            Verdict::Failed(_)
+        ));
     }
 
     #[test]

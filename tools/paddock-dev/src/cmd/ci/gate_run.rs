@@ -39,24 +39,63 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
     Flow::Report(execute(&args))
 }
 
-/// A row's command, a child of this job held by its handle.
-struct Child(std::process::Child);
+/// A row's command, a child of this job held by its handle. Its output goes on to the job's log and is kept, so the job reads FLAKY-only
+/// failures from it ([`gate_job::ended_from`]); its tests record "could not look" in `not_measured`.
+struct Child {
+    child: std::process::Child,
+    not_measured: std::path::PathBuf,
+    output: std::sync::Arc<std::sync::Mutex<String>>,
+    pumps: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// Copies `from` to `to` and keeps what it copied.
+fn pump(
+    mut from: impl std::io::Read + Send + 'static,
+    mut to: impl std::io::Write + Send + 'static,
+    keep: std::sync::Arc<std::sync::Mutex<String>>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let _ = to.write_all(&buf[..n]);
+            let _ = to.flush();
+            if let Ok(mut k) = keep.lock() {
+                k.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        }
+    })
+}
 
 impl Running for Child {
-    fn poll(&mut self) -> Option<Option<i32>> {
-        self.0.try_wait().ok().flatten().map(|s| s.code())
+    fn poll(&mut self) -> Option<gate_job::Ended> {
+        let code = self.child.try_wait().ok().flatten().map(|s| s.code())?;
+        for p in self.pumps.drain(..) {
+            let _ = p.join();
+        }
+        let out = self.output.lock().map(|o| o.clone()).unwrap_or_default();
+        Some(gate_job::ended_from(code, &self.not_measured, &out))
     }
     fn stop(&mut self) {
-        if let Some(id) = paddock_proc::ProcessId::of(self.0.id()) {
+        if let Some(id) = paddock_proc::ProcessId::of(self.child.id()) {
             let _ = paddock_proc::terminate(id, std::time::Duration::from_secs(20));
         }
-        let _ = self.0.wait();
+        let _ = self.child.wait();
+        for p in self.pumps.drain(..) {
+            let _ = p.join();
+        }
     }
 }
 
 struct Real<'a> {
     client: Client<'a>,
     own: u64,
+    /// The checkout (the apps' contracts name their nextest configuration).
+    root: std::path::PathBuf,
+    /// A folder this job owns: one not-measured file per row (ER-51).
+    scratch: std::path::PathBuf,
 }
 
 impl Runner for Real<'_> {
@@ -66,14 +105,32 @@ impl Runner for Real<'_> {
     }
     fn start(&mut self, row: &RowSpec) -> Result<Box<dyn Running>, String> {
         let exe = crate::tool_cache::self_exe().map_err(|e| e.to_string())?;
+        let file = self.scratch.join(format!(
+            "{}.{}",
+            row.id.replace(|c: char| !c.is_ascii_alphanumeric(), "-"),
+            paddock_env::not_measured::FILE_NAME
+        ));
+        let _ = std::fs::remove_file(&file);
         let mut cmd = paddock_proc::command(exe);
-        cmd.args(["ci", "test-cache", "run", "--workspace", &row.workspace]);
-        if !row.filter.trim().is_empty() {
-            cmd.args(["--filter", &row.filter]);
+        cmd.args(gate_job::row_args(&self.root, row))
+            .env(paddock_env::not_measured::VAR, &file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+        let output = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let mut pumps = Vec::new();
+        if let Some(o) = child.stdout.take() {
+            pumps.push(pump(o, std::io::stdout(), output.clone()));
         }
-        cmd.spawn()
-            .map(|c| Box::new(Child(c)) as Box<dyn Running>)
-            .map_err(|e| e.to_string())
+        if let Some(e) = child.stderr.take() {
+            pumps.push(pump(e, std::io::stderr(), output.clone()));
+        }
+        Ok(Box::new(Child {
+            child,
+            not_measured: file,
+            output,
+            pumps,
+        }))
     }
     fn tick(&mut self) {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -114,11 +171,20 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         .unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN").or_else(|| env("GITEA_TOKEN")).unwrap_or_default();
     let mut http = CurlHttp;
+    let root = std::env::current_dir()
+        .ok()
+        .and_then(|d| crate::ci_runs::find_root(&d))
+        .ok_or_else(|| CliError::failure("not inside a checkout").with_hint("Run `ci gate-run` in the checked-out repository."))?;
+    let scratch = std::env::temp_dir().join(format!("gate-run-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).map_err(|e| CliError::failure(format!("cannot make {}: {e}", scratch.display())))?;
     let mut real = Real {
         client: Client::new(&mut http, &server, &repo, &token),
         own,
+        root,
+        scratch,
     };
     let verdicts = gate_job::run_rows(&rows, &mut real, poll.max(1));
+    let _ = std::fs::remove_dir_all(&real.scratch); // the folder this job made for its rows' not-measured files
     let mut lines = Vec::new();
     for (id, v) in &verdicts {
         lines.push(gate_job::verdict_line(id, v));

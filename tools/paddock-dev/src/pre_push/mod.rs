@@ -1987,6 +1987,20 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
     }
 }
 
+/// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.
+fn app_contract(root: &Path, app: &str) -> Option<Value> {
+    std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+}
+
+/// The nextest configuration file (`nextestConfig`, repository-relative) the contract of the app that owns workspace `ws` names: the one
+/// reader of it, for the push gate's facts and the remote gate job alike (ER-22).
+pub fn nextest_config_of(root: &Path, ws: &str) -> Option<String> {
+    let app = ws.strip_prefix("apps/").and_then(|r| r.split('/').next())?;
+    app_contract(root, app)?["nextestConfig"].as_str().map(str::to_string)
+}
+
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.
 fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn exec::Exec) -> Facts {
     let ci = crate::ci_run::contract::conformance_args_at(root);
@@ -1996,9 +2010,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         let Some(app) = ws.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
             continue;
         };
-        let contract = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let contract = app_contract(root, app);
         if let Some(cfg) = contract.as_ref().and_then(|c| c["nextestConfig"].as_str()) {
             nextest_config.insert(ws.clone(), cfg.to_string());
         }

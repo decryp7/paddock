@@ -12,11 +12,19 @@ use std::collections::BTreeSet;
 /// `docs/test-cache.toml` has recorded two clean shadow runs; until then every package runs and the passes are recorded (shadow). The build
 /// folder goes in as cargo configuration (`--build-dir`), never as `CARGO_TARGET_DIR` (sccache hashes it).
 pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<String> {
+    let dir = (facts.target_dir.is_some() || facts.kept_targets.is_some()).then(|| build_dir(facts, ws, None));
+    test_cache_command(ws, dir.as_deref(), facts.nextest_config.get(ws).map(String::as_str), filter)
+}
+
+/// The one builder of the `ci test-cache run` arguments of a host-test row, from plain values: the local rows reach it through
+/// [`test_cache_args`] and the remote gate job (`ci gate-run`) calls it with the CI runner's own values (no build folder; the app's
+/// `nextestConfig`, repository-relative), so a remote row runs the command a local one does (ER-22, ER-49).
+pub fn test_cache_command(ws: &str, build_dir: Option<&str>, nextest_config: Option<&str>, filter: &str) -> Vec<String> {
     let mut args = strs(&["ci", "test-cache", "run", "--workspace", ws]);
-    if facts.target_dir.is_some() || facts.kept_targets.is_some() {
-        args.extend(["--build-dir".to_string(), build_dir(facts, ws, None)]);
+    if let Some(dir) = build_dir {
+        args.extend(["--build-dir".to_string(), dir.to_string()]);
     }
-    if let Some(cfg) = facts.nextest_config.get(ws) {
+    if let Some(cfg) = nextest_config {
         let up = "../".repeat(ws.split('/').filter(|p| !p.is_empty()).count());
         args.extend(["--nextest-config".to_string(), format!("{up}{cfg}")]);
     }
