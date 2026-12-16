@@ -238,7 +238,10 @@ mod tests {
         let mut s = script();
         s.facts.runners = Ok(vec![]);
         assert!(matches!(drive(&mut s, "feat/x", SHA, &rows()), Outcome::Local { .. }));
-        assert!(s.pushed.is_empty() && s.dispatched == 0, "an unavailable runner pushes and dispatches nothing");
+        assert!(
+            s.pushed.is_empty() && s.dispatched == 0,
+            "an unavailable runner pushes and dispatches nothing"
+        );
     }
 
     #[test]
@@ -286,10 +289,26 @@ mod tests {
     #[test]
     fn only_a_not_measured_row_runs_again_locally_and_a_failed_one_does_not() {
         let wanted = vec![
-            RowSpec { id: "a".into(), workspace: "crates".into(), filter: String::new() },
-            RowSpec { id: "b".into(), workspace: "crates".into(), filter: String::new() },
-            RowSpec { id: "c".into(), workspace: "crates".into(), filter: String::new() },
-            RowSpec { id: "d".into(), workspace: "crates".into(), filter: String::new() },
+            RowSpec {
+                id: "a".into(),
+                workspace: "crates".into(),
+                filter: String::new(),
+            },
+            RowSpec {
+                id: "b".into(),
+                workspace: "crates".into(),
+                filter: String::new(),
+            },
+            RowSpec {
+                id: "c".into(),
+                workspace: "crates".into(),
+                filter: String::new(),
+            },
+            RowSpec {
+                id: "d".into(),
+                workspace: "crates".into(),
+                filter: String::new(),
+            },
         ];
         let verdicts = vec![
             ("a".to_string(), Verdict::Passed),
@@ -304,11 +323,31 @@ mod tests {
     fn stale_gate_refs_are_listed_never_deleted_and_other_refs_are_not_listed() {
         let now = 1_000_000_000;
         let refs = [
-            RefEntry { name: "gate/a/0123456789ab".into(), commit_epoch: Some(now - 8 * 86_400), landed: false },
-            RefEntry { name: "gate/b/0123456789ab".into(), commit_epoch: Some(now - 86_400), landed: false },
-            RefEntry { name: "gate/c/0123456789ab".into(), commit_epoch: Some(now), landed: true },
-            RefEntry { name: "gate/d/0123456789ab".into(), commit_epoch: None, landed: false },
-            RefEntry { name: "trial/e".into(), commit_epoch: Some(0), landed: true },
+            RefEntry {
+                name: "gate/a/0123456789ab".into(),
+                commit_epoch: Some(now - 8 * 86_400),
+                landed: false,
+            },
+            RefEntry {
+                name: "gate/b/0123456789ab".into(),
+                commit_epoch: Some(now - 86_400),
+                landed: false,
+            },
+            RefEntry {
+                name: "gate/c/0123456789ab".into(),
+                commit_epoch: Some(now),
+                landed: true,
+            },
+            RefEntry {
+                name: "gate/d/0123456789ab".into(),
+                commit_epoch: None,
+                landed: false,
+            },
+            RefEntry {
+                name: "trial/e".into(),
+                commit_epoch: Some(0),
+                landed: true,
+            },
         ];
         let got = stale_refs(&refs, now, 7);
         assert_eq!(got.len(), 3, "{got:?}");

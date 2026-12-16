@@ -37,7 +37,14 @@ pub fn line(e: &Entry) -> String {
         Verdict::Failed(w) => ("failed", clean(w)),
         Verdict::NotMeasured(w) => ("not measured", clean(w)),
     };
-    format!("{}\t{}\t{}\t{}\t{word}\t{:.1}\t{why}", e.sha, clean(&e.row), e.place, e.run, e.seconds)
+    format!(
+        "{}\t{}\t{}\t{}\t{word}\t{:.1}\t{why}",
+        e.sha,
+        clean(&e.row),
+        e.place,
+        e.run,
+        e.seconds
+    )
 }
 
 /// The entries of a log; a line that is not whole is skipped (the header included).
@@ -115,7 +122,10 @@ mod tests {
         assert_eq!(disagreements(&log), vec![("abc".to_string(), "tests crates".to_string())]);
         let log = [e("remote", Verdict::Passed), e("local", Verdict::Passed)];
         assert!(disagreements(&log).is_empty());
-        let log = [e("remote", Verdict::NotMeasured("yielded".into())), e("local", Verdict::Failed("x".into()))];
+        let log = [
+            e("remote", Verdict::NotMeasured("yielded".into())),
+            e("local", Verdict::Failed("x".into())),
+        ];
         assert!(disagreements(&log).is_empty());
         assert!(disagreements(&[e("remote", Verdict::Passed)]).is_empty());
     }

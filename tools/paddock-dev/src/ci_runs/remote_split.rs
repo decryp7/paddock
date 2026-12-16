@@ -85,7 +85,11 @@ mod tests {
 
     #[test]
     fn the_runner_gets_the_whole_reach_and_the_mac_only_the_os_specific_packages_of_it() {
-        let h = halves("package(=a) | package(=b)", Some(&names(&["a", "b"])), Some(&scope(&["b", "z"], "")));
+        let h = halves(
+            "package(=a) | package(=b)",
+            Some(&names(&["a", "b"])),
+            Some(&scope(&["b", "z"], "")),
+        );
         assert_eq!(
             h,
             Halves::Split {
@@ -117,7 +121,11 @@ mod tests {
                 mac: Some("package(=b)".into())
             }
         );
-        let h = halves("package(=paddock-dev)", Some(&names(&["paddock-dev"])), Some(&scope(&[], "test(/^(?:pre_push::)/)")));
+        let h = halves(
+            "package(=paddock-dev)",
+            Some(&names(&["paddock-dev"])),
+            Some(&scope(&[], "test(/^(?:pre_push::)/)")),
+        );
         assert_eq!(
             h,
             Halves::Split {

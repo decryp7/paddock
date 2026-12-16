@@ -41,14 +41,21 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let mut http = CurlHttp;
     let mut client = Client::new(&mut http, &server, &repo, &token);
     match gate_job::unfinished(&mut client) {
-        Err(e) => Ok(Report::new(serde_json::json!({"yield": null, "why": e}), format!("::warning::gate-yield: the runs cannot be read ({e}); not measured")).with_exit(Exit::NotMeasured)),
+        Err(e) => Ok(Report::new(
+            serde_json::json!({"yield": null, "why": e}),
+            format!("::warning::gate-yield: the runs cannot be read ({e}); not measured"),
+        )
+        .with_exit(Exit::NotMeasured)),
         Ok(runs) => match gate_job::yield_to(&runs, own) {
             Some(r) => Ok(Report::new(
                 serde_json::json!({"yield": true, "run": r.id, "workflow": r.workflow()}),
                 format!("gate-yield: yield: run {} ({}, {}) goes first", r.id, r.workflow(), r.event),
             )
             .with_exit(Exit::Findings)),
-            None => Ok(Report::new(serde_json::json!({"yield": false}), "gate-yield: go: no run goes first".to_string())),
+            None => Ok(Report::new(
+                serde_json::json!({"yield": false}),
+                "gate-yield: go: no run goes first".to_string(),
+            )),
         },
     }
 }

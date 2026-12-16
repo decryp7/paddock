@@ -1,6 +1,6 @@
 // ci-runs-reader: ci gate-run: the rows of a remote gate job, with the in-job yield watcher
 use crate::ci_runs::client::Client;
-use crate::ci_runs::gate_job::{self, Running, RowSpec, Runner};
+use crate::ci_runs::gate_job::{self, RowSpec, Runner, Running};
 use crate::ci_runs::remote_rows;
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
@@ -71,7 +71,9 @@ impl Runner for Real<'_> {
         if !row.filter.trim().is_empty() {
             cmd.args(["--filter", &row.filter]);
         }
-        cmd.spawn().map(|c| Box::new(Child(c)) as Box<dyn Running>).map_err(|e| e.to_string())
+        cmd.spawn()
+            .map(|c| Box::new(Child(c)) as Box<dyn Running>)
+            .map_err(|e| e.to_string())
     }
     fn tick(&mut self) {
         std::thread::sleep(std::time::Duration::from_secs(1));
@@ -86,12 +88,18 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             .iter()
             .map(|r| gate_job::verdict_line(&r.id, &remote_rows::Verdict::NotMeasured(format!("yielded to {why}"))))
             .collect();
-        return Ok(Report::new(serde_json::json!({"rows": rows.len(), "yielded": true}), lines.join("\n")));
+        return Ok(Report::new(
+            serde_json::json!({"rows": rows.len(), "yielded": true}),
+            lines.join("\n"),
+        ));
     }
     let poll = match a.poll {
         Some(p) => p,
         None => {
-            let root = std::env::current_dir().ok().and_then(|d| crate::ci_runs::find_root(&d)).unwrap_or_default();
+            let root = std::env::current_dir()
+                .ok()
+                .and_then(|d| crate::ci_runs::find_root(&d))
+                .unwrap_or_default();
             crate::ci_runs::gate_config::GateConfig::read(&root)
                 .map(|c| u32::try_from(c.yield_poll_s).unwrap_or(30))
                 .map_err(|e| CliError::failure(e).with_hint("Pass --poll <seconds>, or run it inside a checkout."))?

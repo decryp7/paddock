@@ -8,13 +8,13 @@
 use super::exec::{Kind, Row};
 use super::gates::{Gate, Planned};
 use super::row_timings::{Line, Place};
+use crate::ci_runs::gate_job::RowSpec;
 use crate::ci_runs::remote_driver::Outcome;
 use crate::ci_runs::remote_log;
-use paddock_cli::Subject;
-use crate::ci_runs::gate_job::RowSpec;
 use crate::ci_runs::remote_rows::Verdict;
 use crate::ci_runs::remote_split::{Halves, halves};
 use crate::host_tests::HostScope;
+use paddock_cli::Subject;
 
 /// One row split between the runner and the Mac.
 #[derive(Debug, Clone)]
@@ -48,7 +48,11 @@ pub fn prepare(
             out.local.push(p);
             continue;
         };
-        let Some(info) = g.remote.clone().filter(|_| crate::gate_rows::remote_of(&g.id) == crate::gate_rows::Remote::Split) else {
+        let Some(info) = g
+            .remote
+            .clone()
+            .filter(|_| crate::gate_rows::remote_of(&g.id) == crate::gate_rows::Remote::Split)
+        else {
             out.local.push(Planned::Run(g));
             continue;
         };
@@ -167,7 +171,10 @@ pub fn settle(
                     subject,
                     format!("{r}{w}"),
                     String::new(),
-                    format!("read the gate job's log of run {}; re-run the row locally with `./dev check --pre-push --set slow`", run.unwrap_or(0)),
+                    format!(
+                        "read the gate job's log of run {}; re-run the row locally with `./dev check --pre-push --set slow`",
+                        run.unwrap_or(0)
+                    ),
                     secs,
                 );
                 put(&mut rows, slot, &p.spec.id, row);
@@ -235,21 +242,32 @@ mod tests {
 
     fn pending(id: &str, mac: bool) -> Pending {
         Pending {
-            spec: RowSpec { id: id.into(), workspace: "crates".into(), filter: String::new() },
+            spec: RowSpec {
+                id: id.into(),
+                workspace: "crates".into(),
+                filter: String::new(),
+            },
             original: gate_of(id),
             mac: mac.then(|| gate_of(id)),
         }
     }
 
     fn remote(run: u64, v: Vec<(&str, Verdict)>) -> Outcome {
-        Outcome::Remote { run, rows: vec![json!({})], verdicts: v.into_iter().map(|(i, v)| (i.to_string(), v)).collect() }
+        Outcome::Remote {
+            run,
+            rows: vec![json!({})],
+            verdicts: v.into_iter().map(|(i, v)| (i.to_string(), v)).collect(),
+        }
     }
 
     #[test]
     fn a_remote_pass_without_a_mac_half_is_a_pass_a_failure_is_a_failure_and_neither_reruns() {
         let s = test_subject();
         let mut reran = 0;
-        let rows = vec![("a".to_string(), Row::not_measured("placeholder", "")), ("b".to_string(), Row::not_measured("placeholder", ""))];
+        let rows = vec![
+            ("a".to_string(), Row::not_measured("placeholder", "")),
+            ("b".to_string(), Row::not_measured("placeholder", "")),
+        ];
         let out = settle(
             rows,
             &[pending("a", false), pending("b", false)],
@@ -283,7 +301,10 @@ mod tests {
             "abc",
             &mut |g| {
                 asked.push(g.len());
-                vec![("a".to_string(), Row::failed("a", &test_subject(), "red".into(), String::new(), String::new(), 1.0))]
+                vec![(
+                    "a".to_string(),
+                    Row::failed("a", &test_subject(), "red".into(), String::new(), String::new(), 1.0),
+                )]
             },
         );
         assert_eq!(asked, vec![1]);
@@ -305,7 +326,15 @@ mod tests {
         );
         assert!(out.notes[0].contains("no runner") && out.remote_lines.is_empty());
         let mac = Row::remote_pass("a", &s, 0, 2.0);
-        let out = settle(vec![("a".to_string(), mac)], &[pending("a", true)], &remote(4, vec![("a", Verdict::Passed)]), 1.0, &s, "abc", &mut |_| panic!("no rerun"));
+        let out = settle(
+            vec![("a".to_string(), mac)],
+            &[pending("a", true)],
+            &remote(4, vec![("a", Verdict::Passed)]),
+            1.0,
+            &s,
+            "abc",
+            &mut |_| panic!("no rerun"),
+        );
         assert_eq!(out.rows[0].1.kind(), Kind::Passed);
         assert!(out.log.iter().any(|e| e.place == "local") && out.log.iter().any(|e| e.place == "remote"));
     }

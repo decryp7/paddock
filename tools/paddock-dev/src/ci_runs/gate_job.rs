@@ -50,7 +50,9 @@ pub fn parse_rows(input: &str) -> Result<Vec<RowSpec>, String> {
     list.iter()
         .map(|r| {
             let s = |k: &str| r.get(k).and_then(Value::as_str).map(str::to_string);
-            let id = s("id").filter(|i| !i.is_empty() && !i.contains(['\n', '\t'])).ok_or("a row has no usable `id`")?;
+            let id = s("id")
+                .filter(|i| !i.is_empty() && !i.contains(['\n', '\t']))
+                .ok_or("a row has no usable `id`")?;
             let workspace = s("workspace")
                 .filter(|w| !w.is_empty() && !w.starts_with('/') && !w.split('/').any(|p| p == ".." || p.is_empty()))
                 .ok_or_else(|| format!("row `{id}` has no usable `workspace`"))?;
@@ -86,9 +88,13 @@ pub fn verdict_line(id: &str, v: &Verdict) -> String {
 pub fn parse_log(log: &str) -> Vec<(String, Verdict)> {
     let mut out: Vec<(String, Verdict)> = Vec::new();
     for line in log.lines() {
-        let Some((_, rest)) = line.split_once(&format!("{MARKER}\t")) else { continue };
+        let Some((_, rest)) = line.split_once(&format!("{MARKER}\t")) else {
+            continue;
+        };
         let mut parts = rest.trim_end().splitn(3, '\t');
-        let (Some(id), Some(word)) = (parts.next(), parts.next()) else { continue };
+        let (Some(id), Some(word)) = (parts.next(), parts.next()) else {
+            continue;
+        };
         let why = parts.next().unwrap_or("").to_string();
         let v = match word {
             "passed" => Verdict::Passed,
@@ -141,7 +147,10 @@ pub fn run_rows(rows: &[RowSpec], runner: &mut dyn Runner, check_every: u32) -> 
         let mut running = match runner.start(row) {
             Ok(r) => r,
             Err(e) => {
-                out.push((row.id.clone(), Verdict::NotMeasured(format!("the row's command did not start: {e}"))));
+                out.push((
+                    row.id.clone(),
+                    Verdict::NotMeasured(format!("the row's command did not start: {e}")),
+                ));
                 continue;
             }
         };
@@ -204,7 +213,10 @@ mod tests {
         ] {
             assert!(parse_rows(bad).is_err(), "{bad}");
         }
-        let many = format!("[{}]", vec![r#"{"id":"a","workspace":"crates","filter":""}"#; MAX_ROWS + 1].join(","));
+        let many = format!(
+            "[{}]",
+            vec![r#"{"id":"a","workspace":"crates","filter":""}"#; MAX_ROWS + 1].join(",")
+        );
         assert!(parse_rows(&many).is_err());
     }
 
@@ -215,7 +227,10 @@ mod tests {
         let me = run(7, "workflow_dispatch", "ci.yml@refs/heads/train/mine");
         assert_eq!(yield_to(&[gate.clone(), train.clone()], 7).map(|r| r.id), Some(5));
         assert_eq!(yield_to(&[gate, me], 7).map(|r| r.id), None);
-        assert_eq!(yield_to(&[run(8, "schedule", "nightly.yml@refs/heads/main")], 7).map(|r| r.id), Some(8));
+        assert_eq!(
+            yield_to(&[run(8, "schedule", "nightly.yml@refs/heads/main")], 7).map(|r| r.id),
+            Some(8)
+        );
         assert_eq!(yield_to(&[], 7).map(|r| r.id), None);
     }
 
@@ -265,18 +280,30 @@ mod tests {
         }
         fn start(&mut self, _: &RowSpec) -> Result<Box<dyn Running>, String> {
             let (left, code) = self.exits.remove(0);
-            Ok(Box::new(Fake { left, code, stopped: self.stopped.clone() }))
+            Ok(Box::new(Fake {
+                left,
+                code,
+                stopped: self.stopped.clone(),
+            }))
         }
         fn tick(&mut self) {}
     }
     fn spec(id: &str) -> RowSpec {
-        RowSpec { id: id.into(), workspace: "crates".into(), filter: String::new() }
+        RowSpec {
+            id: id.into(),
+            workspace: "crates".into(),
+            filter: String::new(),
+        }
     }
 
     #[test]
     fn rows_end_passed_failed_or_not_measured_by_their_exit_and_one_failure_does_not_stop_the_others() {
         let stopped = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut s = Script { yields: vec![], exits: vec![(0, Some(0)), (0, Some(101)), (0, Some(6)), (0, None)], stopped };
+        let mut s = Script {
+            yields: vec![],
+            exits: vec![(0, Some(0)), (0, Some(101)), (0, Some(6)), (0, None)],
+            stopped,
+        };
         let rows: Vec<RowSpec> = ["a", "b", "c", "d"].iter().map(|i| spec(i)).collect();
         let got = run_rows(&rows, &mut s, 1);
         assert_eq!(got[0].1, Verdict::Passed);
@@ -288,7 +315,11 @@ mod tests {
     #[test]
     fn a_run_that_goes_first_before_a_row_ends_that_row_and_the_rest_not_measured_without_starting_them() {
         let stopped = std::rc::Rc::new(std::cell::Cell::new(0));
-        let mut s = Script { yields: vec![None, Some("run 5".into())], exits: vec![(0, Some(0))], stopped: stopped.clone() };
+        let mut s = Script {
+            yields: vec![None, Some("run 5".into())],
+            exits: vec![(0, Some(0))],
+            stopped: stopped.clone(),
+        };
         let got = run_rows(&[spec("a"), spec("b"), spec("c")], &mut s, 1);
         assert_eq!(got[0].1, Verdict::Passed);
         assert_eq!(got[1].1, Verdict::NotMeasured("yielded to run 5".into()));
@@ -300,7 +331,11 @@ mod tests {
     fn positive_control_a_run_that_goes_first_while_a_row_runs_stops_it_and_is_never_a_pass() {
         let stopped = std::rc::Rc::new(std::cell::Cell::new(0));
         // The first check (before the row) sees nothing; the row runs 3 polls; the check at tick 1 sees a train.
-        let mut s = Script { yields: vec![None, Some("run 9".into())], exits: vec![(3, Some(0)), (0, Some(0))], stopped: stopped.clone() };
+        let mut s = Script {
+            yields: vec![None, Some("run 9".into())],
+            exits: vec![(3, Some(0)), (0, Some(0))],
+            stopped: stopped.clone(),
+        };
         let got = run_rows(&[spec("a"), spec("b")], &mut s, 1);
         assert_eq!(stopped.get(), 1, "the running row was asked to stop");
         assert!(matches!(&got[0].1, Verdict::NotMeasured(w) if w.contains("run 9")), "{got:?}");
