@@ -348,6 +348,15 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
+# The Pitwall client's contract test reads the router of the Pitwall app as text (crates/paddock-pitwall/tests/contract.rs,
+# `pitwalls_router_still_has_every_route_of_the_contract`): a change of the router must run it, whether or not Pitwall is active (ER-33).
+name = "pitwall-router-contract"
+files = ["apps/pitwall/crates/pitwall-server/src/http.rs"]
+reaches = ["project:crates"]
+reach = "test"
+adds = true
+
+[[input]]
 name = "hooks-parity"
 files = ["tools/paddock-dev/src/places.rs", "docs/known-copies.toml"]
 reaches = ["project:tools"]

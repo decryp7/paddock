@@ -230,6 +230,12 @@ jobs:
         working-directory: .
         run: ./dev gates ratchet --release-tag "$GITHUB_REF_NAME"
 
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/debrief-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app debrief --root apps/debrief --only C07,C08 --paddock .
+
   # The checks run as parallel jobs; the installers and smoke tests (full runs only) wait for rust-lint. Each Rust job ends
   # with sccache-stats (the hit rate in its log).
 

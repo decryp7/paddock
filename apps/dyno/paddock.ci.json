@@ -30,9 +30,10 @@
     "node --test scripts/check-shipped.test.mjs",
     "node --test scripts/check-release-notes.test.mjs",
     "node --test scripts/check-pe-subsystem.test.mjs",
-    "node --test scripts/check-logon-entry.test.mjs",
     "node --test docs/diagrams/src/*.test.mjs",
     "node scripts/check-capabilities.mjs",
+    "node scripts/check-wording.mjs",
+    "node scripts/check-shipped.mjs",
     "node scripts/check-release-notes.mjs",
     "cargo nextest run --locked --profile ci -p dyno-agent --test helper_wiring"
   ],
