@@ -739,3 +739,22 @@ fn a_nested_run_runs_inside_the_held_slot_and_without_the_marker_it_would_wait()
         "{text}\n{e}"
     );
 }
+
+#[test]
+fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_and_basis() {
+    let w = World::new();
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
+    assert_eq!(code, 81, "{e}");
+    assert!(
+        e.contains("hung: no output and no CPU for 2 s (class other, default 1800 s, provisional"),
+        "the line names the class, the limit and the basis: {e}"
+    );
+}
+
+#[test]
+fn stall_zero_turns_the_detector_off_and_the_command_runs_to_its_end() {
+    let w = World::new();
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "0", "H", "--", "sh", "-c", "exit 0"], &[]);
+    assert_eq!(code, 0, "{e}");
+    assert!(!e.contains("hung:"), "{e}");
+}

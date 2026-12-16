@@ -12,6 +12,7 @@ pub mod evaluate;
 pub mod gating;
 pub mod inputs;
 pub mod register;
+pub mod review_ahead;
 pub mod scan;
 pub mod shell;
 pub mod tree;

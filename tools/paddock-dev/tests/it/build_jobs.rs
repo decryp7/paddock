@@ -63,8 +63,6 @@ impl Scratch {
             ("HOME".into(), self.dir.path().display().to_string()),
             // A secret of the job that no probe has any use for: the Rust command never passes it on.
             ("PADDOCK_DEV_TOKEN".into(), "tok-secret".into()),
-            // The tool the script asks for the class's layout (`ci fleet`, docs/ci-fleet.toml): the one reader, no second parser.
-            ("PADDOCK_DEV".into(), crate::dev_bin::PATH.into()),
         ];
         if with_env_file {
             env.push(("GITHUB_ENV".into(), self.path("github-env").display().to_string()));

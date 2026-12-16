@@ -54,6 +54,30 @@ impl RunnerClass {
     }
 }
 
+/// The first runner class of `wanted` whose runners the server lists and none of them is online, with their names (user decision 393).
+/// A runner list that cannot be read, or a class no runner serves, is "not known": nothing stops (ER-33 reads it the other way for a pass).
+fn offline_class(http: &mut dyn Http, target: &Target<'_>, wanted: &BTreeSet<RunnerClass>) -> Option<(RunnerClass, String)> {
+    if wanted.is_empty() {
+        return None;
+    }
+    let runners = Client::new(http, target.server, target.repo, target.token)
+        .runners()
+        .ok()
+        .flatten()?;
+    wanted.iter().find_map(|class| {
+        let key = match class {
+            RunnerClass::Macos => "macos",
+            RunnerClass::Windows => "windows",
+        };
+        let of: Vec<_> = runners
+            .iter()
+            .filter(|r| r.labels.iter().any(|l| l.to_ascii_lowercase().contains(key)))
+            .collect();
+        (!of.is_empty() && of.iter().all(|r| r.offline()))
+            .then(|| (*class, of.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", ")))
+    })
+}
+
 /// Reads a workflow file of the repository by its file name (`dyno.yml`); `None` when it is not there.
 pub type ReadWorkflow<'a> = &'a dyn Fn(&str) -> Option<String>;
 
@@ -155,7 +179,7 @@ const BUSY_PAGES: u32 = 4;
 
 /// The unfinished runs, newest first: pages until a short page, a page whose newest run is older than a day (a run the
 /// server never finished is not taken as busy for longer, as in schedule-skip), or [`BUSY_PAGES`].
-fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
+pub(super) fn unfinished_runs(client: &mut Client<'_>) -> Result<Vec<RunInfo>, String> {
     let now_ms = super::time::now_secs() as f64 * 1000.0;
     let mut out = Vec::new();
     for page in 1..=BUSY_PAGES {
@@ -188,16 +212,18 @@ impl Probe for TrainFirstProbe<'_, '_> {
     }
     fn poll(&mut self) -> Result<Poll, String> {
         let runs = unfinished_runs(self.client)?;
-        Ok(match runs.iter().find(|r| is_train(r.git_ref()) && r.workflow() == self.workflow) {
-            None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
-            Some(r) => Poll::Pending(format!(
-                "train run {} ({}, {}) on {} goes first",
-                r.id,
-                r.workflow(),
-                r.status,
-                r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
-            )),
-        })
+        Ok(
+            match runs.iter().find(|r| goes_first(r.git_ref()) && r.workflow() == self.workflow) {
+                None => Poll::Done(format!("no train run of {} is queued or running", self.workflow)),
+                Some(r) => Poll::Pending(format!(
+                    "train run {} ({}, {}) on {} goes first",
+                    r.id,
+                    r.workflow(),
+                    r.status,
+                    r.git_ref().strip_prefix("refs/heads/").unwrap_or(r.git_ref())
+                )),
+            },
+        )
     }
     fn next_step(&self) -> String {
         "wait for that train run (`./dev wait --ci-run <id> --max <duration>`), then dispatch again; the train always goes first".into()
@@ -401,6 +427,11 @@ pub enum Dispatched {
         /// The run that held it at the end.
         last: String,
     },
+    /// A runner class the workflow needs has no runner online (user decision 393): nothing was dispatched and nothing waited for.
+    RunnerOffline {
+        /// The offline runners of that class, by name.
+        runners: String,
+    },
     /// Gitea stayed down for `--max` ([`crate::health`]); nothing was dispatched.
     ServiceDown {
         /// What was down at the end, with the cause.
@@ -450,7 +481,16 @@ pub fn run(
             _ => {}
         }
     }
-    if !is_train(&req.git_ref) {
+    if let Some((class, runners)) = offline_class(http, target, &wanted) {
+        let _ = writeln!(
+            log,
+            "::error::dispatch: not dispatching {}: runner offline: {runners} (the {} runner; the server lists it offline). Nothing would finish: bring it back online (Gitea's Actions settings, or the machine), then dispatch again.",
+            req.workflow,
+            class.name()
+        );
+        return Ok(Dispatched::RunnerOffline { runners });
+    }
+    if !goes_first(&req.git_ref) {
         match yield_to_trains(http, target, req, clock, log, health.as_deref_mut())? {
             Ok(yielded) => waited = yielded,
             Err(ended) => return Ok(ended),
@@ -496,11 +536,13 @@ pub fn run(
                 req.git_ref,
                 wanted.iter().map(|c| c.name()).collect::<Vec<_>>().join(" and ")
             );
+            after_quiet_window(req, clock, log)?;
             return send(http, target, req, waited, log);
         }
-        // A train's workflow does not wait for its own train's other workflows: its identity is the ref's head commit, read
+        // A train's workflow (or a rule-54 throwaway's) does not wait for its own branch's other workflows: its identity is the ref's head commit, read
         // from the branch on every look and again right before sending (unreadable: strict, it waits for every run).
-        let train_branch = is_train(&req.git_ref).then(|| req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string());
+        let train_branch =
+            shares_reservation(&req.git_ref).then(|| req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string());
         let mut client = Client::new(http, server, repo, token);
         let mut probe = BusyProbe {
             client: &mut client,
@@ -550,6 +592,7 @@ pub fn run(
             );
         }
     }
+    after_quiet_window(req, clock, log)?;
     send(http, target, req, waited, log)
 }
 
@@ -591,6 +634,15 @@ pub fn yield_to_trains(
         Outcome::Broken { error, .. } => Err(format!("the run list could not be read: {error}")),
         Outcome::Failed { detail, .. } => Err(detail),
     }
+}
+
+/// A dispatch that asked for the nightly's quiet window ([`Request::quiet`]) and falls in it waits until it ends (user decision 390), on
+/// the queue's own wait ([`super::dispatch_queue::wait_quiet_window`]): its `--max` counts from the dispatch, not from this wait.
+fn after_quiet_window(req: &Request, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<(), String> {
+    let Some(quiet) = &req.quiet else { return Ok(()) };
+    super::dispatch_queue::wait_quiet_window(quiet, clock, crate::throttle::WAIT_BACKSTOP, req.interval, log)
+        .map(|_| ())
+        .map_err(|e| format!("not dispatching {} on {}: {e}", req.workflow, req.git_ref))
 }
 
 /// The `::error::` of a dispatch that held for `--max` while a service was down, and its outcome.
@@ -716,22 +768,38 @@ impl Probe for WaitersProbe<'_, '_> {
 /// The composite action a workflow's first job runs to wait for its single-machine runner inside the run.
 pub const RUNNER_WAIT_ACTION: &str = "./.gitea/actions/runner-wait";
 
-/// The train a run belongs to: its `train/*` ref and head commit. Two runs with the same identity are one reservation of the
-/// runners (ER-24 allows one train's CI at a time; its workflows run together). Read from the run record the Gitea API
-/// gives, never from workflow names. `None` for a run that is not a dispatched train run, or whose commit is unknown (then it
-/// is never taken for a sibling: unknown waits).
+/// The integration branch a run belongs to: its `train/*` ref (or a rule-54 throwaway ref, [`RULE54_PREFIX`]) and head commit. Two runs
+/// with the same identity are one reservation of the runners (ER-24 allows one integration branch's CI at a time; its workflows run
+/// together: a train's ci.yml and app workflows, or every reached app's release run of `./dev ci rule54`, user decision 381). Read
+/// from the run record the Gitea API gives, never from workflow names. `None` for a run that is not a dispatched run of such a ref, or
+/// whose commit is unknown (then it is never taken for a sibling: unknown waits).
 pub fn train_identity(r: &RunInfo) -> Option<(String, String)> {
     let git_ref = r.git_ref();
     let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
     // The record's own branch must agree with the workflow path's ref; a disagreement is not a train run we can name.
     let agrees = r.head_branch.is_empty() || r.head_branch == branch;
-    (r.event == "workflow_dispatch" && is_train(git_ref) && !r.head_sha.is_empty() && agrees)
+    (r.event == "workflow_dispatch" && shares_reservation(git_ref) && !r.head_sha.is_empty() && agrees)
         .then(|| (branch.to_string(), r.head_sha.clone()))
+}
+
+/// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<train>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
+pub const RULE54_PREFIX: &str = "throwaway/rule54-";
+
+/// Whether a ref's runs share one reservation of the runners: a train's (`train/...`) or a rule-54 throwaway's. Only this sharing is
+/// widened; everything else that asks [`is_train`] (yielding to trains, the waiter cap, the train guards) is unchanged.
+pub fn shares_reservation(git_ref: &str) -> bool {
+    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
 /// Whether a ref is a train's (`train/...`, also spelled `refs/heads/train/...`).
 pub fn is_train(git_ref: &str) -> bool {
     git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with("train/")
+}
+
+/// Whether a run on this ref goes first (user decision 390): a train's, or the throwaway ref of a rule 54 dispatch (the release gate of
+/// the train's apps, one app after another). Everything else (a builder's trial, a member, a manual run) yields to it.
+pub fn goes_first(git_ref: &str) -> bool {
+    is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
 
 /// Whether `workflow` waits for its runner itself: a job with no `needs` (a first job) has a step that uses [`RUNNER_WAIT_ACTION`].
@@ -1084,6 +1152,8 @@ mod tests {
         branch_seq: VecDeque<String>,
         /// `GET .../runs/<id>/jobs`: the job lists in order per run (the last one repeats).
         jobs: Vec<(u64, VecDeque<Value>)>,
+        /// `GET /api/v1/admin/actions/runners`: the runners the server lists; `None`: the server does not answer it (404).
+        runners: Option<Value>,
     }
 
     impl Script {
@@ -1098,6 +1168,7 @@ mod tests {
                 branch_sha: String::new(),
                 branch_seq: VecDeque::new(),
                 jobs: Vec::new(),
+                runners: None,
             }
         }
     }
@@ -1125,6 +1196,9 @@ mod tests {
                 return Ok(
                     json!({"id": id, "path": path, "status": "in_progress", "event": "workflow_dispatch", "head_sha": self.own_sha}),
                 );
+            }
+            if url.contains("/admin/actions/runners") {
+                return self.runners.clone().ok_or_else(|| "HTTP 404".to_string());
             }
             if url.contains("/branches/") {
                 if self.branch_seq.len() > 1 {
@@ -1327,6 +1401,53 @@ mod tests {
         assert!(http.posts.is_empty());
     }
 
+    /// The runners the fake server lists: the Windows one with `windows_status`, a Mac and a Linux one online.
+    fn runners_listing(windows_status: &str) -> Value {
+        json!({"total_count": 3, "runners": [
+            {"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]},
+            {"id": 33, "name": "win-1", "status": windows_status, "labels": [{"name": "windows-latest"}]},
+            {"id": 34, "name": "mac-1", "status": "online", "labels": [{"name": "macos-latest"}]},
+        ]})
+    }
+
+    /// User decision 393: a workflow that needs a runner class whose runners are all offline says so up front, naming the runner, and
+    /// sends nothing, instead of waiting behind queued jobs.
+    #[test]
+    fn a_dispatch_for_a_runner_class_that_is_offline_names_the_runner_and_sends_nothing() {
+        let mut http = Script::new(vec![runs(&[])]);
+        http.runners = Some(runners_listing("offline"));
+        let (r, log, t) = go(&mut http, "matrix.yml", "10m");
+        assert_eq!(r.unwrap(), Dispatched::RunnerOffline { runners: "win-1".into() }, "{log}");
+        assert!(log.contains("runner offline: win-1") && log.contains("Windows"), "{log}");
+        assert!(!log.contains("secret-token"));
+        assert!(http.posts.is_empty() && t == Duration::ZERO, "nothing sent, nothing waited: {log}");
+        // A Mac workflow is unaffected by the Windows runner.
+        let mut mac = Script::new(vec![runs(&[]), runs(&[])]);
+        mac.runners = Some(runners_listing("offline"));
+        assert!(matches!(go(&mut mac, "mac.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+    }
+
+    /// Positive control (ER-33): an online runner, a runner list that cannot be read and a class with no runner at all never stop a
+    /// dispatch; only a runner the server lists as offline does.
+    #[test]
+    fn a_runner_that_is_online_or_unknown_never_stops_a_dispatch() {
+        let mut online = Script::new(vec![runs(&[]), runs(&[])]);
+        online.runners = Some(runners_listing("online"));
+        assert!(matches!(go(&mut online, "matrix.yml", "10m").0.unwrap(), Dispatched::Yes { .. }));
+        let mut unreadable = Script::new(vec![runs(&[]), runs(&[])]);
+        assert!(matches!(
+            go(&mut unreadable, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
+        let mut no_windows = Script::new(vec![runs(&[]), runs(&[])]);
+        no_windows.runners =
+            Some(json!({"runners": [{"id": 31, "name": "linux-1", "status": "online", "labels": [{"name": "ubuntu-latest"}]}]}));
+        assert!(matches!(
+            go(&mut no_windows, "matrix.yml", "10m").0.unwrap(),
+            Dispatched::Yes { .. }
+        ));
+    }
+
     #[test]
     fn busy_then_free_dispatches_after_the_wait() {
         let mut http = Script::new(vec![
@@ -1403,6 +1524,53 @@ mod tests {
         let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
         assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}");
         assert_eq!(http.posts.len(), 1);
+    }
+
+    thread_local! {
+        /// The wall time of the quiet-window test, UTC minute of the day, moved only by its clock's sleeps (decision 358: the real clock is never read).
+        static WALL: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+
+    /// A clock whose sleeps move its elapsed time and the wall minute.
+    struct WallClock(Duration, u32);
+    impl Clock for WallClock {
+        fn elapsed(&self) -> Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: Duration) {
+            self.0 += d;
+            let minute = (u64::from(self.1) + self.0.as_secs() / 60) % 1440;
+            WALL.with(|w| w.set(minute as u32));
+        }
+    }
+
+    /// User decision 390: a dispatch that falls in the quiet window queues until it ends and is then sent, not refused; its `--max` (1 min here)
+    /// counts from the dispatch, so a wait of 1 h 45 min before it never ends the dispatch.
+    #[test]
+    fn a_dispatch_in_the_quiet_window_waits_for_its_end_and_its_max_does_not_count_the_wait() {
+        let start = 20 * 60 + 45;
+        WALL.with(|w| w.set(start));
+        let mut clock = WallClock(Duration::ZERO, start);
+        let mut log = Vec::new();
+        let mut req = parse_request("waits.yml", "train/2026-11-15-12", &[], "1m", Some("15s")).unwrap();
+        req.quiet = Some(crate::ci_runs::rule54::window::Quiet {
+            expected: 60,
+            now: || WALL.with(std::cell::Cell::get),
+        });
+        let mut http = Script::new(vec![runs(&[])]);
+        let target = Target {
+            server: SERVER,
+            repo: REPO,
+            token: "secret-token",
+        };
+        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
+        let r = run(&mut http, &target, &req, &files, &mut clock, &mut log, None);
+        let log = String::from_utf8(log).unwrap();
+        assert!(matches!(r, Ok(Dispatched::Yes { .. })), "{r:?}\n{log}");
+        assert_eq!(http.posts.len(), 1, "sent once, after the window");
+        assert!(log.contains("waiting: quiet window until 22:30 UTC"), "{log}");
+        assert!(clock.0 >= Duration::from_secs(105 * 60), "it waited the window out: {:?}", clock.0);
+        assert_eq!(WALL.with(std::cell::Cell::get), 22 * 60 + 30);
     }
 
     #[test]
@@ -1853,6 +2021,42 @@ mod tests {
                 "{sibling_ref} {branch_sha}: {log}"
             );
         }
+    }
+
+    /// User decision 381 (WP-A): `./dev ci rule54` dispatches every reached app's release workflow on one throwaway ref at once; those
+    /// runs are one reservation, as a train's are, so the second app's dispatch does not wait for the first app's Mac job. A foreign
+    /// ref still holds it up.
+    #[test]
+    fn a_rule54_throwaway_dispatch_does_not_wait_for_its_own_refs_other_release_runs_but_does_for_a_foreign_one() {
+        let own = "throwaway/rule54-2026-12-11-bj-abc123456-dyno_pitcrew";
+        let jobs_mac = || vec![jobs(&[("bundle (macos-latest)", "macos-latest", "in_progress")])];
+        let page = |sibling_ref: &str| runs_full(&[(8372, "mac2.yml", sibling_ref, "workflow_dispatch", "aaa")]);
+        let full = format!("refs/heads/{own}");
+        let mut http = Script::new(vec![page(&full), page(&full)]);
+        http.branch_sha = "aaa".into();
+        http.jobs = vec![(8372, jobs_mac().into())];
+        let (r, log) = go_ref(&mut http, "mac.yml", own);
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        // Controls: another throwaway ref, a throwaway that is not rule 54's, and the same ref at another head: all wait.
+        for (sibling_ref, branch_sha) in [
+            ("refs/heads/throwaway/rule54-other-def456789-dyno", "aaa"),
+            ("refs/heads/throwaway/x", "aaa"),
+            (full.as_str(), "bbb"),
+        ] {
+            let mut http = Script::new(vec![page(sibling_ref), page(sibling_ref)]);
+            http.branch_sha = branch_sha.into();
+            http.jobs = vec![(8372, jobs_mac().into())];
+            let (r, log) = go_ref(&mut http, "mac.yml", own);
+            assert!(
+                matches!(r.unwrap(), Dispatched::StillBusy { .. }),
+                "{sibling_ref} {branch_sha}: {log}"
+            );
+        }
+        assert!(shares_reservation(own) && shares_reservation("refs/heads/train/x") && !shares_reservation("throwaway/x"));
+        assert!(
+            !is_train(own),
+            "a throwaway is not a train: it still yields to trains and takes no train guard"
+        );
     }
 
     #[test]

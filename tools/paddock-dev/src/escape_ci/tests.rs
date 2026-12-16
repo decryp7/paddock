@@ -113,6 +113,41 @@ fn record_zip(r: &Record) -> Vec<u8> {
 }
 
 #[test]
+fn a_record_keeps_the_plans_scope_line_and_is_read_as_before() {
+    // The plan job adds its scope line to the record (the log that holds it can be cut short, run 10253); the nightly's reader still
+    // parses the record, and the trial reader finds the line in the artifact.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("plan-record").join(RECORD_FILE);
+    save(&FileSink { path: file.clone() }, &rec(4, true)).unwrap();
+    let line = "plan scope: {\"v\":3}";
+    let with = crate::escape_ci::cmd::record_with_scope(&std::fs::read_to_string(&file).unwrap(), line).unwrap();
+    assert_eq!(
+        Record::parse(&with).unwrap(),
+        rec(4, true),
+        "an extra key changes nothing the nightly reads"
+    );
+    assert!(
+        crate::escape_ci::cmd::record_with_scope("[1]", line).is_err() && crate::escape_ci::cmd::record_with_scope("no", line).is_err()
+    );
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips
+        .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, with.as_bytes(), true));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
+    // A record from before the line was kept, and a run with no artifact: no scope, not an error.
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
+    api.zips.insert(format!("{API}/artifacts/9/zip"), record_zip(&rec(4, true)));
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+    let mut api = Api::default();
+    serve_artifacts(&mut api, 7, vec![]);
+    let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
+    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+}
+
+#[test]
 fn a_record_round_trips_through_the_artifact_store() {
     // The writer: the plan job's file, exactly what the upload step sends.
     let dir = tempfile::tempdir().unwrap();
@@ -401,6 +436,15 @@ fn the_previous_green_nightly_is_the_newest_green_run_of_the_workflow_but_not_th
     assert_eq!(super::cmd::pick_green(&serde_json::json!({"workflow_runs": []}), 9), None);
 }
 
+/// `--run` is a run id. A past run whose NUMBER equals this run's id is another run and stays a candidate (nightly 10242 passed the number).
+#[test]
+fn a_past_run_whose_number_equals_this_runs_id_is_not_this_run() {
+    let body = serde_json::json!({"workflow_runs": [
+        {"id": 500, "run_number": 9, "path": "nightly.yml@refs/heads/main", "conclusion": "success", "head_sha": "other"},
+    ]});
+    assert_eq!(super::cmd::pick_green(&body, 9).as_deref(), Some("other"));
+}
+
 /// Nightly 10023, "Escape monitor": the token held `read:package` only, the runs API answered 403 `required=[read:repository]` and the
 /// step ended in a bare `curl exited with 22`. A scope refusal is `not measured` with its cause and next step (exit 6, never a pass,
 /// never a crash); a 404 or an unreadable answer is still a crash of the check.
@@ -540,4 +584,41 @@ mod exit_codes {
         assert_eq!(r.exit, Exit::Ok);
         assert!(r.text.starts_with("::warning::escape:"), "{}", r.text);
     }
+}
+
+fn nightly_run(id: u64, path: &str, status: &str, conclusion: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "path": path, "status": status, "conclusion": conclusion, "head_sha": format!("sha{id}")})
+}
+
+/// User decision 427: the monitor judges the newest FINISHED nightly. A newer run still going is not judged and a cancelled one measured
+/// nothing, so the newest completed night with a verdict is chosen; other workflows' runs never count.
+#[test]
+fn the_newest_completed_nightly_is_judged_and_never_one_still_running() {
+    let body = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(29, "ci.yml@refs/heads/main", "completed", "failure"),
+        nightly_run(28, "nightly.yml@refs/heads/main", "completed", "cancelled"),
+        nightly_run(27, "nightly.yml@refs/heads/main", "completed", "failure"),
+        nightly_run(20, "nightly.yml@refs/heads/main", "completed", "success"),
+    ]});
+    assert_eq!(super::cmd::nightly_to_judge(&body), Ok((27, "sha27".to_string())));
+    // Positive control: the same list with night 27 gone picks the older green one, so the pick follows the data.
+    let older = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(20, "nightly.yml@refs/heads/main", "completed", "success"),
+    ]});
+    assert_eq!(super::cmd::nightly_to_judge(&older), Ok((20, "sha20".to_string())));
+}
+
+#[test]
+fn a_nightly_that_is_still_running_alone_is_refused_not_judged() {
+    let only_running = serde_json::json!({"workflow_runs": [
+        nightly_run(30, "nightly.yml@refs/heads/main", "in_progress", ""),
+        nightly_run(29, "ci.yml@refs/heads/main", "completed", "success"),
+    ]});
+    let e = super::cmd::nightly_to_judge(&only_running).unwrap_err();
+    assert!(e.starts_with(super::cmd::NO_FINISHED_NIGHTLY) && e.contains("still running"), "{e}");
+    let none = serde_json::json!({"workflow_runs": []});
+    assert_eq!(super::cmd::nightly_to_judge(&none).unwrap_err(), super::cmd::NO_FINISHED_NIGHTLY);
+    assert!(super::cmd::nightly_to_judge(&serde_json::json!({})).is_err());
 }

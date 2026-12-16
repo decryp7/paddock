@@ -12,6 +12,7 @@
     "tauri": "tauri",
     "e2e": "playwright test --workers=1",
     "screenshots": "SCREENSHOTS=1 playwright test --project=screenshots --workers=1",
+    "shots": "SCREENSHOTS=1 playwright test --project=capture --workers=1",
     "screenshots:check": "SCREENSHOTS=1 SCREENSHOTS_CHECK=1 SCREENSHOT_DIR=${SCREENSHOT_DIR:-$(mktemp -d)} playwright test --project=screenshots-check --workers=1"
   },
   "private": true,
@@ -26,8 +27,6 @@
     "@angular/material": "^22.2.4",
     "@angular/platform-browser": "^22.2.0",
     "@angular/router": "~22.2.0",
-    "@fontsource/inter": "^5.3.1",
-    "@fontsource/jetbrains-mono": "^5.3.1",
     "@ngrx/signals": "^22.0.1",
     "@tauri-apps/api": "^2.12.4",
     "echarts": "^6.1.0",

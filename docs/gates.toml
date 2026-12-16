@@ -8,7 +8,7 @@
 # `Gates-date: <id> <old> -> <new>; approved: user` trailer (user decision 335, 2026-12-08). On that date it is flipped to
 # blocking (remove the entry), switched over (the old side deleted) or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
 # (`./dev gates ratchet --release-tag`) and a change that touches the entry (ER-41's time rule).
-# Rule 127 (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
+# Rule 118 (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
 # ER-41 checklist for a new check with a list (an allow list, a baseline, ESLint bulk suppressions): the list lands on main while the check is still report-only,
 # because a list that does not exist at the merge base is an empty base and every entry of a list created on a branch is growth (ER-46).
 
@@ -30,23 +30,23 @@ SCCACHE_REDIS_DB = "5"
 [measurements]
 files = ["docs/benchmarks.md", "apps/*/docs/performance.md"]
 
-[[not_gated]]
+[[level]]
 id = "C07"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
+level = "release"
+reason = "release consistency: one version, the release job needs every gate: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
 owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
+since = 2026-12-16
+review_by = 2027-02-14
+approved = "user"
 
-[[not_gated]]
+[[level]]
 id = "C08"
-apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
-reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
+level = "release"
+reason = "the shared release scripts, no drifted copy, and the release files: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
 owner = "ADR 0060 WP-6"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
+since = 2026-12-16
+review_by = 2027-02-14
+approved = "user"
 
 [[not_gated]]
 id = "C13"
@@ -127,14 +127,6 @@ since = 2026-11-08
 review_by = 2027-01-07
 approved = "coordinator"
 
-[[not_gated]]
-id = "apps/dyno/scripts/check-logon-entry.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
 [[level]]
 id = "apps/dyno/scripts/check-pe-subsystem.mjs"
 level = "release"
@@ -142,38 +134,6 @@ reason = "reads the built Windows binaries of the release: only the installer jo
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
 review_by = 2027-01-07
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/dyno/scripts/check-shipped.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/dyno/scripts/check-wording.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/pacenotes/scripts/release/publish.test.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[not_gated]]
-id = "apps/sighter/scripts/release/publish.test.mjs"
-reason = "no reachable CI line runs this script"
-owner = "ADR 0060 WP-7"
-since = 2026-11-08
-review_by = 2026-12-20
 approved = "coordinator"
 
 [[not_gated]]
@@ -535,66 +495,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/e2e/screenshots-dialogs.spec.ts"
-tests = ["Dyno dialog screenshots"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/screenshots-network.spec.ts"
-tests = ["Dyno network screenshots"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/screenshots-power.spec.ts"
-tests = ["Power page screenshots"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/screenshots-shell.spec.ts"
-tests = ["Dyno shell screenshots", "Dyno shell screenshots, sized"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/tray-widgets.spec.ts"
-tests = ["screenshots for the independent review"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/ui-review-shots.spec.ts"
-tests = ["review shots: button label and Health widget (${theme})"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/src-tauri/src/link/model.rs"
 tests = ["the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound"]
 gate = "not-gated"
@@ -605,19 +505,9 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/src-tauri/src/tray_model.rs"
-tests = ["measure_32_graph_items"]
-gate = "not-gated"
-reason = "a measurement (rule 48) whose results block is not written yet: measure_32_graph_items"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/src-tauri/src/tray_text.rs"
 tests = ["measure_text"]
-gate = "not-gated"
+gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: measure_text"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -627,7 +517,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/src/helper_readers/processes.rs"
 tests = ["measure_merge_cost"]
-gate = "not-gated"
+gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: measure_merge_cost"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -637,8 +527,8 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/tests/bench_units.rs"
 tests = ["a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing", "cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left", "a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one"]
-gate = "not-gated"
-reason = "systemd unit benchmarks that need a user manager; dyno-release.yml's linux-units job runs them on the Linux runner through `./dev ci dyno-linux-units` (a Rust step the gate model cannot read as a cargo line; NOT MEASURED BY DESIGN, user decision 159, 2026-11-29: no CI container has a user manager, so the job says not measured as a notice, exit 0, and the by-hand Linux check is step 2c of apps/dyno/docs/releasing.md)"
+gate = "tool:tools/paddock-dev/src/ci_dyno_linux_units.rs"
+reason = "systemd unit benchmarks that need a user manager: `./dev ci dyno-linux-units` (the linux-units job of dyno-release.yml) runs them with --ignored when the runner has one; no CI container has a user manager, so the job says NOT MEASURED there, exit 0 (user decisions 159, 2026-11-29, and 293); the by-hand Linux check is step 2c of apps/dyno/docs/releasing.md"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
 review_by = 2026-12-20
@@ -646,9 +536,9 @@ approved = "coordinator"
 
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/tests/disk_cache_bench.rs"
-tests = ["the_budgets_hold_at_one_million_nodes", "a_map_at_the_hard_limit"]
-gate = "not-gated"
-reason = "performance test run by hand: asserts wall-clock budgets: run it by hand in release mode on a quiet machine; a measurement at the 5M-node hard limit: run it by hand in release mode"
+tests = ["a_map_at_one_million_nodes", "a_map_at_the_hard_limit"]
+gate = "measurement"
+reason = "measurements of a saved disk map at 1M and 5M nodes, run by hand in release mode; the times are printed beside the ADR's budgets and not asserted (ER-12); the results block is in apps/dyno/docs/performance.md"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
 review_by = 2026-12-20
@@ -657,7 +547,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/src/sampler.rs"
 tests = ["tick_state_cost_with_5000_alarms"]
-gate = "not-gated"
+gate = "measurement"
 reason = "performance test run by hand: a measurement, not a check: run it by hand in release mode (apps/dyno/docs/performance.md, tick state with 5,000 alarms)"
 owner = "Dyno 1.1.1"
 since = 2026-11-19
@@ -667,7 +557,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/tests/finder_bench.rs"
 tests = ["the_finder_on_a_generated_tree"]
-gate = "not-gated"
+gate = "measurement"
 reason = "performance test run by hand: a measurement, not a check: run it by hand in release mode"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -677,7 +567,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-agent/tests/helper_processes.rs"
 tests = ["measure_a_real_sweep"]
-gate = "not-gated"
+gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: measure_a_real_sweep"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -697,7 +587,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-core/src/intel/tests.rs"
 tests = ["bench_index"]
-gate = "not-gated"
+gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: bench_index"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -715,19 +605,9 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/build_id.rs"
-tests = ["hash_timing"]
-gate = "not-gated"
-reason = "a measurement (rule 48) whose results block is not written yet: hash_timing"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/crates/dyno-platform/src/macos/iokit_disk.rs"
 tests = ["measure_disk_reader_cpu"]
-gate = "not-gated"
+gate = "measurement"
 reason = "a measurement (rule 48) whose results block is not written yet: measure_disk_reader_cpu"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -767,7 +647,7 @@ approved = "coordinator"
 [[ignored]]
 path = "apps/dyno/crates/dyno-platform/tests/maintenance_bench.rs"
 tests = ["maintenance_status_cost"]
-gate = "not-gated"
+gate = "measurement"
 reason = "performance test run by hand: a measurement; run it in release mode"
 owner = "Dyno 1.1.1"
 since = 2026-11-08
@@ -815,16 +695,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "crates/paddock-pitwall/tests/contract.rs"
-tests = ["pitwalls_router_still_has_every_route_of_the_contract"]
-gate = "not-gated"
-reason = "wire contract: checks that the router source (PADDOCK_PITWALL_HTTP_RS) has every route of the contract; it returns at once without the variable, so nothing guards the contract in CI (ER-33 question for the coordinator)"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "crates/paddock-secrets/src/os/native.rs"
 tests = ["real_round_trip"]
 gate = "not-gated"
@@ -839,116 +709,6 @@ path = "crates/paddock-service/tests/it/model.rs"
 tests = ["the_crash_model_explores_the_configuration_named_in_the_environment", "replay_one_path_from_the_environment"]
 gate = "not-gated"
 reason = "model-check depth knobs (MODEL_DEPTH, MODEL_DEEP, MODEL_REAL_CRASHES): the default depth runs in CI, the deep and real-crash runs are by hand"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-slots/tests/it/holder.rs"
-tests = ["killed_holder_child"]
-gate = "not-gated"
-reason = "a child probe: a parent test starts it with PADDOCK_SLOTS_TEST_ROOT and _OWNER set; it returns at once otherwise"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-proc/src/detach.rs"
-tests = ["last_resort_child"]
-gate = "not-gated"
-reason = "a child probe: a parent test starts it with PADDOCK_PROC_DETACH_CHILD set; it returns at once otherwise"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/material.spec.ts"
-tests = ["Material controls: screenshot (${theme})"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/widget-grid.spec.ts"
-tests = ["Widget grid: review screenshots (${theme}, ${scale}x)"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/widgets.spec.ts"
-tests = ["Widgets: review screenshots (${theme})"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without its output folder variable; run by hand to regenerate the images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/app/e2e/dashboard-grid.spec.ts"
-tests = ["dashboard grid screenshots"]
-gate = "not-gated"
-reason = "documentation screenshot capture, skipped without SHOTS_DIR; run by hand to regenerate the images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/contact-sheet.spec.ts"
-tests = ["contact sheet"]
-gate = "not-gated"
-reason = "contact-sheet screenshot capture, skipped without its output folder variable; run by hand to regenerate the review images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/contact-sheet-x21.spec.ts"
-tests = ["contact sheet: data parts"]
-gate = "not-gated"
-reason = "contact-sheet screenshot capture, skipped without its output folder variable; run by hand to regenerate the review images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/contact-sheet-x3x.spec.ts"
-tests = ["contact sheet: files and storage"]
-gate = "not-gated"
-reason = "contact-sheet screenshot capture, skipped without its output folder variable; run by hand to regenerate the review images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/contact-sheet-x50.spec.ts"
-tests = ["contact sheet: workbench"]
-gate = "not-gated"
-reason = "contact-sheet screenshot capture, skipped without its output folder variable; run by hand to regenerate the review images"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "ui/e2e/contact-sheet-x51.spec.ts"
-tests = ["contact sheet: pd-view"]
-gate = "not-gated"
-reason = "contact-sheet screenshot capture, skipped without its output folder variable; run by hand to regenerate the review images"
 owner = "ADR 0060 WP-9"
 since = 2026-11-08
 review_by = 2026-12-20

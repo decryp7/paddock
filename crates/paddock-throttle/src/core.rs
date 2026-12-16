@@ -67,7 +67,13 @@ pub fn quick_ok(i: &Inputs<'_>) -> bool {
 pub fn admission(i: &Inputs<'_>) -> Admission {
     let container = i.req_container || container_running(i.held);
     let allowed = if i.max_slots > 1 {
-        allowed_slots(i.max_slots, i.cpus, i.pressure, container)
+        allowed_slots(
+            i.max_slots,
+            i.cpus,
+            i.pressure,
+            u32::try_from(i.held.len()).unwrap_or(u32::MAX),
+            container,
+        )
     } else {
         1
     };
@@ -115,6 +121,8 @@ mod tests {
             load15: Some(1.0),
             idle: Some(90.0),
             memory_mb: Some(64_000),
+            idle_prev: Some(90.0),
+            recent_steps: 0,
         }
     }
 

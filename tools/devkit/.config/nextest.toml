@@ -12,3 +12,7 @@ retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
 slow-timeout = { period = "20s", terminate-after = 3 }
+
+[profile.ci.junit]
+# Written to <target>/nextest/ci/junit.xml (user decision 398: the results reader needs it).
+path = "junit.xml"

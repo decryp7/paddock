@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, inject, input, linkedSign
 import { PdTable, type PdColumn } from '@decryp7/paddock-ui/table';
 import type { RecorderSnapshot, RecorderProcess } from '../../core/api.types';
 import { ThemeService } from '../../core/theme';
-import { PdChart } from '@decryp7/paddock-ui/chart';
+import { Chart } from '../../shared/chart';
 import { formatBytes } from '../../shared/format';
 import { clockSeconds, momentInRange, overviewPoints, panelHeadings, rangeFromDrag, timelineOption, timelineSummary, TIMELINE_HEIGHT, type SampleRange } from './recorder-options';
 import { MatButton } from '@angular/material/button';
@@ -10,7 +10,7 @@ import { MatButton } from '@angular/material/button';
 /** One snapshot's timeline (stacked charts on one time axis) and the busiest processes at the picked moment. */
 @Component({
   selector: 'dy-timeline-panel',
-  imports: [PdChart, PdTable, MatButton],
+  imports: [Chart, PdTable, MatButton],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="plot" tabindex="0" role="group" aria-label="Timeline. Left and right arrow keys move the picked moment." (keydown)="onKey($event)">
@@ -23,7 +23,7 @@ import { MatButton } from '@angular/material/button';
           <span class="value">{{ h.value }}</span>
         </div>
       }
-      <pd-chart class="dy-fit" [showTitle]="false" [height]="null" animation="first" [option]="option()" [label]="summary()" [style.--chart-h.px]="height" (chartClick)="onClick($event)" />
+      <dy-chart [options]="option()" [label]="summary()" [style.--chart-h.px]="height" (itemClick)="onClick($event)" />
     </div>
     <div class="brush-row">
       <div class="brush" role="group" aria-label="Zoom range. Drag across the strip to zoom the timeline to that stretch."
@@ -150,8 +150,7 @@ export class TimelinePanel {
     this.range.set(null);
   }
 
-  protected onClick(e: unknown): void {
-    const p = e as { name?: string };
+  protected onClick(p: { name?: string }): void {
     const i = Number(p.name);
     if (p.name !== undefined && Number.isInteger(i)) this.picked.emit(i);
   }

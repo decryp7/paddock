@@ -321,7 +321,7 @@ describe('WorkspaceStore', () => {
 
   it('reads and writes preferences defensively', () => {
     localStorage.setItem('debrief.prefs.v1', JSON.stringify({ timezone: 'local', extraColumns: ['x'] }));
-    const defaults = { timezone: 'utc', alwaysShowLifecycle: true, theme: null, scheme: 'system', extraColumns: [] };
+    const defaults = { timezone: 'utc', alwaysShowLifecycle: true, theme: null, scheme: 'system', uiFont: 'system', extraColumns: [] };
     expect(loadPrefs()).toEqual({ ...defaults, timezone: 'local', extraColumns: ['x'] });
     localStorage.setItem('debrief.prefs.v1', '{not json');
     expect(loadPrefs()).toEqual(defaults);
@@ -333,12 +333,11 @@ describe('WorkspaceStore', () => {
     localStorage.setItem('debrief.prefs.v1', JSON.stringify([1]));
     expect(loadPrefs()).toEqual(defaults);
     localStorage.setItem('debrief.prefs.v1', JSON.stringify({ theme: 'precision', uiFont: 'theme', extraColumns: 'x' }));
-    // A stored interface font (removed by user decision 354) is ignored.
-    expect(loadPrefs()).toEqual({ ...defaults, theme: 'precision' });
+    expect(loadPrefs()).toEqual({ ...defaults, theme: 'precision', uiFont: 'theme' });
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota');
     });
-    expect(() => savePrefs({ timezone: 'utc', theme: 'calm', scheme: 'dark', extraColumns: [], alwaysShowLifecycle: true })).not.toThrow();
+    expect(() => savePrefs({ timezone: 'utc', theme: 'calm', scheme: 'dark', uiFont: 'system', extraColumns: [], alwaysShowLifecycle: true })).not.toThrow();
     setItem.mockRestore();
   });
 
