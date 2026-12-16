@@ -1,4 +1,5 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { axeInThemes, pressMod } from '@decryp7/paddock-e2e';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
 import { mkdirSync } from 'node:fs';
@@ -203,8 +204,10 @@ test.describe('dashboard and menu-bar editors', () => {
   });
 });
 
-test.describe('screenshots for the independent review', () => {
-  test.skip(!SHOTS, 'set WIDGET_SHOTS=<folder> to write the review screenshots');
+test.describe('screenshots for the independent review', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!SHOTS) throw new Error('set WIDGET_SHOTS=<folder> to write the review screenshots (the capture project: npm run shots)');
+  });
   test.use({ deviceScaleFactor: 2 });
   for (const theme of ['light', 'dark'] as const) {
     test(`popup, states and chooser, ${theme}`, async ({ page, context }) => {

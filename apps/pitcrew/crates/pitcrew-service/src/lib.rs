@@ -3,6 +3,7 @@
 //! `docs/adr/0003-service-model.md` and `docs/adr/0004-ipc.md`.
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod caller;
 pub mod cleanup;
 pub mod cli;
 #[cfg(target_os = "macos")]

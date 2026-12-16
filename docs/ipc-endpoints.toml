@@ -466,7 +466,7 @@ reason = "The service has no token; the pipe's access list or the socket's mode 
 [[not_applicable]]
 endpoint = "pitcrew-service"
 scenario = "wrong-account"
-reason = "The service has no token or account check of its own; the pipe's access list or the socket's mode decides who connects."
+reason = "The pipe's access list or the socket's mode decides who connects; a connected account is not closed but judged per request (PermissionDenied, ADR 0004, rule 77)."
 
 [[not_applicable]]
 endpoint = "pitcrew-service"
