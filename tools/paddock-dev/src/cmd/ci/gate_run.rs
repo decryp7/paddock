@@ -24,6 +24,10 @@ pub(crate) struct Args {
     /// Report every row `not measured: yielded to <this>` without running anything (the workflow's yield step said a run goes first).
     #[arg(long, value_name = "WHY")]
     yielded: Option<String>,
+    /// The dispatch id of this run (default: GATE_DISPATCH_ID, set by the workflow from its `dispatch_id` input): every verdict line carries
+    /// it, so the driver reads only the lines of the run it started ([`gate_job::parse_log`]).
+    #[arg(long)]
+    dispatch_id: Option<String>,
     /// This job's own run id (default: GITHUB_RUN_ID).
     #[arg(long)]
     run_id: Option<u64>,
@@ -163,11 +167,15 @@ impl Runner for Real<'_> {
 
 fn execute(a: &Args) -> Result<Report, CliError> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let dispatch_id = a.dispatch_id.clone().or_else(|| env("GATE_DISPATCH_ID")).ok_or_else(|| {
+        CliError::usage("no dispatch id: the verdict lines could not be tied to their run")
+            .with_hint("Pass --dispatch-id, or set GATE_DISPATCH_ID.")
+    })?;
     let rows = gate_job::parse_rows(&a.rows).map_err(|e| CliError::usage(e).with_hint("Run `./dev ci gate-run --help`."))?;
     if let Some(why) = &a.yielded {
         let lines: Vec<String> = rows
             .iter()
-            .map(|r| gate_job::verdict_line(&r.id, &remote_rows::Verdict::NotMeasured(format!("yielded to {why}"))))
+            .map(|r| gate_job::verdict_line(&dispatch_id, &r.id, &remote_rows::Verdict::NotMeasured(format!("yielded to {why}"))))
             .collect();
         return Ok(Report::new(
             serde_json::json!({"rows": rows.len(), "yielded": true}),
@@ -212,7 +220,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     let verdicts = gate_job::run_rows(&rows, &mut real, poll.max(1));
     let mut lines = Vec::new();
     for (id, v) in &verdicts {
-        lines.push(gate_job::verdict_line(id, v));
+        lines.push(gate_job::verdict_line(&dispatch_id, id, v));
     }
     let all = verdicts.iter().all(|(_, v)| matches!(v, remote_rows::Verdict::Passed));
     let none_failed = verdicts.iter().all(|(_, v)| !matches!(v, remote_rows::Verdict::Failed(_)));

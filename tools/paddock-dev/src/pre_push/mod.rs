@@ -753,27 +753,32 @@ fn command_in(
     // User decision 481a: the host-test rows of the detached slow run go to an idle CI runner when `docs/gate-rows.toml` says so; the
     // Mac keeps the OS-specific half and every row the runner did not measure. Off in a test's executor and in the member gate.
     let remote_job = remote_job_of(args, given.is_none(), &work, pushes.first(), slow_sha.as_deref(), &facts, &graph);
-    let (to_run, pending) = match &remote_job {
-        Some(_) => {
+    // Decide where the rows run BEFORE any row is split: an unusable runner leaves every row whole on this machine (no Mac half, no rerun).
+    let remote_plan = remote_job.as_ref().map(RemoteJob::plan);
+    if let Some(crate::ci_runs::remote_rows::Plan::Local { why }) = &remote_plan {
+        eprintln!("::notice::remote gate rows unavailable: {why}; running the rows locally");
+    }
+    let (to_run, pending) = match (&remote_job, &remote_plan) {
+        (Some(_), Some(plan)) => {
             let prepared = remote_phase::prepare(
                 planned.clone(),
+                plan,
                 &|ws| facts.reached.get(ws).map(|n| n.iter().cloned().collect::<Vec<_>>()),
                 &|ws| remote_scope(&work, &graph, ws),
             );
             (prepared.local, prepared.pending)
         }
-        None => (planned.clone(), Vec::new()),
+        _ => (planned.clone(), Vec::new()),
     };
-    let started = std::time::Instant::now();
+    let stop_flag: &AtomicBool = &stop;
     let (detail, driven) = std::thread::scope(|s| {
         let driven = remote_job.as_ref().filter(|_| !pending.is_empty()).map(|job| {
             let specs: Vec<_> = pending.iter().map(|p| p.spec.clone()).collect();
-            s.spawn(move || job.drive(&specs))
+            s.spawn(move || job.drive(&specs, stop_flag))
         });
         let detail = run_all_limited(&to_run, ex, &opts, limit);
         (detail, driven.map(|h| h.join()))
     });
-    let remote_secs = started.elapsed().as_secs_f64();
     let mut row_lines = row_timings::lines(&detail);
     let exec::RunDetail {
         rows: detail_rows,
@@ -786,7 +791,7 @@ fn command_in(
             why: "the remote driver panicked".into(),
         });
         let sha = slow_sha.clone().unwrap_or_default();
-        let settled = remote_phase::settle(rows, &pending, &outcome, remote_secs, &subject, &sha, &mut |gates| {
+        let settled = remote_phase::settle(rows, &pending, &outcome, &subject, &sha, &mut |gates| {
             run_all_limited(gates, ex, &opts, limit).rows
         });
         for n in &settled.notes {
@@ -894,6 +899,10 @@ fn remote_job_of(
     })
 }
 
+/// The longest the driver waits for the gate job (and for a busy runner): the workflow's own `timeout-minutes` (90) plus its queue and
+/// the log read, from the first live runs (docs/benchmarks.md, "Remote gate rows, phase 1"); a hang detector, never a verdict (ER-12).
+const REMOTE_MAX: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 /// What the driver needs of one run; the real ports are made inside [`RemoteJob::drive`].
 struct RemoteJob {
     root: PathBuf,
@@ -904,21 +913,43 @@ struct RemoteJob {
 }
 
 impl RemoteJob {
-    fn drive(&self, specs: &[crate::ci_runs::gate_job::RowSpec]) -> crate::ci_runs::remote_driver::Outcome {
-        use crate::ci_runs::remote_driver::{Outcome, drive};
-        let Some(token) = &self.token else {
-            return Outcome::Local {
-                why: "GITEA_TOKEN is not set, so the runners cannot be read".into(),
-            };
-        };
-        let mut ports = crate::ci_runs::remote_driver_real::RealPorts {
+    /// The real ports of this checkout, or why there are none (no token: the runners cannot be read).
+    fn ports(&self) -> Result<crate::ci_runs::remote_driver_real::RealPorts, String> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| "GITEA_TOKEN is not set, so the runners cannot be read".to_string())?;
+        Ok(crate::ci_runs::remote_driver_real::RealPorts {
             root: self.root.clone(),
             server: crate::ci_runs::SERVER.to_string(),
             repo: crate::ci_server::REPO.to_string(),
-            token: token.clone(),
-            max: std::time::Duration::from_secs(60 * 60),
+            token,
+            max: REMOTE_MAX,
+        })
+    }
+
+    /// Where the rows run, decided before any row is split ([`remote_phase::prepare`]): the driver's own first decision, with the push
+    /// assumed to work.
+    fn plan(&self) -> crate::ci_runs::remote_rows::Plan {
+        use crate::ci_runs::remote_driver::Ports;
+        use crate::ci_runs::remote_rows::{Plan, decide};
+        match self.ports() {
+            Err(why) => Plan::Local { why },
+            Ok(mut ports) => {
+                let mut facts = ports.facts();
+                facts.ref_pushed = true;
+                decide(&facts)
+            }
+        }
+    }
+
+    fn drive(&self, specs: &[crate::ci_runs::gate_job::RowSpec], stop: &AtomicBool) -> crate::ci_runs::remote_driver::Outcome {
+        use crate::ci_runs::remote_driver::{Outcome, drive};
+        let mut ports = match self.ports() {
+            Ok(p) => p,
+            Err(why) => return Outcome::Local { why },
         };
-        let out = drive(&mut ports, &self.branch, &self.sha, specs);
+        let out = drive(&mut ports, &self.branch, &self.sha, specs, stop);
         // Decision 484: nothing is deleted here; the stale refs are only listed for the user's script.
         if let Ok(refs) = crate::ci_runs::remote_driver_real::gate_refs(&self.root) {
             let now = std::time::SystemTime::now()

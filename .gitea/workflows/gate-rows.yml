@@ -84,6 +84,7 @@ jobs:
         env:
           ROWS: ${{ github.event.inputs.rows }}
           YIELDED: ${{ steps.yield.outputs.yield }}
+          GATE_DISPATCH_ID: ${{ github.event.inputs.dispatch_id }}
         run: |
           if [ -n "$YIELDED" ]; then ./dev ci gate-run --rows "$ROWS" --yielded "a train, a landing or the nightly (gate-yield step)"; exit 0; fi
           ./dev ci gate-run --rows "$ROWS"

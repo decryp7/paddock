@@ -83,7 +83,17 @@ pub fn decide(f: &Facts) -> Plan {
         Err(e) => local(format!("the unfinished runs could not be read ({e})")),
         Ok(runs) => match runs.iter().find(|r| outranks(r)) {
             Some(r) => local(format!("run {} ({}, {}) goes first", r.id, r.workflow(), r.status)),
-            None => Plan::Remote,
+            // Gitea's `concurrency` (models/actions/run.go `getConcurrencyEntriesToReplace`, go-gitea/gitea main 255eee7): a new run of a
+            // group with `cancel-in-progress: false` CANCELS the older run that is still blocked in it, as on GitHub (one running, one
+            // pending). A second gate dispatch would therefore cancel the first one's pending run, so a push that finds another gate job
+            // unfinished runs its rows here instead of queueing one.
+            None => match runs.iter().find(|r| !r.finished() && is_gate_ref(r.git_ref())) {
+                Some(r) => local(format!(
+                    "another gate job (run {}, {}) is unfinished; a second one would cancel a pending run",
+                    r.id, r.status
+                )),
+                None => Plan::Remote,
+            },
         },
     }
 }
@@ -174,6 +184,29 @@ mod tests {
         assert_eq!(gate_ref("feat/x", SHA).unwrap(), "gate/feat/x/0123456789ab");
         assert!(is_gate_ref("refs/heads/gate/feat/x/0123456789ab") && !is_gate_ref("refs/heads/trial/x"));
         assert!(gate_ref("../x", SHA).is_err() && gate_ref("x", "xyz").is_err() && gate_ref("-x", SHA).is_err());
+    }
+
+    #[test]
+    fn positive_control_an_unfinished_gate_job_means_local_so_no_second_pending_run_cancels_the_first() {
+        let gate = run("workflow_dispatch", "gate-rows.yml@refs/heads/gate/feat/x/0123456789ab", "queued");
+        let p = decide(&Facts {
+            unfinished: Ok(vec![gate.clone()]),
+            ..facts()
+        });
+        assert!(matches!(&p, Plan::Local { why } if why.contains("another gate job")), "{p:?}");
+        // The control: a finished gate job does not stop the next one.
+        let done = RunInfo {
+            status: "completed".into(),
+            conclusion: "success".into(),
+            ..gate
+        };
+        assert_eq!(
+            decide(&Facts {
+                unfinished: Ok(vec![done]),
+                ..facts()
+            }),
+            Plan::Remote
+        );
     }
 
     #[test]

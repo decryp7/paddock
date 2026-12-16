@@ -45,13 +45,15 @@ pub fn halves(reached_filter: &str, reached_names: Option<&[String]>, scope: Opt
     }
     match reached_names {
         // The reach is the whole workspace (no list): the Mac keeps the OS-specific packages.
+        // The row's own filter (an audit's `package(..) & test(..)`, the reach's package list) narrows every branch: the Mac half is a subset
+        // of the row, never more than it (a Mac half wider than the row runs tests the row never asked for).
         None => Halves::Split {
             remote,
-            mac: Some(and_filters(&scope.filterset(), "")),
+            mac: Some(and_filters(&scope.filterset(), reached_filter)),
         },
         Some(names) => {
             let kept: Vec<String> = names.iter().filter(|n| scope.packages.contains(n)).cloned().collect();
-            let mac = (!kept.is_empty()).then(|| and_filters(&package_filterset(&kept), &scope.filter));
+            let mac = (!kept.is_empty()).then(|| and_filters(&and_filters(&package_filterset(&kept), &scope.filter), reached_filter));
             Halves::Split { remote, mac }
         }
     }
@@ -94,7 +96,7 @@ mod tests {
             h,
             Halves::Split {
                 remote: "package(=a) | package(=b)".into(),
-                mac: Some("package(=b)".into())
+                mac: Some("(package(=b)) & (package(=a) | package(=b))".into())
             }
         );
     }
@@ -133,6 +135,24 @@ mod tests {
                 mac: Some("(package(=paddock-dev)) & (test(/^(?:pre_push::)/))".into())
             }
         );
+    }
+
+    #[test]
+    fn the_mac_half_is_always_anded_with_the_rows_own_reached_filter_in_every_branch() {
+        // An audit-shaped filter: one test of one package, no package list in the reach.
+        let audit = "package(=p) & test(=t::reads_a_file)";
+        let h = halves(audit, None, Some(&scope(&["p", "q"], "")));
+        let Halves::Split { remote, mac } = h else { panic!("{h:?}") };
+        assert_eq!(remote, audit);
+        let mac = mac.expect("the Mac keeps the OS-specific packages");
+        assert!(mac.contains(audit), "the Mac half must narrow to the row's own filter: {mac}");
+        // The same with a package list and with a module placement.
+        let h = halves(audit, Some(&names(&["p"])), Some(&scope(&["p"], "")));
+        let Halves::Split { mac, .. } = h else { panic!() };
+        assert!(mac.unwrap().contains(audit));
+        let h = halves(audit, Some(&names(&["p"])), Some(&scope(&[], "test(/^(?:a::)/)")));
+        let Halves::Split { mac, .. } = h else { panic!() };
+        assert!(mac.unwrap().contains(audit));
     }
 
     #[test]

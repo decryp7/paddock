@@ -71,29 +71,37 @@ pub fn yield_to(unfinished: &[RunInfo], own: u64) -> Option<&RunInfo> {
     unfinished.iter().find(|r| r.id != own && outranks(r))
 }
 
-/// The line a row prints when it ends: marker, id, verdict word and reason, tab-separated, one line.
-pub fn verdict_line(id: &str, v: &Verdict) -> String {
+/// The line a row prints when it ends: marker, the dispatch id of this run, row id, verdict word and reason, tab-separated, one line.
+/// The dispatch id ties the line to the run the driver started ([`parse_log`] keeps only lines that carry it), so a line a test or an
+/// earlier run printed into a log is never read as this run's verdict.
+pub fn verdict_line(dispatch_id: &str, id: &str, v: &Verdict) -> String {
     let (word, why) = match v {
         Verdict::Passed => ("passed", String::new()),
         Verdict::Failed(e) => ("failed", e.clone()),
         Verdict::NotMeasured(w) => ("not measured", w.clone()),
     };
     let one = |s: &str| s.replace(['\n', '\r', '\t'], " ");
-    format!("{MARKER}\t{}\t{word}\t{}", one(id), one(&why))
+    format!("{MARKER}\t{}\t{}\t{word}\t{}", one(dispatch_id), one(id), one(&why))
 }
 
-/// The verdicts a finished job's log reports, in order; a line that is not a whole verdict line is ignored. A row printed twice keeps its
-/// last line (a rerun of the step).
-pub fn parse_log(log: &str) -> Vec<(String, Verdict)> {
+/// The verdicts a finished job's log reports for the run `dispatch_id`, in order; a line that is not a whole verdict line, or carries
+/// another dispatch id (or none), is ignored. A row printed twice keeps its last line (a rerun of the step).
+pub fn parse_log(log: &str, dispatch_id: &str) -> Vec<(String, Verdict)> {
     let mut out: Vec<(String, Verdict)> = Vec::new();
+    if dispatch_id.is_empty() {
+        return out;
+    }
     for line in log.lines() {
         let Some((_, rest)) = line.split_once(&format!("{MARKER}\t")) else {
             continue;
         };
-        let mut parts = rest.trim_end().splitn(3, '\t');
-        let (Some(id), Some(word)) = (parts.next(), parts.next()) else {
+        let mut parts = rest.trim_end().splitn(4, '\t');
+        let (Some(did), Some(id), Some(word)) = (parts.next(), parts.next(), parts.next()) else {
             continue;
         };
+        if did != dispatch_id {
+            continue;
+        }
         let why = parts.next().unwrap_or("").to_string();
         let v = match word {
             "passed" => Verdict::Passed,
@@ -263,10 +271,10 @@ mod tests {
     fn positive_control_a_log_with_no_line_for_a_row_reports_nothing_and_a_prefix_is_tolerated() {
         let log = format!(
             "2026-12-16T10:00:00Z noise\n2026-12-16T10:00:01Z {}\n{}\ngate-row-verdict\tbroken\n",
-            verdict_line("tests crates", &Verdict::Passed),
-            verdict_line("tests apps/dyno", &Verdict::Failed("a\ntest failed".into())),
+            verdict_line("d1", "tests crates", &Verdict::Passed),
+            verdict_line("d1", "tests apps/dyno", &Verdict::Failed("a\ntest failed".into())),
         );
-        let got = parse_log(&log);
+        let got = parse_log(&log, "d1");
         assert_eq!(
             got,
             vec![
@@ -274,7 +282,7 @@ mod tests {
                 ("tests apps/dyno".to_string(), Verdict::Failed("a test failed".into())),
             ]
         );
-        assert!(parse_log("the job died before any row").is_empty());
+        assert!(parse_log("the job died before any row", "d1").is_empty());
     }
 
     struct Script {
@@ -371,12 +379,23 @@ mod tests {
     }
 
     #[test]
+    fn a_verdict_line_of_another_dispatch_or_with_no_dispatch_id_is_not_this_runs_verdict() {
+        let other = verdict_line("d2", "r", &Verdict::Passed);
+        let old_shape = format!("{MARKER}\tr\tpassed\t");
+        let log = format!("{other}\n{old_shape}\n");
+        assert!(parse_log(&log, "d1").is_empty(), "{:?}", parse_log(&log, "d1"));
+        assert_eq!(parse_log(&log, "d2").len(), 1);
+        // An empty id matches nothing, even a line printed with an empty id.
+        assert!(parse_log(&verdict_line("", "r", &Verdict::Passed), "").is_empty());
+    }
+
+    #[test]
     fn a_row_printed_twice_keeps_its_last_line() {
         let log = format!(
             "{}\n{}\n",
-            verdict_line("r", &Verdict::NotMeasured("yielded to run 5".into())),
-            verdict_line("r", &Verdict::Passed)
+            verdict_line("d1", "r", &Verdict::NotMeasured("yielded to run 5".into())),
+            verdict_line("d1", "r", &Verdict::Passed)
         );
-        assert_eq!(parse_log(&log), vec![("r".to_string(), Verdict::Passed)]);
+        assert_eq!(parse_log(&log, "d1"), vec![("r".to_string(), Verdict::Passed)]);
     }
 }

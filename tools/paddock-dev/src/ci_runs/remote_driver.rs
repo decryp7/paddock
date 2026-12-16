@@ -12,6 +12,8 @@
 
 use super::gate_job::{RowSpec, parse_log, rows_json};
 use super::remote_rows::{self, Facts, Plan, Verdict, fold, gate_ref};
+use crate::queue::ports::Sent;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The workflow the rows run in.
 pub const WORKFLOW: &str = "gate-rows.yml";
@@ -23,20 +25,29 @@ pub enum RunEnd {
     Finished,
     /// Not finished within the bound (still queued or running).
     TimedOut,
+    /// The caller asked to stop (SIGINT or SIGTERM) while the run was unfinished.
+    Stopped,
 }
 
-/// What the driver needs from the world. The real one is [`super::remote_driver_real`]; a test's is a script.
+/// What the driver needs from the world. The real one is [`super::remote_driver_real`]; a test's is a script. `stop` is the caller's
+/// stop flag: a port that waits ends its wait when it is set.
 pub trait Ports {
     /// The facts before anything is pushed (`ref_pushed` is set by the driver).
     fn facts(&mut self) -> Facts;
     /// Pushes `sha` to `refs/heads/<gate_ref>`.
     fn push_ref(&mut self, gate_ref: &str, sha: &str) -> Result<(), String>;
-    /// Dispatches [`WORKFLOW`] on `gate_ref` with the inputs and returns the run id found by its dispatch token.
-    fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str) -> Result<u64, String>;
-    /// Waits for run `run` to finish, at most the driver's bound.
-    fn wait(&mut self, run: u64) -> Result<RunEnd, String>;
+    /// A new dispatch id: the token the run is found by and the verdict lines carry (ER-51).
+    fn new_dispatch_id(&mut self) -> String;
+    /// Dispatches [`WORKFLOW`] on `gate_ref` with the inputs and the driver's `dispatch_id`; the answer says whether a run carries it.
+    fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String>;
+    /// The run that carries `dispatch_id`, looked for once more (after a dispatch whose run was not seen); `None`: there is none.
+    fn find_run(&mut self, dispatch_id: &str) -> Result<Option<u64>, String>;
+    /// Waits for run `run` to finish, at most the driver's bound, ending early when `stop` is set.
+    fn wait(&mut self, run: u64, stop: &AtomicBool) -> Result<RunEnd, String>;
     /// The log of run `run`'s job, `None` when the server has none.
     fn job_log(&mut self, run: u64) -> Result<Option<String>, String>;
+    /// Cancels run `run`, the run this driver itself dispatched, by its own id (`ci cancel`, ER-51): never another run.
+    fn cancel(&mut self, run: u64) -> Result<(), String>;
 }
 
 /// What the driver decided and found.
@@ -55,11 +66,14 @@ pub enum Outcome {
         rows: Vec<serde_json::Value>,
         /// The verdicts, for the caller's own decisions.
         verdicts: Vec<(String, Verdict)>,
+        /// Seconds from the dispatch to the end of the wait: the remote row's own time, never the Mac's (ER-20).
+        secs: f64,
     },
 }
 
-/// Runs the driver for the rows `wanted` of `branch` at `sha`.
-pub fn drive(ports: &mut dyn Ports, branch: &str, sha: &str, wanted: &[RowSpec]) -> Outcome {
+/// Runs the driver for the rows `wanted` of `branch` at `sha`. `stop` is the caller's stop flag: when it is set the driver stops
+/// waiting, cancels the run it dispatched (its own run id only) and reports the rows not measured.
+pub fn drive(ports: &mut dyn Ports, branch: &str, sha: &str, wanted: &[RowSpec], stop: &AtomicBool) -> Outcome {
     let local = |why: String| Outcome::Local { why };
     let gref = match gate_ref(branch, sha) {
         Ok(r) => r,
@@ -74,28 +88,64 @@ pub fn drive(ports: &mut dyn Ports, branch: &str, sha: &str, wanted: &[RowSpec])
     if let Plan::Local { why } = remote_rows::decide(&facts) {
         return local(why);
     }
+    if stop.load(Ordering::SeqCst) {
+        return local("stopped before the gate ref was pushed".into());
+    }
     if let Err(e) = ports.push_ref(&gref, sha) {
         return local(format!("the gate ref could not be pushed ({e})"));
     }
-    let run = match ports.dispatch(&gref, sha, &rows_json(wanted)) {
-        Ok(r) => r,
+    let id = ports.new_dispatch_id();
+    let started = std::time::Instant::now();
+    let run = match ports.dispatch(&gref, sha, &rows_json(wanted), &id, stop) {
+        Ok(Sent::Yes { run }) => run,
+        Ok(Sent::Busy(why)) => return local(format!("the runner is busy: {why}")),
+        Ok(Sent::Refused { why, .. }) => return local(why),
+        Ok(Sent::Lost(why)) => return local(lost_dispatch(ports, &id, &why)),
         Err(e) => return local(format!("the gate job could not be dispatched ({e})")),
     };
     let ids: Vec<String> = wanted.iter().map(|r| r.id.clone()).collect();
-    let end = ports.wait(run);
-    let verdicts = match end {
+    let verdicts = match ports.wait(run, stop) {
         Ok(RunEnd::Finished) => match ports.job_log(run) {
-            Ok(Some(log)) => parse_log(&log),
+            Ok(Some(log)) => parse_log(&log, &id),
             Ok(None) => lost(&ids, "the server has no log for the gate job"),
             Err(e) => lost(&ids, &format!("the gate job's log could not be read ({e})")),
         },
-        Ok(RunEnd::TimedOut) => lost(&ids, "the gate job did not finish within the bound"),
-        Err(e) => lost(&ids, &format!("the gate run could not be waited for ({e})")),
+        Ok(RunEnd::TimedOut) => lost(
+            &ids,
+            &format!("the gate job did not finish within the bound{}", cancel_note(ports, run)),
+        ),
+        Ok(RunEnd::Stopped) => lost(
+            &ids,
+            &format!("the push was stopped while the gate job ran{}", cancel_note(ports, run)),
+        ),
+        Err(e) => lost(
+            &ids,
+            &format!("the gate run could not be waited for ({e}){}", cancel_note(ports, run)),
+        ),
     };
     Outcome::Remote {
         run,
         rows: fold(&ids, &verdicts, run),
         verdicts,
+        secs: started.elapsed().as_secs_f64(),
+    }
+}
+
+/// Cancels the run this driver dispatched, by its own id, and says so in one clause for the reason (a cancel that fails is said too).
+fn cancel_note(ports: &mut dyn Ports, run: u64) -> String {
+    match ports.cancel(run) {
+        Ok(()) => format!("; run {run} was cancelled"),
+        Err(e) => format!("; run {run} could not be cancelled ({e})"),
+    }
+}
+
+/// A dispatch that was sent but whose run was not seen: look once more by the dispatch id and cancel what is found (its own handle), so
+/// no gate job keeps a runner slot nobody waits for. The reason says what happened.
+fn lost_dispatch(ports: &mut dyn Ports, id: &str, why: &str) -> String {
+    match ports.find_run(id) {
+        Ok(Some(run)) => format!("{why}; the run that carries it was found late{}", cancel_note(ports, run)),
+        Ok(None) => format!("{why}; no run carries dispatch id {id}, so there is none to cancel"),
+        Err(e) => format!("{why}; the run could not be looked for again ({e}), so it may still run"),
     }
 }
 
@@ -157,11 +207,16 @@ mod tests {
     struct Script {
         facts: Facts,
         push: Result<(), String>,
-        dispatch: Result<u64, String>,
+        dispatch: Result<Sent, String>,
+        found: Result<Option<u64>, String>,
         end: Result<RunEnd, String>,
         log: Result<Option<String>, String>,
+        cancel: Result<(), String>,
+        /// Set the caller's stop flag while waiting (the user pressed Ctrl-C).
+        stop_in_wait: bool,
         pushed: Vec<String>,
         dispatched: u32,
+        cancelled: Vec<u64>,
     }
 
     impl Ports for Script {
@@ -172,15 +227,30 @@ mod tests {
             self.pushed.push(g.to_string());
             self.push.clone()
         }
-        fn dispatch(&mut self, _: &str, _: &str, _: &str) -> Result<u64, String> {
+        fn new_dispatch_id(&mut self) -> String {
+            "gate-d1".into()
+        }
+        fn dispatch(&mut self, _: &str, _: &str, _: &str, _: &str, _: &AtomicBool) -> Result<Sent, String> {
             self.dispatched += 1;
             self.dispatch.clone()
         }
-        fn wait(&mut self, _: u64) -> Result<RunEnd, String> {
+        fn find_run(&mut self, _: &str) -> Result<Option<u64>, String> {
+            self.found.clone()
+        }
+        fn wait(&mut self, _: u64, stop: &AtomicBool) -> Result<RunEnd, String> {
+            if self.stop_in_wait {
+                stop.store(true, Ordering::SeqCst);
+                return Ok(RunEnd::Stopped);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
             self.end.clone()
         }
         fn job_log(&mut self, _: u64) -> Result<Option<String>, String> {
             self.log.clone()
+        }
+        fn cancel(&mut self, run: u64) -> Result<(), String> {
+            self.cancelled.push(run);
+            self.cancel.clone()
         }
     }
 
@@ -202,12 +272,24 @@ mod tests {
         Script {
             facts: ok_facts(),
             push: Ok(()),
-            dispatch: Ok(77),
+            dispatch: Ok(Sent::Yes { run: 77 }),
+            found: Ok(None),
             end: Ok(RunEnd::Finished),
-            log: Ok(Some(super::super::gate_job::verdict_line("tests crates", &Verdict::Passed))),
+            log: Ok(Some(super::super::gate_job::verdict_line(
+                "gate-d1",
+                "tests crates",
+                &Verdict::Passed,
+            ))),
+            cancel: Ok(()),
+            stop_in_wait: false,
             pushed: vec![],
             dispatched: 0,
+            cancelled: vec![],
         }
+    }
+
+    fn go(s: &mut Script) -> Outcome {
+        drive(s, "feat/x", SHA, &rows(), &AtomicBool::new(false))
     }
 
     fn rows() -> Vec<RowSpec> {
@@ -221,9 +303,10 @@ mod tests {
     #[test]
     fn a_reported_pass_is_remote_with_the_run_in_the_record() {
         let mut s = script();
-        match drive(&mut s, "feat/x", SHA, &rows()) {
-            Outcome::Remote { run, rows, verdicts } => {
+        match go(&mut s) {
+            Outcome::Remote { run, rows, verdicts, secs } => {
                 assert_eq!(run, 77);
+                assert!(secs >= 0.03 && secs < 30.0, "the time is dispatch to the end of the wait: {secs}");
                 assert_eq!(rows[0]["where"], "remote:77");
                 assert_eq!(verdicts, vec![("tests crates".to_string(), Verdict::Passed)]);
             }
@@ -236,7 +319,7 @@ mod tests {
     fn positive_control_no_runner_no_push_and_never_a_pass() {
         let mut s = script();
         s.facts.runners = Ok(vec![]);
-        assert!(matches!(drive(&mut s, "feat/x", SHA, &rows()), Outcome::Local { .. }));
+        assert!(matches!(go(&mut s), Outcome::Local { .. }));
         assert!(
             s.pushed.is_empty() && s.dispatched == 0,
             "an unavailable runner pushes and dispatches nothing"
@@ -253,14 +336,14 @@ mod tests {
             status: "queued".into(),
             ..Default::default()
         }]);
-        assert!(matches!(drive(&mut s, "feat/x", SHA, &rows()), Outcome::Local { .. }) && s.pushed.is_empty());
+        assert!(matches!(go(&mut s), Outcome::Local { .. }) && s.pushed.is_empty());
         let mut s = script();
         s.push = Err("denied".into());
-        assert!(matches!(drive(&mut s, "feat/x", SHA, &rows()), Outcome::Local { why } if why.contains("denied")));
+        assert!(matches!(go(&mut s), Outcome::Local { why } if why.contains("denied")));
         assert_eq!(s.dispatched, 0);
         let mut s = script();
         s.dispatch = Err("busy".into());
-        assert!(matches!(drive(&mut s, "feat/x", SHA, &rows()), Outcome::Local { why } if why.contains("busy")));
+        assert!(matches!(go(&mut s), Outcome::Local { why } if why.contains("busy")));
     }
 
     #[test]
@@ -275,7 +358,7 @@ mod tests {
             let mut s = script();
             s.end = end;
             s.log = log;
-            match drive(&mut s, "feat/x", SHA, &rows()) {
+            match go(&mut s) {
                 Outcome::Remote { rows, verdicts, .. } => {
                     assert_eq!(rows[0]["verdict"], "not measured");
                     assert!(verdicts.iter().all(|(_, v)| !matches!(v, Verdict::Passed)));
@@ -283,6 +366,86 @@ mod tests {
                 o => panic!("{o:?}"),
             }
         }
+    }
+
+    fn not_measured_with(o: Outcome, word: &str) {
+        match o {
+            Outcome::Remote { rows, verdicts, .. } => {
+                assert_eq!(rows[0]["verdict"], "not measured");
+                assert!(
+                    verdicts
+                        .iter()
+                        .all(|(_, v)| matches!(v, Verdict::NotMeasured(w) if w.contains(word))),
+                    "{verdicts:?}"
+                );
+            }
+            o => panic!("{o:?}"),
+        }
+    }
+
+    #[test]
+    fn a_timeout_cancels_the_run_it_dispatched_by_its_own_id_and_is_not_measured() {
+        let mut s = script();
+        s.end = Ok(RunEnd::TimedOut);
+        let o = go(&mut s);
+        assert_eq!(s.cancelled, vec![77], "only its own run id");
+        not_measured_with(o, "run 77 was cancelled");
+        // A cancel that fails is said, and the rows are still not measured.
+        let mut s = script();
+        s.end = Ok(RunEnd::TimedOut);
+        s.cancel = Err("403".into());
+        not_measured_with(go(&mut s), "could not be cancelled (403)");
+    }
+
+    #[test]
+    fn a_stop_while_the_job_runs_cancels_it_and_reports_the_rows_not_measured() {
+        let mut s = script();
+        s.stop_in_wait = true;
+        let stop = AtomicBool::new(false);
+        let o = drive(&mut s, "feat/x", SHA, &rows(), &stop);
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(s.cancelled, vec![77]);
+        not_measured_with(o, "stopped");
+        // The control: no stop and a finished run cancel nothing.
+        let mut s = script();
+        go(&mut s);
+        assert!(s.cancelled.is_empty());
+    }
+
+    #[test]
+    fn a_stop_before_the_push_sends_nothing() {
+        let mut s = script();
+        let stop = AtomicBool::new(true);
+        assert!(matches!(drive(&mut s, "feat/x", SHA, &rows(), &stop), Outcome::Local { .. }));
+        assert!(s.pushed.is_empty() && s.dispatched == 0 && s.cancelled.is_empty());
+    }
+
+    #[test]
+    fn a_lost_dispatch_looks_once_more_by_its_dispatch_id_and_cancels_what_it_finds_and_only_that() {
+        let mut s = script();
+        s.dispatch = Ok(Sent::Lost("no run showed dispatch id gate-d1".into()));
+        s.found = Ok(Some(91));
+        assert!(matches!(go(&mut s), Outcome::Local { why } if why.contains("run 91 was cancelled")));
+        assert_eq!(s.cancelled, vec![91]);
+        let mut s = script();
+        s.dispatch = Ok(Sent::Lost("no run showed it".into()));
+        assert!(matches!(go(&mut s), Outcome::Local { why } if why.contains("none to cancel")));
+        assert!(s.cancelled.is_empty(), "nothing is cancelled that was not found by the token");
+        let mut s = script();
+        s.dispatch = Ok(Sent::Lost("x".into()));
+        s.found = Err("api".into());
+        assert!(matches!(go(&mut s), Outcome::Local { why } if why.contains("may still run")));
+    }
+
+    #[test]
+    fn a_verdict_line_of_another_dispatch_in_the_log_is_never_this_runs_verdict() {
+        let mut s = script();
+        s.log = Ok(Some(super::super::gate_job::verdict_line(
+            "gate-other",
+            "tests crates",
+            &Verdict::Passed,
+        )));
+        not_measured_with(go(&mut s), "no verdict");
     }
 
     #[test]

@@ -9,8 +9,10 @@ use super::gate_config::GateConfig;
 use super::remote_driver::{Ports, RunEnd, WORKFLOW};
 use super::remote_rows::Facts;
 use crate::queue::ports::Sent;
+use crate::wait::StopClock;
 use crate::wait::{CurlHttp, Outcome, SystemClock, wait_for};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// The real ports of one checkout.
@@ -68,7 +70,11 @@ impl Ports for RealPorts {
         }
     }
 
-    fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str) -> Result<u64, String> {
+    fn new_dispatch_id(&mut self) -> String {
+        dispatch::new_dispatch_id(&dispatch::RunKind::Part)
+    }
+
+    fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String> {
         let held = crate::queue::real::HeldDispatch {
             target: Target {
                 server: &self.server,
@@ -82,26 +88,55 @@ impl Ports for RealPorts {
             find_interval: dispatch::FIND_INTERVAL,
             quiet: None,
         };
-        let inputs = vec![("sha".to_string(), sha.to_string()), ("rows".to_string(), rows_json.to_string())];
+        let inputs = vec![
+            ("sha".to_string(), sha.to_string()),
+            ("rows".to_string(), rows_json.to_string()),
+            (dispatch::DISPATCH_ID.to_string(), dispatch_id.to_string()),
+        ];
         let mut http = CurlHttp;
-        let mut clock = dispatch::system_clock();
-        match crate::queue::real::dispatch_held(&mut http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())? {
-            Sent::Yes { run } => Ok(run),
-            Sent::Busy(why) => Err(format!("the runner is busy: {why}")),
-            Sent::Refused { why, .. } => Err(why),
-            Sent::Lost(why) => Err(why),
-        }
+        let mut real = dispatch::system_clock();
+        // The stop flag ends the busy-runner wait and the look for the run (the Cancel of the push reaches the dispatch, ER-18).
+        let mut clock = StopClock::new(&mut real, stop);
+        crate::queue::real::dispatch_held(&mut http, &held, WORKFLOW, &inputs, &mut clock, None, &mut std::io::stderr())
     }
 
-    fn wait(&mut self, run: u64) -> Result<RunEnd, String> {
+    fn find_run(&mut self, dispatch_id: &str) -> Result<Option<u64>, String> {
+        let mut http = CurlHttp;
+        let mut clock = dispatch::system_clock();
+        let target = Target {
+            server: &self.server,
+            repo: &self.repo,
+            token: &self.token,
+        };
+        dispatch::find_run(
+            &mut http,
+            &target,
+            WORKFLOW,
+            dispatch_id,
+            &mut clock,
+            Duration::from_secs(20),
+            Duration::from_secs(5),
+            &mut std::io::stderr(),
+        )
+    }
+
+    fn wait(&mut self, run: u64, stop: &AtomicBool) -> Result<RunEnd, String> {
         let mut http = CurlHttp;
         let mut probe = crate::wait::CiRunProbe::new(&mut http, &self.server, &self.repo, run, self.token.clone());
-        let mut clock = SystemClock::new();
-        match wait_for(&mut probe, &mut clock, self.max, Duration::from_secs(15), &mut std::io::stderr()) {
+        let mut real = SystemClock::new();
+        let mut clock = StopClock::new(&mut real, stop);
+        let ended = wait_for(&mut probe, &mut clock, self.max, Duration::from_secs(15), &mut std::io::stderr());
+        match ended {
             Outcome::Done { .. } | Outcome::Failed { .. } => Ok(RunEnd::Finished),
+            Outcome::TimedOut { .. } if stop.load(Ordering::SeqCst) => Ok(RunEnd::Stopped),
             Outcome::TimedOut { .. } => Ok(RunEnd::TimedOut),
             Outcome::Broken { error, .. } => Err(error),
         }
+    }
+
+    fn cancel(&mut self, run: u64) -> Result<(), String> {
+        let mut http = CurlHttp;
+        super::cancel::cancel_run(&mut http, &self.server, &self.repo, &self.token, run).map(|_| ())
     }
 
     fn job_log(&mut self, run: u64) -> Result<Option<String>, String> {
@@ -138,4 +173,76 @@ pub fn gate_refs(root: &Path) -> Result<Vec<super::remote_driver::RefEntry>, Str
         });
     }
     Ok(refs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .expect("git starts");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn ports(root: &Path) -> RealPorts {
+        RealPorts {
+            root: root.to_path_buf(),
+            server: "http://invalid.example".into(),
+            repo: "o/r".into(),
+            token: "t".into(),
+            max: Duration::from_secs(1),
+        }
+    }
+
+    /// A bare "origin" and a clone with one commit, both in `d` (local only, ER-14).
+    fn origin_and_clone(d: &Path) -> (PathBuf, String) {
+        let bare = d.join("origin.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        let work = d.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        git(&work, &["init", "-q", "-b", "feat"]);
+        // No hook of the user's global configuration runs in this repository (ER-14).
+        git(&work, &["config", "core.hooksPath", "/dev/null"]);
+        git(&work, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        std::fs::write(work.join("f"), "x").unwrap();
+        git(&work, &["add", "f"]);
+        git(&work, &["commit", "-q", "-m", "x"]);
+        let sha = git(&work, &["rev-parse", "HEAD"]);
+        (work, sha)
+    }
+
+    #[test]
+    fn push_ref_puts_the_commit_on_the_gate_ref_of_a_real_bare_origin_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        let (work, sha) = origin_and_clone(d.path());
+        let gref = super::super::remote_rows::gate_ref("feat/x", &sha).unwrap();
+        ports(&work).push_ref(&gref, &sha).expect("the push works");
+        let bare = d.path().join("origin.git");
+        assert_eq!(git(&bare, &["rev-parse", &format!("refs/heads/{gref}")]), sha);
+        assert_eq!(
+            git(&bare, &["for-each-ref", "--format=%(refname)"]),
+            format!("refs/heads/{gref}"),
+            "no other ref is made"
+        );
+        // The control: a push the origin refuses is an error with its reason, never Ok.
+        let none = ports(d.path()).push_ref(&gref, &sha);
+        assert!(none.is_err(), "{none:?}");
+    }
 }

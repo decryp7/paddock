@@ -11,7 +11,7 @@ use super::row_timings::{Line, Place};
 use crate::ci_runs::gate_job::RowSpec;
 use crate::ci_runs::remote_driver::Outcome;
 use crate::ci_runs::remote_log;
-use crate::ci_runs::remote_rows::Verdict;
+use crate::ci_runs::remote_rows::{Plan, Verdict};
 use crate::ci_runs::remote_split::{Halves, halves};
 use crate::host_tests::HostScope;
 use paddock_cli::Subject;
@@ -36,13 +36,20 @@ pub struct Prepared {
     pub pending: Vec<Pending>,
 }
 
-/// Splits `planned`. `reached` gives a workspace's reached package names (`None`: the whole workspace) and `scope` its host placement.
+/// Splits `planned` only when `plan` says the runner is usable ([`Plan::Remote`], decided by the caller before anything is split); on
+/// [`Plan::Local`] every row stays whole on this machine, so a runner that is not there costs no Mac half and no rerun. `reached` gives a
+/// workspace's reached package names (`None`: the whole workspace) and `scope` its host placement.
 pub fn prepare(
     planned: Vec<Planned>,
+    plan: &Plan,
     reached: &dyn Fn(&str) -> Option<Vec<String>>,
     scope: &dyn Fn(&str) -> Option<HostScope>,
 ) -> Prepared {
     let mut out = Prepared::default();
+    if !matches!(plan, Plan::Remote) {
+        out.local = planned;
+        return out;
+    }
     for p in planned {
         let Planned::Run(g) = p else {
             out.local.push(p);
@@ -123,22 +130,21 @@ pub struct Settled {
     pub notes: Vec<String>,
 }
 
-/// Folds the driver's `outcome` (`secs` seconds on the runner) into the local `rows`. `rerun` runs the given gates on this machine and
+/// Folds the driver's `outcome` (its own `secs`, dispatch to the end of the wait) into the local `rows`. `rerun` runs the given gates on this machine and
 /// returns their rows (the real one is `run_all_limited`). A failed row is never rerun; every row the runner did not measure is.
 pub fn settle(
     mut rows: Vec<(String, Row)>,
     pending: &[Pending],
     outcome: &Outcome,
-    secs: f64,
     subject: &Subject,
     sha: &str,
     rerun: &mut Rerun<'_>,
 ) -> Settled {
     let mut out = Settled::default();
     let mut again: Vec<Planned> = Vec::new();
-    let (run, verdicts, why) = match outcome {
-        Outcome::Remote { run, verdicts, .. } => (Some(*run), verdicts.as_slice(), String::new()),
-        Outcome::Local { why } => (None, &[][..], why.clone()),
+    let (run, verdicts, why, secs) = match outcome {
+        Outcome::Remote { run, verdicts, secs, .. } => (Some(*run), verdicts.as_slice(), String::new(), *secs),
+        Outcome::Local { why } => (None, &[][..], why.clone(), 0.0),
     };
     for p in pending {
         let v = verdicts.iter().find(|(i, _)| *i == p.spec.id).map(|(_, v)| v);
@@ -260,6 +266,7 @@ mod tests {
             run,
             rows: vec![json!({})],
             verdicts: v.into_iter().map(|(i, v)| (i.to_string(), v)).collect(),
+            secs: 3.0,
         }
     }
 
@@ -275,7 +282,6 @@ mod tests {
             rows,
             &[pending("a", false), pending("b", false)],
             &remote(9, vec![("a", Verdict::Passed), ("b", Verdict::Failed("boom".into()))]),
-            3.0,
             &s,
             "abc",
             &mut |_| {
@@ -299,7 +305,6 @@ mod tests {
             rows,
             &[pending("a", true)],
             &remote(9, vec![("a", Verdict::NotMeasured("yielded to run 5".into()))]),
-            3.0,
             &s,
             "abc",
             &mut |g| {
@@ -322,7 +327,6 @@ mod tests {
             vec![("a".to_string(), Row::not_measured("x", ""))],
             &[pending("a", true)],
             &Outcome::Local { why: "no runner".into() },
-            0.0,
             &s,
             "abc",
             &mut |_| vec![("a".to_string(), Row::remote_pass("a", &test_subject(), 0, 1.0))],
@@ -333,13 +337,51 @@ mod tests {
             vec![("a".to_string(), mac)],
             &[pending("a", true)],
             &remote(4, vec![("a", Verdict::Passed)]),
-            1.0,
             &s,
             "abc",
             &mut |_| panic!("no rerun"),
         );
         assert_eq!(out.rows[0].1.kind(), Kind::Passed);
         assert!(out.log.iter().any(|e| e.place == "local") && out.log.iter().any(|e| e.place == "remote"));
+    }
+
+    #[test]
+    fn the_remote_rows_time_is_the_drivers_own_not_the_time_of_the_whole_push() {
+        let s = test_subject();
+        let mut o = remote(4, vec![("a", Verdict::Passed)]);
+        if let Outcome::Remote { secs, .. } = &mut o {
+            *secs = 7.5;
+        }
+        let out = settle(
+            vec![("a".to_string(), Row::not_measured("x", ""))],
+            &[pending("a", false)],
+            &o,
+            &s,
+            "abc",
+            &mut |_| panic!("no rerun"),
+        );
+        assert!((out.remote_lines[0].ran - 7.5).abs() < f64::EPSILON && (out.log[0].seconds - 7.5).abs() < f64::EPSILON);
+    }
+
+    fn two_split_rows() -> Vec<Planned> {
+        vec![Planned::Run(gate_of("tests crates")), Planned::Run(gate_of("tests apps/dyno"))]
+    }
+
+    #[test]
+    fn rows_are_split_only_when_the_plan_is_remote_and_stay_whole_when_the_runner_is_not_usable() {
+        let reached = |_: &str| Some(vec!["a".to_string(), "b".to_string()]);
+        let scope = |_: &str| {
+            Some(HostScope {
+                packages: ["b".to_string()].into(),
+                filter: String::new(),
+            })
+        };
+        let split = prepare(two_split_rows(), &Plan::Remote, &reached, &scope);
+        assert_eq!(split.pending.len(), 2, "the control: a usable runner splits");
+        let whole = prepare(two_split_rows(), &Plan::Local { why: "no runner".into() }, &reached, &scope);
+        assert!(whole.pending.is_empty());
+        assert_eq!(whole.local.len(), 2, "every row stays whole on the Mac");
+        assert!(whole.local.iter().all(|p| matches!(p, Planned::Run(g) if g.args.is_empty())));
     }
 
     #[test]

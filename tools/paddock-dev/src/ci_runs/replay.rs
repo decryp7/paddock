@@ -978,20 +978,20 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
 const GATE_YIELDED_SHAPE: &str = "gate-rows-yielded";
 
 #[test]
-fn the_gate_job_of_a_yielded_run_reports_its_row_not_measured_and_names_the_run_it_yielded_to() {
+fn the_recorded_log_of_the_first_gate_job_has_no_dispatch_id_so_its_line_is_never_a_verdict() {
+    // Run 10457 printed the line before verdict lines carried the dispatch id (review of feat/remote-gate-rows, item 7). Its log is kept as
+    // the control that the reader refuses an unbound line; the shape of a run that prints the new line is recorded by the live proof.
     let log = std::fs::read_to_string(dir_of(GATE_YIELDED_SHAPE).join("log-73846.txt")).unwrap();
-    let got = super::gate_job::parse_log(&log);
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert_eq!(got[0].0, "tests crates");
-    assert!(
-        matches!(&got[0].1, super::remote_rows::Verdict::NotMeasured(w) if w.contains("yielded to run 10458")),
-        "{got:?}"
+    assert!(log.contains("gate-row-verdict"), "the recording holds the old line");
+    assert!(super::gate_job::parse_log(&log, "gate-any").is_empty());
+    let passed = super::gate_job::parse_log(
+        &super::gate_job::verdict_line("gate-1", "tests crates", &super::remote_rows::Verdict::Passed),
+        "gate-1",
     );
-    // The same log through the driver's fold: the record row is not measured, so the slow-row record is never green.
-    let rows = super::remote_rows::fold(&["tests crates".to_string()], &got, 10457);
-    assert_eq!(rows[0]["verdict"], "not measured");
-    let passed = super::gate_job::parse_log(&super::gate_job::verdict_line("tests crates", &super::remote_rows::Verdict::Passed));
     assert_eq!(passed, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
+    // The fold of a log that reported nothing is not measured, never a pass.
+    let rows = super::remote_rows::fold(&["tests crates".to_string()], &[], 10457);
+    assert_eq!(rows[0]["verdict"], "not measured");
 }
 
 /// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The
