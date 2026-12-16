@@ -51,6 +51,7 @@ pub mod open_records;
 pub mod outcome;
 pub mod overlap;
 pub mod push_shape;
+pub mod remote_phase;
 pub mod reuse;
 pub mod row_timings;
 pub mod skip;
@@ -742,20 +743,55 @@ fn command_in(
         eprintln!("::warning::pre-push: the slow-row record of {sha} was not started: {e}. A landing reads it as not held.");
     }
     let limit = heavy_limit(&env, n);
-    let detail = run_all_limited(
-        &planned,
-        ex,
-        &RunOpts {
-            workers: n,
-            queue_stall,
-            stop: &stop,
-            subject: &subject,
-            reuse: reuse.as_ref(),
-        },
-        limit,
-    );
-    let row_lines = row_timings::lines(&detail);
-    let exec::RunDetail { mut rows, timings, .. } = detail;
+    let opts = RunOpts {
+        workers: n,
+        queue_stall,
+        stop: &stop,
+        subject: &subject,
+        reuse: reuse.as_ref(),
+    };
+    // User decision 481a: the host-test rows of the detached slow run go to an idle CI runner when `docs/gate-rows.toml` says so; the
+    // Mac keeps the OS-specific half and every row the runner did not measure. Off in a test's executor and in the member gate.
+    let remote_job = remote_job_of(args, given.is_none(), &work, pushes.first(), slow_sha.as_deref(), &facts, &graph);
+    let (to_run, pending) = match &remote_job {
+        Some(_) => {
+            let prepared = remote_phase::prepare(
+                planned.clone(),
+                &|ws| facts.reached.get(ws).map(|n| n.iter().cloned().collect::<Vec<_>>()),
+                &|ws| remote_scope(&work, &graph, ws),
+            );
+            (prepared.local, prepared.pending)
+        }
+        None => (planned.clone(), Vec::new()),
+    };
+    let started = std::time::Instant::now();
+    let (detail, driven) = std::thread::scope(|s| {
+        let driven = remote_job.as_ref().filter(|_| !pending.is_empty()).map(|job| {
+            let specs: Vec<_> = pending.iter().map(|p| p.spec.clone()).collect();
+            s.spawn(move || job.drive(&specs))
+        });
+        let detail = run_all_limited(&to_run, ex, &opts, limit);
+        (detail, driven.map(|h| h.join()))
+    });
+    let remote_secs = started.elapsed().as_secs_f64();
+    let mut row_lines = row_timings::lines(&detail);
+    let exec::RunDetail { rows: detail_rows, timings, .. } = detail;
+    let mut rows = detail_rows;
+    if let Some(joined) = driven {
+        let outcome = joined.unwrap_or_else(|_| crate::ci_runs::remote_driver::Outcome::Local {
+            why: "the remote driver panicked".into(),
+        });
+        let sha = slow_sha.clone().unwrap_or_default();
+        let settled = remote_phase::settle(rows, &pending, &outcome, remote_secs, &subject, &sha, &mut |gates| {
+            run_all_limited(gates, ex, &opts, limit).rows
+        });
+        for n in &settled.notes {
+            eprintln!("{n}");
+        }
+        row_lines.extend(settled.remote_lines);
+        remote_job.as_ref().inspect(|j| j.log(&state, &settled.log));
+        rows = settled.rows;
+    }
     if let Some(table) = row_timings::table(&row_lines, limit) {
         eprint!("pre-push: {table}");
         // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
@@ -825,6 +861,98 @@ fn command_in(
         }
     }
     Ok(report)
+}
+
+/// The remote job of this run, when the switch is on and the run is a developer's detached slow run of a pushed branch (user decision 481a).
+fn remote_job_of(
+    args: &PrePushArgs,
+    real: bool,
+    work: &Path,
+    push: Option<&Pushed>,
+    sha: Option<&str>,
+    facts: &gates::Facts,
+    _graph: &crate::plan::RepoGraph,
+) -> Option<RemoteJob> {
+    let _ = facts;
+    if !real || args.set != train_split::RowSet::Slow || args.member_gate || args.dry_run {
+        return None;
+    }
+    let cfg = crate::ci_runs::gate_config::GateConfig::read(work).ok().filter(|c| c.remote)?;
+    let branch = push?.remote_ref.strip_prefix("refs/heads/")?.to_string();
+    let sha = sha?.to_string();
+    let token = std::env::var("GITEA_TOKEN").ok().filter(|t| !t.is_empty());
+    Some(RemoteJob {
+        root: work.to_path_buf(),
+        branch,
+        sha,
+        token,
+        _cfg: cfg,
+    })
+}
+
+/// What the driver needs of one run; the real ports are made inside [`RemoteJob::drive`].
+struct RemoteJob {
+    root: PathBuf,
+    branch: String,
+    sha: String,
+    token: Option<String>,
+    _cfg: crate::ci_runs::gate_config::GateConfig,
+}
+
+impl RemoteJob {
+    fn drive(&self, specs: &[crate::ci_runs::gate_job::RowSpec]) -> crate::ci_runs::remote_driver::Outcome {
+        use crate::ci_runs::remote_driver::{Outcome, drive};
+        let Some(token) = &self.token else {
+            return Outcome::Local {
+                why: "GITEA_TOKEN is not set, so the runners cannot be read".into(),
+            };
+        };
+        let mut ports = crate::ci_runs::remote_driver_real::RealPorts {
+            root: self.root.clone(),
+            server: crate::ci_runs::SERVER.to_string(),
+            repo: crate::ci_server::REPO.to_string(),
+            token: token.clone(),
+            max: std::time::Duration::from_secs(60 * 60),
+        };
+        let out = drive(&mut ports, &self.branch, &self.sha, specs);
+        // Decision 484: nothing is deleted here; the stale refs are only listed for the user's script.
+        if let Ok(refs) = crate::ci_runs::remote_driver_real::gate_refs(&self.root) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+            let max_age = self._cfg.gate_ref_max_age_days;
+            for l in crate::ci_runs::remote_driver::stale_refs(&refs, now, max_age) {
+                eprintln!("pre-push: stale gate ref for your prune script: {l}");
+            }
+        }
+        out
+    }
+
+    /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
+    fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
+        use std::io::Write;
+        let path = state.join("remote-rows.tsv");
+        let new = !path.exists();
+        let wrote = std::fs::create_dir_all(state).and_then(|()| {
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path)?;
+            if new {
+                writeln!(f, "{}", crate::ci_runs::remote_log::HEADER)?;
+            }
+            entries.iter().try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
+        });
+        if let Err(e) = wrote {
+            eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
+        }
+    }
+}
+
+/// The host placement of workspace `ws` for the Mac (`None`: not scoped, or unreadable: the row then stays whole on the Mac).
+fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option<crate::host_tests::HostScope> {
+    let contract = format!("{ws}/paddock.ci.json");
+    crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws))
+        .ok()
+        .flatten()
+        .map(|h| h.scope("macos-latest"))
 }
 
 /// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.

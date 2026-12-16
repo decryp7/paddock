@@ -225,6 +225,12 @@ name = "test-cache-config"
 files = ["docs/test-cache.toml"]
 reaches = ["project:paddock-dev"]
 
+[[input]]
+# The switch and bounds of remote gate rows (tools/paddock-dev/src/ci_runs/gate_config.rs, its one accessor; user decision 481a).
+name = "gate-rows-config"
+files = ["docs/gate-rows.toml"]
+reaches = ["project:paddock-dev"]
+
 # The pins of the features Cargo resolves for watched crates (`./dev locks guard`, run by the crates job and train gates).
 [[input]]
 name = "shared-crate-features"

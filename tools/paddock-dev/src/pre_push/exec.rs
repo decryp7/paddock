@@ -247,6 +247,13 @@ impl Row {
         r
     }
 
+    /// A pass the gate job of run `run` on a CI runner measured for this commit (user decision 481a): a pass like any other for the
+    /// verdict, and the table says where it ran. Never stored for reuse (it is not a fresh local pass).
+    pub fn remote_pass(id: &str, subject: &Subject, run: u64, secs: f64) -> Row {
+        let o = measure(check_id(id), subject.clone(), tool(), UnixSeconds::now(), || Ok(Vec::new()));
+        Row::plain(o, secs, format!("passed in the gate job of run {run}"), String::new())
+    }
+
     /// A pass this run measured itself: the only kind stored for reuse (never a reused row, a failure, a skipped, not-measured,
     /// broken or excused row).
     pub fn is_fresh_pass(&self) -> bool {
@@ -1996,6 +2003,7 @@ mod tests {
             children_queue: false,
             reads_not_measured: false,
             flaky: None,
+            remote: None,
         })
     }
 
@@ -2080,6 +2088,7 @@ exit $rc
                 children_queue: false,
                 reads_not_measured: false,
                 flaky: None,
+                remote: None,
             }
         }
 

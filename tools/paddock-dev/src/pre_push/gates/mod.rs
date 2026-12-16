@@ -40,6 +40,7 @@ use port_claims::port_claims;
 use registrations::registrations;
 use rule54::rule54;
 use tests_rows::{member_tests, overlap_tests, tests_gate};
+pub use tests_rows::with_filter;
 use text_audits::text_audits;
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
@@ -100,6 +101,18 @@ pub struct Gate {
     /// The row runs the host tests and grades a FLAKY test against the change's reach ([`super::flaky`], user decision 292): the
     /// workspace and the reach. `None` for every other row.
     pub flaky: Option<Box<super::flaky::Grading>>,
+    /// The row may be split between an idle CI runner and this machine ([`crate::gate_rows::Remote::Split`]): its workspace and nextest
+    /// filterset, so the split reads them from here and never from the argument list. `None` for every other row.
+    pub remote: Option<Box<RemoteInfo>>,
+}
+
+/// What a splittable row needs to be asked of the runner: the Cargo workspace and the nextest filterset it ran with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteInfo {
+    /// The Cargo workspace folder.
+    pub workspace: String,
+    /// The nextest filterset (empty: every test).
+    pub filter: String,
 }
 
 impl Gate {
@@ -319,6 +332,7 @@ pub(crate) fn gate(id: String, cwd: &str, program: &str, args: &[&str], rank: u8
         children_queue: false,
         reads_not_measured: false,
         flaky: None,
+        remote: None,
     }
 }
 

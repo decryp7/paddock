@@ -26,6 +26,23 @@ pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<Stri
     args
 }
 
+/// `args` (a [`test_cache_args`] list) with its `--filter` set to `filter` (added when there is none, removed when `filter` is empty).
+pub fn with_filter(args: &[String], filter: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--filter" {
+            it.next();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    if !filter.trim().is_empty() {
+        out.extend(["--filter".to_string(), filter.to_string()]);
+    }
+    out
+}
+
 /// The tests of `ws` its host run selects: the plan's reached packages as CI's member run narrows them ([`Facts::test_filters`]).
 pub(super) fn reached_filter<'a>(ws: &str, facts: &'a Facts) -> &'a str {
     facts.test_filters.get(ws).map(String::as_str).unwrap_or("")
@@ -45,6 +62,10 @@ pub(super) fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next
     g.build_dir = Some(build_dir(facts, ws, None));
     // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
     g.reads_not_measured = true;
+    g.remote = Some(Box::new(super::RemoteInfo {
+        workspace: ws.to_string(),
+        filter: filter.to_string(),
+    }));
     g.flaky = Some(Box::new(super::super::flaky::Grading {
         workspace: ws.to_string(),
         reach: facts.flaky_reach.clone(),

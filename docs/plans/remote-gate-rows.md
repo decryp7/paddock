@@ -41,8 +41,8 @@ a commit origin already holds sends no objects; no merge, so the row judges the 
 `overlap-tests`, `merge sync-member` and `merge ready-check` the tree is the merged tree: `sync/<member>/<sha>` already exists for
 sync-member; ready-check, which today writes no ref, pushes `gate/ready/<branch>/<sha>` of its scratch merge (its "pushes nothing" line in
 AGENTS.md is amended for this one ref, only when `--remote` is on). The push hook skips `gate/*` pushes of the tool itself (a `Scratch`
-shape, `push_shape::SCRATCH_PREFIXES` grows by `refs/heads/gate/`). Refs are never deleted by an agent; the user removes them (the
-rule54 throwaway-ref practice), and the landing-held reader never reads them.
+shape, `push_shape::SCRATCH_PREFIXES` grows by `refs/heads/gate/`). Refs are never deleted by an agent or by a tool an agent runs (user decision 484); a CI prune workflow, built apart, removes them, and
+until it lands the driver only lists the stale ones for the user's script (`remote_driver::stale_refs`). The landing-held reader never reads them.
 
 ## The job
 
@@ -103,8 +103,7 @@ and whose run never appears: the answer must be `Local` or `NotMeasured`, never 
 ## Lists it grows (decision 479; each is shrink-only after, ER-46)
 
 1. `gate_rows::ROWS` (field `remote` on three kinds); 2. `push_shape::SCRATCH_PREFIXES` (`refs/heads/gate/`; also the `gate/*` ref namespace, bounded below); 3. `.gitea/workflows/` (one
-workflow, `gate-rows.yml`) and the plan's workflow list in the job model; 4. `docs/kept-folders.toml` (`<state>/remote-rows/`, owner
-`remote_rows`, size limit and eviction by age); 5. `docs/gate-rows.toml` (new, the switch); 6. the `SHAPES` table in
+workflow, `gate-rows.yml`) and the plan's workflow list in the job model; 4. `<state>/remote-rows.tsv` (the first-week log, `remote_log`; verdicts only go to the slow-row record, so no kept-folders entry); 5. `docs/gate-rows.toml` (new, the switch); 6. the `SHAPES` table in
 `ci_runs/replay.rs` (one shape, when a real run exists); 7. AGENTS.md (`merge ready-check` ref line, "push gates" text). It removes:
 nothing yet; once measured, the detached local slow run (`detached_slow.rs`) becomes the fallback path only and its start condition shrinks.
 
@@ -121,12 +120,10 @@ nothing yet; once measured, the detached local slow run (`detached_slow.rs`) bec
   `remote_rows::outranks(&RunInfo)` is the one predicate for a gate job: a train or rule-54 ref, a `push` run on `main` (a landing), or a
   `schedule` run.
 - **`gate/*` refs are a list that grows (decision 479); bound:** one ref per pushed head of a gate dispatch, named
-  `gate/<branch>/<short sha>` (and `gate/ready/<branch>/<sha>`). Pruned by the same mechanism as trial refs: the driver deletes its own ref
-  when the run ends (best effort, as `dispatch.rs` does for a trial that was not sent), and `./dev ci trial-prune` is extended to the
-  `gate/` namespace (stale = the sha is on `origin/main`, the branch is gone, or the ref is older than `gate_ref_max_age_days`, 7). That
-  deletion is the tool's own API/clone delete, not an agent's `git push --delete`; **auto mode denies an agent's `git push --delete` and
-  `git push origin :ref`, so an agent can neither prune nor clean up by hand**: the tool does it, and a person may run `./dev ci trial-prune`.
-  Bound: at most one live ref per unlanded pushed head per week; `ci trial-prune --dry-run` lists any beyond.
+  `gate/<branch>/<short sha>` (and `gate/ready/<branch>/<sha>`). **No agent and no tool run by an agent deletes a remote ref (decision
+  484):** the driver never deletes its own ref and `./dev ci trial-prune` is not extended to `gate/`. A CI prune workflow (built apart)
+  removes stale ones (landed, branch gone, or older than `gate_ref_max_age_days`, 7); until it lands the driver prints the stale refs
+  (`remote_driver::stale_refs`) for the user's script.
 - `merge ready-check` may push `gate/ready/*` (user: yes), pruned the same way.
 
 ## Questions left
