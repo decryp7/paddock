@@ -1,5 +1,6 @@
-//! Reads the real Windows Defender Firewall of the machine it runs on, as whoever runs it. Only for the local Windows test VM
-//! (as `paddock-test`, a standard user; ADR 0027 WP-0): `PADDOCK_VM=1` and `--ignored`. Never in CI, never on a developer's machine.
+//! Reads the Windows Defender Firewall of the machine it runs on, as a standard user (it needs no administrator: rule 117 (1)). These are
+//! ordinary tests of the Windows leg (they were VM-only rows until 2026-12-16, user decision 446); the machine is the CI runner's, and a
+//! developer on Windows may run them too: they only read.
 #![cfg(windows)]
 
 use dyno_core::firewall::FirewallReader;
@@ -11,20 +12,8 @@ use paddock_jobs::time::{Clock, SystemClock};
 use std::sync::Arc;
 use std::time::Instant;
 
-fn vm_only() -> bool {
-    if std::env::var("PADDOCK_VM").as_deref() != Ok("1") {
-        eprintln!("skipped: PADDOCK_VM is not 1");
-        return false;
-    }
-    true
-}
-
 #[test]
-#[ignore = "reads the firewall of this machine: the Windows test VM only (PADDOCK_VM=1)"]
 fn a_standard_user_reads_profiles_and_rules() {
-    if !vm_only() {
-        return;
-    }
     let started = Instant::now();
     let reader = WindowsFirewallReader::new(ComFirewall, Box::new(ShellIndirect), Arc::new(SystemClock));
     let source = match reader.read() {
@@ -53,11 +42,7 @@ fn a_standard_user_reads_profiles_and_rules() {
 /// Proves the lookup, not just the fallback: of the raw strings the real firewall holds, how many `@file.dll,-id` and `@{package}`
 /// strings the OS resolved, and that at least one `@FirewallAPI.dll,-n` did.
 #[test]
-#[ignore = "reads the firewall of this machine: the Windows test VM only (PADDOCK_VM=1)"]
 fn the_os_resolves_the_firewalls_own_indirect_names() {
-    if !vm_only() {
-        return;
-    }
     let (_, rules) = match ComFirewall.read() {
         Ok(r) => r,
         Err(e) => panic!("the firewall should be readable: {e}"),

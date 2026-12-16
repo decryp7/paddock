@@ -38,5 +38,6 @@ pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
             stage,
         },
         crate::cli::dev_command_paths(),
+        crate::probe::coverage(),
     ))
 }

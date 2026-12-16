@@ -54,6 +54,7 @@ mod places;
 mod plan;
 mod port;
 mod pr;
+mod probe;
 mod queue;
 mod rules;
 mod sccache;
