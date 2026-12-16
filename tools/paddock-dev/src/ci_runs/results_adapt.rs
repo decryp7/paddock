@@ -4,7 +4,7 @@
 //! through a parser (roxmltree, serde_json), never a text match (ER-42). A report that cannot be read whole becomes a `problem` line
 //! with its tool's `end` line, so the readers say not measured (ER-33); a tool with no report writes no lines (its log is the fallback).
 
-use super::results::{Line, Outcome, RESULTS_FILE, Tool, write_lines};
+use super::results::{Line, Outcome, RESULTS_FILE, Tool, artifact_name, write_lines};
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
@@ -188,9 +188,38 @@ pub struct WriteArgs {
     /// The folder `results.jsonl` is written to.
     #[arg(long)]
     pub dir: PathBuf,
-    /// The step outputs file (`$GITHUB_OUTPUT`): `path` is appended, empty when no report existed.
+    /// The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's
+    /// (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read.
+    #[arg(long)]
+    pub newer_than: Option<PathBuf>,
+    /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
+    #[arg(long)]
+    pub job_name: Option<String>,
+    /// The run attempt.
+    #[arg(long)]
+    pub attempt: Option<u64>,
+    /// The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended.
     #[arg(long)]
     pub output: Option<PathBuf>,
+}
+
+/// Why `file` is not this job's report, `None` when it is (or no marker was asked for): it is older than the job's start `marker`, or the
+/// marker is missing, so nothing proves it fresh (ER-33).
+fn stale(file: &std::path::Path, marker: Option<&std::path::Path>) -> Option<String> {
+    let marker = marker?;
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(start) = modified(marker) else {
+        return Some(format!(
+            "{} left out: no job start marker ({}), so nothing proves it is this job's",
+            file.display(),
+            marker.display()
+        ));
+    };
+    match modified(file) {
+        Some(t) if t >= start => None,
+        Some(_) => Some(format!("{} left out: older than the job's start", file.display())),
+        None => None, // not there: the read below skips it
+    }
 }
 
 /// `dev ci test-results write`. Several files of one tool (a job that runs the tool more than once) are one tool's lines with one
@@ -202,6 +231,7 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     };
     let mut lines = Vec::new();
     let mut seen = Vec::new();
+    let mut left_out = Vec::new();
     for (tool, files) in [
         (Tool::Nextest, &a.nextest),
         (Tool::Playwright, &a.playwright),
@@ -210,6 +240,10 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
+            if let Some(why) = stale(f, a.newer_than.as_deref()) {
+                left_out.push(why);
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(f) else { continue };
             read_any = true;
             seen.push(f.display().to_string());
@@ -238,11 +272,19 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             .append(true)
             .create(true)
             .open(out)
-            .and_then(|mut f| f.write_all(format!("results-path={shown}\n").as_bytes()))
+            .and_then(|mut f| {
+                let name = a
+                    .job_name
+                    .as_ref()
+                    .map(|j| artifact_name(j, a.attempt.unwrap_or(1)))
+                    .unwrap_or_default();
+                f.write_all(format!("path={shown}\nname={name}\n").as_bytes())
+            })
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
+    let skipped: String = left_out.iter().map(|w| format!("test results: {w}\n")).collect();
     let text = if lines.is_empty() {
-        "test results: no native report found; the readers read the log\n".to_string()
+        format!("{skipped}test results: no native report read; the readers read the log\n")
     } else {
         format!(
             "test results written: {} ({} line(s) from {})\n",
@@ -259,6 +301,84 @@ mod tests {
     use super::*;
     use crate::ci_runs::results::{Parsed, findings_of, parse_lines};
 
+    /// A real report of @playwright/test 1.64 (`playwright test --list` of dyno's chromium project, cut to its first file): every test is
+    /// `skipped`, there are no errors; the adapter names each test by project, file, position and titles.
+    #[test]
+    fn a_real_playwright_json_report_is_read() {
+        let lines = adapt(Tool::Playwright, include_str!("../../tests/ci-runs/playwright-json-list.json"));
+        let (f, present) = findings_of(&Parsed {
+            lines: lines.clone(),
+            cut: None,
+        });
+        assert_eq!(present, vec![Tool::Playwright]);
+        assert!(f.broken.is_none() && !f.any(), "{f:?}");
+        let tests: Vec<&Line> = lines.iter().filter(|l| matches!(l, Line::Test { .. })).collect();
+        assert!(!tests.is_empty());
+        assert!(
+            tests
+                .iter()
+                .all(|l| matches!(l, Line::Test { id, outcome: Outcome::Skipped, .. } if id.starts_with("[chromium] › axe.spec.ts:"))),
+            "{tests:?}"
+        );
+    }
+
+    /// A real report of vitest 5.0.5 through `ng test` (`--reporters=json`), workbench-demo's one spec file, times zeroed and the path made
+    /// relative to ui/.
+    #[test]
+    fn a_real_vitest_json_report_is_read() {
+        let lines = adapt(Tool::Vitest, include_str!("../../tests/ci-runs/vitest-json-passed.json"));
+        let (f, present) = findings_of(&Parsed {
+            lines: lines.clone(),
+            cut: None,
+        });
+        assert_eq!(present, vec![Tool::Vitest]);
+        assert!(f.broken.is_none() && !f.any(), "{f:?}");
+        assert!(
+            matches!(&lines[0], Line::Test { id, outcome: Outcome::Passed, .. } if id == "projects/workbench-demo/src/app/demo.contributions.spec.ts"),
+            "{lines:?}"
+        );
+    }
+
+    /// A report older than the job's start marker belongs to an earlier job on this host (the build folder is kept between jobs): it is
+    /// never read, and a job with no marker proves nothing about its files, so none is read either (ER-33).
+    #[test]
+    fn a_report_older_than_the_jobs_start_marker_is_never_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let old = d.join("old-junit.xml");
+        std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let marker = d.join(".job-start");
+        std::fs::write(&marker, "").unwrap();
+        let new = d.join("new-junit.xml");
+        std::fs::write(&new, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let args = |files: Vec<PathBuf>, marker: Option<PathBuf>, out: &str| WriteArgs {
+            nextest: files,
+            playwright: vec![],
+            vitest: vec![],
+            dir: d.join(out),
+            job_name: None,
+            attempt: None,
+            newer_than: marker,
+            output: None,
+        };
+        // Stale: nothing is written, and the report says which file was left out.
+        let r = write(&args(vec![old.clone()], Some(marker.clone()), "o1")).unwrap();
+        assert!(!d.join("o1").exists());
+        assert!(r.text.contains("older than the job's start"), "{}", r.text);
+        // Fresh: read. No marker: not provable, so not read.
+        write(&args(vec![new.clone()], Some(marker), "o2")).unwrap();
+        assert!(d.join("o2").join(RESULTS_FILE).exists());
+        let r = write(&args(vec![new], Some(d.join("no-such-marker")), "o3")).unwrap();
+        assert!(!d.join("o3").exists() && r.text.contains("no job start marker"), "{}", r.text);
+    }
+
     #[test]
     fn write_turns_the_native_files_into_one_results_file_and_skips_a_missing_one() {
         let tmp = tempfile::tempdir().unwrap();
@@ -272,6 +392,9 @@ mod tests {
             playwright: vec![dir.join("none.json")],
             vitest: vec![],
             dir: out.clone(),
+            newer_than: None,
+            job_name: Some("ui (ubuntu-latest)".into()),
+            attempt: Some(2),
             output: Some(outputs.clone()),
         };
         write(&a).unwrap();
@@ -280,13 +403,20 @@ mod tests {
         let (f, present) = findings_of(&p);
         assert_eq!(present, vec![Tool::Nextest], "a tool with no report writes no lines");
         assert!(f.broken.is_none() && f.failed.len() == 1 && f.flaky.len() == 1, "{f:?}");
-        assert!(std::fs::read_to_string(&outputs).unwrap().contains("results-path="));
+        let outs = std::fs::read_to_string(&outputs).unwrap();
+        assert!(
+            outs.contains("path=") && outs.contains("name=test-results-ui-ubuntu-latest-a2"),
+            "{outs}"
+        );
         // No report at all: no file, an empty output.
         let none = WriteArgs {
             nextest: vec![],
             playwright: vec![],
             vitest: vec![],
             dir: dir.join("o2"),
+            newer_than: None,
+            job_name: Some("ui (ubuntu-latest)".into()),
+            attempt: Some(2),
             output: Some(outputs.clone()),
         };
         write(&none).unwrap();

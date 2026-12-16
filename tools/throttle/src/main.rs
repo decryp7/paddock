@@ -198,6 +198,7 @@ fn real_main() -> i32 {
                     .as_deref()
                     .and_then(|k| paddock_throttle::history::History::of(&h.cfg).expected_secs(k)),
                 row,
+                light: r.light,
             };
             let (int, term, hup) = stop_flags();
             let stop = move || exit::stop_code(int.load(Ordering::SeqCst), term.load(Ordering::SeqCst), hup.load(Ordering::SeqCst));

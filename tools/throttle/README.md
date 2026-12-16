@@ -7,7 +7,7 @@ real ports (user decision 77, 2026-11-26). Everything else is the shared crate `
 are there, as are the fake-world tests `tests/it/{ported,slots,priority,share,admission,logging,filelock}.rs`).
 
 ```sh
-throttle run [--high] [--no-gate] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
+throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] [--queue-max S] [--queue-stall S] [--run-max S] [--stall S] [--verbose] [--log-file FILE] <agent> -- <command...>
 throttle status
 ```
 
@@ -88,7 +88,7 @@ and the "child still runs" line (measured: docs/benchmarks.md, "Slot locks on ke
 ```text
 <lock folder>/throttle-slotN.lock      slot N: the file that is locked (never deleted; empty)
 <lock folder>/throttle-slotN.info      who holds it: the 6-line owner record, written by the holder after it took the lock, removed before release
-<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 2)
+<lock folder>/throttle-cheapN.lock/.info   the quick lane's places (at most 4: `CHEAP_LANE`)
 <lock folder>/pitcrew-heavy.ticket.<016 microseconds>-<pid>   FIFO queue tickets (4 lines)
 <lock folder>/pitcrew-heavy.high.<pid>-<name>               high markers (3 lines)
 <lock folder>/pitcrew-heavy.drain.<pid>-<name>              drain markers of a container run
@@ -125,20 +125,28 @@ every machine (the runner and every agent's cached binary) to this one together;
 `THROTTLE_SLOTS` (or `--slots N`) is the most steps that may run together: `auto` (the default) is a step per 4 cores and at most 2
 (`MAX_AUTO_SLOTS`: three at once finished fewer push-gate rows per hour than two), a number is that maximum (never above 2: no limit is
 measured beyond it), 1 is one at a time. How many run at a moment
-is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 2026-11-25: several slots when the machine is idle
-enough, one otherwise):
+is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 420, 2026-12-14: the slots follow what is free now;
+until then the 5-minute load decided, and it held a second slot closed on a half idle machine, docs/benchmarks.md, "The second slot follows
+the 5-minute load"):
 
-- the **5-minute load**: 2 under `SLOT_LOAD_SHARE[0]` (0.85) of the cores (11.9 on the 14-core Mac), else 1 (`gate.rs`, the one place they
-  are decided; the numbers come from the measurement in docs/benchmarks.md, "Concurrent push-gate test rows on the shared Mac"). The
-  count is of all steps running, throttle's own included: their load is in the average;
+- the **free cores now**: the steps running always keep their slots, and one more opens for each `cpus / 2` cores idle (7 of 14: the
+  share a step gets when two run, ER-48), at most 2 in all (`MAX_AUTO_SLOTS`). `cpus x idle` is read from the CPU idle share, as the lower
+  of this poll's reading and the previous poll's: **two quiet samples a poll apart** open a second slot, one does not, and a first poll with
+  no earlier reading opens nothing (`Pressure::idle_prev`; the first slot has no such wait);
+- the **reservation**: a step admitted less than `RAMP_SECS` (20 s) ago has not filled its cores yet, so its `cpus / 2` are taken off the
+  free cores (`Pressure::recent_steps`); two big starts one poll apart do not both see an idle machine;
+- the **5-minute load as a brake only**: at `LOAD5_BRAKE_SHARE` (2.0) times the cores or more nothing opens, whatever one idle reading says;
 - the **memory available** (free plus reclaimable) after a reserve of 2 GiB, 3 GiB a step (`MEMORY_RESERVE_MB`, `MEMORY_PER_SLOT_MB`): a
-  second step is refused when it would not fit. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked acceptable
-  (ER-24). The first step always runs;
-- one while a container run is going (it runs alone), and one when the load or the memory is unknown (Windows has no load average).
-  Unknown is never read as plenty (ER-33).
+  second step is refused when it would not fit, as before. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked
+  acceptable (ER-24). The first step always runs;
+- one while a container run is going (it runs alone), and one when the idle share, the load or the memory is unknown (Windows has no load
+  average). Unknown is never read as plenty (ER-33), and never takes a slot from a step that runs.
+
+`cargo run -p paddock-throttle --example replay -- <log>` replays a recorded log against this rule (the `replay` module): the predicted
+waits are in docs/benchmarks.md, "Free-core admission: replay of 2026-12-14".
 
 Common practice: Bazel's `--local_resources` / `--jobs` and the cargo and make jobservers admit work by a resource budget (cores, RAM), not by one
-step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the 5-minute load and a memory budget.
+step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the free cores, a reservation, a load brake and a memory budget.
 
 **Each step's threads (ER-48).** A step admitted while `n` steps may run gets `1/n` of the cores (`gate::step_threads`):
 `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` = `cores / n` (all of them for a step alone), `CARGO_BUILD_JOBS` = that, at most 2 (the
@@ -152,10 +160,20 @@ row with `THROTTLE_ROW` (its step plus its workspace, for example `clippy apps/d
 throttle keeps how long each row took when it passed (`heavy-history.tsv` in the lock folder, written only by throttle): the expected time is the slowest of
 its last 3 runs. A row expected under 10 s (`CHEAP_SECS`) is **quick**: when the machine has the idle CPU (15 %), the memory for a step more (the reserve
 stays) and a 1-minute load under twice the cores (`cheap_admitted`; the 15-minute load does not decide it), it takes a place in the **quick lane**
-(`throttle-cheapN.lock`, at most 2 at once) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
+(`throttle-cheapN.lock`, at most 4 at once, `CHEAP_LANE`) beside the full slots, without waiting in the queue. The queued long steps are not delayed by it (the
 lane does not count against their slots) and a container run waits for the lane to empty and starts nothing beside it. No history, an unreadable history,
 a row at or over 10 s, or unknown readings: the row queues like any other (ER-33). A quick row that cannot get a place keeps its ticket and its place in
 the FIFO queue; a waiter holds a ticket, never a slot (ER-43).
+
+**Declared light commands (user decision 418, 2026-12-14).** The quick lane also takes a command its caller declares light, with no history: `throttle run --light`
+(a config load, `playwright test --list`, one project's `tsc --noEmit`, an eslint of explicit files, a `command -v` probe: about a CPU-minute at most).
+The commands are declared in ONE table, `tools/paddock-dev/src/light.rs`, read by `./dev throttle` and by a CI line `./dev ci run` starts; throttle itself
+only honours the flag, so another caller can use it too. The lane has `CHEAP_LANE` (4) places, shared by history-quick rows and declared light ones, and the
+same admission brake (idle CPU, memory, a 1-minute load under twice the cores): a light command that cannot get a place keeps its ticket and queues like any
+other (ER-33). A light command is never a container run. **A light command that runs over its class limit (`LIGHT_LIMIT_SECS`, 120 s) is reported**:
+`::warning::throttle: <name> was declared light (class limit 120 s) and ran N s` on stderr and a `throttle.light-over` event in the log, with the next step;
+it is not ended (a hang is the `--stall` detector's), but it is never silent. Measured costs per kind, and the wait before and after:
+docs/benchmarks.md, "Throttle: nested `./dev` entries and the light lane".
 
 The history is bounded (ER-51): at most 5 lines a row and 512 in all, oldest first; a file over 256 KiB is read as no history. A failed run is not
 recorded. It is a hint: a writer that loses a race loses a line.

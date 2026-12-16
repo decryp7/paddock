@@ -103,6 +103,30 @@ pub fn run_nested(
     code
 }
 
+/// A declared light command that ran `secs` over its class limit ([`crate::gate::LIGHT_LIMIT_SECS`]) is said and logged: it is not
+/// stopped (it may be a one-off), but never silent (ER-33). Returns whether it was over.
+pub fn report_light_over(h: &Throttle, req: &Request, secs: f64) -> bool {
+    if !crate::gate::light_over(req.light, secs) {
+        return false;
+    }
+    (h.say)(&format!(
+        "::warning::throttle: {} was declared light (class limit {} s) and ran {secs:.1} s: `{}`. Next: make it cheaper, or take it out of the light commands (tools/paddock-dev/src/light.rs) so it queues as a heavy step",
+        req.name,
+        crate::gate::LIGHT_LIMIT_SECS,
+        req.cmdline
+    ));
+    h.log.warn(
+        "throttle.light-over",
+        "a light command ran over its class limit",
+        &[
+            ("Command", json!(req.cmdline)),
+            ("RanSeconds", json!(secs)),
+            ("LimitSeconds", json!(crate::gate::LIGHT_LIMIT_SECS)),
+        ],
+    );
+    true
+}
+
 /// Whether a CI system is running us (`CI` set and not 0/false).
 pub fn ci() -> bool {
     std::env::var("CI").is_ok_and(|v| !v.is_empty() && v != "0" && v != "false")
@@ -558,6 +582,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
             quiet_max_secs: quiet_max,
         });
     }
+    report_light_over(h, &req, t_run.elapsed().as_secs_f64());
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
     if code == 0
         && let Some(row) = &req.row

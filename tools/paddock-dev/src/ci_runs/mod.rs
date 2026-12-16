@@ -18,6 +18,7 @@ pub mod cancel;
 pub mod client;
 pub mod dispatch;
 pub mod dispatch_guards;
+pub mod dispatch_queue;
 pub mod fix_items;
 pub mod flakes;
 pub mod green;
@@ -41,6 +42,7 @@ pub mod step_log;
 #[cfg(test)]
 mod testutil;
 pub mod time;
+pub mod trace;
 pub mod triage;
 pub mod trial;
 pub mod verdict;
@@ -324,7 +326,9 @@ pub struct DispatchArgs {
     /// A workflow input, `key=value` (repeat for more).
     #[arg(long = "input", value_name = "KEY=VALUE")]
     inputs: Vec<String>,
-    /// The longest to wait for a busy runner, for example 30m. Required: the wait always ends.
+    /// The longest to wait for a busy runner, for example 30m. Required: the wait always ends. With --trial it counts from the
+    /// dispatch: the wait for the trial's turn in the queue (trains and rule 54 first, two builder trials at once) is bounded by the
+    /// shared queue backstop and never by --max, and prints its place and what it waits behind (user decision 390).
     #[arg(long, value_name = "DURATION")]
     max: String,
     /// How often to look (default 15s).
@@ -604,6 +608,27 @@ pub fn trial_report(t: &verdict::Trial, branch: &str) -> Report {
             "not-measured",
             None,
             format!("trial of {branch}: not measured: {why}"),
+            Exit::NotMeasured,
+        ),
+        Trial::OwnLeg {
+            apps,
+            workflow,
+            run: Some(run),
+        } => (
+            "running",
+            Some(*run),
+            format!(
+                "trial of {branch}: not measured: {apps} has no ci.yml leg; covered by {workflow} run {run}, which is still running (not a pass)"
+            ),
+            Exit::NotMeasured,
+        ),
+        Trial::OwnLeg { apps, workflow, run: None } => (
+            "no-run",
+            None,
+            format!(
+                "trial of {branch}: not measured: {apps} has no ci.yml leg and no {workflow} trial of this head is listed (`./dev merge ready-check` dispatches it, or `./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h`)",
+                apps.replace(", ", ",")
+            ),
             Exit::NotMeasured,
         ),
     };
@@ -999,6 +1024,72 @@ pub struct RecordArgs {
     server: String,
 }
 
+/// Arguments of `ci trace`.
+#[derive(Args)]
+pub struct TraceArgs {
+    /// The CI run whose failed tries are wanted (an id from the run's URL).
+    run: u64,
+    /// The test's title (or enough of it to be one folder name's part): Playwright names a test's folder from its title.
+    test: String,
+    /// The folder to write under (`<out>/<run>/<artifact>/<test folder>/trace.zip`): a folder you own; nothing else is written.
+    #[arg(long, value_name = "FOLDER")]
+    out: PathBuf,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = SERVER)]
+    server: String,
+}
+
+/// `ci trace`: writes the Playwright trace and error context of the test's failed tries from run `<run>` ([`trace::fetch`]), one `npx
+/// playwright show-trace <file>` line each. Read-only on the server; the token is never printed. Exit 0 files written, 6 not measured (no
+/// trace artifact, none holds the test, the server could not be read): never an empty pass.
+pub fn trace_cmd(a: &TraceArgs) -> Result<Report, CliError> {
+    let token = token()?;
+    let mut http = CurlHttp;
+    let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
+    let not_measured = |why: String| {
+        CliError::new(
+            Exit::NotMeasured,
+            format!(
+                "::error::ci trace: run {}: {why}. Next step: read the run's artifacts on the server, or run the test again on a leg that keeps its trace.",
+                a.run
+            ),
+        )
+    };
+    match trace::fetch(&mut client, a.run, &a.test, &a.out).map_err(not_measured)? {
+        trace::Outcome::Fetched { wrote, refused } => {
+            let mut lines: Vec<String> = wrote
+                .iter()
+                .map(|w| match w.entry.ends_with("trace.zip") {
+                    true => format!("{}: npx playwright show-trace {}", w.artifact, w.path.display()),
+                    false => format!("{}: {}", w.artifact, w.path.display()),
+                })
+                .collect();
+            lines.extend(refused.iter().map(|r| format!("::warning::ci trace: {r}")));
+            Ok(Report::new(
+                serde_json::json!({ "run": a.run, "files": wrote.iter().map(|w| w.path.display().to_string()).collect::<Vec<_>>(), "refused": refused }),
+                lines.join("\n"),
+            ))
+        }
+        trace::Outcome::NoMatch { known, refused } => {
+            let mut why = format!("no trace folder of a test titled like {:?}; the folders there are:", a.test);
+            for k in known.iter().take(20) {
+                why.push_str(&format!("\n  {k}"));
+            }
+            if known.len() > 20 {
+                why.push_str(&format!("\n  ... and {} more", known.len() - 20));
+            }
+            for r in &refused {
+                why.push_str(&format!("\n  not taken: {r}"));
+            }
+            Err(not_measured(why))
+        }
+        trace::Outcome::NoArtifact(why) => Err(not_measured(why)),
+    }
+}
+
 /// Arguments of `ci cancel`.
 #[derive(Args)]
 pub struct CancelArgs {
@@ -1151,8 +1242,9 @@ pub fn verdict(a: &VerdictArgs) -> Result<Report, CliError> {
 }
 
 /// `ci fix-items`: records the fix items of the landing verdict ([`verdict::verdict_landing_at`], the reader `ci landing-held` and the
-/// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). A plain green has none; a
-/// red or partial verdict or one that is not measured is reported with its exit code and writes nothing.
+/// queue use: a landed commit is decided by a landing run, never a complete one) on `--sha` in `docs/lessons.md` ([`fix_items::record`]). It writes
+/// those fix items and nothing else (user decision 406). A plain green has none; a red or partial verdict or one that is not measured is
+/// reported with its exit code and writes nothing.
 pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
     if a.nightly {
         return nightly_fix_items(a);
@@ -1176,22 +1268,13 @@ pub fn fix_items_cmd(a: &FixItemsArgs) -> Result<Report, CliError> {
             verdict::verdict_landing_at(&mut client, workflow, sha, &root)
         }
     };
-    record_landing(&root, workflow, sha, crate::gates::register::Date::today(), v)
+    record_landing(&root, workflow, sha, v)
 }
 
-/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: for a green one the fix items and the
-/// gates-register review dates near `today` ([`file_review_dates`]); for a red or not-measured one nothing.
-fn record_landing(
-    root: &std::path::Path,
-    workflow: &str,
-    sha: &str,
-    today: crate::gates::register::Date,
-    v: verdict::Verdict,
-) -> Result<Report, CliError> {
-    // ER-45 and the doc above: a red or not-measured verdict writes nothing, the review dates included.
-    if v.counting_run().is_some() {
-        file_review_dates(root, today);
-    }
+/// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: the fix items of a green one with fix
+/// items, and nothing else (user decision 406: the gates-register review dates are `./dev gates review-ahead --file`, a land-train step
+/// of its own; ER-45).
+fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict) -> Result<Report, CliError> {
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
             let done = fix_items::record(root, workflow, run, sha, &items).map_err(|e| {
@@ -1222,21 +1305,6 @@ fn record_landing(
         }
         verdict::Verdict::NotMeasured(why) => {
             Ok(Report::new(serde_json::json!({"verdict": "not_measured"}), format!("not recorded: {why}")).with_exit(Exit::NotMeasured))
-        }
-    }
-}
-
-/// User decision 298: the landing step files the gates-register review dates a week or less away (once per entry and date); push
-/// gates and the nightly only warn. Called only for a green landing verdict.
-fn file_review_dates(root: &std::path::Path, today: crate::gates::register::Date) {
-    match fix_items::record_review_ahead(root, today) {
-        Ok(0) => {}
-        Ok(n) => eprintln!(
-            "{n} gates-register review date(s) near their end added to {}",
-            crate::registers::LESSONS
-        ),
-        Err(e) => {
-            eprintln!("::warning::gates-register review dates not filed: {e}. Next step: run it in a checkout of the repository (--root).")
         }
     }
 }
@@ -1462,6 +1530,11 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
     let mut inputs = a.inputs.clone();
     let mut git_ref = a.git_ref.clone().unwrap_or_default();
     let mut trial = None;
+    // The turn of a builder's trial in the queue, held (its ticket file and lock) until this command ends: the trial ref is pushed,
+    // the workflow dispatched and its run found while the turn is held, so the next trial counts this one (ER-51).
+    let mut turn: Option<dispatch_queue::Ticket> = None;
+    let mut reach = crate::health::CurlReach;
+    let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "dispatch", false), &mut reach);
     // The train always goes first (2026-11-16): while a train's CI sequence holds its local reservation, a run that is not a train's
     // (a trial, a member, a manual run) waits, at most --max, before anything is pushed. A `train/*` dispatch never waits here.
     // It runs after the arguments are parsed: bad arguments are refused at once, wherever the tool runs (run 8208).
@@ -1497,44 +1570,52 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
         )
         .map_err(|e| CliError::usage(e).with_hint(hint))?;
         dispatch::classes_of(&a.workflow, &read).map_err(|e| CliError::usage(e).with_hint("Check the workflow name and --root."))?;
-        // Two waits, two jobs. The local reservation (`wait_for_trains`) covers what the server cannot show: the gaps between the
-        // workflows of a train's CI sequence, when no train run exists yet (run 8166), and two dispatches from this Mac in the
-        // same second. The server wait (`yield_to_trains`) covers what the lock cannot: a train run that was dispatched from
-        // elsewhere, queued or running. Both come before the trial ref is pushed, so a trial that never gets its turn leaves
-        // nothing on origin.
-        wait_for_trains()?;
-        let mut log = std::io::stderr();
-        match dispatch::yield_to_trains(
-            &mut CurlHttp,
-            &dispatch::Target {
-                server: &a.server,
-                repo: &a.repo,
-                token: &token,
-            },
-            &probe_req,
-            &mut dispatch::system_clock(),
-            &mut log,
-            None,
-        ) {
-            Ok(Ok(_)) => {}
-            Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
-                return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
-                    .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
-            }
-            Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
-                return Err(CliError::failure(format!("not dispatched: {last}."))
-                    .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
-            }
-            Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
-            Err(e) => {
-                eprintln!("::error::dispatch: {e}");
-                return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
+        // A builder's trial takes its turn in the one shared queue (user decision 390, `dispatch_queue`): trains and rule 54 go first, two
+        // trials run at once, and the wait counts no --max. The queue covers what the two older waits covered (the train's local
+        // reservation and a train run on the server), so it replaces them for a builder's trial. An integrator's member trial
+        // (`trial/sync/...`) is train work and keeps them: the local reservation covers what the server cannot show (the gaps between
+        // the workflows of a train's CI sequence, run 8166), the server wait what the lock cannot (a train run dispatched from
+        // elsewhere). All of it comes before the trial ref is pushed, so a trial that never gets its turn leaves nothing on origin.
+        if dispatch_queue::is_builder_trial(&probe_req.git_ref) {
+            turn = Some(wait_for_turn(&probe_req, branch, &a.server, &a.repo, &token, &mut health)?);
+        } else {
+            wait_for_trains()?;
+            let mut log = std::io::stderr();
+            match dispatch::yield_to_trains(
+                &mut CurlHttp,
+                &dispatch::Target {
+                    server: &a.server,
+                    repo: &a.repo,
+                    token: &token,
+                },
+                &probe_req,
+                &mut dispatch::system_clock(),
+                &mut log,
+                None,
+            ) {
+                Ok(Ok(_)) => {}
+                Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => {
+                    return Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+                        .with_hint("Bring the runner back online (the ::error:: line above names it), then dispatch again."));
+                }
+                Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
+                    return Err(CliError::failure(format!("not dispatched: {last}."))
+                        .with_hint("Wait for that train run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again."));
+                }
+                Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("yield_to_trains never sends"),
+                Err(e) => {
+                    eprintln!("::error::dispatch: {e}");
+                    return Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."));
+                }
             }
         }
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
         inputs.push(format!("base={base}"));
         trial = Some((g, trial_ref));
+    }
+    if let Some(t) = &turn {
+        eprintln!("dispatch: holding the queue turn of {} until this command ends", t.seen().label);
     }
     // A full train dispatch of ci.yml tests the train's diff from main's last complete commit (ADR 0117 WP-8, G1): the base is asked
     // before the request is built. Everything else (a member, a rerun, a tag, another workflow) is left as given.
@@ -1583,8 +1664,6 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
     }
     let mut http = CurlHttp;
     let mut clock = dispatch::system_clock();
-    let mut reach = crate::health::CurlReach;
-    let mut health = crate::health::Health::new(crate::health::real_services(&a.server, "dispatch", false), &mut reach);
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).
     #[expect(
         clippy::disallowed_methods,
@@ -1672,6 +1751,67 @@ pub fn dispatch(a: &DispatchArgs) -> Result<Report, CliError> {
             .with_hint("Wait until Gitea answers (the ::error:: line above names it), then dispatch again.")),
         Ok(dispatch::Dispatched::StillBusy { last }) => Err(CliError::failure(format!("not dispatched: the runner stayed busy ({last})."))
             .with_hint("Wait for that run with `./dev wait --ci-run <id> --max <duration>`, then dispatch again.")),
+        Err(e) => {
+            eprintln!("::error::dispatch: {e}");
+            Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
+        }
+    }
+}
+
+/// Takes a builder trial's turn in the queue ([`dispatch_queue`]): joins it, waits for the turn (printing its place and what it waits
+/// behind), and returns the admitted ticket. The wait is bounded by the queue's backstop, not by `--max`.
+fn wait_for_turn(
+    req: &dispatch::Request,
+    branch: &str,
+    server: &str,
+    repo: &str,
+    token: &str,
+    health: &mut crate::health::Health<'_>,
+) -> Result<dispatch_queue::Ticket, CliError> {
+    let hint = "Set PADDOCK_CI_QUEUE_ROOT, or check `./dev places`.";
+    let root =
+        dispatch_queue::queue_root().ok_or_else(|| CliError::failure("the trial queue folder cannot be derived.").with_hint(hint))?;
+    let reservation_root = reservation::lock_root().ok_or_else(|| {
+        CliError::failure("the train reservation folder cannot be derived.")
+            .with_hint("Set PADDOCK_TRAIN_CI_LOCK_ROOT, or check `./dev places`.")
+    })?;
+    let me = paddock_proc::ProcessId::of(std::process::id())
+        .ok_or_else(|| CliError::failure("this process's start time cannot be read, so it cannot hold a place in the queue."))?;
+    let seq = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros() as u64);
+    let queue = dispatch_queue::Queue::new(root);
+    let mut ticket = queue.join(branch, seq, me).map_err(|e| CliError::failure(e).with_hint(hint))?;
+    let mut log = std::io::stderr();
+    let target = dispatch::Target { server, repo, token };
+    let limit = dispatch_queue::turn_limit(req.max);
+    match dispatch_queue::wait_turn(
+        &mut CurlHttp,
+        &target,
+        &queue,
+        &mut ticket,
+        &mut reservation::LockSlots::new(reservation_root),
+        &mut dispatch::system_clock(),
+        limit,
+        req.interval,
+        &mut log,
+        Some(health),
+    ) {
+        Ok(Ok(waited)) => {
+            eprintln!(
+                "dispatch: {branch} has its turn after {}; --max {} counts from here",
+                crate::wait::fmt_duration(waited),
+                crate::wait::fmt_duration(req.max)
+            );
+            Ok(ticket)
+        }
+        Ok(Err(dispatch::Dispatched::StillBusy { last } | dispatch::Dispatched::ServiceDown { last })) => {
+            Err(CliError::failure(format!("not dispatched: {last}."))
+                .with_hint("The queue moves when a trial or a train run finishes: wait for those (`./dev wait --ci-run <id> --max <duration>`), then dispatch again."))
+        }
+        Ok(Err(dispatch::Dispatched::RunnerOffline { runners })) => Err(CliError::failure(format!("not dispatched: runner offline: {runners}."))
+            .with_hint("Bring the runner back online, then dispatch again.")),
+        Ok(Err(dispatch::Dispatched::Yes { .. })) => unreachable!("wait_turn never sends"),
         Err(e) => {
             eprintln!("::error::dispatch: {e}");
             Err(CliError::failure(e).with_hint("Check the workflow name, GITEA_TOKEN's scope and the network."))
@@ -1880,17 +2020,21 @@ pub fn triage(a: &TriageArgs) -> Result<Report, CliError> {
 mod tests {
     use super::*;
 
-    /// `ci fix-items` writes nothing for a red or not-measured landing verdict, as its doc says (ER-45): the gates-register review
-    /// dates (user decision 298) are filed only with a green one. Positive control: the same checkout with a green verdict files them.
+    /// `ci fix-items` records only the FLAKY fix items of a green landing (user decision 406, ER-45): never the gates-register review
+    /// dates, which `./dev gates review-ahead --file` files as a land-train step of its own, and nothing for a red or not-measured
+    /// verdict. Each case starts from a register with a date near its end, so a filing would show.
     #[test]
-    fn fix_items_writes_nothing_for_a_red_or_unmeasured_verdict() {
-        let today = crate::gates::register::Date::parse("2026-12-07").unwrap();
+    fn fix_items_writes_only_the_fix_items_of_a_green_landing() {
         let sha = "b3c254a2d0000000000000000000000000000000";
         let checkout = || {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("docs")).unwrap();
             std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
-            std::fs::write(dir.path().join(fix_items::REGISTER), fix_items::NEAR_REGISTER).unwrap();
+            std::fs::write(
+                dir.path().join(crate::gates::review_ahead::REGISTER),
+                crate::gates::review_ahead::NEAR_REGISTER,
+            )
+            .unwrap();
             dir
         };
         let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
@@ -1900,19 +2044,34 @@ mod tests {
                 reason: "job x failed".into(),
             },
             verdict::Verdict::NotMeasured("the run list cannot be read".into()),
+            verdict::Verdict::Green { run: 10272 },
         ] {
             let dir = checkout();
             let shown = format!("{v:?}");
-            record_landing(dir.path(), "ci.yml", sha, today, v).unwrap();
+            record_landing(dir.path(), "ci.yml", sha, v).unwrap();
             assert_eq!(lessons(&dir), "# Lessons\n", "{shown} wrote to the lessons file");
         }
+        // Positive control: a green landing with fix items records them, and only them.
         let dir = checkout();
-        record_landing(dir.path(), "ci.yml", sha, today, verdict::Verdict::Green { run: 10272 }).unwrap();
-        assert!(
-            lessons(&dir).contains("review_by 2026-12-13"),
-            "a green landing files the near review date: {}",
-            lessons(&dir)
-        );
+        let item = green::FixItem {
+            job: "crate (windows-latest)".into(),
+            job_id: 44761,
+            test: "paddock-chromium::it real_browser::a_test".into(),
+            url: "https://gitea.invalid/example/paddock/actions/runs/10272/jobs/44761".into(),
+        };
+        record_landing(
+            dir.path(),
+            "ci.yml",
+            sha,
+            verdict::Verdict::GreenWithFixItems {
+                run: 10272,
+                items: vec![item],
+            },
+        )
+        .unwrap();
+        let text = lessons(&dir);
+        assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
+        assert!(!text.contains("review_by"), "a review date was filed: {text}");
     }
 
     fn run(args: &[&str]) -> (i32, String, String) {

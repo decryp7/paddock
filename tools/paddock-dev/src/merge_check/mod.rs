@@ -7,6 +7,8 @@
 //! 2. hunks a parent added since the merge base that the result lacks ([`hunks`]); answered by `Hunks-dropped: <path>: <reason>`;
 //! 3. tests a parent has that the result lacks, three-way ([`lost_tests`]); answered by `Tests-removed: <name>: <reason>`;
 //! 4. files taken whole from one parent although the other changed them too ([`whole_file`]); answered by `Hunks-dropped`;
+//!    and lines the target removed since the merge base that the result brings back ([`readded`], decision 408: a merge driver
+//!    that kept a section the target reverted); answered by `Reverted: <path>: <reason>`;
 //!    (and, report-only, a member built on a merge the target reverted: [`reverted_base`], a `::warning::` per merge; the push gate's
 //!    same look at each merge of the pushed range, [`merged_intake`]);
 //! 5. a stale workspace-hack, which no merge message can excuse ([`hakari`]): the fix is `cargo hakari generate` (the check compares the
@@ -37,6 +39,7 @@
 //! shared process runner closes standard input).
 
 mod backwards;
+pub mod branches_open;
 mod gates;
 mod generated;
 pub mod generator_step;
@@ -50,6 +53,7 @@ pub mod member_rule54;
 pub mod member_slow;
 mod member_trial;
 pub mod merged_intake;
+mod readded;
 pub mod ready_check;
 mod reland;
 pub mod reland_branch;
@@ -78,6 +82,8 @@ pub enum Kind {
     DroppedHunk,
     /// A parent's test is missing from the result.
     LostTest,
+    /// The result brings back lines the first parent (the target) removed since the merge base.
+    Readded,
     /// The result is one parent's version of a file the other parent changed too.
     WholeFile,
     /// `crates/paddock-workspace-hack` is not what `cargo hakari generate` writes for the result.
@@ -90,6 +96,7 @@ impl Kind {
             Kind::Backwards => "backwards",
             Kind::DroppedHunk => "dropped-hunk",
             Kind::LostTest => "lost-test",
+            Kind::Readded => "readded",
             Kind::WholeFile => "whole-file",
             Kind::WorkspaceHack => "workspace-hack",
         }
@@ -301,6 +308,9 @@ fn run(git: &Git, merge: &Merge) -> Result<Vec<Finding>, String> {
             auto: &auto,
         };
         out.extend(whole_file::check(&merge.parents, i, &listings, &merge.message, &generated));
+        if i == 0 {
+            out.extend(readded::check(&cx, base, &diffs[0])?);
+        }
         if i > 0 {
             out.extend(backwards::check(&cx, parent, base, &diffs[0])?);
         }
@@ -522,7 +532,17 @@ fn resolve(git: &Git, req: &Request) -> Result<Merge, CliError> {
                 .trim()
                 .to_string();
             let tree = git
-                .text(&["merge-tree", "--write-tree", "--no-messages", &first, &second])
+                .text(
+                    &crate::git::merge_tree_args(
+                        crate::git::driver_exe().as_deref(),
+                        &first,
+                        &second,
+                        &["--write-tree", "--no-messages"],
+                    )
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                )
                 .map_err(|e| {
                     let mut err = gap(format!("{b} does not merge cleanly into {t}, so there is no result to check: {e}"));
                     // The usual cause is a member built on a merge the target reverted: say so (report-only warnings).

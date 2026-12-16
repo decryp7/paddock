@@ -1,0 +1,10 @@
+2026-12-14T23:18:14.1340504Z Job: e2e
+2026-12-14T23:20:21.3314766Z Running 355 tests using 2 workers, shard 3 of 4
+2026-12-14T23:40:13.7627180Z   9 skipped
+2026-12-14T23:40:13.7627317Z   346 passed (19.9m)
+2026-12-14T23:40:14.6053874Z Success - Post Angular build cache
+2026-12-14T23:40:14.8029111Z Success - Post npm download cache
+2026-12-14T23:40:14.8264844Z Success - Post ./.gitea/actions/node-caches
+2026-12-14T23:40:15.0212952Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:40:15.0213763Z Cleaning up container for job end-to-end (shard 3/4)
+2026-12-14T23:40:16.9215465Z Job succeeded
