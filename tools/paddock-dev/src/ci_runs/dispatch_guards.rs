@@ -69,7 +69,7 @@ impl Guard {
             Guard::GreenMain => "--red-main-anyway",
             Guard::TrainAudits => "--audits-anyway",
             // A landing has no override: a red job is released by its fix branch (`./dev ci nightly-ack`).
-            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch>)",
+            Guard::RedNightly => "(none: ./dev ci nightly-ack <job> --fix-branch <branch> | --commit <sha>)",
         }
     }
 }

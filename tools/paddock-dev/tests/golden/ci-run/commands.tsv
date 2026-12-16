@@ -483,6 +483,7 @@ job	crates			toolchains=$(rustup toolchain list 2>/dev/null || true
 job	crates			unzip -q "$dl/$NAME.$EXT" -d "$dl"
 job	crates			{
 job	crates			} >> "$GITHUB_ENV"
+job	crates		crates	../dev coverage-gate lcov.info 90
 job	crates		crates	bash ../conformance/ci/kit.sh host guardian-as-user
 job	crates		crates	cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags
 job	crates		crates	cargo fmt --all --check
@@ -491,7 +492,6 @@ job	crates		crates	cargo hakari manage-deps --dry-run
 job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
-job	crates		crates	node ../scripts/coverage-gate.mjs lcov.info 90
 job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 1/2)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
 job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 2/2)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
@@ -711,6 +711,7 @@ job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	tools			*[!0-9]*) TOTAL=40
 job	tools			*[!0-9]*) TOTAL=60
+job	tools			./dev svg-drift
 job	tools			BACKEND=local
 job	tools			BASES=""
 job	tools			BASES="${BASES:+$BASES$SEP}$P"
@@ -884,9 +885,8 @@ job	tools			missing=1
 job	tools			mkdir -p "$DEST"
 job	tools			mkdir -p "$DIR"
 job	tools			mv -f "$DEST/$BIN.part.$$" "$DEST/$BIN"
-job	tools			node --test scripts/new-app.test.mjs scripts/coverage-gate.test.mjs scripts/demo/*.test.mjs scripts/shell-demo/*.test.mjs
+job	tools			node --test scripts/new-app.test.mjs scripts/demo/*.test.mjs scripts/shell-demo/*.test.mjs
 job	tools			node --test tools/test/*.test.mjs
-job	tools			node scripts/svg-drift.mjs
 job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root "$PADDOCK_CI_LANE_ROOT" ${PADDOCK_CI_LANE_LOCK:+--lock "$PADDOCK_CI_LANE_LOCK"} 2>&1)"
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	tools			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"

@@ -184,6 +184,10 @@ pub struct RunEnd {
     pub seconds: f64,
     /// Whether the hang detector ended it.
     pub hung: bool,
+    /// The command's class ([`crate::quiet::Class::name`]); `None` in a record written before the measure.
+    pub class: Option<String>,
+    /// The longest stretch, in seconds, with no output and no CPU change (decision 411); `None` when it was not measured.
+    pub quiet_max_secs: Option<f64>,
 }
 
 impl RunEnd {
@@ -196,6 +200,8 @@ impl RunEnd {
             "exit": self.exit,
             "seconds": self.seconds,
             "state": if self.hung { "hung" } else { "ran" },
+            "class": self.class,
+            "quiet_max_secs": self.quiet_max_secs,
             "log": log.to_string_lossy(),
         })
         .to_string()
@@ -223,7 +229,31 @@ pub fn read_end(tail: &str, log: &Path) -> Option<RunEnd> {
             "ran" => false,
             _ => return None,
         },
+        class: v["class"].as_str().map(String::from),
+        quiet_max_secs: v["quiet_max_secs"].as_f64(),
     })
+}
+
+/// The end record of the run log at `path`, read from its last [`END_TAIL_BYTES`].
+pub fn read_end_of(path: &Path) -> Option<RunEnd> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(len.saturating_sub(END_TAIL_BYTES)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    if let Some(end) = read_end(&text, path) {
+        return Some(end);
+    }
+    // The record names the log by the path it was written under; the same folder reached by another spelling (a link) is the same log.
+    let recorded = text.lines().rev().find(|l| !l.trim().is_empty())?;
+    let recorded: serde_json::Value = serde_json::from_str(recorded.trim()).ok()?;
+    let recorded = Path::new(recorded["log"].as_str()?);
+    (recorded.file_name() == path.file_name())
+        .then(|| read_end(&text, recorded))
+        .flatten()
 }
 
 /// An open run log. Shared by the output pumps; writes past [`MAX_LOG_BYTES`] are dropped after one note.
@@ -330,11 +360,38 @@ mod tests {
         throttle: pre-push timing queued 1515.3 s, ran 20.9 s\n";
 
     #[test]
+    fn the_class_and_the_quiet_gap_are_read_back_from_the_log_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let log = RunLog::create(d.path(), "A", "20261125T072833.123Z", "cargo", 1000).unwrap();
+        log.write(b"output\n");
+        log.finish(&RunEnd {
+            exit: 0,
+            seconds: 4.0,
+            hung: false,
+            class: Some("cargo-test".into()),
+            quiet_max_secs: Some(2.5),
+        });
+        let end = read_end_of(log.path()).expect("the record");
+        assert_eq!(
+            (end.class.as_deref(), end.quiet_max_secs),
+            (Some("cargo-test"), Some(2.5))
+        );
+        // A log with no record (an older throttle, or a run still going) has no end.
+        std::fs::write(d.path().join("20261125T072833.123Z-x.log"), "just output\n").unwrap();
+        assert_eq!(
+            read_end_of(&d.path().join("20261125T072833.123Z-x.log")),
+            None
+        );
+    }
+
+    #[test]
     fn the_final_record_is_read_back_and_only_when_it_is_the_last_line_of_its_own_log() {
         let end = RunEnd {
             exit: 3,
             seconds: 12.5,
             hung: false,
+            class: None,
+            quiet_max_secs: None,
         };
         let line = end.record(&log_path());
         assert_eq!(
@@ -404,6 +461,8 @@ mod tests {
             exit: 0,
             seconds: 1.0,
             hung: false,
+            class: None,
+            quiet_max_secs: None,
         };
         assert_eq!(
             read_end(&std::fs::read_to_string(log.path()).unwrap(), log.path()),

@@ -891,7 +891,7 @@ status = "built"
   note = "Byte-identical to the canonical."
 
   [[mechanism.copy]]
-  paths = ["scripts/svg-drift.mjs"]
+  paths = ["tools/paddock-dev/src/svg_drift.rs"]
   symbols = ["text:EXPORT_ARGS"]
   owner = "paddock"
   delete_by = "v0.5.0"

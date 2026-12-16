@@ -655,17 +655,36 @@ pub(super) struct Script {
     pub(super) rerun_fails: bool,
     pub(super) calls: usize,
     pub(super) window: Option<String>,
+    /// Every dispatch and wait in the order made: `dispatch <app>`, `wait <run>`.
+    pub(super) order: Vec<String>,
+    /// The scripted monotonic clock: a wait that ends unfinished uses all the time it was given.
+    pub(super) clock: std::time::Duration,
+    /// The time each wait was given.
+    pub(super) given: Vec<std::time::Duration>,
 }
+
+/// The `--max` the scripted runs are given.
+pub(super) const MAX: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
 
 impl Ports for Script {
     fn dispatch(&mut self, t: &Target, _git_ref: &str, gates: bool) -> Sent {
         self.calls += 1;
         self.dispatched.push((t.app.clone(), gates));
+        self.order.push(format!("dispatch {}", t.app));
         self.sent.pop_front().expect("a scripted dispatch")
     }
-    fn wait(&mut self, _run: u64) -> Waited {
+    fn wait(&mut self, run: u64, within: std::time::Duration) -> Waited {
         self.calls += 1;
-        self.waits.pop_front().unwrap_or(Waited::Finished)
+        self.order.push(format!("wait {run}"));
+        self.given.push(within);
+        let w = self.waits.pop_front().unwrap_or(Waited::Finished);
+        if matches!(w, Waited::Unfinished(_)) {
+            self.clock += within;
+        }
+        w
+    }
+    fn elapsed(&mut self) -> std::time::Duration {
+        self.clock
     }
     fn read(&mut self, _run: u64) -> Result<RunRead, String> {
         self.calls += 1;
@@ -722,7 +741,16 @@ fn targets(apps: &[&str]) -> Vec<Target> {
 
 fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
     let mut log = Vec::new();
-    execute(&targets(apps), "throwaway/rule54-x-abc", true, script, &register(), TODAY, &mut log)
+    execute(
+        &targets(apps),
+        "throwaway/rule54-x-abc",
+        true,
+        MAX,
+        script,
+        &register(),
+        TODAY,
+        &mut log,
+    )
 }
 
 #[test]
@@ -747,6 +775,67 @@ fn every_app_is_dispatched_waited_and_read_in_order_one_at_a_time_and_a_green_ru
 }
 
 #[test]
+fn every_reached_app_is_dispatched_before_the_first_wait_and_each_held_run_is_then_waited_on() {
+    // User decision 381 (WP-A): the release runs of one train run at once (one integration branch, ER-24), so the slowest app, not
+    // the sum, sets the time. Each run id is held from its dispatch and waited on through it (ER-51).
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 31 }, Sent::Yes { run: 32 }, Sent::Yes { run: 33 }]),
+        reads: VecDeque::from([
+            read_of(31, 1, "success", vec![], true),
+            read_of(32, 1, "success", vec![], true),
+            read_of(33, 1, "success", vec![], true),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(
+        s.order,
+        [
+            "dispatch dyno",
+            "dispatch spotter",
+            "dispatch pitcrew",
+            "wait 31",
+            "wait 32",
+            "wait 33"
+        ],
+        "all dispatched (in the declared order, Pitcrew last) before any wait"
+    );
+    assert_eq!(rows.iter().map(|r| r.run).collect::<Vec<_>>(), [Some(31), Some(32), Some(33)]);
+    assert!(rows.iter().all(|r| r.verdict == Verdict::Green));
+    assert_eq!(s.calls, 9, "per app one dispatch, one wait, one read (rule 85)");
+}
+
+#[test]
+fn three_stalled_runs_end_at_one_max_not_three() {
+    // Coordinator on WP-A: `--max` is one deadline for the whole parallel wait. The first stalled run uses it all; the others are not
+    // waited on again (they are not measured at once), so the command ends at max, never at apps x max.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 41 }, Sent::Yes { run: 42 }, Sent::Yes { run: 43 }]),
+        waits: VecDeque::from([
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+            Waited::Unfinished("in_progress".into()),
+        ]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "spotter", "pitcrew"]);
+    assert_eq!(s.clock, MAX, "the whole wait took one --max");
+    assert_eq!(s.given, [MAX], "only the first wait had time left");
+    assert!(rows.iter().all(|r| matches!(r.verdict, Verdict::NotMeasured(_))), "{rows:?}");
+    assert!(rows[1].line().contains("did not finish within --max"), "{}", rows[1].line());
+    // Positive control: a run that finishes leaves the rest of the time to the next one.
+    let mut s = Script {
+        sent: VecDeque::from([Sent::Yes { run: 51 }, Sent::Yes { run: 52 }]),
+        reads: VecDeque::from([read_of(51, 1, "success", vec![], true)]),
+        waits: VecDeque::from([Waited::Finished, Waited::Unfinished("in_progress".into())]),
+        ..Script::default()
+    };
+    let rows = go(&mut s, &["dyno", "pitcrew"]);
+    assert_eq!(s.given, [MAX, MAX]);
+    assert_eq!(rows[0].verdict, Verdict::Green);
+}
+
+#[test]
 fn an_app_without_a_gates_input_is_dispatched_without_gates() {
     let mut s = Script {
         sent: VecDeque::from([Sent::Yes { run: 1 }]),
@@ -761,7 +850,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         proof: bundle_only(),
         own_workflow: false,
     }];
-    execute(&t, "throwaway/x", true, &mut s, &register(), TODAY, &mut Vec::new());
+    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), TODAY, &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
 }
 
@@ -951,6 +1040,7 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         expected: 1,
         // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
         now: || 12 * 60,
+        started: std::time::Instant::now(),
     };
     ports.rerun_failed(77, 1, None).unwrap();
     // One job alone: Gitea's per-job rerun of that run (user decision 388).
