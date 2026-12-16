@@ -131,7 +131,10 @@ fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
     }
     let mut files = Vec::new();
     rust_files(&repo, &repo.join("tools"), &mut files);
-    let mut rel: Vec<_> = files.iter().map(|f| paddock_testkit::path::text(f.strip_prefix(&repo).unwrap())).collect();
+    let mut rel: Vec<_> = files
+        .iter()
+        .map(|f| paddock_testkit::path::text(f.strip_prefix(&repo).unwrap()))
+        .collect();
     rel.sort();
     assert_eq!(rel, ["tools/x/src/lib.rs", "tools/x/src/tests/unit.rs"]);
 }
