@@ -52,7 +52,12 @@ fn c196_leaves_paddock_dev_a_waiver_with_a_reason_and_comments_alone() {
         ("crates/paddock-tool/src/c.rs", "// reads paddock.ci.json\nfn f() {}\n"),
     ]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
-    let open: Vec<(&str, usize)> = r.findings.iter().filter(|f| f.inline_waiver.is_none()).map(|f| (f.file.as_str(), f.line)).collect();
+    let open: Vec<(&str, usize)> = r
+        .findings
+        .iter()
+        .filter(|f| f.inline_waiver.is_none())
+        .map(|f| (f.file.as_str(), f.line))
+        .collect();
     assert_eq!(open, vec![("crates/paddock-tool/src/b.rs", 3)], "{:?}", r.findings);
 }
 

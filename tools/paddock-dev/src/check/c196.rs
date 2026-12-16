@@ -129,7 +129,11 @@ impl Check for C196 {
                 ),
                 ("tools/paddock-dev/src/lib.rs", "fn h() {\n    let _a = \"paddock.ci.json\";\n}\n"),
             ],
-            expect: vec![("tools/devkit/src/lib.rs", 3), ("tools/devkit/src/lib.rs", 4), ("tools/devkit/src/lib.rs", 5)],
+            expect: vec![
+                ("tools/devkit/src/lib.rs", 3),
+                ("tools/devkit/src/lib.rs", 4),
+                ("tools/devkit/src/lib.rs", 5),
+            ],
         }
     }
 
@@ -156,7 +160,14 @@ impl Check for C196 {
                     )
                 };
                 findings.push(view.waiver(line, TAG).apply(site(), || {
-                    Finding::warn("C196", RULE, f, line, "`conformance: paddock-path` without a reason after the dash", FIX)
+                    Finding::warn(
+                        "C196",
+                        RULE,
+                        f,
+                        line,
+                        "`conformance: paddock-path` without a reason after the dash",
+                        FIX,
+                    )
                 }));
             }
         }
