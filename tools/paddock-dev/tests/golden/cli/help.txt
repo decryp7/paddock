@@ -97,6 +97,7 @@ Commands:
   deny-flags           The extra `cargo deny check` options of this run's kind (user decision 227, 2026-12-03): `--warn yanked` on a branch, trial, train or push to main, nothing on the nightly, a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
+  tool-publish         Publishes a tool of `tools/` (`paddock-dev`, `throttle`, `devkit`) to the generic package store by its input hash, binary first and checksum last (the port of conformance/ci/dev-tool-publish.sh, user decision 379). `--mode main` builds and writes the main store (exit 1 on a refusal); `--mode ci-tier --file <tool>` writes the CI tier of a train and never fails
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
   stable-workspace     Moves the checkout to a fixed folder of the job's slot in the CI home and leaves a link at the old path (a clone where it cannot move), sets PADDOCK_WORKSPACE (the port of the stable-workspace action). Never fails the job
   node-caches          Keeps npm's download cache and the Angular build cache between runs (the port of the node-caches action)
@@ -500,6 +501,35 @@ Options:
           How long to wait for another writer's lock, in seconds [default: 120]
   -h, --help
           Print help
+
+=== ci tool-publish
+Publishes a tool of `tools/` (`paddock-dev`, `throttle`, `devkit`) to the generic package store by its input hash, binary first and checksum last (the port of conformance/ci/dev-tool-publish.sh, user decision 379). `--mode main` builds and writes the main store (exit 1 on a refusal); `--mode ci-tier --file <tool>` writes the CI tier of a train and never fails
+
+Usage: dev ci tool-publish [OPTIONS]
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --tool <TOOL>
+          The tool: the folder name below `tools/` (`paddock-dev`, `throttle`, `devkit`)
+          
+          [default: paddock-dev]
+
+      --mode <MODE>
+          Which store to write
+
+          Possible values:
+          - main:    Build and publish to the main store (a run on main)
+          - ci-tier: Publish a held tool to the CI tier (a train's prebuild job); never fails
+          
+          [default: main]
+
+      --file <FILE>
+          The tool file to upload (`ci-tier` only; `main` builds its own)
+
+  -h, --help
+          Print help (see a summary with '-h')
 
 === ci run
 The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
