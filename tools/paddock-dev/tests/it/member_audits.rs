@@ -2,7 +2,7 @@
 //! that declares them is read with a TOML parser (the format's own reader, ER-42), and every clause of its filter is matched against the
 //! names of this binary's own tests (`--list`, no nested nextest: that waits on the build-directory lock the outer run holds, a 120 s
 //! hang measured 2026-11-17). A clause that selects nothing (a renamed audit, a typo) fails here, and so does an exclusion that no longer
-//! excludes anything (ER-33). The gate's wiring and verdicts are tested in `src/pre_push/tests.rs`; `--no-tests=fail` turns an empty
+//! excludes anything (ER-33). The gate's wiring and verdicts are tested in `src/pre_push/tests/`; `--no-tests=fail` turns an empty
 //! selection into a failure there.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

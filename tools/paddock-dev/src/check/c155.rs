@@ -34,11 +34,11 @@
 use super::baseline::{self, Growth};
 use super::finding::Finding;
 use super::growth_approval::{self, Standing};
-use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use super::record::Precondition;
 use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use crate::host_tests::{Derived, Exception, Exceptions, resolved_covers};
 use crate::os_placement::{self, Placement, RustcLex};
+use paddock_approvals::{OsRemovals, Severity, Verdict, parse_os_removals};
 use paddock_repo_graph::model::extract::BulkRead;
 use paddock_repo_graph::model::os::{is_test_file, rust_sites, src_module};
 use std::collections::BTreeSet;
@@ -113,15 +113,7 @@ struct Workspace<'a> {
 pub struct C155;
 
 impl C155 {
-    fn workspace(
-        &self,
-        ctx: &Ctx,
-        w: &Workspace,
-        ex: &Exceptions,
-        register: &OsRemovals,
-        out: &mut Vec<Finding>,
-        probes: &mut usize,
-    ) {
+    fn workspace(&self, ctx: &Ctx, w: &Workspace, ex: &Exceptions, register: &OsRemovals, out: &mut Vec<Finding>, probes: &mut usize) {
         let files = ctx.tree_files();
         let prefix = format!("{}/", w.root);
         *probes += files.iter().filter(|f| f.starts_with(&prefix) && f.ends_with(".rs")).count();
@@ -245,7 +237,10 @@ impl C155 {
         // approve. The merge base's entries come from the one comparison (`baseline::growth`); an approval the merge base already
         // covers, or of an entry the contract no longer has, is stale: the register only shrinks.
         let current = removal_keys(ex);
-        if (current.is_empty() && !register.records.iter().any(|r| r.contract == w.contract)) || ctx.is_in_memory() || !baseline::is_work_tree(ctx.root()) {
+        if (current.is_empty() && !register.records.iter().any(|r| r.contract == w.contract))
+            || ctx.is_in_memory()
+            || !baseline::is_work_tree(ctx.root())
+        {
             return;
         }
         let old: std::cell::RefCell<BTreeSet<String>> = Default::default();
@@ -295,13 +290,22 @@ impl C155 {
                                 .unwaivable(),
                             );
                         }
-                        Verdict::Stale { why } => out.push(growth_approval::at_severity(stale_approval(w.contract, &kv.key, why), severity)),
+                        Verdict::Stale { why } => {
+                            out.push(growth_approval::at_severity(stale_approval(w.contract, &kv.key, why), severity))
+                        }
                         Verdict::Approved => {}
                     }
                 }
                 if missing > 0 {
                     // Every Missing key has the same severity at one stage.
-                    let severity = paddock_approvals::severity(stage, &Verdict::Missing { line_to_add: String::new() }, true).unwrap_or(Severity::Error);
+                    let severity = paddock_approvals::severity(
+                        stage,
+                        &Verdict::Missing {
+                            line_to_add: String::new(),
+                        },
+                        true,
+                    )
+                    .unwrap_or(Severity::Error);
                     out.push(growth_approval::at_severity(
                         finding(
                             format!(
