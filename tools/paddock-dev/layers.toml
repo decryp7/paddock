@@ -140,6 +140,7 @@ modules = [
     "packages",
     "plan_cmd",
     "pr",
+    "probe",
     "queue",
     "setup",
     "test_cache",

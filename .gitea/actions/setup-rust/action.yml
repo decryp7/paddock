@@ -71,6 +71,7 @@ runs:
           for name in "$TOOLCHAIN" stable; do
             toolchains=$(rustup toolchain list 2>/dev/null || true)
             if [ "$name" != stable ] && ! grep -q "^${name}-" <<<"$toolchains"; then continue; fi
+            # probe-quiet: a toolchain that is not installed answers empty, and an empty answer is not the wanted version (the loop goes on)
             have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}')
             if [ "$TOOLCHAIN" = stable ] || [ "$have" = "$TOOLCHAIN" ]; then
               installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true)
@@ -306,6 +307,7 @@ runs:
         # The client's start wait (the Rust twin: ci_setup_rust::SERVER_STARTUP_TIMEOUT_MS, whose comment has the measured cause: the server's
         # storage check behind the S3 guard's 10 s stall, run 9274). Only the config file can set it; the environment outranks the rest.
         CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+        # probe-quiet: the else branch below says the sccache config could not be written
         if printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null; then
           if [ "$RUNNER_OS" = Windows ] && command -v cygpath >/dev/null 2>&1; then CONF="$(cygpath -w "$CONF")"; fi
           export SCCACHE_CONF="$CONF"

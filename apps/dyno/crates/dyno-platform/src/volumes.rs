@@ -691,13 +691,11 @@ mod tests {
         assert!(s.total > 0 && s.free <= s.total);
     }
 
-    /// The one test that lists this machine's real mounts (ER-14: tests never depend on them). It does nothing unless
-    /// `DYNO_REAL_MACHINE_TESTS` is set; it only reads the mount table, it runs no program.
+    /// A probe, not a test (ER-14): lists this machine's real mounts. Only `./dev probe run dyno-mounts` runs it; it only reads the
+    /// mount table, it runs no program.
     #[test]
+    #[ignore = "reads the real machine (its mounts): ./dev probe run dyno-mounts"]
     fn real_mounts_are_listed() {
-        if std::env::var_os("DYNO_REAL_MACHINE_TESTS").is_none() {
-            return;
-        }
         assert!(!mounts().is_empty());
     }
 

@@ -54,7 +54,7 @@ cmd_probe() {
     return 0
   fi
   # A lookup of a key that does not exist: the service answers 204 (or an error status); only no answer in time is a down service.
-  code="$(curl -s -o /dev/null -m "$max" -w '%{http_code}' "${url%/}/_apis/artifactcache/cache?keys=paddock-probe&version=paddock-probe" 2>/dev/null)" || code=000
+  code="$(curl -sS -o /dev/null -m "$max" -w '%{http_code}' "${url%/}/_apis/artifactcache/cache?keys=paddock-probe&version=paddock-probe")" || code=000
   if [ -z "$code" ] || [ "$code" = 000 ]; then
     echo "::warning::dev-tool-cache: the Actions cache service ${url} did not answer within ${max} s, so every actions/cache step of this job is skipped (the ./dev tool comes from the runner store or is built, npm and Angular caches start cold). Next step: check the runner's cache server (act_runner cache, RustFS); the job goes on."
     if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_ACTIONS_CACHE_DOWN=1" >> "$GITHUB_ENV"; fi

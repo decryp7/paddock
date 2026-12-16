@@ -540,6 +540,13 @@ fn own_nice() -> Result<String, String> {
             .args(["-o", "ni=", "-p", &std::process::id().to_string()])
             .output()
             .map_err(|e| format!("cannot run ps: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "ps failed ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
         Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
     }
     #[cfg(not(unix))]
