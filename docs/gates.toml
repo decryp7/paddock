@@ -495,16 +495,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/src-tauri/src/link/model.rs"
-tests = ["the_machine_keeps_every_invariant_in_every_interleaving_up_to_the_full_bound"]
-gate = "not-gated"
-reason = "ignored or env-gated: the full bound takes minutes in a loaded test build; the CI bound runs on every leg"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/dyno/app/src-tauri/src/tray_text.rs"
 tests = ["measure_text"]
 gate = "measurement"
@@ -605,26 +595,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/spotter/crates/spotter-render/tests/install.rs"
-tests = ["the_real_pinned_archive_extracts_and_runs"]
-gate = "not-gated"
-reason = "ignored or env-gated: needs a downloaded Chrome for Testing archive"
-owner = "Spotter 1.0"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "crates/paddock-service/tests/it/model.rs"
-tests = ["the_crash_model_explores_the_configuration_named_in_the_environment"]
-gate = "not-gated"
-reason = "model-check depth knobs (MODEL_DEPTH, MODEL_DEEP, MODEL_REAL_CRASHES): the default depth runs in CI, the deep and real-crash runs are by hand"
-owner = "ADR 0060 WP-9"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/debrief/crates/debrief-store-duck/tests/import_ready.rs"
 tests = ["import_until_search_is_ready"]
 gate = "not-gated"
@@ -652,16 +622,6 @@ owner = "Debrief 1.2 DBR-LINT (docs/plans/debrief-1-2.md)"
 target = "debrief-v1.2.0"
 blocks_tag = "report-only"
 approved = "user"
-
-[[ignored]]
-path = "crates/paddock-ipc/tests/it/system.rs"
-tests = ["a_pipe_served_by_another_account_is_refused_before_the_token_is_sent"]
-gate = "not-gated"
-reason = "ignored or env-gated: needs a pipe served by a second Windows account; the local VM script sets PADDOCK_OTHER_ACCOUNT_PIPE (ADR 0092 DF-3, VM step in the ADR's test plan)"
-owner = "Dyno 1.1.1"
-since = 2026-11-12
-review_by = 2026-12-20
-approved = "coordinator"
 
 [[report_only]]
 id = "C172"

@@ -12,7 +12,7 @@
 //! breadth-first and ordered, so it is deterministic (there is no randomness and so no seed to print); a violation prints
 //! the shortest path, which `MODEL_REPLAY` replays with the OS calls of every step.
 //!
-//! Violations are either **bugs the model found** (listed in [`KNOWN_FAILING`] with where they point; the test fails when
+//! Violations are either **bugs the model found** (listed in [`KNOWN_FAILING`] with where they point, an owner and a removal date; the test fails when
 //! one is not found any more, so a fix removes its line) or new ones (the test fails). No invariant is weakened for a
 //! listed bug.
 
@@ -2262,7 +2262,123 @@ fn a_judged_wait_ends_as_the_judge_says_in_each_watched_configuration() {
 
 /// Bugs the model found in the code under test. Each entry fails the test when it is **not** found any more (it was fixed:
 /// delete the line), and anything not listed fails the test when found. The text says where it points.
-const KNOWN_FAILING: &[(&str, &str)] = &[];
+const KNOWN_FAILING: &[Known] = &[
+    Known {
+        kind: "a resume completed and its marker is still pending",
+        points_to: "Manager::resume (src/manager/resume.rs): Resume returned Ok(true) but the resume_pending marker stays in the record",
+        owner: "fix/paddock-service-model-bugs",
+        remove_by: "2026-12-23",
+    },
+    Known {
+        kind: "the record says this version is registered but the OS holds another registration",
+        points_to: "the registered_version of the record against the OS registration after a crash or interruption (Mac/Slow and Mac/Late, depth 5)",
+        owner: "fix/paddock-service-model-bugs",
+        remove_by: "2026-12-23",
+    },
+];
+
+/// A listed bug: the kind (the name `bad(..)` reports), where it points, who fixes it and the day the line must be gone.
+/// The list may only shrink (ER-46): an entry has an owner and a removal date, and a run after that date fails (see
+/// [`overdue`]).
+struct Known {
+    kind: &'static str,
+    points_to: &'static str,
+    owner: &'static str,
+    /// `YYYY-MM-DD`.
+    remove_by: &'static str,
+}
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date (the civil-from-days algorithm run backwards), or `None` when it is not one.
+fn days_of(date: &str) -> Option<i64> {
+    let mut it = date.split('-');
+    let (y, m, d): (i64, i64, i64) = (
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+        it.next()?.parse().ok()?,
+    );
+    if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// The entries whose removal date is before `today` (days since the epoch), or whose date is malformed (never a pass, ER-33).
+fn overdue(list: &[Known], today: i64) -> Vec<&str> {
+    list.iter()
+        .filter(|k| k.owner.trim().is_empty() || days_of(k.remove_by).is_none_or(|d| d < today))
+        .map(|k| k.kind)
+        .collect()
+}
+
+/// The listed kinds a run shows as fixed. Only a run that reached a fixed point of the long alphabet can say a bug is gone: the
+/// default run's alphabet never reaches these bugs and a depth-bounded run never expanded every state, so neither is judged.
+fn fixed_kinds<'a>(list: &'a [Known], found: &[&str], judged: bool) -> Vec<&'a str> {
+    if !judged {
+        return Vec::new();
+    }
+    list.iter()
+        .map(|k| k.kind)
+        .filter(|k| !found.contains(k))
+        .collect()
+}
+
+#[test]
+fn a_listed_bug_has_an_owner_and_a_removal_date_and_is_overdue_after_it() {
+    let list = [Known {
+        kind: "k",
+        points_to: "x",
+        owner: "o",
+        remove_by: "2026-12-23",
+    }];
+    let day = days_of("2026-12-23").expect("a date");
+    assert_eq!(days_of("1970-01-01"), Some(0));
+    assert_eq!(days_of("2026-12-24"), Some(day + 1));
+    assert!(
+        overdue(&list, day).is_empty(),
+        "the removal day itself is allowed"
+    );
+    assert_eq!(overdue(&list, day + 1), ["k"]);
+    let bad = [
+        Known {
+            kind: "m",
+            points_to: "x",
+            owner: "",
+            remove_by: "2026-12-23",
+        },
+        Known {
+            kind: "n",
+            points_to: "x",
+            owner: "o",
+            remove_by: "soon",
+        },
+    ];
+    assert_eq!(
+        overdue(&bad, day),
+        ["m", "n"],
+        "no owner and no date are never a pass"
+    );
+}
+
+#[test]
+fn only_a_fixed_point_of_the_long_alphabet_judges_a_listed_bug_fixed() {
+    let list = [Known {
+        kind: "k",
+        points_to: "x",
+        owner: "o",
+        remove_by: "2026-12-23",
+    }];
+    assert!(
+        fixed_kinds(&list, &[], false).is_empty(),
+        "a partial or default run says nothing"
+    );
+    assert_eq!(fixed_kinds(&list, &[], true), ["k"]);
+    assert!(fixed_kinds(&list, &["k"], true).is_empty());
+}
 
 /// What one default-run configuration must at least reach, so a shrunken alphabet or a cut-short exploration fails its test. The
 /// floors sit at about 70 % of the measured size (2026-11-07: Mac/Fast 77250 states and 2.23 M edges, Mac/Never 85548 and 2.35 M,
@@ -2387,6 +2503,42 @@ fn the_crash_model_explores_the_configuration_named_in_the_environment() {
     check_model(&configs, None);
 }
 
+/// What a run says about how far it got: nothing when it reached a fixed point, `NOT FINISHED` when it hit the state ceiling (the
+/// caller fails it), and `PARTIAL` when a depth bound (`MODEL_DEPTH`) left states unexpanded. A depth-bounded run is never called
+/// finished: it checks every state it reached and says how many it did not expand (decision 471, user, 2026-12-16).
+fn completeness(finished: bool, states: usize, depth_cut: usize) -> String {
+    if !finished {
+        "  NOT FINISHED".to_string()
+    } else if depth_cut > 0 {
+        format!(
+            "  PARTIAL: {states} states explored, {depth_cut} left unexpanded by the depth bound, no fixed point"
+        )
+    } else {
+        String::new()
+    }
+}
+
+#[test]
+fn a_depth_bounded_run_reports_partial_and_never_finished() {
+    assert_eq!(completeness(true, 10, 0), "", "a fixed point says nothing");
+    assert!(
+        completeness(true, 332_541, 227_534)
+            .contains("PARTIAL: 332541 states explored, 227534 left unexpanded")
+    );
+    assert!(
+        !completeness(true, 1, 1).contains("FINISHED"),
+        "never called finished"
+    );
+    assert!(
+        completeness(false, 400_000, 0).contains("NOT FINISHED"),
+        "the state ceiling is not a pass"
+    );
+    assert!(
+        completeness(false, 400_000, 5).contains("NOT FINISHED"),
+        "a ceiling beats a depth cut"
+    );
+}
+
 fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
     silence_crashes();
     let started = Instant::now();
@@ -2417,7 +2569,7 @@ fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
             ex.crash_edges,
             ex.depth_cut,
             ex.fingerprint,
-            if ex.finished { "" } else { "  NOT FINISHED" },
+            completeness(ex.finished, ex.states, ex.depth_cut),
             ex.allocs as f64 / ex.edges.max(1) as f64
         );
         if floor.is_some() {
@@ -2500,9 +2652,31 @@ fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
             "interruption {i} was never taken\n{out}"
         );
     }
-    let known: Vec<&str> = KNOWN_FAILING.iter().map(|(k, _)| *k).collect();
+    let known: Vec<&str> = KNOWN_FAILING.iter().map(|k| k.kind).collect();
+    for k in KNOWN_FAILING.iter().filter(|k| kinds.contains_key(k.kind)) {
+        out += &format!(
+            "known: {} (owner {}, remove by {}): {}\n",
+            k.kind, k.owner, k.remove_by, k.points_to
+        );
+    }
     let new: Vec<&&str> = kinds.keys().filter(|k| !known.contains(k)).collect();
-    let fixed: Vec<&&str> = known.iter().filter(|k| !kinds.contains_key(*k)).collect();
+    let found: Vec<&str> = kinds.keys().copied().collect();
+    // Judged only by a long run to a fixed point: the default alphabet and a depth-bounded run cannot show a bug gone.
+    let fixed = fixed_kinds(
+        KNOWN_FAILING,
+        &found,
+        deep() && results.iter().all(|(_, _, ex)| ex.depth_cut == 0),
+    );
+    if deep() {
+        let today = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| (d.as_secs() / 86_400) as i64);
+        let late = overdue(KNOWN_FAILING, today);
+        assert!(
+            late.is_empty(),
+            "known-failing entries past their removal date or without an owner: {late:?}\n{out}"
+        );
+    }
     assert!(new.is_empty(), "new violations {new:?}\n{out}");
     assert!(
         fixed.is_empty(),
