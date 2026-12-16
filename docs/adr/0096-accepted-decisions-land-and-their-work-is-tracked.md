@@ -8,6 +8,7 @@
   re-reviewed ("changes": one P1, two P2s, and one new class from the 0094/0095 review); revision 3 (`baa0f01c6`)
   answered that and was approved by the review, whose three P2s this text folds in (see "Review answers"). Drafted at the coordinator's request of 2026-11-10, after the user chose "a register plus a
   check" that day (ER-21: one class, six instances below). Nothing here is built yet. ER-23 does not apply (no drawings).
+- Amendment 2026-12-16 (user decisions 442 and 448): built means the enforcing check blocks on main; C100 refuses an unbuilt, unretired check: [amendments/0096-built-means-blocking-on-main-2026-12-16.md](amendments/0096-built-means-blocking-on-main-2026-12-16.md).
 - Date: 2026-11-10
 - Related: ER-21 / rule 40 (looking for recurring classes is standing work), ER-30, ER-33 / rule 71, ER-36, rule 50 (d)
   (docs-only changes land after the local conformance checks, without CI); ADR 0021 (§4 `.gitattributes` policy), ADR
