@@ -1,0 +1,132 @@
+{
+  "jobs": [
+    {
+      "id": 72978,
+      "url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/jobs/72978",
+      "html_url": "https://gitea.invalid/example/paddock/actions/runs/10398/jobs/72978",
+      "run_id": 10398,
+      "run_url": "https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/10398",
+      "name": "rust tests",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "run_attempt": 1,
+      "head_sha": "b631f068dce901eba9ea413aacd1c06fd1603636",
+      "head_branch": "throwaway/rule54-2026-12-15-bq-c24f559ac-debrief_dyno_pitcrew_pitwall_shell-demo_spotter_workbench-demo",
+      "status": "completed",
+      "conclusion": "failure",
+      "runner_id": 31,
+      "runner_name": "runner-1",
+      "steps": [
+        {
+          "name": "Run actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+          "number": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:14:10Z",
+          "completed_at": "2026-12-15T14:14:29Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-tmpdir",
+          "number": 1,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:14:29Z",
+          "completed_at": "2026-12-15T14:14:29Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/setup-rust",
+          "number": 2,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:14:29Z",
+          "completed_at": "2026-12-15T14:15:35Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/host-tools",
+          "number": 3,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:15:35Z",
+          "completed_at": "2026-12-15T14:15:35Z"
+        },
+        {
+          "name": "libduckdb",
+          "number": 4,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:15:35Z",
+          "completed_at": "2026-12-15T14:15:41Z"
+        },
+        {
+          "name": "Pinned test browser",
+          "number": 5,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:15:41Z",
+          "completed_at": "2026-12-15T14:15:41Z"
+        },
+        {
+          "name": "Temp folders before the tests",
+          "number": 6,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:15:41Z",
+          "completed_at": "2026-12-15T14:15:41Z"
+        },
+        {
+          "name": "Tests (workspace)",
+          "number": 7,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-15T14:15:41Z",
+          "completed_at": "2026-12-15T14:22:49Z"
+        },
+        {
+          "name": "Test report (JUnit)",
+          "number": 8,
+          "status": "completed",
+          "conclusion": "failure",
+          "started_at": "2026-12-15T14:22:49Z",
+          "completed_at": "2026-12-15T14:25:56Z"
+        },
+        {
+          "name": "No temp folders left behind",
+          "number": 9,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:25:56Z",
+          "completed_at": "2026-12-15T14:25:56Z"
+        },
+        {
+          "name": "Memory budget",
+          "number": 10,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:25:56Z",
+          "completed_at": "2026-12-15T14:26:56Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/sccache-stats",
+          "number": 11,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:26:56Z",
+          "completed_at": "2026-12-15T14:26:57Z"
+        },
+        {
+          "name": "Run ./.gitea/actions/job-tmpdir",
+          "number": 12,
+          "status": "completed",
+          "conclusion": "success",
+          "started_at": "2026-12-15T14:26:57Z",
+          "completed_at": "2026-12-15T14:26:57Z"
+        }
+      ],
+      "created_at": "2026-12-15T14:13:25Z",
+      "started_at": "2026-12-15T14:14:08Z",
+      "completed_at": "2026-12-15T14:27:01Z"
+    }
+  ],
+  "total_count": 1
+}

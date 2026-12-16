@@ -1,0 +1,4 @@
+2026-12-15T14:14:08.8120243Z Job: plugin-sdk
+2026-12-15T14:16:23.6561207Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:16:23.6562813Z Cleaning up container for job plugin SDK templates
+2026-12-15T14:16:25.2400795Z Job succeeded

@@ -55,14 +55,26 @@ use std::path::PathBuf;
 /// The family's Gitea server.
 pub const SERVER: &str = crate::ci_server::REAL;
 
-/// The one URL a rerun posts to (ER-51: this run's own handle on the configured server, never "the newest run"): the job `job` alone
-/// (Gitea's per-job rerun, which also reruns the jobs that need it and starts the next attempt; user decision 388), or every failed job
-/// of the run.
-pub fn rerun_url(server: &str, repo: &str, run: u64, job: Option<u64>) -> String {
+/// What a rerun runs again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rerun {
+    /// Every failed job of the run (Gitea's `rerun-failed-jobs`).
+    FailedJobs,
+    /// The job with this id alone (Gitea's per-job rerun, which also reruns the jobs that need it and starts the next attempt; user
+    /// decisions 388 and 421).
+    Job(u64),
+    /// The whole run, its plan job included (`rerun`; user decision 438: a rerun of only the failed jobs cannot recover plan outputs
+    /// Gitea lost, run 10400).
+    Whole,
+}
+
+/// The one URL a rerun posts to (ER-51: this run's own handle on the configured server, never "the newest run").
+pub fn rerun_url(server: &str, repo: &str, run: u64, what: Rerun) -> String {
     let base = format!("{}/api/v1/repos/{repo}/actions/runs/{run}", server.trim_end_matches('/'));
-    match job {
-        Some(job) => format!("{base}/jobs/{job}/rerun"),
-        None => format!("{base}/rerun-failed-jobs"),
+    match what {
+        Rerun::Whole => format!("{base}/rerun"),
+        Rerun::Job(job) => format!("{base}/jobs/{job}/rerun"),
+        Rerun::FailedJobs => format!("{base}/rerun-failed-jobs"),
     }
 }
 

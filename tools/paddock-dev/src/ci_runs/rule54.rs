@@ -578,11 +578,9 @@ pub fn read_run(client: &mut Client, run: u64) -> Result<RunRead, String> {
     }
     // A job that only reports another job's failure follows that job's fault: when the run's other failed jobs are infra, it is infra too
     // (run 9859: the release verdict after a bundle job's upload timed out), so the one rerun applies. Beside any real failure it stays real.
-    // The one classifier asks the runners at most once, only for a job no shape above explains (user decision 393).
-    let mut classifier = super::infra::Classifier::default();
     let faults: Vec<Fault> = read_jobs
         .iter()
-        .map(|(j, log, _)| classifier.classify(client, j, log.as_deref()))
+        .map(|(j, log, _)| super::infra::classify(j, log.as_deref()))
         .collect();
     let any_infra = faults.iter().any(Fault::is_infra);
     let mut failed = Vec::new();
@@ -856,9 +854,14 @@ pub trait Ports {
     /// `Some(why)` while a run expected to take `expected` minutes may not start (the quiet window, [`window`]), `Err` when the time
     /// cannot be read (nothing starts then). Asked before a dispatch; the dispatch and a rerun ask again right before their POST.
     fn window(&mut self, expected: u32) -> Result<Option<String>, String>;
-    /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
-    /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
+    /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the whole run with its plan job, or
+    /// every failed job ([`super::Rerun`]).
+    fn rerun(&mut self, run: u64, after_attempt: u64, what: super::Rerun) -> Result<(), String>;
+    /// Tells the developer that `run` hit an `infra: server` fault and is being rerun (through the runner-health monitor's notice and
+    /// notifier); a failure to notify is the notifier's own warning, never the run's. The default says nothing (a test's port).
+    fn notify_infra(&mut self, run: u64, jobs: &[String]) {
+        let _ = (run, jobs);
+    }
 }
 
 /// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
@@ -940,19 +943,25 @@ pub fn execute(
                     .iter()
                     .find_map(|j| j.fault.is_infra().then(|| j.fault.to_string()))
                     .unwrap_or_default();
-                // A state mismatch (user decision 388) or a lost runner (393) on the run's one failed job: that job alone is rerun; any
-                // other infra fault reruns the run's failed jobs, all of them infra.
-                let alone = match read.failed.as_slice() {
-                    [j] if j.fault.reruns_alone() => Some(j.id),
-                    _ => None,
+                // A runner that lost its disk (user decision 421) on the run's one failed job: that job alone is rerun. Any other infra fault
+                // (the one server rule, user decision 438) is rerun as the whole run, its plan job included: a rerun of only the failed jobs
+                // cannot recover plan outputs Gitea lost (run 10400). Another infra shape in the run (a follow-on of one) is rerun with it.
+                let what = match read.failed.as_slice() {
+                    [j] if j.fault.reruns_alone() => super::Rerun::Job(j.id),
+                    _ => super::Rerun::Whole,
                 };
-                let what = alone.map_or_else(|| "its failed jobs".to_string(), |id| format!("job {id} alone"));
+                let words = match what {
+                    super::Rerun::Job(id) => format!("job {id} alone"),
+                    _ => "the whole run".to_string(),
+                };
                 let _ = writeln!(
                     log,
-                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {what} once",
+                    "rule54: {}: run {run} failed only on an infra fault ({why}); rerunning {words} once",
                     t.app
                 );
-                if let Err(e) = ports.rerun_failed(run, read.attempt, alone) {
+                let names: Vec<String> = read.failed.iter().map(|j| j.name.clone()).collect();
+                ports.notify_infra(run, &names);
+                if let Err(e) = ports.rerun(run, read.attempt, what) {
                     break Verdict::NotMeasured(format!(
                         "run {run} hit an infra fault ({why}) and the rerun could not be started: {e}"
                     ));

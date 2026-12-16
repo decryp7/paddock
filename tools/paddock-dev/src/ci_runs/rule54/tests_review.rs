@@ -285,7 +285,7 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         now: || 12 * 60,
         started: std::time::Instant::now(),
     };
-    let e = ports.rerun_failed(77, 1, None).unwrap_err();
+    let e = ports.rerun(77, 1, crate::ci_runs::Rerun::Whole).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
     assert!(fake.posted().is_empty(), "nothing was posted: {:?}", fake.posted());
 }
@@ -326,7 +326,7 @@ fn a_rerun_asks_the_injected_clock_not_the_real_one() {
         now: || 21 * 60 + 8,
         started: std::time::Instant::now(),
     };
-    let e = ports.rerun_failed(77, 1, None).unwrap_err();
+    let e = ports.rerun(77, 1, crate::ci_runs::Rerun::Whole).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
     assert!(ports.window(1).unwrap().is_some_and(|w| w.contains("21:08 UTC")));
     ports.now = || 22 * 60 + 30;
@@ -695,7 +695,7 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         TODAY,
         &mut Vec::new(),
     );
-    assert_eq!(s.reruns, [(9859, 1, None)]);
+    assert_eq!(s.reruns, [(9859, 1, crate::ci_runs::Rerun::Whole)]);
     assert!(rows[0].reran.is_some(), "{}", rows[0].line());
 }
 
@@ -706,9 +706,9 @@ fn a_verdict_job_beside_a_real_failure_or_with_another_error_stays_real() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/rule54/upload-timeout-installers");
     let tmp = tempfile::tempdir().unwrap();
     paddock_testkit::git_fixture::copy_tree(&src, tmp.path());
-    // The bundle job's log no longer shows the upload timeout: its failure is not recognised.
+    // The bundle job's error no longer names a failed request to the artifact service: it is the job's own, so not recognised.
     let log = tmp.path().join("log-62035.txt");
-    let text = std::fs::read_to_string(&log).unwrap().replace("Request timeout", "Something else");
+    let text = std::fs::read_to_string(&log).unwrap().replace("ArtifactService", "SomewhereElse");
     std::fs::write(&log, text).unwrap();
     let mut fake = Fake::from_dir(tmp.path(), "example/paddock");
     let read = read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 9859).unwrap();

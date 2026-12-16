@@ -254,13 +254,26 @@ impl Ports for HttpPorts<'_> {
         Ok(window::refusal((self.now)(), expected))
     }
 
-    fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String> {
+    fn notify_infra(&mut self, run: u64, jobs: &[String]) {
+        use crate::ci_runner_health::{Notice, Notifier, Osascript};
+        // The runner-health monitor's own notice and notifier (user decision 438), so the text and the channel are the one the other
+        // watches use. Not under a test: a test run never reaches the desktop (ER-14).
+        if crate::ci_server::under_test(&|k| std::env::var(k).ok()) {
+            return;
+        }
+        let (title, text) = Notice::InfraServer { run, jobs: jobs.to_vec() }.text();
+        if let Err(e) = Osascript.notify(&title, &text) {
+            crate::log_text::eline(&format!("::warning::rule54: the infra notice for run {run} was not delivered: {e}"));
+        }
+    }
+
+    fn rerun(&mut self, run: u64, after_attempt: u64, what: super::super::Rerun) -> Result<(), String> {
         // Right before the POST, as a dispatch asks: a rerun after a long run may land in the nightly's window.
         if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
         // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
-        let url = super::super::rerun_url(self.server, self.repo, run, job);
+        let url = super::super::rerun_url(self.server, self.repo, run, what);
         self.http.post_json(&url, self.token, &json!({}))?;
         let mut client = Client::new(self.http, self.server, self.repo, self.token);
         let mut probe = AttemptProbe {

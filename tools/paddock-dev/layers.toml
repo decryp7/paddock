@@ -86,6 +86,7 @@ modules = [
     "places",
     "prerequisites",
     "release_isolation",
+    "root_access",
     "safe_remove",
     "slots",
     "wait",
@@ -132,6 +133,7 @@ name = "ci"
 uses = ["host", "repo"]
 modules = [
     "ci_job_model",
+    "ci_runner_health",
     "ci_runs",
     "escape_ci",
     "generators",

@@ -53,6 +53,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
             return finish(format, Err(CliError::usage(first).with_hint(hint)), out, err).code();
         }
     };
+    // The worktree root must be readable before anything touches it (user decision 421).
+    if !skips_the_root_check(&cli)
+        && let Err(e) = crate::root_access::check_at_start(&std::env::current_dir().unwrap_or_default(), &|k| std::env::var(k).ok())
+    {
+        return finish(if cli.json { Format::Json } else { Format::Text }, Err(e), out, err).code();
+    }
     let json = cli.json;
     let flow = cli.command.run(&mut Io {
         out: &mut *out,
@@ -62,6 +68,27 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match flow {
         Flow::Exit(code) => code,
         Flow::Report(result) => finish(if json { Format::Json } else { Format::Text }, result, out, err).code(),
+    }
+}
+
+/// The commands that run without the start check of the worktree root (`root_access`, user decision 421): the ones the original member
+/// answered before the check, which has its place after them (review br-ports-review-2026-12-16, P1 1). They have an output contract of
+/// their own that one `::error::` line and exit 6 would break, and for the PreToolUse hook that is the guard itself: Claude Code reads
+/// any exit code but 0 as a non-blocking error and runs the tool call, so a hook stopped by the check lets through what it guards. The
+/// groups say which of their commands (`cmd::ci::Args`, `cmd::disk::Args`); `ci runner-health` is the program that reports a lost disk.
+/// Every other command runs the check, so a new command is checked unless it is named here (a blind spot: a new command with a contract
+/// of its own must be added here; `only_the_commands_with_a_contract_of_their_own_skip_the_start_check` lists today's).
+fn skips_the_root_check(cli: &Cli) -> bool {
+    match &cli.command {
+        // The conformance host's contract: its own text or JSON on standard output, `::error::` lines, its own exit codes.
+        Command::ConformanceCmd(_) => true,
+        // The hook's answer is its own JSON on standard output, and its exit code is always 0.
+        Command::HookCmd(_) => true,
+        // `dev plan --json` is refused as a usage error before anything reads the disk.
+        Command::PlanCmd(_) => cli.json,
+        Command::CiCmd(ci) => ci.skips_the_root_check(),
+        Command::DiskCmd(disk) => disk.skips_the_root_check(),
+        _ => false,
     }
 }
 
@@ -202,5 +229,53 @@ mod command_tree_snapshot {
         let out = out.replace("/private/tmp/", "<tmp>/");
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cli/help.txt");
         paddock_testkit::golden::assert_golden(&path, &out);
+    }
+}
+
+#[cfg(test)]
+mod start_check_exemption_tests {
+    use super::{Cli, skips_the_root_check};
+    use clap::Parser;
+
+    fn parse(args: &[&str]) -> Cli {
+        Cli::try_parse_from(std::iter::once("dev").chain(args.iter().copied())).expect("the arguments parse")
+    }
+
+    fn skips(args: &[&str]) -> bool {
+        skips_the_root_check(&parse(args))
+    }
+
+    /// The commands the original member's `run` answered before the start check (and `ci runner-health`, which reports the lost disk)
+    /// skip it; every other command runs it. The slot holder runs it too; its `close_inherited` must close only the descriptors the process inherited, which
+    /// `paddock_proc::note_inherited` (first line of `main`) records. That change is `fix/paddock-proc-inherited-fds` (ER-56) and lands before this one.
+    #[test]
+    fn only_the_commands_with_a_contract_of_their_own_skip_the_start_check() {
+        for exempt in [
+            &["ci", "runner-health", "--once"][..],
+            &["hook", "pre-tool-use"],
+            &["conformance", "list"],
+            &["--json", "plan", "origin/main"],
+            &["ci", "isolation", "status"],
+            &["ci", "setup-rust"],
+            &["ci", "s3-guard", "stop", "--port", "1"],
+            &["ci", "build-jobs"],
+            &["ci", "deny-flags"],
+            &["ci", "fleet"],
+            &["ci", "build-env"],
+            &["ci", "dev-tool-store", "publish", "--hash", "x", "--from", "y"],
+            &["ci", "run", "crates", "checks"],
+            &["ci", "host-tools"],
+            &["disk", "check"],
+        ] {
+            // A line that does not parse here is a stale list, not a pass (ER-33).
+            let parsed = Cli::try_parse_from(std::iter::once("dev").chain(exempt.iter().copied()));
+            let cli = parsed.unwrap_or_else(|e| panic!("{exempt:?} does not parse: {e}"));
+            assert!(skips_the_root_check(&cli), "{exempt:?} must skip the start check");
+        }
+        assert!(!skips(&["ci", "slot", "hold", "--max", "1", "--owner", "x", "--root", "y"]));
+        assert!(!skips(&["ci", "slot", "status", "--max", "1", "--root", "y"]));
+        assert!(!skips(&["worktree", "list"]));
+        assert!(!skips(&["plan", "origin/main"]));
+        assert!(!skips(&["disk", "report"]));
     }
 }

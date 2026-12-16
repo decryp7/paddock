@@ -1,0 +1,6 @@
+2026-12-15T14:41:57.9187886Z Job: tauri-smoke
+2026-12-15T14:46:45.8961453Z Success - Post Angular build cache
+2026-12-15T14:46:46.1331614Z Success - Post npm download cache
+2026-12-15T14:46:46.1686149Z Success - Post ./.gitea/actions/node-caches
+2026-12-15T14:46:46.3676777Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:46:46.3678119Z Cleaning up container for job real-app smoke (ubuntu-latest)

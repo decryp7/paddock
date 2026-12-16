@@ -4504,6 +4504,28 @@ Caveats: one run each. The base differs: 10233 ran on the rule-54 take-over bran
 bundle leg is on the shell path), so the Linux rows also differ in that. The Windows job took 1609 s in whole after waiting on a busy runner: not comparable,
 not used. The read itself is 0 s (whole seconds: bash 3.2 has no finer clock).
 
+## CI storage watch: normal latency and its limit (2026-12-16, feat/storage-health-probe)
+
+The monitor half of the 2026-12-15 storage fault (runs 10396 and 10398: `CreateArtifact` timed out during a NAS disk rebuild): `ci runner-health`
+reads one stored artifact back through Gitea and does one S3 round trip every 5 minutes (docs/dev-setup.md, "The CI storage watch"). Its limit is a hang
+detector (ER-12), set from the normal times measured here, with a wide margin.
+
+Measured from the developer's Mac (the machine the probe runs on), the real server and store, Gitea and the store in their normal state (no rebuild
+running; machine load 8 to 13), 2026-12-16 between 09:15 and 09:35 local time. Nothing is kept in either: the artifact is read, the S3 object is deleted.
+
+| reading | how | n | min | p50 | p90 | max |
+|---|---|---|---|---|---|---|
+| artifact read through Gitea | `GET .../actions/artifacts/<id>/zip` of the newest small artifact (348 bytes; 302 to Gitea's own `/zip/raw`, then 200), one request a 3 s, a fresh TLS connection each | 40 | 106 ms | 250 ms | 880 ms | 1199 ms |
+| S3 round trip | `ci test-cache selfcheck --shared` (put, get, list, delete, get again; the same `S3Store::probe` the watch calls), whole process | 12 | 200 ms | 303 ms | 464 ms | 2246 ms (the first, cold) |
+
+The limit is **20 s per reading** (`--storage-limit-secs`, `DEFAULT_LIMIT_SECS`): about 9 times the longest normal reading, and a fraction of what the fault looked
+like (CreateArtifact kept timing out through 5 attempts over about a minute, runs 10396 and 10398). The store's own requests already end at 5 s (a read) and 30 s
+(a write), so a probe whose store stops answering is a failure, not a slow reading. The limit is not a speed target.
+
+Not measured: the same readings during a disk rebuild (none was running; the fault's own timing is only known from its logs), the S3 write alone (no Gitea
+artifact write is reachable without a job's task token), the artifact read of a large artifact (the watch reads one of at most 256 KiB on purpose). Review the
+limit after the first month of `storage-latency.tsv` (the probe's own record, newest 2016 rows).
+
 ## Throttle hang detector default (2026-12-15, feat/throttle-stall-default, decision 411)
 
 What: `throttle run` used to have the hang detector (`--stall`) off because no measurement said how long a healthy step can be silent and

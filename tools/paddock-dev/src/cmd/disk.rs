@@ -11,6 +11,14 @@ pub(crate) struct Args {
     command: disk::DiskCommand,
 }
 
+impl Args {
+    /// Whether this command runs without the start check of the worktree root: `disk check` answers with CI annotations and an exit
+    /// code of its own (the original member answered it before the check).
+    pub(crate) fn skips_the_root_check(&self) -> bool {
+        matches!(self.command, disk::DiskCommand::Check(_))
+    }
+}
+
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let command = args.command;
     match command {

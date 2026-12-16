@@ -38,6 +38,7 @@ mod rerun_check;
 mod reuse;
 mod rule54;
 mod run;
+mod runner_health;
 mod runner_wait;
 mod rust_pin;
 mod s3_guard;
@@ -57,6 +58,28 @@ mod trial_verdict;
 mod verdict;
 // generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_ci.rs"));
+
+impl Args {
+    /// Whether this command runs without the start check of the worktree root (`root_access`, user decision 421): `ci runner-health`,
+    /// the program that reports a lost disk, and the CI steps that answer with a contract of their own (plain lines, `::error::`, the
+    /// step's own exit code), which the original member answered before the check (review br-ports-review-2026-12-16, P1 1).
+    pub(crate) fn skips_the_root_check(&self) -> bool {
+        matches!(
+            self.command,
+            Sub::RunnerHealthCmd(_)
+                | Sub::IsolationCmd(_)
+                | Sub::SetupRustCmd(_)
+                | Sub::S3GuardCmd(_)
+                | Sub::BuildJobsCmd(_)
+                | Sub::DenyFlagsCmd(_)
+                | Sub::FleetCmd(_)
+                | Sub::BuildEnvCmd(_)
+                | Sub::DevToolStoreCmd(_)
+                | Sub::RunCmd(_)
+                | Sub::HostCmd(_)
+        )
+    }
+}
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     args.command.run(io)

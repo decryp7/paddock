@@ -1,0 +1,11 @@
+2026-12-15T14:14:08.6868052Z Job: rust-test
+2026-12-15T14:17:47.4891476Z [32;1m    Starting[0m [1m4307[0m tests across [1m103[0m binaries ([1m30[0m tests [33;1mskipped[0m)
+2026-12-15T14:22:49.2148305Z [32;1m     Summary[0m [ 301.725s] [1m4307[0m tests run: [1m4307[0m [32;1mpassed[0m, [1m30[0m [33;1mskipped[0m
+2026-12-15T14:22:49.2153401Z ##[error]Process completed with exit code 1.
+2026-12-15T14:23:47.5359149Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact
+2026-12-15T14:25:55.7604795Z ##[error]Process completed with exit code 1.
+2026-12-15T14:26:16.0463639Z [32;1m    Starting[0m [1m1[0m test across [1m1[0m binary
+2026-12-15T14:26:55.9664190Z [32;1m     Summary[0m [  39.920s] [1m1[0m test run: [1m1[0m [32;1mpassed[0m, [1m0[0m [33;1mskipped[0m
+2026-12-15T14:26:57.2644304Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:26:57.2645711Z Cleaning up container for job rust tests
+2026-12-15T14:26:58.4785849Z Job failed

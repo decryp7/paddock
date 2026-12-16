@@ -583,6 +583,117 @@ it (Removable Volumes, and Full Disk Access for the runner), rerun the job. Play
 boot disk (`conformance/ci/playwright-browsers.sh`, see the table above), so a browser update never creates a new process identity on
 the volume.
 
+A runner that is down says nothing, so the probe runs off the runners: a LaunchAgent on this Mac. Every 5 minutes it runs
+`./dev ci runner-health --once` (`tools/paddock-dev/src/ci_runner_health.rs`). That reads each runner's status from the Gitea API
+(`GET /api/v1/admin/actions/runners`, Gitea 1.24 or later; the repository's own endpoint answers 200 with no runners for instance-wide ones, measured 2026-12-14, and its `status` is `online` or `offline`) and sends one macOS notification when a runner has been
+offline for more than 10 minutes, and one when it is back. It also says so when it cannot read the API itself for that long. It keeps
+when each runner was first seen offline in `~/Library/Application Support/paddock-runner-health/state.json` (a corrupt file starts
+afresh). Exit 0: all well; 5: a runner is offline past the limit; 6: not measured (no token). The token is never printed or stored.
+
+Nothing here is installed by an agent. To install it yourself:
+
+1. **The token** (least privilege, review of feat/infra-server-family P1-6). The probe has a token of its own, `PADDOCK_RUNNER_HEALTH_TOKEN`;
+   it never reads `GITEA_TOKEN`, which is the agents' (read:repository) or the integrator's (write:repository) and stays so. It refuses to run when
+   both hold the same value. Make it yourself in Gitea (Settings > Applications > Generate New Token):
+   - name it `paddock-runner-health`, and give it only **`read:admin`** (the instance's runners are listed only there; a list of none is
+     reported as an error, never as all well) and **`read:repository`** (the storage watch reads one artifact); no `write:*` scope of any kind.
+     Gitea has no endpoint that tells a token its own scopes (listing tokens needs the owner's password), so the probe cannot check this:
+     the scopes you tick are the guarantee, and the limit is documented here, not enforced.
+   - Store it in the login Keychain, never in `~/.zshenv` or any file of a working tree. Run this once in a terminal of yours, which asks
+     for the token (it is not echoed and not in your shell history):
+     ```sh
+     security add-generic-password -a paddock-runner-health -s paddock-runner-health -U -w
+     ```
+     (`-w` last, with no value, makes `security` prompt for it.) The plist's shell reads it for each run with
+     `security find-generic-password -a paddock-runner-health -s paddock-runner-health -w` and hands it to the probe for that one command.
+     The first read may ask once to allow `security` access to the item: choose Always Allow.
+   - If you prefer a file instead of the Keychain: a `0600` file outside every working tree (for example under `~/Library/Application
+     Support/paddock-runner-health/`), read by the same line of the plist in place of `security ...` (`cat <file>`); never `~/.zshenv`, which
+     every shell and every agent process of yours reads.
+   - To rotate: make a new token, run the `security add-generic-password ... -U -w` line again, delete the old token in Gitea.
+2. **Try it once by hand** from the checkout whose `./dev` you keep (the main checkout): `./dev ci runner-health --once`. It prints one
+   `runner <name>: online|offline` line per runner and exits 0.
+3. **Make the plist** (the two placeholders are your checkout and a log folder; `$PWD` is that checkout):
+   ```sh
+   mkdir -p ~/Library/Logs/paddock-runner-health
+   sed -e "s|__PADDOCK_CHECKOUT__|$PWD|" -e "s|__LOG_FOLDER__|$HOME/Library/Logs/paddock-runner-health|" \
+     templates/launchd/net.decryptology.paddock.runner-health.plist.template \
+     > ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist
+   plutil -lint ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist
+   ```
+4. **Load it:** `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/net.decryptology.paddock.runner-health.plist`. It runs at
+   once (`RunAtLoad`) and then every 300 s. macOS may ask once to allow notifications from Script Editor (osascript): allow them.
+5. **Check later:** `launchctl print gui/$(id -u)/net.decryptology.paddock.runner-health` and
+   `tail ~/Library/Logs/paddock-runner-health/runner-health.log`.
+6. **Remove:** `launchctl bootout gui/$(id -u)/net.decryptology.paddock.runner-health`, then delete the plist and, if you want, the
+   state folder.
+
+The plist's shell also tells you once, through the same notification, when `./dev` itself fails (any exit other than the probe's own 0 and 5: a panic, a missing token, a binary that is not built) and not only when it cannot enter the checkout; the next good run clears it (`probe-failed` beside the state file).
+
+`./dev` of that checkout starts the probe, so keep the checkout on a commit whose `./dev` is already built (a `./dev` whose inputs
+changed builds first, which a 5-minute schedule should not wait for): update it by hand now and then.
+
+### The dev disk watch (user decision 421)
+
+macOS can drop the Privacy & Security grant for the dev disk while the Mac runs. The probe therefore also writes, reads back and removes
+a small file (`.paddock-runner-health-probe`) in the dev-targets folder every 5 minutes, from your login session (the folder comes from
+`git config paddock.worktreeRoot`, as `./dev places` does; nothing is written into the plist). When that fails it sends one notification,
+"dev disk access lost: re-grant in Privacy & Security", and one more when access is back; `runner-health` then exits 5. When the loss
+is so complete that the plist's shell cannot even enter the checkout, the shell sends the same notification itself and leaves
+`~/Library/Application Support/paddock-runner-health/disk-lost`; the next probe that can run removes it and says "back". Reload the
+plist after you change the template (`launchctl bootout` then `bootstrap`, steps 6 and 4).
+
+`./dev` itself also reads the worktree root at its start. When it cannot, it stops with exit 6 and one `::error::` line that names the
+folder, the system's words and the fix (grant the terminal access in System Settings > Privacy & Security), instead of a bare
+`Operation not permitted` later. `ci runner-health` is exempt, so it can still report the loss.
+
+### The CI storage watch (ER-21 monitor, after 2026-12-15)
+
+During a NAS disk rebuild on 2026-12-15 Gitea's artifact storage got slow: `CreateArtifact` timed out in runs 10396 (jobs 72920, 72922)
+and 10398 (job 72978), and Gitea probably lost a job's outputs in run 10400. Nobody was told; red runs showed it hours later. Every
+5 minutes the same probe now also measures the storage path (`tools/paddock-dev/src/ci_runner_health/storage.rs`), and tells you through
+the same notification when a reading fails or takes longer than the limit, and once when it is well again:
+
+- **Artifact read through Gitea.** The newest unexpired artifact of at most 256 KiB is listed (`GET /api/v1/repos/<repo>/actions/artifacts`)
+  and downloaded (`.../<id>/zip`); Gitea answers 302 to its own `/zip/raw` and serves the bytes from its artifact storage. It needs no
+  admin right (the runner-health token's `read:repository` is enough). Gitea's API has no artifact write for a token (only a job's task
+  token can create one), so no artifact write is measured; the S3 round trip below stands for the write side.
+- **S3 round trip of the CI cache store.** One small object is put, read back, listed and deleted under
+  `v<schema>/selfcheck/storage-health-<time>/` of the test-results bucket (`S3Store::probe`, the same call as `ci test-cache selfcheck`),
+  with the endpoint and keys `ci test-cache` uses (the environment, else the lines of `~/.config/paddock/sccache-s3.env`). The object is
+  removed on every path. A machine without those keys has this half `NOT MEASURED` (a `::warning::` line each probe), never a pass.
+
+The limit is `--storage-limit-secs` (default 20 s per reading): a hang detector from the measured normal time, with its numbers in
+docs/benchmarks.md, "CI storage watch" (ER-12). Every probe appends one row `<unix s>\t<artifact ms>\t<S3 ms>\t<ok|slow|failed|not
+measured>` to `~/Library/Application Support/paddock-runner-health/storage-latency.tsv` (the newest 2016 rows, 7 days), so the latency
+can be read after the fact. `runner-health` exits 5 while the storage is bad. Nothing needs to be re-installed: the plist runs the same
+command; update the checkout it runs from to a commit that has this change. Review date: 2027-01-15 (delete it if it caught nothing real).
+
+The matching reader is one rule (user decision 438, `tools/paddock-dev/src/ci_runs/infra.rs`): a failed job with no job-owned failure
+evidence (never ran, ran no step, or failed only in an upload or runner step; no failed test, no step with its own error) is
+`infra: server`. `ci rule54` reruns the whole run once, plan job included, tells you through the runner-health notice and notifier, and
+`ci triage` names it; it is never a pass. It replaced the recognisers of runs 9795, 10149, 10237, 10396/10398 and 10400.
+
+#### Detailed privacy (TCC) logging, to find out why access is lost
+
+These are yours to run; no agent runs them. Turn the detailed log on (it needs sudo and survives a restart):
+
+```sh
+sudo log config --subsystem com.apple.TCC --mode level:debug,persist:debug
+```
+
+After the next loss, read what the privacy service decided for the disk (change `--last` to cover the time since the loss):
+
+```sh
+log show --last 12h --info --debug --predicate 'subsystem == "com.apple.TCC" AND (eventMessage CONTAINS[c] "vault-dev" OR eventMessage CONTAINS[c] "SystemPolicyRemovableVolumes" OR eventMessage CONTAINS[c] "kTCCServiceSystemPolicyAllFiles")'
+```
+
+Turn it off again when you have the lines:
+
+```sh
+sudo log config --subsystem com.apple.TCC --mode level:default,persist:default
+```
+
 ## Things that cost time when forgotten
 
 - Don't run macOS tests under `nice`: it is SIP-protected and strips `DYLD_*` variables, so libraries are not found.

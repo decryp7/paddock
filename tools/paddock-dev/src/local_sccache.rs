@@ -496,7 +496,7 @@ pub fn parse_env_settings(text: &str) -> Vec<(String, String)> {
 }
 
 /// [`parse_env_settings`] of the credentials file; none when there is no file or it cannot be read (the credentials check says why).
-fn file_settings(env: &HashMap<String, String>) -> Vec<(String, String)> {
+pub fn file_settings(env: &HashMap<String, String>) -> Vec<(String, String)> {
     env_file(env)
         .ok()
         .and_then(|f| std::fs::read_to_string(f).ok())

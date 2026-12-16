@@ -137,6 +137,7 @@ pub mod release_isolation;
 pub mod repo_inputs;
 pub mod repo_root;
 pub mod rfc3339;
+pub mod root_access;
 pub mod rules_number;
 pub mod scaffold;
 pub mod setup;
@@ -157,6 +158,7 @@ pub mod worktree;
 // generated-mods:end
 // The modules written as `<name>.rs` beside a `<name>/` folder of submodules (no mod.rs): a `#[path]` file would look for its submodules
 // beside it, so these are declared here, plainly.
+pub mod ci_runner_health;
 pub mod debrief_test_setup;
 pub mod deps_cache;
 pub mod escape;
