@@ -127,7 +127,12 @@ fn live_c189_the_real_tree_declares_every_outside_read() {
     for f in &r.findings {
         println!("C189 {}:{}: {}", f.file, f.line, f.message);
     }
-    assert_eq!((r.errors(), r.warnings()), (0, 0), "every outside read is declared: {:?}", r.findings);
+    assert_eq!(
+        (r.errors(), r.warnings()),
+        (0, 0),
+        "every outside read is declared: {:?}",
+        r.findings
+    );
 }
 
 /// The scanner on single files.
