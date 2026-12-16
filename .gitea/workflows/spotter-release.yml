@@ -125,12 +125,42 @@ jobs:
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
 
+  # ER-15 and the audit of 2026-12-16 (user decision 446): the one test that extracts the real pinned Chrome for Testing archive of
+  # Spotter's own manifest and starts the browser (`the_real_pinned_archive_extracts_and_runs`, #[ignore]d and gated on the archive's
+  # path) runs here, before the release, on Linux. The installer downloads the archive, checks its SHA-256 against the manifest and
+  # keeps the zip (`zip-out`); the test checks the hash again, extracts it with links and asks the browser for `--version`.
+  real-archive:
+    name: pinned Chrome for Testing archive (extracts and runs)
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/spotter-v') }}
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    # ER-12: a hang detector, not a speed limit: a 150 MB download, an unzip and a build of spotter-render's tests.
+    timeout-minutes: 60
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.gitea/actions/setup-rust
+      - uses: ./.gitea/actions/install-test-browser
+        with:
+          catalogue: apps/spotter/crates/spotter-render/src/chromium-manifest.toml
+          env-prefix: SPOTTER
+          zip-out: ${{ runner.temp }}/spotter-chromium.zip
+      - name: The real pinned archive extracts and runs
+        working-directory: apps/spotter
+        env:
+          SPOTTER_TEST_CHROMIUM_ZIP: ${{ runner.temp }}/spotter-chromium.zip
+        run: cargo nextest run --locked --profile ci -p spotter-render --test install --run-ignored only -E 'test(the_real_pinned_archive_extracts_and_runs)' --no-tests=fail
+
   # A tag: the gates first (ER-15: no release past red gates), then the same installers and the Gitea release. Only a tag run has
   # the gates, so this job never waits on a skipped need.
   release:
     name: installers + release
-    needs: [plan, gates]
-    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/spotter-v') && needs.gates.result == 'success' }}
+    needs: [plan, gates, real-archive]
+    if: ${{ needs.plan.outputs.run == 'true' && startsWith(github.ref, 'refs/tags/spotter-v') && needs.gates.result == 'success' && needs.real-archive.result == 'success' }}
     uses: ./.gitea/workflows/app-release.yml
     with:
       paddock-ref: ${{ github.sha }}
@@ -164,7 +194,7 @@ jobs:
   # red run when a manual run or a tag was meant to build them and did not. The verdict reads whichever of the two installer jobs ran.
   verdict:
     name: installers verdict
-    needs: [plan, gates, installers, release]
+    needs: [plan, gates, real-archive, installers, release]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     container:

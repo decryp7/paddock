@@ -336,9 +336,11 @@ fn a_pipe_served_by_our_own_account_passes_the_server_check() {
     client.check_server_is_me().unwrap();
 }
 
-/// The same check refuses a pipe served by another account. A harness (the local VM script that did it was removed 2026-11-24) serves, as a second
-/// account, a pipe every account may open (`paddock-ipc-test-child serve-open`), passes its name in `PADDOCK_OTHER_ACCOUNT_PIPE` and runs this test as the first account (never set in CI, so it returns at once there).
-/// Deleting the call in `Client::connect_on` makes it fail. Registered in docs/gates.toml.
+/// The same check refuses a pipe served by another account. The nightly job `.gitea/workflows/ipc-cross-account.yml` makes a throw-away second
+/// account, serves as it a pipe every account may open (`paddock-ipc-test-child serve-open`), passes its name in `PADDOCK_OTHER_ACCOUNT_PIPE` and runs
+/// this test as the first account; anywhere else the variable is unset and the test returns at once. Deleting the call in `Client::connect_on` makes it
+/// fail, and so does a pipe served by this account (the job's positive control). Without the right to make an account the job says NOT MEASURED
+/// (docs/ipc-wire.md, "The cross-account check").
 #[cfg(windows)]
 #[test]
 fn a_pipe_served_by_another_account_is_refused_before_the_token_is_sent() {

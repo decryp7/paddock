@@ -275,6 +275,19 @@ jobs:
       PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
       PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
 
+  # ADR 0092 DF-3 (audit of 2026-12-16, user decision 446): a pipe served by another Windows account is refused before the token is sent.
+  # The job says NOT MEASURED, as a warning and green, when the runner may not make a local account (ER-33); it fails on anything else, so
+  # it cannot make the night red by the missing right alone (docs/ipc-wire.md, "The cross-account check").
+  ipc-cross-account:
+    name: paddock-ipc cross-account pipe (Windows)
+    needs: [gate]
+    if: ${{ needs.gate.outputs.run == 'true' }}
+    uses: ./.gitea/workflows/ipc-cross-account.yml
+    secrets:
+      BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+
   # Rule 54, "green that proves something": the installers of every released app, built every night with nothing published (the
   # release job of app-release.yml runs only for a tag). They need only installers-gate, a job that always runs: a skipped need
   # skips a reusable-workflow job on this Gitea whatever its `if` says, so nothing here waits on a job that can be skipped.
@@ -721,7 +734,7 @@ jobs:
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests]
+    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-cross-account]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:

@@ -1,0 +1,228 @@
+# ADR 0092 DF-3, measured: the pipe client reads the account of the serving process from its token before it sends anything, and refuses a
+# pipe served by another account (`a_pipe_served_by_another_account_is_refused_before_the_token_is_sent`, crates/paddock-ipc/tests/it/system.rs).
+# The local VM script that made the second account was removed on 2026-11-20 and the property was measured nowhere since (audit of
+# 2026-12-16, user decision 446, batch D). This job makes a throw-away local account, serves a pipe every account may open as that account
+# and runs the test against it; it deletes the account, its profile and its folder whatever happens (ER-51).
+#
+#   nightly.yml   every night, as a job of the nightly
+#   manual        Actions > ipc-cross-account > Run workflow (a branch's trial: ./dev ci dispatch ipc-cross-account.yml --ref <branch>)
+#
+# It needs the right to create a local account, which a filtered administrator token (the runner as of run 9884) does not have. Then the
+# job says `NOT MEASURED` as a warning with the next step and ends green, and ONLY then: the test is not run, never counted (ER-33,
+# the pattern of `./dev ci dyno-linux-units`, user decision 159). Any other failure (the account made but the server not up, the test red,
+# the cleanup failing) fails the job. What the user does so that it measures: docs/ipc-wire.md, "The cross-account check".
+#
+# The positive control (ER-33) runs on every night, with or without the right to make an account: the same test against a pipe served by
+# THIS account must fail, so the test can see the thing it guards.
+name: ipc-cross-account
+run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      dispatch_id:
+        description: "Set by ./dev ci dispatch: the token it finds this run by (shown in the run's title). Leave empty."
+        required: false
+        default: ""
+  workflow_call:
+    secrets:
+      BUILD_INPUTS_TOKEN:
+        required: false
+      PADDOCK_SCCACHE_S3_ACCESS_KEY_ID:
+        required: false
+      PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  PADDOCK_CI_KIT: ${{ vars.PADDOCK_CI_KIT }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  ipc-cross-account:
+    name: paddock-ipc cross-account pipe (throw-away account)
+    runs-on: windows-latest
+    # ER-12: a hang detector, not a speed limit: one build of paddock-ipc's tests and its test child; the waits inside are bounded by their own signals.
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+      # The pipe the second account serves: a fixed name, so the test step's invocation names its variable literally (the gate model of docs/gates.toml
+      # reads it; an expression would hide it). One run at a time (the concurrency group), and the control below uses a name of its own.
+      PADDOCK_OTHER_ACCOUNT_PIPE: '\\.\pipe\paddock-ipc-xacct-nightly'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .cargo
+            .gitea
+            conformance
+            scripts
+            tools
+            crates
+            docs
+          filter: blob:none
+
+      - name: Git bash on PATH (Windows)
+        shell: cmd
+        run: |
+          if not exist "%ProgramFiles%\Git\bin\bash.exe" (echo Git for Windows is not installed on this runner & exit /b 1)
+          echo %ProgramFiles%\Git\bin>>"%GITHUB_PATH%"
+
+      - uses: ./.gitea/actions/build-jobs
+      - uses: ./.gitea/actions/job-isolation
+      - uses: ./.gitea/actions/setup-rust
+        with:
+          sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
+          sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
+          sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+          sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+
+      # The test binary and the test child, built before any account exists (a failed build then leaves nothing to clean).
+      - name: Build the test binary and the test child
+        working-directory: crates
+        run: |
+          cargo nextest run --locked --profile ci -p paddock-ipc --test it --no-run
+          cargo build --locked -p paddock-ipc --bin paddock-ipc-test-child
+
+      # The positive control (ER-33): the same test against a pipe served by this very account must FAIL ("not served by your account" is
+      # never said), so a test that cannot see the check is caught. It needs no right to make an account.
+      - name: Positive control (a pipe served by this account fails the test)
+        shell: powershell
+        env:
+          CHILD: ${{ github.workspace }}\crates\target\debug\paddock-ipc-test-child.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $child = $env:CHILD
+          if (-not (Test-Path $child)) { $child = (Get-ChildItem -Path "$env:GITHUB_WORKSPACE\crates" -Recurse -Filter paddock-ipc-test-child.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          if (-not $child) { Write-Host "::error::ipc-cross-account: the test child was not built. Next step: read the build step above."; exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP ('ipc-xacct-control-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          $pipe = '\\.\pipe\paddock-ipc-xacct-control-' + [guid]::NewGuid().ToString('N')
+          $out = Join-Path $dir 'out.txt'
+          $p = Start-Process -FilePath $child -ArgumentList @('serve-open', $pipe) -RedirectStandardOutput $out -RedirectStandardError (Join-Path $dir 'err.txt') -PassThru -WindowStyle Hidden
+          $started = $p.StartTime
+          try {
+            $deadline = (Get-Date).AddSeconds(60)
+            while (-not ((Test-Path $out) -and (Select-String -Path $out -Pattern '^ready' -Quiet))) {
+              if ($p.HasExited) { Write-Host "::error::ipc-cross-account: the control server exited (code $($p.ExitCode)) before it was ready. Next step: read $dir\err.txt."; exit 1 }
+              if ((Get-Date) -gt $deadline) { Write-Host "::error::ipc-cross-account: the control server was not ready in 60 s. Next step: run paddock-ipc-test-child serve-open by hand."; exit 1 }
+              $p.WaitForExit(200) | Out-Null
+            }
+            $env:PADDOCK_OTHER_ACCOUNT_PIPE = $pipe
+            Push-Location "$env:GITHUB_WORKSPACE\crates"
+            $ErrorActionPreference = 'Continue' # cargo writes its progress to stderr; the exit code decides
+            & cargo nextest run --locked --profile ci -p paddock-ipc --test it -E 'test(a_pipe_served_by_another_account_is_refused_before_the_token_is_sent)' --no-tests=fail
+            $code = $LASTEXITCODE
+            Pop-Location
+            $ErrorActionPreference = 'Stop'
+            if ($code -eq 0) { Write-Host "::error::ipc-cross-account: the positive control PASSED: the test accepts a pipe served by our own account, so it cannot see the check. Next step: read the test and Client::connect_on (ADR 0092 DF-3)."; exit 1 }
+            Write-Host "positive control: the test failed against our own account's pipe, as it must (exit $code)"
+          } finally {
+            if (-not $p.HasExited -and $p.StartTime -eq $started) { Stop-Process -Id $p.Id -Force }
+            Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue
+          }
+
+      # Makes the account and starts the server as it. The password exists only as a SecureString in this process (never on a command
+      # line, never printed, never stored). Refused for lack of rights: NOT MEASURED (warning, green). Anything else fails.
+      - name: Make the throw-away account and serve the pipe as it
+        shell: powershell
+        env:
+          CHILD: ${{ github.workspace }}\crates\target\debug\paddock-ipc-test-child.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function SetEnv($k, $v) { [System.IO.File]::AppendAllText($env:GITHUB_ENV, "$k=$v`n", (New-Object System.Text.UTF8Encoding($false))) }
+          SetEnv 'IPC_XACCT_STATE' 'not-measured'
+          $child = $env:CHILD
+          if (-not (Test-Path $child)) { $child = (Get-ChildItem -Path "$env:GITHUB_WORKSPACE\crates" -Recurse -Filter paddock-ipc-test-child.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          if (-not $child) { Write-Host "::error::ipc-cross-account: the test child was not built. Next step: read the build step."; exit 1 }
+          $suffix = [guid]::NewGuid().ToString('N').Substring(0, 8)
+          $name = "PdkXacct$suffix"
+          $dir = Join-Path $env:ProgramData "paddock-ipc-xacct-$suffix"
+          $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+          $bytes = New-Object byte[] 24
+          $rng.GetBytes($bytes)
+          $secure = ConvertTo-SecureString -String ('Aa1!' + [Convert]::ToBase64String($bytes)) -AsPlainText -Force
+          # Record what the cleanup must find, before anything is made (a cancelled step still leaves the names).
+          SetEnv 'IPC_XACCT_NAME' $name
+          SetEnv 'IPC_XACCT_DIR' $dir
+          try {
+            New-LocalUser -Name $name -Password $secure -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword -Description 'paddock ipc cross-account test, deleted by the job' | Out-Null
+          } catch {
+            $m = "$($_.Exception.GetType().FullName): $($_.Exception.Message)"
+            if ($_.Exception -is [Microsoft.PowerShell.Commands.AccessDeniedException] -or $_.Exception -is [System.UnauthorizedAccessException] -or $_.Exception.Message -match 'Access is denied|AccessDenied|0x80070005') {
+              Write-Host "::warning::ipc-cross-account: NOT MEASURED: the runner may not make a local account ($m), so a pipe served by another account was not tried (ADR 0092 DF-3). Next step: run the runner as a service under an administrator account with a full (elevated) token (docs/ipc-wire.md, The cross-account check)."
+              exit 0
+            }
+            Write-Host "::error::ipc-cross-account: the account could not be made for a reason other than rights: $m. Next step: read the message; the job fails, it is not 'not measured'."
+            exit 1
+          }
+          SetEnv 'IPC_XACCT_STATE' 'made'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          Copy-Item -Path $child -Destination (Join-Path $dir 'paddock-ipc-test-child.exe')
+          # Every account may read and run the copy; only the new account may write the folder's output (icacls, by SID and name, no password).
+          & "$env:SystemRoot\System32\icacls.exe" $dir /grant '*S-1-1-0:(OI)(CI)(RX)' "${name}:(OI)(CI)M" /Q | Out-Null
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::ipc-cross-account: icacls failed ($LASTEXITCODE). Next step: read the folder $dir."; exit 1 }
+          $pipe = $env:PADDOCK_OTHER_ACCOUNT_PIPE
+          $cred = New-Object System.Management.Automation.PSCredential("$env:COMPUTERNAME\$name", $secure)
+          $out = Join-Path $dir 'out.txt'
+          $p = Start-Process -FilePath (Join-Path $dir 'paddock-ipc-test-child.exe') -ArgumentList @('serve-open', $pipe) -Credential $cred -WorkingDirectory $dir -RedirectStandardOutput $out -RedirectStandardError (Join-Path $dir 'err.txt') -PassThru -WindowStyle Hidden
+          SetEnv 'IPC_XACCT_PID' $p.Id
+          SetEnv 'IPC_XACCT_START' $p.StartTime.Ticks
+          # The server prints `ready` once the pipe is bound: wait for that line, for the process to end, or for 60 s.
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not ((Test-Path $out) -and (Select-String -Path $out -Pattern '^ready' -Quiet))) {
+            if ($p.HasExited) { Write-Host "::error::ipc-cross-account: the server of the second account exited (code $($p.ExitCode)) before it was ready. Next step: read $dir\err.txt."; exit 1 }
+            if ((Get-Date) -gt $deadline) { Write-Host "::error::ipc-cross-account: the server of the second account was not ready in 60 s. Next step: read $dir\out.txt and err.txt."; exit 1 }
+            $p.WaitForExit(200) | Out-Null
+          }
+          SetEnv 'IPC_XACCT_STATE' 'ready'
+          Write-Host "the second account $name serves $pipe"
+
+      # The measurement itself. The variable names the pipe served by the other account; without it the test returns at once.
+      - name: A pipe served by another account is refused before the token is sent
+        if: ${{ env.IPC_XACCT_STATE == 'ready' }}
+        working-directory: crates
+        run: cargo nextest run --locked --profile ci -p paddock-ipc --test it -E 'test(a_pipe_served_by_another_account_is_refused_before_the_token_is_sent)' --no-tests=fail
+
+      # Last, whatever happened above (a failed or cancelled step too): the server by its pid and start time, the account, its profile and
+      # its folder. Only what this job made, by the names it recorded (ER-51).
+      - name: Remove the throw-away account
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $failed = $false
+          if ($env:IPC_XACCT_PID) {
+            $p = Get-Process -Id ([int]$env:IPC_XACCT_PID) -ErrorAction SilentlyContinue
+            if ($p -and $p.StartTime.Ticks -eq [int64]$env:IPC_XACCT_START) { Stop-Process -Id $p.Id -Force; $p.WaitForExit(10000) | Out-Null }
+          }
+          $name = $env:IPC_XACCT_NAME
+          if ($name -and $name -match '^PdkXacct[0-9a-f]{8}$') {
+            if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) {
+              Get-CimInstance Win32_UserProfile | Where-Object { $_.LocalPath -like "*\$name" } | Remove-CimInstance -ErrorAction SilentlyContinue
+              Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
+              if (Get-LocalUser -Name $name -ErrorAction SilentlyContinue) { $failed = $true; Write-Host "::error::ipc-cross-account: the account $name is still there. Next step: delete it by hand (net user $name /delete) on this runner." }
+            }
+          }
+          if ($env:IPC_XACCT_DIR -and (Test-Path $env:IPC_XACCT_DIR)) { Remove-Item -Recurse -Force $env:IPC_XACCT_DIR -ErrorAction SilentlyContinue }
+          if ($failed) { exit 1 }
+          if ($env:IPC_XACCT_STATE -ne 'ready') { Write-Host "::warning::ipc-cross-account: NOT MEASURED this run (state: $($env:IPC_XACCT_STATE)); the positive control ran." }
+
+      - uses: ./.gitea/actions/sccache-stats
+        if: always()
+
+      - uses: ./.gitea/actions/job-isolation
+        if: always()
+        with:
+          mode: release
