@@ -564,7 +564,7 @@ const SHAPES: &[Shape] = &[
         on_landing: V::NotMeasured("ended without its summary"),
         reuse: None,
         trial: None,
-        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the verdict readers grade it as before (a cut nextest log is not measured); the rule 54 reader calls it `infra: server` from the log alone (`runners.json` is no longer read)",
+        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the verdict readers grade it as before (a cut nextest log is not measured); the rule 54 reader calls it `infra: server` from the log alone (the runners API is no longer read)",
     },
     Shape {
         name: "gitea-state-log-succeeded",
@@ -1015,6 +1015,12 @@ const INFRA_SHAPES: &[InfraShape] = &[
         run: 10398,
         failed: &[("rust tests", "infra: server"), ("end-to-end (shard 3/4)", "real")],
         why: "debrief rule 54 on train bq (2026-12-15, NAS disk rebuild): `rust tests` passed its tests and failed only at `Test report (JUnit)`, whose action's CreateArtifact timed out five times (a step not named like an upload); beside it the e2e shard failed for real (the live-tail FLAKY), which no rerun of the storage fault explains",
+    },
+    InfraShape {
+        name: "infra-exit-beside-upload-timeout",
+        run: 10398,
+        failed: &[("rust tests", "real")],
+        why: "SYNTHETIC (review of feat/infra-server-family, P1-1; no recorded run has it): run 10398's `rust tests` log and steps with the runner's own exit line of a failed `Tests (workspace)` step added at 14:22:49 (a real `run:` step failure writes only `##[error]Process completed with exit code 1.`, no `Failure - Main` line) beside the real `Test report (JUnit)` CreateArtifact failure. The exit line belongs to the job's own step, so the job is real and no rerun is made",
     },
     InfraShape {
         name: "infra-matrix-outputs",
@@ -1739,4 +1745,104 @@ fn a_green_run_whose_test_cache_was_not_held_stays_green_and_the_verdict_shows_t
         super::green::take_notices().iter().all(|n| !n.contains("test cache not held")),
         "no step, no notice"
     );
+}
+
+/// Review of feat/infra-server-family (P2-8): the one rule of `ci_runs::infra` over EVERY failed job of EVERY recorded run, so a change of
+/// the rule that turns a real red into `infra: server` (a rerun that hides a failure) is a red test here, and so is a recording hidden from
+/// the sweep. `(folder, run, job, fault)`: the fault reads `real` or starts with `infra:`. A folder with no row here either holds no failed
+/// job or is not swept (the test says which).
+const CLASSIFIED: &[(&str, u64, &str, &str)] = &[
+    ("failed-only-round", 9146, "paddock-dev (windows-latest)", "real"),
+    ("first-error-cargo-deny", 9969, "gates (version, icons, ui, app)", "real"),
+    ("first-error-compile-error", 9846, "app pitcrew (windows-latest)", "real"),
+    ("flaky-ci-header-reach", 9503, "crate (windows-latest)", "real"),
+    ("flaky-noncargo-reach", 9329, "crate (windows-latest)", "real"),
+    ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)", "infra: server"),
+    ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)", "infra: server"),
+    ("infra-exit-beside-upload-timeout", 10398, "rust tests", "real"),
+    ("infra-matrix-outputs", 10400, "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})", "infra: server"),
+    ("infra-storage-createartifact", 10398, "rust tests", "infra: server"),
+    ("infra-storage-createartifact", 10398, "end-to-end (shard 3/4)", "real"),
+    ("lost-log-quick-failed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
+    ("lost-log-record-all-passed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
+    ("lost-log-record-step-failed", 9502, "quick checks (C99, audit, heavy tool)", "infra: server"),
+    ("lost-report-ui-failed", 9501, "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)", "infra: server"),
+    ("lost-report-ui-failed", 9501, "paddock-dev (windows-latest)", "real"),
+    ("nightly", 9103, "installers verdict (the nightly built them, or it fails)", "real"),
+    ("nightly", 9103, "reference apps in WebKit (Linux)", "real"),
+    ("nightly", 9103, "app dyno (macos-latest)", "real"),
+    ("nightly", 9103, "bundle (macos-latest)", "real"),
+    ("nightly-red-scheduled", 10023, "escapes (did a plan drop a target that fails tonight?)", "real"),
+    ("nightly-red-scheduled", 10023, "paddock-dev (macos-latest)", "real"),
+    ("nightly-red-scheduled", 10023, "reference apps in WebKit (Linux)", "real"),
+    ("nightly-red-scheduled", 10023, "crates (fmt, workspace hack, unused deps, coverage, deny)", "real"),
+    ("nightly-red-scheduled", 10023, "quick checks (C99, audit, heavy tool)", "real"),
+    ("red-one-flaky", 9168, "crate (windows-latest)", "real"),
+    ("runner-lost", 10237, "app spotter (windows-latest)", "infra: server"),
+    ("runner-lost-disk-access", 10366, "real-app smoke (macos-latest)", "infra: runner lost disk access"),
+    ("teardown-stall", 9795, "paddock-dev (ubuntu-latest, 2/3)", "infra: server"),
+    ("teardown-stall", 9795, "paddock-dev (windows-latest)", "real"),
+    ("teardown-stall", 9837, "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)", "infra: server"),
+    ("trial-flaky-dyno-windows", 10218, "app dyno (windows-latest)", "real"),
+    ("trial-flaky-spotter-render", 10216, "app spotter (windows-latest)", "real"),
+    ("trial-playwright-flaky-e2e", 10212, "paddock-dev (windows-latest)", "real"),
+    ("trial-playwright-flaky-e2e", 10212, "app dyno (ubuntu-latest, e2e-1)", "real"),
+];
+
+fn classified_failed_jobs() -> Vec<(String, u64, String, String)> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs");
+    let mut folders: Vec<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    folders.sort();
+    let mut out = Vec::new();
+    for folder in folders {
+        let mut runs: Vec<u64> = std::fs::read_dir(root.join(&folder))
+            .unwrap()
+            .filter_map(|e| {
+                let n = e.ok()?.file_name().into_string().ok()?;
+                n.strip_prefix("run-")?.strip_suffix(".json")?.parse().ok()
+            })
+            .collect();
+        runs.sort();
+        for run in runs {
+            if !root.join(&folder).join(format!("jobs-{run}.json")).is_file() {
+                continue;
+            }
+            let mut f = serve(&folder);
+            let mut c = client(&mut f);
+            let Ok(Some(jobs)) = c.timed_jobs(run) else { continue };
+            // per-item: one log per failed job of a recording (a test over fixtures, no server)
+            for j in jobs.iter().filter(|j| j.outcome == crate::job_outcome::JobOutcome::Failed && !j.is_caller()) {
+                let log = c.log(j.id).unwrap();
+                let fault = super::infra::classify(j, log.as_deref()).to_string();
+                let kind = fault.split(" (").next().unwrap_or_default().to_string();
+                out.push((folder.clone(), run, j.name.clone(), kind));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_failed_job_of_every_recorded_run_is_classified_as_written_down() {
+    let got = classified_failed_jobs();
+    let want: Vec<(String, u64, String, String)> = CLASSIFIED
+        .iter()
+        .map(|(a, b, c, d)| (a.to_string(), *b, c.to_string(), d.to_string()))
+        .collect();
+    assert_eq!(got, want, "a failed job of a recording with no row, a row with no job, or a changed fault");
+}
+
+/// The control (ER-33): the sweep sees the real reds. At least one recorded failed job reads `real` and at least one `infra:`, so a sweep
+/// that found nothing (a folder layout change) cannot pass, and hiding a recording changes the sweep and fails the test above.
+#[test]
+fn the_sweep_over_the_recordings_sees_real_reds_and_infra_faults() {
+    let got = classified_failed_jobs();
+    assert!(got.iter().any(|g| g.3 == "real"), "no real red swept: {got:?}");
+    assert!(got.iter().any(|g| g.3.starts_with("infra:")), "no infra fault swept");
+    for known in ["runner-lost", "infra-storage-createartifact", "infra-exit-beside-upload-timeout", "teardown-stall"] {
+        assert!(got.iter().any(|g| g.0 == known), "{known} is not swept");
+    }
 }

@@ -8,7 +8,7 @@
 //!
 //! 1. nothing ran: it lists no step, or every step started and ended in the same second, and it has no log; or
 //! 2. its log is there and holds no job-owned failure evidence ([`own_failure`]). The evidence is: a `Failure - <step>` line of a step that
-//!    is not the server's, a runner exit line (`Process completed with exit code N`, N not 0), a failing or flaky test or spec, or an error
+//!    is not the server's (the runner writes it for post steps), a runner exit line (`Process completed with exit code N`, N not 0) that does not fall inside a server step's own part of the log, a failing or flaky test or spec, or an error
 //!    annotation inside a failed step's own part of the log that is not a failed request to the artifact service. The server's steps are
 //!    the runner's own (`Set up job`, `Complete job`) and a failed step that is an upload or whose own part of the log holds a failed
 //!    request to the artifact service (a step that fails for its own reason, such as an empty bundle, is the job's).
@@ -195,17 +195,9 @@ pub fn own_failure(job: &TimedJob, log: &str) -> Option<String> {
         {
             return Some(format!("step failed: {}", step.trim_end()));
         }
-        let code = l
-            .strip_prefix("##[error]Process completed with exit code ")
-            .or_else(|| l.strip_prefix("Process completed with exit code "));
-        // An exit line has no step name: with a failed step that is the server's (an upload action exits 1 after its request failed, run
-        // 10396's `bundle`), it is that step's; any other failed step is caught by its own `Failure - ` line or annotation.
-        if let Some(code) = code.map(|c| c.trim().trim_end_matches('.'))
-            && code != "0"
-            && owned.is_empty()
-        {
-            return Some(format!("a step exited with code {code}"));
-        }
+    }
+    if let Some(code) = own_exit(job, log, &owned) {
+        return Some(format!("a step exited with code {code}"));
     }
     let found = super::logfind::read(log);
     if found.any() {
@@ -226,6 +218,45 @@ pub fn own_failure(job: &TimedJob, log: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The non-zero code of a runner exit line (`##[error]Process completed with exit code 1.`), `None` for any other line.
+fn exit_code(line: &str) -> Option<String> {
+    let l = line.trim_start();
+    let code = l
+        .strip_prefix("##[error]Process completed with exit code ")
+        .or_else(|| l.strip_prefix("Process completed with exit code "))?;
+    let code = code.trim().trim_end_matches('.');
+    (code != "0").then(|| code.to_string())
+}
+
+/// The first runner exit line of a job-owned step (review of feat/infra-server-family, P1-1). The runner writes `##[error]Process completed
+/// with exit code N.` for any `run:` step and no step name beside it (it writes no `Failure - Main <step>` line for a main step), so the line is
+/// attributed to its step by the step's own part of the log ([`super::step_log::step_lines`]). An exit line counts as the server's only when it
+/// falls inside the span of a server step (an upload, a report action, a runner step) that could be cut, and in no failed step of the job. A
+/// line outside every such span, a failed step of the job's own whose span cannot be cut, or a server step that cannot be cut: real (fail closed).
+fn own_exit(job: &TimedJob, log: &str, owned: &[String]) -> Option<String> {
+    let exits: Vec<String> = log.lines().filter_map(|l| exit_code(&plain(l))).collect();
+    let first = exits.first()?;
+    let in_span = |sp: &super::step_log::StepSpan| -> Option<usize> {
+        let lines = super::step_log::step_lines(log, sp)?;
+        Some(lines.iter().filter(|l| exit_code(l).is_some()).count())
+    };
+    let mut server = 0;
+    for sp in &job.failed_spans {
+        if owned.contains(&sp.name) || RUNNER_STEPS.contains(&sp.name.as_str()) {
+            server += in_span(sp).unwrap_or(0);
+        } else if in_span(sp) != Some(0) {
+            // A step of the job's own that holds an exit line, or whose part of the log cannot be cut: the line may be its.
+            return Some(first.clone());
+        }
+    }
+    // A failed step of the job's own the step list gave no span for (it lists names only): nothing attributes the line away from it.
+    let unspanned = job
+        .failed_steps
+        .iter()
+        .any(|n| !owned.contains(n) && !RUNNER_STEPS.contains(&n.as_str()) && !job.failed_spans.iter().any(|sp| sp.name == *n));
+    (unspanned || exits.len() > server).then(|| first.clone())
 }
 
 /// The lines of `log` that belong to the step `sp`: cut by the step's times when the log is stamped and the step has them (a step that
@@ -373,9 +404,34 @@ mod tests {
         assert!(!state_mismatch(&green, Some(BODY)));
     }
 
-    /// The log of a job that failed in its test step and says so (the runner's own `Failure - ` line).
+    /// The log of a job whose test step failed, in the shape of a real failed `run:` step (run 9969's `cargo deny`): the tool's own verdict
+    /// line, then the runner's exit line. Gitea writes no `Failure - Main <step>` line for a main step.
     fn failed_log() -> String {
-        format!("{BODY}2026-12-06T02:30:35.4Z Failure - Main Run tests\n2026-12-06T02:30:35.5Z Cleaning up container for job ui\n")
+        format!(
+            "{BODY}2026-12-06T02:30:35.4Z advisories FAILED, bans ok, licenses ok, sources ok\n2026-12-06T02:30:35.5Z ##[error]Process completed with exit code 1.\n2026-12-06T02:30:35.6Z Cleaning up container for job ui\n"
+        )
+    }
+
+    /// Run 10398's `rust tests` log as the server kept it: a step that is not named like an upload failed only at its request to the artifact
+    /// service, and the runner's exit line of that step (14:25:55) follows the annotation.
+    const REAL_UPLOAD_TIMEOUT: &str = include_str!("../../tests/fixtures/runs/infra-storage-createartifact/log-72978.txt");
+
+    /// The span of that job's failed step, from its recorded steps (jobs-10398.json).
+    fn report_span() -> super::super::step_log::StepSpan {
+        super::super::step_log::StepSpan {
+            name: "Test report (JUnit)".into(),
+            started: Some("2026-12-15T14:22:49Z".into()),
+            completed: Some("2026-12-15T14:25:56Z".into()),
+        }
+    }
+
+    /// Run 10398's `rust tests` with a step of its own that failed before the report step, as the runner writes it: the step's last
+    /// output and its `##[error]Process completed with exit code 1.` line (no `Failure - ` line, no annotation).
+    fn real_upload_timeout_beside_a_failed_run_step() -> String {
+        let (head, rest) = REAL_UPLOAD_TIMEOUT.split_once('\n').unwrap();
+        format!(
+            "{head}\n2026-12-15T14:14:30.1000000Z advisories FAILED, bans ok, licenses ok, sources ok\n2026-12-15T14:14:30.2000000Z ##[error]Process completed with exit code 1.\n{rest}"
+        )
     }
 
     fn infra(j: &TimedJob, log: Option<&str>) -> bool {
@@ -419,24 +475,19 @@ mod tests {
         assert!(infra(&j, Some(cut)));
     }
 
-    /// Runs 10396 and 10398: a step that is not named like an upload failed only on its request to the artifact service.
+    /// Runs 10396 and 10398: a step that is not named like an upload failed only on its request to the artifact service. The log is the
+    /// recorded one: its exit line follows the annotation inside the step's own span.
     #[test]
     fn shape_upload_timeout_in_a_report_step() {
         use super::super::step_log::StepSpan;
-        let log = "2026-12-15T14:22:50.0Z Attempt 1 of 5 failed with error: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact. Retrying\n\
-                   2026-12-15T14:23:47.5Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact\n\
-                   2026-12-15T14:23:47.9Z Failure - Main Test report (JUnit)\n\
-                   2026-12-15T14:26:57.2Z Cleaning up container for job rust tests\n";
         let mut j = job(&["Run tests", "Test report (JUnit)"], &["Test report (JUnit)"]);
-        j.failed_spans = vec![StepSpan {
-            name: "Test report (JUnit)".into(),
-            started: Some("2026-12-15T14:22:49Z".into()),
-            completed: Some("2026-12-15T14:23:48Z".into()),
-        }];
-        assert!(infra(&j, Some(log)));
-        // A step named like an upload is the server's too.
-        let up = job(&["Upload the bundle"], &["Upload the bundle"]);
-        assert!(infra(&up, Some("2026-12-15T14:23:47.9Z Failure - Main Upload the bundle\n")));
+        j.failed_spans = vec![report_span()];
+        assert!(infra(&j, Some(REAL_UPLOAD_TIMEOUT)));
+        // A step named like an upload is the server's too: its exit line inside its span is discounted.
+        let mut up = job(&["Upload the bundle"], &["Upload the bundle"]);
+        up.failed_spans = vec![StepSpan { name: "Upload the bundle".into(), ..report_span() }];
+        let log = "2026-12-15T14:23:47.5000000Z ::error::Failed to CreateArtifact: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact\n2026-12-15T14:25:55.7000000Z ##[error]Process completed with exit code 1.\n";
+        assert!(infra(&up, Some(log)));
     }
 
     /// Run 10400: a matrix job Gitea never expanded: no runner, no step, no log, the template in its name, an epoch start.
@@ -483,25 +534,43 @@ mod tests {
         assert!(!infra(&job(&["e2e"], &["e2e"]), Some(flaky)));
     }
 
-    /// The server's step does not hide a job-owned failure beside it, and an upload step's other error is not the server's.
+    /// The server's step does not hide a job-owned failure beside it (review of feat/infra-server-family, P1-1): the exit line of a real
+    /// failed `run:` step is attributed to its own step and counts, whatever an upload step failed with next to it.
     #[test]
-    fn a_failed_test_beside_an_upload_timeout_and_an_upload_with_its_own_error_stay_real() {
+    fn a_failed_run_step_beside_an_upload_timeout_stays_real() {
         use super::super::step_log::StepSpan;
-        let mut j = job(&["Run tests", "Test report (JUnit)"], &["Run tests", "Test report (JUnit)"]);
-        j.failed_spans = vec![StepSpan {
-            name: "Test report (JUnit)".into(),
-            started: Some("2026-12-15T14:22:49Z".into()),
-            completed: Some("2026-12-15T14:23:48Z".into()),
-        }];
-        let both = "2026-12-15T14:10:00.0Z Failure - Main Run tests\n2026-12-15T14:23:47.5Z ::error::Failed to CreateArtifact: Request timeout: /twirp/x.ArtifactService/CreateArtifact\n2026-12-15T14:23:47.9Z Failure - Main Test report (JUnit)\n";
-        assert!(!infra(&j, Some(both)));
-        // The job's own mistake with the upload (no files), not a failed request to the service.
+        let log = real_upload_timeout_beside_a_failed_run_step();
+        let lint = StepSpan {
+            name: "Lint".into(),
+            started: Some("2026-12-15T14:14:20Z".into()),
+            completed: Some("2026-12-15T14:14:31Z".into()),
+        };
+        let mut j = job(&["Lint", "Test report (JUnit)"], &["Lint", "Test report (JUnit)"]);
+        j.failed_spans = vec![lint.clone(), report_span()];
+        assert!(!infra(&j, Some(&log)), "{:?}", own_failure(&j, &log));
+        // The control: without the failed step the same log is the server's.
+        let mut only = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
+        only.failed_spans = vec![report_span()];
+        assert!(infra(&only, Some(REAL_UPLOAD_TIMEOUT)));
+        // The failed step's span cannot be cut (no times): its exit line cannot be told from the upload's, so it counts as real.
+        let mut uncut = job(&["Lint", "Test report (JUnit)"], &["Lint", "Test report (JUnit)"]);
+        uncut.failed_spans = vec![StepSpan { started: None, completed: None, ..lint }, report_span()];
+        assert!(!infra(&uncut, Some(&log)));
+        // The upload step's own span cannot be cut: nothing says its exit line is the server's.
+        let mut blind = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
+        blind.failed_spans = vec![StepSpan { started: None, completed: None, ..report_span() }];
+        assert!(!infra(&blind, Some(REAL_UPLOAD_TIMEOUT)));
+        // An exit line outside every failed step's span (a failed step the step list does not show) is real.
+        let mut extra = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
+        extra.failed_spans = vec![report_span()];
+        assert!(!infra(&extra, Some(&log)));
+    }
+
+    /// The upload's own mistake (no files), not a failed request to the service, stays real.
+    #[test]
+    fn an_upload_with_its_own_error_stays_real() {
         let mut up = job(&["Upload report"], &["Upload report"]);
-        up.failed_spans = vec![StepSpan {
-            name: "Upload report".into(),
-            started: Some("2026-12-15T14:22:49Z".into()),
-            completed: Some("2026-12-15T14:23:48Z".into()),
-        }];
+        up.failed_spans = vec![super::super::step_log::StepSpan { name: "Upload report".into(), ..report_span() }];
         let mine = "2026-12-15T14:23:00.0Z ##[error]No files were found with the provided path: report/. No artifacts will be uploaded.\n";
         assert!(!infra(&up, Some(mine)), "{:?}", own_failure(&up, mine));
     }
@@ -521,6 +590,12 @@ mod tests {
         );
         assert!(!infra(&ran, Some("")), "an empty log shows nothing");
         assert!(!infra(&ran, Some("   \n")));
+        // An empty log is not "no log": a job that ran no step but has an empty log (the server kept nothing) shows no absence either, while
+        // the same job with no log at all is the unexpanded matrix (mutation: `log.is_none() &&` dropped from `server_fault`).
+        let none = job(&[], &[]);
+        assert!(!none.is_caller());
+        assert!(!infra(&none, Some("")) && !infra(&none, Some("  \n")));
+        assert!(infra(&none, None));
         // A reusable workflow's caller is no job of its own.
         let mut caller = job(&[], &[]);
         caller.runner_id = 0;
@@ -532,7 +607,7 @@ mod tests {
     #[test]
     fn the_runners_own_steps_are_the_servers_and_an_infra_fault_says_infra_once_and_a_full_rerun() {
         let j = job(&["Set up job"], &["Set up job"]);
-        let log = "2026-12-12T10:00:00.0Z Failure - Set up job\n";
+        let log = "2026-12-12T10:00:00.0Z Job: ui\n2026-12-12T10:00:02.0Z Cleaning up container for job ui\n";
         assert!(infra(&j, Some(log)));
         let f = classify(&j, Some(log));
         assert!(f.to_string().starts_with("infra: server") && !f.to_string().contains("infra: infra"));
