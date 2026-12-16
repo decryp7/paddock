@@ -171,6 +171,22 @@ test('an app tag asks the verdict for that app (docs/ci-active-apps.toml: the ru
   assert.match(refused.find((x) => !x.ok)?.detail ?? '', /dyno was inactive/);
 });
 
+test('a product tag also needs a full green run of its release workflow on that commit (decision 431), and a missing one refuses it', async () => {
+  const c = 'apps/dyno/app/src-tauri/tauri.conf.json';
+  const withRelease = (verdict) =>
+    world({ verdict, read: files({ [c]: conf('1.1.0'), 'apps/dyno/paddock.ci.json': '{"workflow":"dyno.yml"}', '.gitea/workflows/dyno-release.yml': 'name: dyno-release\n' }) });
+  const asked = [];
+  const ok = await runChecks(withRelease(async (wf, sha, app) => (asked.push([wf, app]), res(0, { verdict: 'green', run: 1 }))));
+  assert.ok(ok.every((x) => x.ok), JSON.stringify(ok.filter((x) => !x.ok)));
+  assert.deepEqual(asked, [['dyno.yml', 'dyno'], ['dyno-release.yml', 'dyno']]);
+  // Positive control: green CI but no full run of the release workflow on the commit refuses the tag, by that check's name.
+  const refused = await runChecks(withRelease(async (wf) => (wf === 'dyno-release.yml' ? res(5, { verdict: 'red', detail: 'no full run of dyno-release.yml on this commit' }) : res(0, { verdict: 'green', run: 1 }))));
+  const bad = refused.filter((x) => !x.ok);
+  assert.equal(bad.length, 1);
+  assert.match(bad[0].name, /full rule 54 of dyno/);
+  assert.match(bad[0].detail, /no full run of dyno-release\.yml/);
+});
+
 test('P1-3: a commit only on a feature branch is refused; main and release/* are accepted', async () => {
   const on = (b) => world({ git: (a) => (a[0] === 'branch' ? b : a[0] === 'log' ? 'feat: x' : '') });
   for (const b of ['  origin/feature/x\n', '  origin/fix/y\n  origin/mainline\n', '  origin/release\n']) {

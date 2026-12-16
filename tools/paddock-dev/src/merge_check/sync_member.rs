@@ -321,6 +321,9 @@ fn command_with(root: Option<&Path>, train: &str, member: Option<&str>, opts: &O
     } else {
         look.required(&root, &head, &bases)
     };
+    // While the foundation phase is set (user decision 432) no member trial is dispatched: the train's own full run covers the members.
+    let phase_skip = crate::ci_runs::rule54::phase_trial_skip(&root, &head);
+    let no_trial = no_trial.or(phase_skip.as_deref());
     // A leftover flat `sync/<member>` in this clone is named even when no trial is pushed (decision 357); the trial path below refuses it.
     if no_trial.is_some() || !after || step.exit != paddock_cli::Exit::Ok {
         match trial_dispatch::local_flat_refs(&git, trial_dispatch::member_key(&name)) {
