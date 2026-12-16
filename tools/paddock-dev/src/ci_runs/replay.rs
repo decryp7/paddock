@@ -961,6 +961,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -968,6 +969,29 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// The first real gate job (user decision 481a): `gate-rows.yml` run 10457 on `gate/feat/remote-gate-rows/cb294d984c59` (2026-12-16), whose
+/// watcher stopped the row while rule 54's throwaway run 10458 was in progress. The job ended red (exit 6) and printed one verdict line;
+/// the driver reads that line from the log and never a pass from the red job. A passing gate job (run 10462) leaves no log in a recording
+/// (the recorder keeps failed jobs' logs only), so its one line, `gate-row-verdict<TAB>tests crates<TAB>passed<TAB>`, is the unit test's.
+const GATE_YIELDED_SHAPE: &str = "gate-rows-yielded";
+
+#[test]
+fn the_gate_job_of_a_yielded_run_reports_its_row_not_measured_and_names_the_run_it_yielded_to() {
+    let log = std::fs::read_to_string(dir_of(GATE_YIELDED_SHAPE).join("log-73846.txt")).unwrap();
+    let got = super::gate_job::parse_log(&log);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].0, "tests crates");
+    assert!(
+        matches!(&got[0].1, super::remote_rows::Verdict::NotMeasured(w) if w.contains("yielded to run 10458")),
+        "{got:?}"
+    );
+    // The same log through the driver's fold: the record row is not measured, so the slow-row record is never green.
+    let rows = super::remote_rows::fold(&["tests crates".to_string()], &got, 10457);
+    assert_eq!(rows[0]["verdict"], "not measured");
+    let passed = super::gate_job::parse_log(&super::gate_job::verdict_line("tests crates", &super::remote_rows::Verdict::Passed));
+    assert_eq!(passed, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
 }
 
 /// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The

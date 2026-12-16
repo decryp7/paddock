@@ -4617,3 +4617,28 @@ per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; rec
 Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
 samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
 it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).
+
+## Remote gate rows, phase 1: first live runs (2026-12-16, feat/remote-gate-rows, decision 481a)
+
+What was measured: the host tests of one small package (`tests crates`, filter `package(=paddock-env)`) on the exact tree `cb294d984c`, once
+on this Mac through `./dev throttle -- ./dev ci test-cache run`, once as `gate-rows.yml` on the Linux runner (dispatched by `./dev ci dispatch`
+on `gate/feat/remote-gate-rows/cb294d984c59`, read by `./dev wait --ci-run`). One run each, so the figures are a first sample, not a
+distribution (ER-28: the first-week log `<state>/remote-rows.tsv` is the measurement).
+
+| where | run | queued | ran | verdict |
+|---|---|---|---|---|
+| Mac, quiet moment | throttle log 17:21Z | 89 s | 216 s | passed |
+| Linux, no run goes first | 10462 | 0 s (no unfinished run on the runner) | 95 s whole job: checkout 28 s, setup-rust 9 s, yield check 1 s, rows 48 s | passed |
+| Linux, train 10452 and rule 54 runs busy | 10453 | about 17 min in the Linux queue, then | 3 s (gate-yield saw 10455 and ended the row) | not measured: yielded |
+| Linux, rule 54 run 10458 started mid-job | 10457 | about 8 min | 62 s, the in-job watcher stopped the row | not measured: yielded to 10458 |
+
+The two verdicts match for the tree that could be compared (both passed). The Mac figure was taken at a quiet moment; the same session's
+other Mac runs (same throttle, same day) queued 1,352 s to 1,831 s for a nextest step of this branch and 1,243 s for `conformance-tests`
+of a push, which is the "10 to 15 minutes lost per gate run" this change targets. So the first sample says the job costs about 1.5 minutes
+of runner time against 3.5 to 30 minutes on the Mac, and that a train or rule 54 run in CI makes the gate job wait or yield, as designed (it
+never holds a slot a train needs). Not measured: many rows at once, a large workspace (`tests crates` whole, `tests tools/paddock-dev`),
+the Linux idle share across a day. A yield is not a pass: the driver then runs the row on the Mac.
+
+Recorded: run 10457 as the replay shape `gate-rows-yielded` (`ci_runs/replay.rs`); a passing gate job leaves no log in a recording (the
+recorder keeps failed jobs' logs), so the pass line is a unit test. Positive controls: an empty runner list, a run that never appears and a
+log with no line for a row are each not measured (`remote_driver` tests); the yield was seen live twice.
