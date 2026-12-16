@@ -2262,20 +2262,7 @@ fn a_judged_wait_ends_as_the_judge_says_in_each_watched_configuration() {
 
 /// Bugs the model found in the code under test. Each entry fails the test when it is **not** found any more (it was fixed:
 /// delete the line), and anything not listed fails the test when found. The text says where it points.
-const KNOWN_FAILING: &[Known] = &[
-    Known {
-        kind: "a resume completed and its marker is still pending",
-        points_to: "Manager::resume (src/manager/resume.rs): Resume returned Ok(true) but the resume_pending marker stays in the record",
-        owner: "fix/paddock-service-model-bugs",
-        remove_by: "2026-12-23",
-    },
-    Known {
-        kind: "the record says this version is registered but the OS holds another registration",
-        points_to: "the registered_version of the record against the OS registration after a crash or interruption (Mac/Slow and Mac/Late, depth 5)",
-        owner: "fix/paddock-service-model-bugs",
-        remove_by: "2026-12-23",
-    },
-];
+const KNOWN_FAILING: &[Known] = &[];
 
 /// A listed bug: the kind (the name `bad(..)` reports), where it points, who fixes it and the day the line must be gone.
 /// The list may only shrink (ER-46): an entry has an owner and a removal date, and a run after that date fails (see

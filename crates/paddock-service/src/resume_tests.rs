@@ -1303,6 +1303,70 @@ fn a_resume_that_failed_keeps_the_marker_of_the_stop_so_the_next_start_tries_aga
     );
 }
 
+/// A resume that cannot write the record (a disk that fills up part-way, at every write of the resume) is never reported as done
+/// while the marker of the stop is still in the record: the marker is what says it is not (ADR 0056 section 2). The model found it
+/// at `Linux/Fast/Healthy|StopRequested;Resume@WritesFail(3)`: the job came back, the clearing of the marker failed, and the
+/// resume said `Ok(true)` with the marker pending.
+#[test]
+fn a_resume_that_cannot_clear_the_marker_of_the_stop_does_not_say_it_is_done() {
+    for writes in 0..12 {
+        let dir = tempfile::tempdir().unwrap();
+        let record = RecordFile::memory();
+        record.save("1.1.0", None).unwrap();
+        record.set_resume_pending(Some(5)).unwrap();
+        record.memory_handle().unwrap().fail_writes_after(writes);
+        let sim = world(
+            AppServiceStatus::Enabled,
+            DisabledMark::NotListed,
+            Held::Nothing,
+        );
+        let sys = FakeSystem::new();
+        let mut m = manager(&sim, &sys, dir.path(), "1.1.0").with_record(record.reopen());
+        let (result, _) = resume(&mut m);
+        let pending = record.resume_pending().is_some();
+        assert!(
+            !(matches!(result, Ok(_)) && pending),
+            "{writes} writes allowed: the resume said {result:?} and the marker is still pending"
+        );
+    }
+}
+
+/// A replace that crashed after the removal leaves no registration and the old job still running. A first run that finds the job
+/// answering must not write the new version as the registered one: the OS holds no registration, and the next start's plan
+/// (`Replace(Interrupted)`) is what puts it back. The model found it at
+/// `Mac/Slow/Fresh|Repair;Update+RemovalTimeout@CrashBefore(6);FirstRun`.
+#[test]
+fn a_first_run_over_a_job_without_a_registration_does_not_record_the_version_as_registered() {
+    use crate::record::{Phase, State};
+    let dir = tempfile::tempdir().unwrap();
+    let record = RecordFile::new(dir.path(), LABEL);
+    record.save("1.1.0", None).unwrap();
+    record
+        .set_state(State::Attempting {
+            version: "1.2.0".into(),
+            attempts: 1,
+            phase: Phase::Registering,
+        })
+        .unwrap();
+    let sim = world(
+        AppServiceStatus::NotRegistered,
+        DisabledMark::NotListed,
+        Held::Running,
+    );
+    let sys = FakeSystem::new();
+    let mut m = manager(&sim, &sys, dir.path(), "1.2.0");
+    assert!(m.install_unattended(&never()).is_ok());
+    assert_eq!(
+        RecordFile::new(dir.path(), LABEL)
+            .peek()
+            .0
+            .registered_version
+            .as_deref(),
+        Some("1.1.0"),
+        "the OS holds no registration, so the record does not say the new version is registered"
+    );
+}
+
 #[test]
 fn the_lock_is_let_go_while_the_replace_waits_for_the_service_so_a_removal_never_waits_for_it() {
     let dir = tempfile::tempdir().unwrap();
