@@ -80,8 +80,8 @@ pub type Reply = tokio::sync::oneshot::Sender<Response>;
 
 /// Everything the supervisor reacts to.
 pub enum Msg {
-    /// A request from the app.
-    Request(Box<Request>, Reply),
+    /// A request from the app, that passed the caller check (rule 77): only [`crate::caller::authorise`] makes one.
+    Request(Box<crate::caller::AuthorisedRequest>, Reply),
     /// A subscriber for pushed events.
     Subscribe(tokio::sync::mpsc::Sender<Response>),
     /// A line of a runner's output.
@@ -526,7 +526,7 @@ impl Supervisor {
         let now = (self.env.clock)();
         match msg {
             Msg::Request(req, reply) => {
-                if let Some((reply, resp)) = self.request(*req, reply, now) {
+                if let Some((reply, resp)) = self.request(req.into_request(), reply, now) {
                     let _ = reply.send(resp);
                 }
             }

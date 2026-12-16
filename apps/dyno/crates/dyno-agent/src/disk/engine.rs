@@ -2151,6 +2151,7 @@ mod tests {
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(outside.path(), root.join("shortcut")).unwrap();
+            // conformance: not-a-program — a data file in a tree the disk walk counts once, never run
             std::fs::hard_link(root.join("a/x"), root.join("a/x-again")).unwrap();
         }
         let (w, _, end) = run(Arc::new(OsDirSource), root, cfg(2));
