@@ -297,8 +297,16 @@ fn c24_a_text_image_is_hashed_in_its_lf_form_whatever_the_checkout_wrote() {
         let d = tree_of(&[("docs/images/a.svg", image), ("docs/images/REVIEWED.md", &review)]);
         rust_answer("C24", d.path(), "fixture")["findings"].as_array().unwrap().len()
     };
-    assert_eq!(findings(&lf.replace('\n', "\r\n")), 0, "a CRLF checkout of the reviewed file is the reviewed file");
+    assert_eq!(
+        findings(&lf.replace('\n', "\r\n")),
+        0,
+        "a CRLF checkout of the reviewed file is the reviewed file"
+    );
     assert_eq!(findings(lf), 0);
-    assert_eq!(findings("<svg>\r\n<g id='x'/>\r\n</svg>\r\n"), 1, "an edit with CRLF is still an edit");
+    assert_eq!(
+        findings("<svg>\r\n<g id='x'/>\r\n</svg>\r\n"),
+        1,
+        "an edit with CRLF is still an edit"
+    );
     assert_eq!(findings("<svg>\n<g id='x'/>\n</svg>\n"), 1);
 }

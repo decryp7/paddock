@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// Every check with its gating (use --json).
 #[derive(clap::Args)]
 pub(crate) struct Args {

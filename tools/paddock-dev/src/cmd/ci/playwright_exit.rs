@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 120;
 
-
 /// What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs
 /// Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0,
 /// no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7.

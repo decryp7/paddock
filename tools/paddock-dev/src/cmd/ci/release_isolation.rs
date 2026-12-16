@@ -4,7 +4,6 @@ use crate::release_isolation;
 #[allow(dead_code)]
 pub const ORDER: u32 = 310;
 
-
 /// Release mode (ADR 0085): a tag build reads nothing kept. `setup` makes the job's folders, `record` is the only
 /// ledger writer, `verify` proves it.
 #[derive(clap::Args)]

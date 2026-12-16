@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// The next free conformance check id, read from the working tree, every local branch, every branch of origin as the
 /// remote has it now (git ls-remote) and conformance/reserved/ (ER-21: two branches took the same id five times). `--reserve <branch>` takes the id on origin at once (a push of refs/paddock/check-ids/C<n>, which only one agent can create) and writes the reservation file.
 #[derive(clap::Args)]

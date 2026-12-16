@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read
 /// with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats.
 #[derive(clap::Args)]

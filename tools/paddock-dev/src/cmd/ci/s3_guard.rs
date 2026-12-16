@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 40;
 
-
 /// The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision
 /// 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it.
 #[derive(clap::Args)]

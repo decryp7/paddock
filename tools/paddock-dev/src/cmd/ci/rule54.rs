@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 470;
 
-
 /// Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those
 /// apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an
 /// infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only.

@@ -4,7 +4,6 @@ use crate::gates;
 #[allow(dead_code)]
 pub const ORDER: u32 = 40;
 
-
 /// The globs whose files change C100's answer (the planner's inputs).
 #[derive(clap::Args)]
 pub(crate) struct Args {}

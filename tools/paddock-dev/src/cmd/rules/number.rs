@@ -4,7 +4,6 @@ use crate::rules_number;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Number the `NEW-<slug>` rules of docs/rules.md, rewrite every `rule NEW-<slug>` citation and each check's rule field, run
 /// rustfmt on the Rust files it changed, then `check lists` and `gen check` (see `rules_number`).
 #[derive(clap::Args)]

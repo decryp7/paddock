@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// Run a command only while a slot is idle, holding its lock until the command ends (skips a busy slot).
 #[derive(clap::Args)]
 pub(crate) struct Args {

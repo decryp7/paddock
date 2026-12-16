@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 140;
 
-
 /// Repository checks of the family.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -12,6 +11,15 @@ pub(crate) struct Args {
 }
 
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod ipc_endpoints;
+mod lists;
+mod new_id;
+mod pre_push;
+mod registrations;
+mod run;
+mod test_features;
+// generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_check.rs"));
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {

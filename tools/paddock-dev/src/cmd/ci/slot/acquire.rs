@@ -4,7 +4,6 @@ use crate::slots;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Take the first free slot of 1..=N and keep it until the owner folder is gone or `release` is called. Prints sN.
 #[derive(clap::Args)]
 pub(crate) struct Args {

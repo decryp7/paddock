@@ -4,7 +4,6 @@ use crate::gates;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Print the CI model: every command CI can run, with its folder, levels and status (for debugging C100).
 #[derive(clap::Args)]
 pub(crate) struct Args {

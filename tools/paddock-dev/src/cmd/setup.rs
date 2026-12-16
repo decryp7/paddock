@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 270;
 
-
 /// Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the
 /// S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies.
 #[derive(clap::Args)]

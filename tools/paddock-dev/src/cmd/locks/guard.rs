@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// The shared-crate dependency guard: the workspace hack, the resolved features of the watched crates (docs/shared-crate-features.toml)
 /// and every Cargo.lock agree with the manifests. Report-only for now (warnings, exit 0). `--write` regenerates the pins file.
 #[derive(clap::Args)]

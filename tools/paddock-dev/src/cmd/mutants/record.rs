@@ -4,7 +4,6 @@ use crate::mutants_gate;
 #[allow(dead_code)]
 pub const ORDER: u32 = 40;
 
-
 /// The record job of mutants.yml: per planned shard, whether it measured all of its slice, part or nothing (read from each shard job's
 /// result line through the Actions API; token PLAN_TOKEN or GITEA_TOKEN). Exit 0 whatever it finds (report-only).
 #[derive(clap::Args)]

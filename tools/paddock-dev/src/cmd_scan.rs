@@ -109,11 +109,6 @@ fn order_of(path: &Path) -> Result<Option<u32>, String> {
     Ok(declared_order(&text))
 }
 
-/// A Rust string literal for a path (escaped, so a Windows path is one too).
-fn lit(p: &Path) -> String {
-    format!("{:?}", p.to_string_lossy())
-}
-
 /// The source of one group: the `mod` lines (by path), `enum <enum_name>` with a variant per module and `<enum_name>::run`, which hands
 /// the parsed arguments to the module's `run`. The group's own file includes it.
 pub fn group_source(dir: &Path, enum_name: &str) -> Result<String, String> {
@@ -122,10 +117,7 @@ pub fn group_source(dir: &Path, enum_name: &str) -> Result<String, String> {
         "// Written by tools/paddock-dev/build.rs from the file names under {}; never edited.\n",
         dir.display()
     );
-    for e in &list {
-        s.push_str(&format!("#[path = {}]\nmod {};\n", lit(&e.path), e.module));
-    }
-    s.push_str(&format!("\n// Every variant is `<Name>Cmd` so a command named like a type (`Args`, `Result`) never clashes.\n#[allow(clippy::enum_variant_names)]\n#[derive(clap::Subcommand)]\npub(crate) enum {enum_name} {{\n"));
+    s.push_str(&format!("// The modules are declared in the group's own file, between the `{BEGIN}` and `{END}` lines (`./dev check lists`).\n\n// Every variant is `<Name>Cmd` so a command named like a type (`Args`, `Result`) never clashes.\n#[allow(clippy::enum_variant_names)]\n#[derive(clap::Subcommand)]\npub(crate) enum {enum_name} {{\n"));
     for e in &list {
         let v = if e.kind == Kind::Flatten {
             variant(&e.module["flatten_".len()..])
@@ -200,10 +192,10 @@ pub fn hand_listed(text: &str) -> Vec<usize> {
 }
 
 /// The `mod` lines of a crate root or a test binary's `main.rs`, from the files next to it (user decision 417, ER-40): one
-/// `#[path = <file>] <vis> mod <name>;` for every `<name>.rs` and every `<name>/mod.rs` in `dir`, in name order, except the names in
-/// `skip` (the root file itself and any module that needs an attribute) and a `<name>.rs` that has a `<name>/` folder without a
-/// `mod.rs`: a `#[path]` file keeps its submodules beside it, not in that folder, so the root declares such a module by hand with a
-/// plain `mod <name>;`. File names are read, never file text (ER-42).
+/// `<vis> mod <name>;` for every `<name>.rs` and every `<name>/mod.rs` in `dir`, in name order, except the names in `skip` (the root
+/// file itself and any module that needs an attribute) and a `<name>.rs` that has a `<name>/` folder without a `mod.rs`, which the root
+/// declares by hand. They are plain declarations, so rustfmt and every other tool walk the module tree. File names are read, never file
+/// text (ER-42).
 pub fn mods_source(dir: &Path, vis: &str, skip: &[&str]) -> Result<String, String> {
     let rd = std::fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
     let mut mods: Vec<(String, PathBuf)> = rd
@@ -221,13 +213,23 @@ pub fn mods_source(dir: &Path, vis: &str, skip: &[&str]) -> Result<String, Strin
         .filter(|(n, _)| !skip.contains(&n.as_str()))
         .collect();
     mods.sort();
-    let mut s = format!(
-        "// Written by tools/paddock-dev/build.rs from the file names under {}; never edited.\n",
-        dir.display()
-    );
-    for (n, path) in mods {
-        let vis = if vis.is_empty() { String::new() } else { format!("{vis} ") };
-        s.push_str(&format!("#[path = {}]\n{vis}mod {n};\n", lit(&path)));
+    let vis = if vis.is_empty() { String::new() } else { format!("{vis} ") };
+    Ok(mods.iter().map(|(n, _)| format!("{vis}mod {n};\n")).collect())
+}
+
+/// The first and last line of a generated `mod` region.
+pub const BEGIN: &str = "// generated-mods:begin";
+/// See [`BEGIN`].
+pub const END: &str = "// generated-mods:end";
+
+/// `text` with the lines between its [`BEGIN`] and [`END`] lines replaced by `lines`; an error when a marker is missing or repeated.
+pub fn with_region(text: &str, lines: &str) -> Result<String, String> {
+    let (Some(b), Some(e)) = (text.find(BEGIN), text.find(END)) else {
+        return Err(format!("no `{BEGIN}` and `{END}` lines"));
+    };
+    if e < b || text.matches(BEGIN).count() != 1 || text.matches(END).count() != 1 {
+        return Err(format!("`{BEGIN}` and `{END}` must each appear once, in that order"));
     }
-    Ok(s)
+    let after_begin = text[b..].find('\n').map_or(text.len(), |i| b + i + 1);
+    Ok(format!("{}{lines}{}", &text[..after_begin], &text[e..]))
 }

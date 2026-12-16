@@ -30,4 +30,39 @@ pub(crate) struct Io<'a> {
 }
 
 // `Command`, one variant per module of this folder, and `Command::run` are written by build.rs from the file names.
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod audit;
+mod branches;
+mod check;
+mod ci;
+mod conformance;
+mod coverage_gate;
+mod debrief;
+mod deps;
+mod disk;
+mod gates;
+mod gen_;
+mod hook;
+mod hooks;
+mod load;
+mod locks;
+mod merge;
+mod mutants;
+mod new;
+mod packages;
+mod places;
+mod plan;
+mod port;
+mod pr;
+mod queue;
+mod rules;
+mod sccache;
+mod self_;
+mod setup;
+mod svg_drift;
+mod throttle;
+mod throttle_install;
+mod wait;
+mod worktree;
+// generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_registry.rs"));

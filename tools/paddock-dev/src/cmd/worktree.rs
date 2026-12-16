@@ -4,7 +4,6 @@ use crate::worktree;
 #[allow(dead_code)]
 pub const ORDER: u32 = 150;
 
-
 /// Agent worktrees (ADR 0083): add, claim, reassign, release, drop, list and clean. The caller's agent id is self-declared
 /// until the guard hook (RT-7) passes the real one.
 #[derive(clap::Args)]

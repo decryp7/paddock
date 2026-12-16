@@ -3,7 +3,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Job-isolation slots held by kernel file locks.
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -12,6 +11,14 @@ pub(crate) struct Args {
 }
 
 // `Sub` (one variant per module of this folder) and `Sub::run` are written by build.rs from the file names: a new command is a new file.
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+mod acquire;
+mod check;
+mod hold;
+mod idle_run;
+mod release;
+mod status;
+// generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/cmd_ci_slot.rs"));
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {

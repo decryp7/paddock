@@ -4,7 +4,6 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 140;
 
-
 /// The runner class's declared layout from docs/ci-fleet.toml (user decision 175): `key=value` lines (jobs_per_host, reserved_cores,
 /// reserved_ram_mb, rustc_mb, cores, test_threads; `-` where the class sets none). What conformance/ci/build-jobs.sh reads; one
 /// `::error::` line and exit 1 when the file cannot be read.

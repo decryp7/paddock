@@ -4,7 +4,6 @@ use crate::heavy_cmd;
 #[allow(dead_code)]
 pub const ORDER: u32 = 40;
 
-
 /// Run a command through the machine-wide throttle slot (ER-24), found the way `check --pre-push` finds it; git hooks use it.
 /// `./dev heavy` is the old name: it still works and prints a one-line deprecation.
 #[derive(clap::Args)]

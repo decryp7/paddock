@@ -4,7 +4,6 @@ use crate::places;
 #[allow(dead_code)]
 pub const ORDER: u32 = 70;
 
-
 /// The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk,
 /// vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable.
 #[derive(clap::Args)]

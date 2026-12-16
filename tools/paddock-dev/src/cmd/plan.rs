@@ -7,7 +7,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 230;
 
-
 /// The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the
 /// arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>).
 /// It prints no JSON object: `--json` is refused.

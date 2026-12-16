@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 50;
 
-
 /// C102 (ADR 0072): every listen site is in docs/ipc-endpoints.toml with an ending test or a reason, and the ratchet of
 /// connection endings is well formed. With `--tag`, also refuses a release tag that a ratchet entry blocks.
 #[derive(clap::Args)]

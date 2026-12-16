@@ -4,7 +4,6 @@ use crate::debrief_test_setup;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Make this worktree ready for Debrief's host tests; idempotent (see `debrief_test_setup`).
 #[derive(clap::Args)]
 pub(crate) struct Args {

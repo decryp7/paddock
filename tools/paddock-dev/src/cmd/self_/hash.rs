@@ -4,7 +4,6 @@ use crate::input_hash;
 #[allow(dead_code)]
 pub const ORDER: u32 = 10;
 
-
 /// Print the input hash this binary's sources, dependencies and compiler give, and the hash it was built from.
 #[derive(clap::Args)]
 pub(crate) struct Args {}

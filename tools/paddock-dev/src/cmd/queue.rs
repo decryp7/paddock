@@ -4,7 +4,6 @@ use crate::queue;
 #[allow(dead_code)]
 pub const ORDER: u32 = 220;
 
-
 /// The merge queue (docs/plans/merge-queue.md): `queue tick` takes one step. Reads GITEA_TOKEN (queue-bot's).
 #[derive(clap::Args)]
 pub(crate) struct Args {

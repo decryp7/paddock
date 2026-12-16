@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// Finds queued train branches that went stale against main, before a train tries to join them (user decision 259): for each
 /// branch, in a scratch worktree of the base (`--base`, default origin/main; made and removed through the worktree tool), a test
 /// merge (`git merge --no-commit`) and, when it is clean, the fast static rows `sync-member` runs on the merged tree (fmt,

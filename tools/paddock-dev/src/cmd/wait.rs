@@ -4,7 +4,6 @@ use crate::wait;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// Wait, with a limit, for a plock job, a process, a line in a file or a CI run. Use it instead of `pgrep -f` loops.
 #[derive(clap::Args)]
 pub(crate) struct Args {

@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 20;
 
-
 /// Count the mutants of the diff since `--base` and plan the shards for them (`run`, `count`, `shards` to GITHUB_OUTPUT): mutants.yml's plan job.
 #[derive(clap::Args)]
 pub(crate) struct Args {

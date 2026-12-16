@@ -5,7 +5,6 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 70;
 
-
 /// The register entries whose review_by is within --days of today or has passed (id, owner, review_by, days left, whether the next
 /// move needs `approved: user`; use --json). Exit 0 when there are none, 5 when some are listed. The land-train skill runs it first.
 #[derive(clap::Args)]

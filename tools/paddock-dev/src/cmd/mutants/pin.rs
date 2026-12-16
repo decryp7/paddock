@@ -5,7 +5,6 @@ use paddock_cli::Report;
 #[allow(dead_code)]
 pub const ORDER: u32 = 30;
 
-
 /// Print the pinned cargo-mutants version (`mutants_gate::PIN`): the one definition mutants.yml installs it from.
 #[derive(clap::Args)]
 pub(crate) struct Args {}

@@ -4,7 +4,6 @@ use crate::disk;
 #[allow(dead_code)]
 pub const ORDER: u32 = 200;
 
-
 /// Disk watch and clean-up: free-space check, usage report, scan, owner records, clean.
 #[derive(clap::Args)]
 pub(crate) struct Args {
