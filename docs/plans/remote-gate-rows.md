@@ -47,8 +47,10 @@ until it lands the driver only lists the stale ones for the user's script (`remo
 ## The job
 
 A new workflow `.gitea/workflows/gate-rows.yml`, `workflow_dispatch` only (inputs `dispatch_id`, `sha`, `rows` as a JSON list,
-`filters`), one Linux job in the CI image, `concurrency: gate-rows` with `cancel-in-progress: false` so **at most one gate job holds a
-Linux slot** (a train always finds two free of three). Steps: checkout the sha, `./dev ci gate-yield` (below), `./dev ci test-cache run
+`filters`), one Linux job in the CI image, `concurrency: gate-rows` with `cancel-in-progress: false`. **Gitea's semantics (read 2026-12-17, `models/actions/run.go`
+`getConcurrencyEntriesToReplace`, go-gitea/gitea main 255eee7): a new run of the group cancels the older run still blocked in it,** so a second dispatch would
+cancel the first one's pending run. The driver therefore starts no job while another gate job is unfinished (`remote_rows::decide`: the rows run on the Mac), and the
+group is only the safety net for a race. At most one gate job holds a Linux slot (a train always finds two free of three). Steps: checkout the sha, `./dev ci gate-yield` (below), `./dev ci test-cache run
 --workspace <ws> --filter <f>` per row (the same command the local row builds, `tests_rows::test_cache_args`, so one builder of the
 command, ER-22), the job record (`ci_runs/job_record.rs`, decision 172) with each row's verdict. The test cache's Linux-X64 records go to
 the shared store that CI's Linux legs already write, so a package a train or CI already passed is not run again (ER-49), and a later CI leg
@@ -57,7 +59,7 @@ reuses what this job passed.
 ## How results come back
 
 `./dev ci dispatch gate-rows.yml --ref gate/... --max <d>` prints `run <id>` held by its dispatch token (ER-51; never "the newest run").
-A new reader `ci_runs/remote_rows.rs` takes that run and returns one verdict per row from the job record: `passed`, `failed` (the first
+The job prints one `gate-row-verdict` line per row carrying the run's dispatch id; the driver reads only lines with its own id. A new reader `ci_runs/remote_rows.rs` takes that run and returns one verdict per row from the job record: `passed`, `failed` (the first
 error line), `not measured` (yielded, cancelled, runner lost, record missing). The driver writes **the same slow-row record**
 (`ci_runs/slow_record.rs`, `<state>/slow-rows/<sha>.json`, finished with each row's verdict) once both halves are in; `train_split::
 SlowState`, `landing-held`, `held_rows` (the member gate) and the detached-slow `Decision::Held` read it unchanged, so there is one
@@ -109,8 +111,8 @@ nothing yet; once measured, the detached local slow run (`detached_slow.rs`) bec
 
 ## Switch, measurement and pruning (user answers, 2026-12-16)
 
-- **The switch is committed config, not a Gitea variable (ER-62):** `docs/gate-rows.toml` (`remote = true`, `phase = 1`, `yield_poll_s`,
-  `gate_ref_max_age_days`), read through one accessor. On from landing, with the local fallback. No user chore.
+- **The switch is committed config, not a Gitea variable (ER-62):** `docs/gate-rows.toml` (`remote`, `phase = 1`, `yield_poll_s`,
+  `gate_ref_max_age_days`), read through one accessor. Off until the live proof through the shipped path is green and matches a local run (review of 2026-12-17), then on with the local fallback. No user chore.
 - **First week, measure:** every remote verdict is logged beside that row's earlier local timing and outcome in `row-timings.tsv`
   (`row_timings.rs`; columns `where`, `run`). **A remote result that disagrees with a later local or CI result for the same tree is a P1 and
   the switch goes off** (`remote = false` in the same fix). The disagreement reader is `remote_rows::disagrees` (pure, tested).

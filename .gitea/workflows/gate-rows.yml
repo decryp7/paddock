@@ -4,8 +4,13 @@
 # (`gate-row-verdict` lines, tools/paddock-dev/src/ci_runs/gate_job.rs). It is NOT part of ci.yml and never counts for a landing: the
 # driver writes the same slow-row record the local run writes (ER-49), and a row this job did not report is NOT MEASURED, never a pass.
 #
+# Gitea's `concurrency` (models/actions/run.go getConcurrencyEntriesToReplace, go-gitea/gitea main 255eee7, read 2026-12-17): with
+# `cancel-in-progress: false` a new run of the group CANCELS the older run that is still blocked (one running, one pending, as on GitHub).
+# So the driver never queues a second job: `remote_rows::decide` runs the rows on the Mac while another gate job is unfinished.
+#
 # How it never holds capacity a train needs (ER-43; the Linux runner has the slots declared in conformance/ci/runner-slots.json):
-#   1. At most one gate job at a time (`concurrency` below, no cancel), so a train always finds slots free.
+#   1. At most one gate job at a time: the driver starts none while another is unfinished (`remote_rows::decide`), and `concurrency` below
+#      is the safety net for a race (a pending run is then cancelled by the next, and its driver sees `not measured`).
 #   2. The first step asks `./dev ci gate-yield`: while a train's or rule 54 throwaway's run, a landing on main or a scheduled run is
 #      unfinished, nothing is built and every row ends `not measured: yielded to run <id>`.
 #   3. While rows run, `./dev ci gate-run` asks again every `yield_poll_s` (docs/gate-rows.toml) and stops the running row through its own
@@ -44,7 +49,10 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    timeout-minutes: 90
+    # 40 minutes = 4 x the longest row measured (`tests tools/paddock-dev`, 509 s on the Mac, 2026-12-16; the first Linux job took 95 s for a
+    # small package, docs/benchmarks.md "Remote gate rows, phase 1") plus 1 minute of setup. A hang detector, not a verdict (ER-12): a job cut
+    # here ends its rows not measured and the driver runs them on the Mac. Revisit with the first week's remote-rows.tsv.
+    timeout-minutes: 40
     env:
       PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}

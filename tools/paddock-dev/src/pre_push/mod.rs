@@ -396,6 +396,12 @@ fn command_in(
     } else {
         push_shape::Shape::Branch
     };
+    // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
+    // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
+    let shape = match shape {
+        push_shape::Shape::Gate if !gate_push_started(&state_dir(root), stdin) => push_shape::Shape::Branch,
+        other => other,
+    };
     let rule = shape.rule();
     // A push to main lands only a landing-held fast-forward (a delete of it is refused): before any gate, known commit or checkout (ER-49, ER-33).
     if rule.main_guard
@@ -404,17 +410,7 @@ fn command_in(
         return Ok(Report::new(json!({"gates": [], "changed": 0, "main_guard": "refused"}), line).with_exit(exit));
     }
     if !rule.gate {
-        return Ok(match &shape {
-            push_shape::Shape::DeleteOnly(refs) => Report::new(
-                json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
-                format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
-            ),
-            _ => Report::new(
-                json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
-                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ or refs/paddock/ports/ that hold a blob (reservations, no commit); nothing to check."
-                    .to_string(),
-            ),
-        });
+        return Ok(nothing_to_check(&shape));
     }
     let look = &OnceLookups {
         inner: look,
@@ -872,6 +868,34 @@ fn command_in(
     Ok(report)
 }
 
+/// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
+/// what it is (never another shape's words) and none is a pass.
+fn nothing_to_check(shape: &push_shape::Shape) -> Report {
+    match shape {
+        push_shape::Shape::DeleteOnly(refs) => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
+            format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
+        ),
+        push_shape::Shape::Gate => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::gate_push().json()}),
+            "pre-push: the push only sends a gate ref (gate/...) of a slow run already under way for that commit; nothing to check.".to_string(),
+        ),
+        _ => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
+            "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ or refs/paddock/ports/ that hold a blob (reservations, no commit); nothing to check."
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether every commit a `gate/*` push sends has a slow run under way in this repository's state folder ([`crate::ci_runs::slow_record::started`]).
+fn gate_push_started(state: &Path, stdin: &str) -> bool {
+    match parse_push(stdin) {
+        Ok(pushed) => !pushed.is_empty() && pushed.iter().all(|p| crate::ci_runs::slow_record::started(state, &p.sha)),
+        Err(_) => false,
+    }
+}
+
 /// The remote job of this run, when the switch is on and the run is a developer's detached slow run of a pushed branch (user decision 481a).
 fn remote_job_of(
     args: &PrePushArgs,
@@ -899,8 +923,10 @@ fn remote_job_of(
     })
 }
 
-/// The longest the driver waits for the gate job (and for a busy runner): the workflow's own `timeout-minutes` (90) plus its queue and
-/// the log read, from the first live runs (docs/benchmarks.md, "Remote gate rows, phase 1"); a hang detector, never a verdict (ER-12).
+/// The longest the driver waits for the gate job (and for a busy runner), 60 minutes: the workflow's `timeout-minutes` (40) plus the longest
+/// queue measured before a gate job started on the Linux runner (about 17 minutes while a train and rule 54 runs held it, run 10453,
+/// docs/benchmarks.md, "Remote gate rows, phase 1") plus 3 minutes for the log read. A hang detector, never a speed limit (ER-12); a job
+/// that is cut by it is cancelled by its own run id and its rows are `not measured`, then run on the Mac.
 const REMOTE_MAX: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// What the driver needs of one run; the real ports are made inside [`RemoteJob::drive`].

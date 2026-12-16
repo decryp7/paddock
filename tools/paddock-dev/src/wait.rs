@@ -1575,6 +1575,7 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut c = StopClock::new(&mut inner, &stop);
         let mut out = Vec::new();
+        // conformance: expiry-under-test — the stop flag must end a wait that would otherwise run for an hour
         let ended = wait_for(&mut Never, &mut c, Duration::from_secs(3600), Duration::from_secs(15), &mut out);
         assert!(matches!(ended, Outcome::TimedOut { .. }), "a stopped wait ends: {ended:?}");
     }

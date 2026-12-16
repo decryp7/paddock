@@ -178,10 +178,9 @@ pub fn gate_refs(root: &Path) -> Result<Vec<super::remote_driver::RefEntry>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> String {
-        let out = Command::new("git")
+        let out = crate::git_env::git()
             .current_dir(dir)
             .args([
                 "-c",

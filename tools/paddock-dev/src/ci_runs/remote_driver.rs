@@ -38,6 +38,12 @@ pub trait Ports {
     fn push_ref(&mut self, gate_ref: &str, sha: &str) -> Result<(), String>;
     /// A new dispatch id: the token the run is found by and the verdict lines carry (ER-51).
     fn new_dispatch_id(&mut self) -> String;
+    /// Seconds on this port's monotonic clock: the driver times the remote row with two reads (dispatch, end of the wait), so a test's
+    /// clock is a counter and never the wall clock (ER-12).
+    fn now_secs(&mut self) -> f64 {
+        static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        ORIGIN.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+    }
     /// Dispatches [`WORKFLOW`] on `gate_ref` with the inputs and the driver's `dispatch_id`; the answer says whether a run carries it.
     fn dispatch(&mut self, gate_ref: &str, sha: &str, rows_json: &str, dispatch_id: &str, stop: &AtomicBool) -> Result<Sent, String>;
     /// The run that carries `dispatch_id`, looked for once more (after a dispatch whose run was not seen); `None`: there is none.
@@ -95,7 +101,7 @@ pub fn drive(ports: &mut dyn Ports, branch: &str, sha: &str, wanted: &[RowSpec],
         return local(format!("the gate ref could not be pushed ({e})"));
     }
     let id = ports.new_dispatch_id();
-    let started = std::time::Instant::now();
+    let started = ports.now_secs();
     let run = match ports.dispatch(&gref, sha, &rows_json(wanted), &id, stop) {
         Ok(Sent::Yes { run }) => run,
         Ok(Sent::Busy(why)) => return local(format!("the runner is busy: {why}")),
@@ -127,7 +133,7 @@ pub fn drive(ports: &mut dyn Ports, branch: &str, sha: &str, wanted: &[RowSpec],
         run,
         rows: fold(&ids, &verdicts, run),
         verdicts,
-        secs: started.elapsed().as_secs_f64(),
+        secs: (ports.now_secs() - started).max(0.0),
     }
 }
 
@@ -217,6 +223,7 @@ mod tests {
         pushed: Vec<String>,
         dispatched: u32,
         cancelled: Vec<u64>,
+        ticks: u32,
     }
 
     impl Ports for Script {
@@ -230,6 +237,11 @@ mod tests {
         fn new_dispatch_id(&mut self) -> String {
             "gate-d1".into()
         }
+        /// A clock that moves 7.5 s between two reads: the dispatch and the end of the wait.
+        fn now_secs(&mut self) -> f64 {
+            self.ticks += 1;
+            100.0 + 7.5 * f64::from(self.ticks - 1)
+        }
         fn dispatch(&mut self, _: &str, _: &str, _: &str, _: &str, _: &AtomicBool) -> Result<Sent, String> {
             self.dispatched += 1;
             self.dispatch.clone()
@@ -242,7 +254,6 @@ mod tests {
                 stop.store(true, Ordering::SeqCst);
                 return Ok(RunEnd::Stopped);
             }
-            std::thread::sleep(std::time::Duration::from_millis(30));
             self.end.clone()
         }
         fn job_log(&mut self, _: u64) -> Result<Option<String>, String> {
@@ -285,6 +296,7 @@ mod tests {
             pushed: vec![],
             dispatched: 0,
             cancelled: vec![],
+            ticks: 0,
         }
     }
 
@@ -306,7 +318,10 @@ mod tests {
         match go(&mut s) {
             Outcome::Remote { run, rows, verdicts, secs } => {
                 assert_eq!(run, 77);
-                assert!(secs >= 0.03 && secs < 30.0, "the time is dispatch to the end of the wait: {secs}");
+                assert!(
+                    (secs - 7.5).abs() < f64::EPSILON,
+                    "the time is dispatch to the end of the wait: {secs}"
+                );
                 assert_eq!(rows[0]["where"], "remote:77");
                 assert_eq!(verdicts, vec![("tests crates".to_string(), Verdict::Passed)]);
             }
