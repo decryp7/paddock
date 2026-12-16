@@ -69,7 +69,7 @@ pub const TEST_STEPS: &[(&str, &str, &[&str], bool, StepFilter)] = &[
         &["Coverage (>= 90 % lines; 99 % security target report-only)"],
         false,
         StepFilter::Whole {
-            after: &["node ../scripts/coverage-gate.mjs"],
+            after: &["../dev coverage-gate"],
         },
     ),
     (
@@ -1597,14 +1597,12 @@ mod tests {
         assert_eq!(job.failed_steps, vec![COVERAGE.to_string()]);
         // The floor never ran after the FLAKY test (the executor stopped at nextest's exit 100): not measured, naming it.
         assert!(
-            matches!(failure_is_tests("ci.yml", "crates", &job.failed_steps, log), Err(StepProblem::Unknown(ref w)) if w.contains("coverage-gate.mjs")),
+            matches!(failure_is_tests("ci.yml", "crates", &job.failed_steps, log), Err(StepProblem::Unknown(ref w)) if w.contains("coverage-gate")),
             "{:?}",
             failure_is_tests("ci.yml", "crates", &job.failed_steps, log)
         );
         // With the floor's line after the summary the failure is test-only; a failed floor is red.
-        let floor = |exit: u32| {
-            format!("{log}2026-11-24T17:53:44.0000000Z ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit {exit}, 0.4 s)\n")
-        };
+        let floor = |exit: u32| format!("{log}2026-11-24T17:53:44.0000000Z ran: ../dev coverage-gate lcov.info 90 (exit {exit}, 0.4 s)\n");
         assert_eq!(failure_is_tests("ci.yml", "crates", &job.failed_steps, &floor(0)), Ok(()));
         assert!(matches!(
             failure_is_tests("ci.yml", "crates", &job.failed_steps, &floor(1)),
@@ -1613,7 +1611,7 @@ mod tests {
         // Before the summary it does not count.
         let early = log.replacen(
             "     Summary",
-            "ran: node ../scripts/coverage-gate.mjs lcov.info 90 (exit 0, 0.4 s)\n     Summary",
+            "ran: ../dev coverage-gate lcov.info 90 (exit 0, 0.4 s)\n     Summary",
             1,
         );
         assert!(matches!(

@@ -308,6 +308,10 @@ file = "tools/paddock-dev/src/places.rs"
 why = "the resolver of the dev-targets folder, the trial folder and the tool paths; it creates nothing"
 
 [[derivation]]
+file = "tools/paddock-dev/src/svg_drift.rs"
+why = "`./dev svg-drift` exports into one tempfile folder per run under the repository's state folder (`SVG_DRIFT_TMP` replaces it) and removes it on every exit; it keeps nothing"
+
+[[derivation]]
 file = "tools/paddock-dev/src/cargo_target.rs"
 why = "passes a folder it is given to cargo as `--config build.target-dir`; it picks none"
 

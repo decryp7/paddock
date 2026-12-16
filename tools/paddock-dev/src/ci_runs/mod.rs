@@ -173,9 +173,12 @@ pub fn landing_nightly_hold(server: &str, repo: &str, root: &std::path::Path) ->
         }
     };
     let state = crate::git::state_dir(root);
-    nightly_hold::judge(latest, &mut |sha| nightly_hold::has_rule(root, sha), &mut |run| {
-        nightly_hold::read_acks(&state, run)
-    })
+    nightly_hold::judge(
+        latest,
+        &mut |sha| nightly_hold::has_rule(root, sha),
+        &mut |run| nightly_hold::read_acks(&state, run),
+        &mut |commit| nightly_hold::landed_on_main(root, commit),
+    )
 }
 
 /// Cancels run `id` of the family's server (the pre-push slow set calls this when a slow row fails): the line to print, or why not.
