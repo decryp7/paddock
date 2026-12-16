@@ -307,7 +307,7 @@ pub fn add_to_lessons(text: &str, n: &Nightly) -> Option<String> {
     {
         return None;
     }
-    Some(super::fix_items::append_entry(text, &lessons_entry(n)))
+    Some(crate::registers::append_entry(text, &lessons_entry(n)))
 }
 
 #[cfg(test)]
