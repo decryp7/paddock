@@ -68,15 +68,18 @@ const PATTERNS: &[&str] = &["remove_dir_all", "fs::remove_dir(", "\"worktree\", 
 
 /// The `.rs` files under `dir`. A folder named `tests` is skipped outside a `src` folder (the integration tests); inside one it is
 /// unit-test code of the crate (`src/pre_push/tests/`) and is read like any other source.
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let in_src = dir.components().any(|c| c.as_os_str() == "src");
+///
+/// "Inside a `src` folder" is judged on the path below `root` (the repository), never on the absolute path: a CI runner checks out
+/// under a folder that is itself named `src` (`.../ci/home/src/paddock-checkout-...`), which made every folder count as source.
+fn rust_files(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
+    let in_src = dir.strip_prefix(root).unwrap_or(dir).components().any(|c| c.as_os_str() == "src");
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
             if name != "target" && (name != "tests" || in_src) && name != "node_modules" && !name.starts_with('.') {
-                rust_files(&p, out);
+                rust_files(root, &p, out);
             }
         } else if name.ends_with(".rs") {
             out.push(p);
@@ -88,7 +91,7 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn only_safe_remove_and_the_listed_callers_delete_folders_under_tools() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut files = Vec::new();
-    rust_files(&repo.join("tools"), &mut files);
+    rust_files(&repo, &repo.join("tools"), &mut files);
     assert!(files.len() > 30, "the scan found only {} files: wrong root?", files.len());
     let mut unlisted = Vec::new();
     let mut used = std::collections::BTreeSet::new();
@@ -113,4 +116,25 @@ fn only_safe_remove_and_the_listed_callers_delete_folders_under_tools() {
         stale.is_empty(),
         "listed but no longer deleting (remove them from ALLOWED): {stale:?}"
     );
+}
+
+/// A checkout under a folder named `src` (the Mac and Windows runners) must not make every folder a source folder: test files of
+/// `tests/` stay skipped, the unit tests below a real `src` stay read.
+#[test]
+fn a_checkout_under_a_folder_named_src_does_not_change_what_is_scanned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("src").join("checkout");
+    for f in ["tools/x/tests/it.rs", "tools/x/src/lib.rs", "tools/x/src/tests/unit.rs"] {
+        let p = repo.join(f);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "").unwrap();
+    }
+    let mut files = Vec::new();
+    rust_files(&repo, &repo.join("tools"), &mut files);
+    let mut rel: Vec<_> = files
+        .iter()
+        .map(|f| paddock_testkit::path::text(f.strip_prefix(&repo).unwrap()))
+        .collect();
+    rel.sort();
+    assert_eq!(rel, ["tools/x/src/lib.rs", "tools/x/src/tests/unit.rs"]);
 }
