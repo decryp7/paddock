@@ -1165,14 +1165,15 @@ The body of `gate-rows.yml`: runs each row's `ci test-cache run` (the command th
 Usage: dev ci gate-run [OPTIONS] --rows <ROWS>
 
 Options:
-      --json             Write exactly one JSON object to standard output (errors included)
-      --rows <ROWS>      The rows, a JSON list of `{id, workspace, filter}` ([`gate_job::parse_rows`])
-      --poll <POLL>      Seconds between asks whether a run goes first (default: `docs/gate-rows.toml`, `yield_poll_s`)
-      --yielded <WHY>    Report every row `not measured: yielded to <this>` without running anything (the workflow's yield step said a run goes first)
-      --run-id <RUN_ID>  This job's own run id (default: GITHUB_RUN_ID)
-      --repo <REPO>      The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
-      --server <SERVER>  The Gitea server (default: GITHUB_SERVER_URL, then the family's)
-  -h, --help             Print help
+      --json                       Write exactly one JSON object to standard output (errors included)
+      --rows <ROWS>                The rows, a JSON list of `{id, workspace, filter}` ([`gate_job::parse_rows`])
+      --poll <POLL>                Seconds between asks whether a run goes first (default: `docs/gate-rows.toml`, `yield_poll_s`)
+      --yielded <WHY>              Report every row `not measured: yielded to <this>` without running anything (the workflow's yield step said a run goes first)
+      --dispatch-id <DISPATCH_ID>  The dispatch id of this run (default: GATE_DISPATCH_ID, set by the workflow from its `dispatch_id` input): every verdict line carries it, so the driver reads only the lines of the run it started ([`gate_job::parse_log`])
+      --run-id <RUN_ID>            This job's own run id (default: GITHUB_RUN_ID)
+      --repo <REPO>                The repository (default: GITHUB_REPOSITORY, then decryp7/paddock)
+      --server <SERVER>            The Gitea server (default: GITHUB_SERVER_URL, then the family's)
+  -h, --help                       Print help
 
 === port
 Porting a JavaScript check or script to Rust (user decisions 399 and 402): `claim` takes it on origin so one builder ports it
