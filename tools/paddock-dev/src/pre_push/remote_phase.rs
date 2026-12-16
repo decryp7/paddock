@@ -1,3 +1,4 @@
+// ci-runs-reader: names the gate job's runner type in a replay test only; it reads no run's pass or fail (the driver does, per row)
 //! Remote gate rows inside a push's slow set (user decision 481a; docs/plans/remote-gate-rows.md, ADR-free: one table, `gate_rows::ROWS`).
 //!
 //! [`prepare`] takes the planned rows and, for each row that [`crate::gate_rows::remote_of`] says may be split and whose placement is
