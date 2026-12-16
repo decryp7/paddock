@@ -182,7 +182,9 @@ fn child_probes(lines: &[&str]) -> Vec<String> {
         else {
             continue;
         };
-        let Some((_, at)) = parents.iter().find(|(name, _)| *name == c[1]) else { continue };
+        let Some((_, at)) = parents.iter().find(|(name, _)| *name == c[1]) else {
+            continue;
+        };
         let named = Regex::new(&format!(r#""[A-Za-z0-9_:]*\b{}""#, regex::escape(&child))).ok();
         if named.is_some_and(|r| lines[*at..].iter().any(|n| r.is_match(n))) {
             out.push(child);
