@@ -438,7 +438,7 @@ fn dev_push() -> Facts {
     f
 }
 
-fn dev_tests_row<'a>(planned: &'a [Planned]) -> &'a Gate {
+fn dev_tests_row(planned: &[Planned]) -> &Gate {
     run_gates(planned)
         .into_iter()
         .find(|g| g.id == "tests tools/paddock-dev")
