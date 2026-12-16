@@ -39,7 +39,11 @@ pub fn pre_push_notes(root: &Path, today: Date) -> Vec<String> {
         Err(why) => vec![format!("::warning::register review dates not measured: {why}")],
         Ok(a) if a.is_empty() => Vec::new(),
         Ok(a) => {
-            let mut list: Vec<String> = a.iter().take(SHOWN).map(|x| format!("{} {} ({})", x.kind, x.id, x.review_by)).collect();
+            let mut list: Vec<String> = a
+                .iter()
+                .take(SHOWN)
+                .map(|x| format!("{} {} ({})", x.kind, x.id, x.review_by))
+                .collect();
             if a.len() > SHOWN {
                 list.push(format!("and {} more: `./dev gates due --days 7` lists all", a.len() - SHOWN));
             }
@@ -180,7 +184,10 @@ mod tests {
             "{six:?}"
         );
         assert_eq!(pre_push_notes(dir.path(), day("2026-12-06")).len(), 1, "seven days: the edge");
-        assert!(pre_push_notes(dir.path(), day("2026-12-05")).is_empty(), "eight days ahead: no warning");
+        assert!(
+            pre_push_notes(dir.path(), day("2026-12-05")).is_empty(),
+            "eight days ahead: no warning"
+        );
         std::fs::write(dir.path().join(REGISTER), "not = toml = at all").unwrap();
         let broken = pre_push_notes(dir.path(), day("2026-12-07"));
         assert!(broken.len() == 1 && broken[0].contains("not measured"), "{broken:?}");

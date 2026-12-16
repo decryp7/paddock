@@ -1306,7 +1306,10 @@ approved = "user"
         assert!(check_dates(&r, d("2026-12-09")).iter().any(|p| p.message.contains("has passed")));
         // report-only is listed too (decision 505: one reader of "near"); the push gate skips that kind, the sunset rule warns for it
         let ro = parse(&report_only("C900", "", "2026-11-25", "2026-12-08")).0;
-        assert_eq!(review_ahead(&ro, d("2026-12-07")).iter().map(|a| a.kind).collect::<Vec<_>>(), ["report_only"]);
+        assert_eq!(
+            review_ahead(&ro, d("2026-12-07")).iter().map(|a| a.kind).collect::<Vec<_>>(),
+            ["report_only"]
+        );
     }
 
     /// User decision 505, root cause of train bu's step-0 stop (2026-12-17): `review_ahead` saw only three kinds and the `[[ignored]]`

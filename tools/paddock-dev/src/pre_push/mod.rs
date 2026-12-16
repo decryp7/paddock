@@ -581,7 +581,10 @@ fn command_in(
     facts.inactive = inactive_apps(&work, &graph.apps, args.all_apps);
     notes.extend(inactive_note(&facts.inactive, args.all_apps));
     // User decision 505: a register entry due within a week is a warning on every push, never a refusal (ER-36); the nightly files it.
-    notes.extend(crate::gates::review_ahead::pre_push_notes(&work, crate::gates::register::Date::today()));
+    notes.extend(crate::gates::review_ahead::pre_push_notes(
+        &work,
+        crate::gates::register::Date::today(),
+    ));
     // A dry run lists and runs nothing, so it needs no install; a real run in a throw-away tree on Windows has no node_modules.
     facts.conformance_env = if args.dry_run {
         None

@@ -326,7 +326,10 @@ pub fn evaluate(input: &Input) -> Outcome {
     }
     // User decision 298: a date of any other kind warns a week ahead, naming the entry, its date and the next step; on and after the
     // date it blocks as before (`check_dates`). The same warning on every push gate and in the nightly (the one C100 call).
-    for a in register::review_ahead(&reg, input.today).into_iter().filter(|a| a.kind != "report_only") {
+    for a in register::review_ahead(&reg, input.today)
+        .into_iter()
+        .filter(|a| a.kind != "report_only")
+    {
         out.warnings.push(Finding {
             file: Some(REGISTER.to_string()),
             line: None,

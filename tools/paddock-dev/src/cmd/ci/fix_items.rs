@@ -123,7 +123,9 @@ fn nightly_with_dates(
         Ok(n) => nightly_report(root, n)?,
     };
     match dates {
-        Ok(k) => report.text.push_str(&format!("\n{k} review date(s) filed in {}", crate::registers::LESSONS)),
+        Ok(k) => report
+            .text
+            .push_str(&format!("\n{k} review date(s) filed in {}", crate::registers::LESSONS)),
         Err(why) => {
             report.text.push_str(&format!("\nreview dates not measured: {why}"));
             if report.exit == Exit::Ok {
@@ -194,14 +196,28 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("docs")).unwrap();
             std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
-            std::fs::write(dir.path().join(crate::gates::review_ahead::REGISTER), crate::gates::review_ahead::NEAR_REGISTER).unwrap();
+            std::fs::write(
+                dir.path().join(crate::gates::review_ahead::REGISTER),
+                crate::gates::review_ahead::NEAR_REGISTER,
+            )
+            .unwrap();
             dir
         };
-        let green = || Ok(crate::ci_runs::nightly_hold::Nightly { run: 1, sha: "a".repeat(40), red: vec![] });
+        let green = || {
+            Ok(crate::ci_runs::nightly_hold::Nightly {
+                run: 1,
+                sha: "a".repeat(40),
+                red: vec![],
+            })
+        };
         let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
         let dir = checkout();
         let r = nightly_with_dates(dir.path(), near, green()).unwrap();
-        assert!(lessons(&dir).contains("`[[not_gated]] C06` review_by 2026-12-13"), "{}", lessons(&dir));
+        assert!(
+            lessons(&dir).contains("`[[not_gated]] C06` review_by 2026-12-13"),
+            "{}",
+            lessons(&dir)
+        );
         assert!(r.text.contains("1 review date(s) filed"), "{}", r.text);
         let again = nightly_with_dates(dir.path(), near, green()).unwrap();
         assert!(again.text.contains("0 review date(s) filed"), "once, not per night: {}", again.text);
@@ -209,7 +225,11 @@ mod tests {
         let dir = checkout();
         let unread = Report::new(serde_json::json!({"verdict": "not_measured"}), "no token".to_string()).with_exit(Exit::NotMeasured);
         let r = nightly_with_dates(dir.path(), near, Err(unread)).unwrap();
-        assert!(lessons(&dir).contains("review_by 2026-12-13") && r.text.contains("no token"), "{}", r.text);
+        assert!(
+            lessons(&dir).contains("review_by 2026-12-13") && r.text.contains("no token"),
+            "{}",
+            r.text
+        );
         // control: eight days ahead files nothing
         let dir = checkout();
         nightly_with_dates(dir.path(), far, green()).unwrap();
