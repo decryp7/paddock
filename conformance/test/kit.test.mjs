@@ -20,6 +20,8 @@ function checkout({ tools = true, rustc = true } = {}) {
   mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(root, 'bin'));
   copyFileSync(join(PADDOCK, 'conformance', 'ci', 'kit.sh'), join(root, 'conformance', 'ci', 'kit.sh'));
+  // kit.sh asks it whether the job may download the tool (the one lookup, dev-tool-lookup.test.mjs).
+  copyFileSync(join(PADDOCK, 'conformance', 'ci', 'dev-tool-cache.sh'), join(root, 'conformance', 'ci', 'dev-tool-cache.sh'));
   const log = join(root, 'log');
   const note = (who) => `echo "${who} $* home=\${PADDOCK_DEV_HOME:-} target=\${PADDOCK_DEV_TARGET_DIR:-} dl=\${PADDOCK_DEV_DOWNLOAD:-} jobs=\${CARGO_BUILD_JOBS:-} pinned=\${PADDOCK_DEV:-} wrapper=\${RUSTC_WRAPPER:-}" >> '${log}'`;
   exe(join(root, 'dev'), `${note('dev')}\ncase "$*" in "--print-binary") echo "${root}/pinned-tool" ;; esac`);
@@ -181,18 +183,20 @@ test('on a host the first kit step hands the CI home\'s tools folder to the job\
   const c = checkout();
   try {
     const env = join(c.root, 'github-env');
+    // The tools folder only: the job's download answer (PADDOCK_DEV_JOB_DOWNLOAD) is dev-tool-lookup.test.mjs's.
+    const folders = () => readFileSync(env, 'utf8').split('\n').filter((l) => l && !l.startsWith('PADDOCK_DEV_JOB_DOWNLOAD=')).map((l) => `${l}\n`).join('');
     writeFileSync(env, '');
     let r = c.run(['build-jobs'], { GITHUB_TOKEN: 't', GITHUB_ENV: env });
     assert.equal(r.status, 0, r.stderr);
     assert.equal(
-      readFileSync(env, 'utf8'),
+      folders(),
       `PADDOCK_DEV_HOME=${c.root}/ci-home/tools/paddock-dev\nPADDOCK_DEV_TARGET_DIR=${c.root}/ci-home/tools/paddock-dev-target\n`,
     );
     for (const extra of [{ RUNNER_OS: 'Linux' }, { GITHUB_ACTIONS: '' }, { PADDOCK_DEV_HOME: join(c.root, 'mine') }]) {
       writeFileSync(env, '');
       r = c.run(['build-jobs'], { GITHUB_TOKEN: 't', GITHUB_ENV: env, ...extra });
       assert.equal(r.status, 0, r.stderr);
-      assert.equal(readFileSync(env, 'utf8'), '', JSON.stringify(extra));
+      assert.equal(folders(), '', JSON.stringify(extra));
     }
   } finally {
     c.done();

@@ -30,7 +30,25 @@ out() { echo "$1=$2" >> "${GITHUB_OUTPUT:-/dev/null}"; echo "dev-tool-cache: $1=
 # release or tag job), or no read token (the job could not download anyway). setup-rust's compile-cache step asks this same command, so
 # the two never disagree. Such a job keeps its tool in bin-source, which a downloaded binary must never reach: the cache is skipped
 # for it, because a binary saved by a download job under the same key would be restored there and run as if built from source.
-cmd_no_download() { [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] || [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ]; }
+#
+# The answer is the JOB's: the first step that has the read token (setup-rust's key step, before any ./dev, in every Linux job that has
+# one) hands PADDOCK_DEV_JOB_DOWNLOAD=yes to every later step through GITHUB_ENV, and a later step without the token reads it instead of
+# deciding again. The token is set per step in the workflows, so an action step without it (node-caches, sccache-stats) decided "no
+# token, build from source" on its own, the wrapper looked in bin-source/ instead of bin/ where the restore had put the tool, and built
+# it again: 172 to 225 s in the ui and tools jobs of runs 10412, 10431, 10443 and 10452 (the third instance of "a step finds ./dev by
+# another path than the one restored", after runs 9054 and 10233). A job that had the credential is trusted for its whole length; a job
+# that never had it records nothing and builds from source in every step, as before. kit.sh and setup-rust ask this command and none
+# decides itself (conformance/test/dev-tool-lookup.test.mjs counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
+# always wins.
+cmd_no_download() {
+  [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
+  [ "${PADDOCK_DEV_JOB_DOWNLOAD:-}" = yes ] && return 1
+  [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ] && return 0
+  if [ "${GITHUB_ACTIONS:-}" = true ] && [ -n "${GITHUB_ENV:-}" ]; then
+    echo "PADDOCK_DEV_JOB_DOWNLOAD=yes" >> "$GITHUB_ENV" || true
+  fi
+  return 1
+}
 
 # The folder the launcher keeps this hash in for a job that may download: <home>/bin/<hash>.
 cache_path() {
