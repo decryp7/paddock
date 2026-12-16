@@ -28,6 +28,7 @@ pub mod pattern;
 pub mod slotflow;
 pub mod table;
 pub mod tmpdir;
+pub mod volume;
 
 use clap::Args;
 use paddock_ci_config::settings::{PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_TABLES};

@@ -7,8 +7,8 @@ use super::home::{ci_home, is_linux, job_temp, native, slot_number, valid_slot};
 use super::table::Kept;
 use super::{Ctx, R, Sinks, Stop, tmpdir};
 use paddock_ci_config::settings::{
-    PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV, PADDOCK_DF,
-    PADDOCK_HEAVY_BIN, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES, PADDOCK_THROTTLE_BIN,
+    PADDOCK_CI_HOME, PADDOCK_CI_IDLE_SLOT, PADDOCK_CI_MIN_FREE_GB, PADDOCK_CI_SLOT, PADDOCK_CI_SLOT_TOKEN, PADDOCK_CI_TABLES, PADDOCK_DEV,
+    PADDOCK_DF, PADDOCK_HEAVY_BIN, PADDOCK_SLOT_WAIT_SECONDS, PADDOCK_SLOT_WAIT_TRIES, PADDOCK_THROTTLE_BIN,
 };
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -329,6 +329,15 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     }
     let out = ctx.need("GITHUB_ENV", "GITHUB_ENV is not set")?.to_string();
     let temp = job_temp(ctx)?;
+    // First of all, before any message about a missing folder: a lost volume grant makes folders look missing (the home is checked again below).
+    super::volume::check(
+        ctx,
+        &[
+            ctx.get("GITHUB_WORKSPACE").unwrap_or(""),
+            &temp,
+            ctx.get(PADDOCK_CI_HOME.name).unwrap_or(""),
+        ],
+    )?;
     if !Path::new(&temp).is_dir() {
         return Err(Stop::die(format!("the runner's per-job temp folder {temp} does not exist")));
     }
@@ -338,6 +347,7 @@ pub fn acquire(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
         return Ok(());
     }
     let home = ci_home(ctx)?;
+    super::volume::check(ctx, &[&home])?;
     let kept = ctx.kept()?;
     let wait: u32 = ctx
         .digits(PADDOCK_SLOT_WAIT_TRIES.name)

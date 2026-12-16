@@ -154,6 +154,11 @@ enum Command {
         #[command(subcommand)]
         command: MergeCommand,
     },
+    /// Pushed branches (user decision 423).
+    Branches {
+        #[command(subcommand)]
+        command: BranchesCommand,
+    },
     /// Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares.
     Gen {
         #[command(subcommand)]
@@ -437,6 +442,28 @@ enum MergeCommand {
     },
 }
 
+#[derive(Subcommand)]
+enum BranchesCommand {
+    /// Every pushed branch that is neither in the base nor in an open train: head, last commit date, owner (the worktree's lock note)
+    /// and whether the head has a green pre-push pass record (or, with `--trials`, a green trial). Reads the remote-tracking refs with one
+    /// `git for-each-ref` (plus one per open train); never fetches (run `git fetch origin` first). `merge ready-check` prints the
+    /// finished ones as candidates and the stale ones with a keep-or-drop line at the train's cut-off.
+    Open(BranchesOpenArgs),
+}
+
+#[derive(Args)]
+struct BranchesOpenArgs {
+    /// The repository root (default: the folder containing .git, found from the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// What "in main" means.
+    #[arg(long, default_value = "origin/main")]
+    base: String,
+    /// Also ask for a green trial of each branch without a pass record (one request per branch; needs the CI server).
+    #[arg(long)]
+    trials: bool,
+}
+
 #[derive(Args)]
 struct ReadyCheckArgs {
     /// The queued branches (a local branch, else the remote's copy, as `merge member` finds it).
@@ -712,6 +739,10 @@ enum CiCommand {
     /// For each failed test of a finished run: NEW, ALREADY FAILING ON MAIN (the last main run of the same workflow) or FLAKY (its
     /// flake history). UNKNOWN when nothing proves either way. Read-only: it never quarantines or marks anything green (ER-12).
     Triage(ci_runs::TriageArgs),
+    /// Fetches the Playwright trace and error context of a test's failed tries from a run's results artifacts (`<app>-<leg>-results-<n>`, the
+    /// ui job's `e2e-webkit-results`) into `--out`, with the `npx playwright show-trace` line for each (user decision 389). Read-only; the token is
+    /// never printed. Exit 0 files written, 6 not measured (no trace artifact, none holds the test, the server unreadable).
+    Trace(ci_runs::TraceArgs),
     /// Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names
     /// replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one.
     RecordFixture(ci_runs::RecordArgs),
@@ -931,6 +962,19 @@ enum GatesCommand {
     /// The register entries whose review_by is within --days of today or has passed (id, owner, review_by, days left, whether the next
     /// move needs `approved: user`; use --json). Exit 0 when there are none, 5 when some are listed. The land-train skill runs it first.
     Due(GatesDueArgs),
+    /// The register entries whose review_by is within a week (user decisions 298 and 406); `--file` adds those not filed yet to
+    /// docs/lessons.md, once per entry and date: a land-train step after the landing. Without `--file` it writes nothing.
+    ReviewAhead(GatesReviewAheadArgs),
+}
+
+#[derive(Args)]
+struct GatesReviewAheadArgs {
+    /// The repository root (default: the current folder).
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// File the entries not filed yet in docs/lessons.md.
+    #[arg(long)]
+    file: bool,
 }
 
 #[derive(Args)]
@@ -1234,6 +1278,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
             command: CiCommand::Triage(a),
         } => ci_runs::triage(&a),
         Command::Ci {
+            command: CiCommand::Trace(a),
+        } => ci_runs::trace_cmd(&a),
+        Command::Ci {
             command: CiCommand::TestCost(a),
         } => ci_runs::test_cost(&a),
         Command::Ci {
@@ -1400,6 +1447,10 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
         Command::Gates {
             command: GatesCommand::Due(a),
         } => gates::command::due(a.root.as_deref(), &a.base, a.days, gates::register::Date::today()),
+        Command::Gates {
+            command: GatesCommand::ReviewAhead(a),
+        } => crate::repo_root::repo_root(a.root.as_deref())
+            .and_then(|root| gates::review_ahead::command(&root, a.file, gates::register::Date::today())),
         Command::Check {
             command:
                 CheckCommand::Run {
@@ -1489,6 +1540,9 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 relands: &a.reland,
             },
         ),
+        Command::Branches {
+            command: BranchesCommand::Open(a),
+        } => merge_check::branches_open::command(a.root.as_deref(), &a.base, a.trials, pre_push::open_records::pass_record),
         Command::Merge {
             command: MergeCommand::ReadyCheck(a),
         } => merge_check::ready_check::command(
@@ -1500,6 +1554,7 @@ fn dispatch(command: Command) -> Result<Report, CliError> {
                 priority: a.priority,
                 max: &a.max,
                 trial_max: &a.trial_max,
+                records: pre_push::open_records::pass_record,
             },
         ),
         Command::Merge {

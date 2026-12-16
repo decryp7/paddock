@@ -33,6 +33,7 @@ pub mod scratch;
 #[cfg(test)]
 mod tests;
 
+use super::branches_open;
 use super::member_rule54::{self, Look, Reach};
 use super::short;
 use super::static_rows::{self, StaticGates, Step};
@@ -43,7 +44,7 @@ use crate::worktree::git::Repo;
 use crate::worktree::ops;
 use paddock_cli::{CliError, Exit, Report};
 use scratch::Lane;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -126,16 +127,20 @@ pub struct Item {
     pub stale_local: Option<String>,
     /// What it came to.
     pub verdict: Verdict,
-    /// The apps whose apps-on trial this run starts for it (decision 387): set only for a branch that reaches release apps and has no
-    /// trial of its head at all.
-    pub start_trial: Option<Vec<String>>,
+    /// The trials this run starts for it, each a workflow and the apps it switches on (decision 387; decision 405: an app whose whole
+    /// CI is its own workflow has its trial there): set only for a branch that reaches release apps and has no trial of its head in
+    /// that workflow at all.
+    pub start_trial: Option<Starts>,
 }
+
+/// The trials to start for a branch: each a workflow and the apps it switches on (decision 405).
+pub type Starts = Vec<(String, Vec<String>)>;
 
 /// Starts the apps-on trial of a pushed branch (decision 387): the one function `merge sync-member` dispatches its trial through
 /// ([`super::trial_dispatch::start`]), so a trial made here and one made there are the same command.
 pub trait TrialStarter {
-    /// `ci dispatch ci.yml --trial <branch> --onto origin/main --activate <apps>`; the run id, or why it was not started.
-    fn start(&self, root: &Path, branch: &str, apps: &[String]) -> Result<u64, String>;
+    /// `ci dispatch <workflow> --trial <branch> --onto origin/main --activate <apps>`; the run id, or why it was not started.
+    fn start(&self, root: &Path, branch: &str, workflow: &str, apps: &[String]) -> Result<u64, String>;
 }
 
 /// The real starter: the dispatch child of `sync-member`, through its runner-busy wait, at most `max` (`--trial-max`).
@@ -145,7 +150,7 @@ pub struct RealStarter<'a> {
 }
 
 impl TrialStarter for RealStarter<'_> {
-    fn start(&self, root: &Path, branch: &str, apps: &[String]) -> Result<u64, String> {
+    fn start(&self, root: &Path, branch: &str, workflow: &str, apps: &[String]) -> Result<u64, String> {
         let dir = super::trial_dispatch::trial_dir(root)?;
         let step = super::trial_dispatch::start(
             &super::trial_dispatch::Real,
@@ -155,6 +160,7 @@ impl TrialStarter for RealStarter<'_> {
             "origin/main",
             self.max,
             &super::trial_dispatch::Extra {
+                workflow,
                 relands: &[],
                 activate: apps,
             },
@@ -235,6 +241,8 @@ pub struct Options<'a> {
     pub max: &'a str,
     /// `--trial-max`: the longest a trial's dispatch waits for a busy runner.
     pub trial_max: &'a str,
+    /// The pre-push record reader the open-branches list uses (`pre_push::open_records::pass_record`; this layer cannot use `pre_push`).
+    pub records: branches_open::PassRecord,
 }
 
 /// The branch names of a list file: the first word of each line; blank lines and `#` comments are skipped.
@@ -305,6 +313,39 @@ pub fn command(root: Option<&Path>, opts: &Options) -> Result<Report, CliError> 
         },
     )
     .map(|(report, _)| report)
+    .map(|mut report| {
+        // The train's cut-off (user decision 423): the finished branches no train named are offered, the stale ones get a keep-or-drop line.
+        // Read once, after the run; a list that cannot be read is said, never skipped silently (ER-33). Branches named on this run are
+        // already offered.
+        let at = |names: &[String]| {
+            let real = branches_open::Real {
+                root: &repo_root,
+                trials: false,
+                records: opts.records,
+            };
+            branches_open::open_branches(&real, opts.base, crate::worktree::note::now_secs(), false)
+                .map(|o| o.into_iter().filter(|b| !names.contains(&b.name)).collect::<Vec<_>>())
+        };
+        match at(&names) {
+            Ok(open) => {
+                let lines = branches_open::cutoff_lines(&open);
+                if !lines.is_empty() {
+                    report.text.push_str("\nOpen branches no train has (`./dev branches open`):\n");
+                    report.text.push_str(&lines.join("\n"));
+                }
+                if let Value::Object(o) = &mut report.data {
+                    o.insert(
+                        "openBranches".into(),
+                        json!(open.iter().map(branches_open::line).collect::<Vec<_>>()),
+                    );
+                }
+            }
+            Err(e) => report
+                .text
+                .push_str(&format!("\n::warning::merge ready-check: the open branches NOT MEASURED: {e}")),
+        }
+        report
+    })
 }
 
 /// [`run_with`] with no starter, no wait and no lines: the behaviour before decisions 386 and 387.
@@ -465,23 +506,34 @@ fn run_with(
 /// dispatch that failed is `not measured` with its cause and the command. Never `ok`: the trial is not green yet.
 fn start_trials(cx: &Cx, items: &mut [Item]) {
     let Some(starter) = cx.extras.starter else { return };
-    // per-item: one dispatch per branch that has no trial of its head (the runner takes one run at a time, so they cannot batch)
+    // per-item: one dispatch per branch and workflow with no trial of its head (the runner takes one run at a time, so they cannot batch)
     for item in items.iter_mut() {
-        let Some(apps) = item.start_trial.take() else { continue };
+        let Some(starts) = item.start_trial.take() else { continue };
         if cx.stop.load(Ordering::SeqCst) {
             break;
         }
-        item.verdict = match starter.start(cx.root, &item.branch, &apps) {
-            Ok(id) => not_measured(format!(
-                "waiting: trial {id} ({} switched on); read it with `./dev ci trial-verdict --branch {} --member-sha <head>` or run this again once it ends",
-                apps.join(", "),
+        let mut started = Vec::new();
+        let mut failed = None;
+        for (workflow, apps) in &starts {
+            match starter.start(cx.root, &item.branch, workflow, apps) {
+                Ok(id) => started.push(format!("trial {id} ({} switched on)", apps.join(", "))),
+                Err(why) => {
+                    failed = Some(format!(
+                        "{}: the trial was NOT dispatched: {}. Next: {}",
+                        Reach::needed_line(apps, "no trial of this head ran with them switched on"),
+                        why.trim(),
+                        member_rule54::trial_command_in(workflow, &item.branch, apps)
+                    ));
+                    break;
+                }
+            }
+        }
+        item.verdict = match failed {
+            Some(why) => not_measured(why),
+            None => not_measured(format!(
+                "waiting: {}; read it with `./dev ci trial-verdict --branch {} --member-sha <head>` or run this again once it ends",
+                started.join(", "),
                 item.branch
-            )),
-            Err(why) => not_measured(format!(
-                "{}: the trial was NOT dispatched: {}. Next: {}",
-                Reach::needed_line(&apps, "no trial of this head ran with them switched on"),
-                why.trim(),
-                member_rule54::trial_command(&item.branch, &apps)
             )),
         };
         (cx.extras.say)(&format!("merge ready-check: {}  {}", item.branch, item.verdict.line(cx.base)));
@@ -689,33 +741,56 @@ fn check_branch(cx: &Cx, lane: &Lane, sha: &str, starts: &AtomicUsize) -> Verdic
 /// never `ok`. A branch that conflicts or is red keeps that verdict.
 ///
 /// With a starter (decision 387) a branch that has no trial of its head at all is handed back with the apps to start it for, and a
-/// trial that is running is `waiting: trial <id>`; neither is `ok`.
-fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Verdict, Option<Vec<String>>) {
+/// trial that is running is `waiting: trial <id>`; neither is `ok`. An app whose whole CI is its own workflow (Debrief) is its own part,
+/// whose trial is that workflow's run on the branch (decision 405): started, waited for and read the same way.
+fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Verdict, Option<Starts>) {
     if !matches!(verdict, Verdict::Ok { already_in_base: false }) {
         return (verdict, None);
     }
-    match cx.look.reach(cx.root, name, sha, &[cx.base_sha.to_string()]) {
-        Ok(Reach::Unstarted { apps, why, next }) if cx.extras.starter.is_some() => {
-            let _ = (why, next);
-            (not_measured("waiting: its apps-on trial is about to be dispatched"), Some(apps))
+    let parts = match cx.look.reach(cx.root, name, sha, &[cx.base_sha.to_string()]) {
+        Ok(p) => p,
+        Err(why) => {
+            return (
+                not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
+                None,
+            );
         }
-        Ok(Reach::Unstarted { apps, why, next } | Reach::Needed { apps, why, next }) => {
-            (not_measured(format!("{}. Next: {next}", Reach::needed_line(&apps, &why))), None)
-        }
-        Ok(Reach::Running { run, apps }) => (
-            not_measured(format!(
-                "waiting: trial {} ({} switched on) is still running; run this again once it ends",
+    };
+    // One part per workflow whose trial covers some of the apps (decision 405): a red or unreadable one wins, then the ones to start,
+    // then the running ones; only every part held or not applicable leaves the verdict as it was.
+    let mut needed = None;
+    let mut starts = Vec::new();
+    let mut running = Vec::new();
+    for member_rule54::Part { workflow, reach } in parts {
+        match reach {
+            Reach::Unstarted { apps, .. } if cx.extras.starter.is_some() => starts.push((workflow, apps)),
+            Reach::Unstarted { apps, why, next } | Reach::Needed { apps, why, next } => {
+                needed.get_or_insert_with(|| format!("{}. Next: {next}", Reach::needed_line(&apps, &why)));
+            }
+            Reach::Running { run, apps } => running.push(format!(
+                "trial {} ({} switched on)",
                 run.map_or("(its run is not named yet)".to_string(), |r| r.to_string()),
                 apps.join(", ")
             )),
-            None,
-        ),
-        Ok(Reach::NotApplicable | Reach::Held(_)) => (verdict, None),
-        Err(why) => (
-            not_measured(format!("rule54: the apps the branch reaches could not be read: {why}")),
-            None,
-        ),
+            Reach::NotApplicable | Reach::Held(_) => {}
+        }
     }
+    if let Some(why) = needed {
+        return (not_measured(why), None);
+    }
+    if !starts.is_empty() {
+        return (not_measured("waiting: its apps-on trial is about to be dispatched"), Some(starts));
+    }
+    if !running.is_empty() {
+        return (
+            not_measured(format!(
+                "waiting: {} is still running; run this again once it ends",
+                running.join(", ")
+            )),
+            None,
+        );
+    }
+    (verdict, None)
 }
 
 fn not_measured(why: impl std::fmt::Display) -> Verdict {

@@ -35,7 +35,13 @@ reduced to `[A-Za-z0-9._-]`). It prints `<agent> run log <path>` when the comman
 find it (docs/dev-setup.md, "Where things live"): `PADDOCK_DEV_TARGETS`, else the parent of `git config paddock.worktreeRoot`, else of
 `PADDOCK_WORKTREE_ROOT` (`capture::dev_targets_of`, a registered copy of `tools/paddock-dev/src/places.rs`; `./dev throttle` passes
 the folder it derives). With none, the logs go to `<lock folder>/runs`. A log that cannot be written is said, and the run goes on with the
-terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run, nothing parsed.
+terminal only. This is ADR 0090's captured tool output in its minimal form: a whole capture of each run.
+
+**The final record (user decision 422).** When the command ends, throttle writes one JSON line as the very last line of the log, once:
+`{"throttle":"run-end","v":1,"exit":<code>,"seconds":<s>,"state":"ran|hung","log":"<this log's path>"}`
+(`capture::RunEnd`). `capture::read_end(tail, log)` is its one reader: only the last non-empty line counts, and only a version-1 record that
+names this very log, so queue lines that look like an ending and a nested run's record copied into the log are never an end. `./dev wait
+--run <log>` waits for it.
 
 The run logs are a shared cache (ER-51): **owner** throttle, which writes and removes only names of its own shape; **size** at most 128 MiB
 a log (the rest still reaches the terminal, and the log says where it stopped) and the newest 20 logs per agent; **eviction** at the
@@ -112,20 +118,28 @@ every machine (the runner and every agent's cached binary) to this one together;
 `THROTTLE_SLOTS` (or `--slots N`) is the most steps that may run together: `auto` (the default) is a step per 4 cores and at most 2
 (`MAX_AUTO_SLOTS`: three at once finished fewer push-gate rows per hour than two), a number is that maximum (never above 2: no limit is
 measured beyond it), 1 is one at a time. How many run at a moment
-is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 2026-11-25: several slots when the machine is idle
-enough, one otherwise):
+is `gate::allowed_slots`, read by the head of the queue on every poll (user decision 420, 2026-12-14: the slots follow what is free now;
+until then the 5-minute load decided, and it held a second slot closed on a half idle machine, docs/benchmarks.md, "The second slot follows
+the 5-minute load"):
 
-- the **5-minute load**: 2 under `SLOT_LOAD_SHARE[0]` (0.85) of the cores (11.9 on the 14-core Mac), else 1 (`gate.rs`, the one place they
-  are decided; the numbers come from the measurement in docs/benchmarks.md, "Concurrent push-gate test rows on the shared Mac"). The
-  count is of all steps running, throttle's own included: their load is in the average;
+- the **free cores now**: the steps running always keep their slots, and one more opens for each `cpus / 2` cores idle (7 of 14: the
+  share a step gets when two run, ER-48), at most 2 in all (`MAX_AUTO_SLOTS`). `cpus x idle` is read from the CPU idle share, as the lower
+  of this poll's reading and the previous poll's: **two quiet samples a poll apart** open a second slot, one does not, and a first poll with
+  no earlier reading opens nothing (`Pressure::idle_prev`; the first slot has no such wait);
+- the **reservation**: a step admitted less than `RAMP_SECS` (20 s) ago has not filled its cores yet, so its `cpus / 2` are taken off the
+  free cores (`Pressure::recent_steps`); two big starts one poll apart do not both see an idle machine;
+- the **5-minute load as a brake only**: at `LOAD5_BRAKE_SHARE` (2.0) times the cores or more nothing opens, whatever one idle reading says;
 - the **memory available** (free plus reclaimable) after a reserve of 2 GiB, 3 GiB a step (`MEMORY_RESERVE_MB`, `MEMORY_PER_SLOT_MB`): a
-  second step is refused when it would not fit. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked acceptable
-  (ER-24). The first step always runs;
-- one while a container run is going (it runs alone), and one when the load or the memory is unknown (Windows has no load average).
-  Unknown is never read as plenty (ER-33).
+  second step is refused when it would not fit, as before. On 2026-11-22 free memory fell to about 1 GB while load and CPU still looked
+  acceptable (ER-24). The first step always runs;
+- one while a container run is going (it runs alone), and one when the idle share, the load or the memory is unknown (Windows has no load
+  average). Unknown is never read as plenty (ER-33), and never takes a slot from a step that runs.
+
+`cargo run -p paddock-throttle --example replay -- <log>` replays a recorded log against this rule (the `replay` module): the predicted
+waits are in docs/benchmarks.md, "Free-core admission: replay of 2026-12-14".
 
 Common practice: Bazel's `--local_resources` / `--jobs` and the cargo and make jobservers admit work by a resource budget (cores, RAM), not by one
-step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the 5-minute load and a memory budget.
+step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the free cores, a reservation, a load brake and a memory budget.
 
 **Each step's threads (ER-48).** A step admitted while `n` steps may run gets `1/n` of the cores (`gate::step_threads`):
 `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` = `cores / n` (all of them for a step alone), `CARGO_BUILD_JOBS` = that, at most 2 (the
