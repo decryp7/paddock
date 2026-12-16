@@ -189,7 +189,7 @@ pub const DECLARED: &[Decl] = &[
     d("PADDOCK_RELEASE_NODE_MODULES", Path, Handoff, None, "The release job's node_modules folder."),
     d("PADDOCK_RELEASE_TARGET", Path, Handoff, None, "The release job's build folder."),
     d("PADDOCK_RELEASE_TAURI_TOOLS", Path, Handoff, None, "The release job's Tauri tools folder."),
-    d("PADDOCK_RUNNER_HEALTH_TOKEN", Sec, Machine, None, "The runner-health probe's own Gitea token (read:admin and read:repository only, kept in the login Keychain and handed to the probe by the LaunchAgent's shell; never the agents' GITEA_TOKEN)"),
+    d("PADDOCK_RUNNER_HEALTH_TOKEN", Sec, Sc, None, "The runner-health probe's own Gitea token (read:admin and read:repository only, kept in the login Keychain and handed to the probe by the LaunchAgent's shell; never the agents' GITEA_TOKEN)"),
     d("PADDOCK_RUN_ATTEMPT", Number, Handoff, None, "The attempt number of the CI run a test-cache record belongs to."),
     d("PADDOCK_S3_GUARD_LOG", Path, Handoff, None, "The S3 timeout guard's log file."),
     d("PADDOCK_S3_GUARD_PORT", Number, Handoff, None, "The port of the S3 timeout guard on 127.0.0.1."),
