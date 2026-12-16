@@ -1129,14 +1129,15 @@ Options:
 === ci nightly-ack
 Records the fix branch of a red job of the newest scheduled nightly on main (or `--run`), in the repository's state folder: a red nightly holds trains' landings until each red job has one or a later nightly is green (user decision 359). The branch must be pushed. Exit 0 recorded, 5 refused (not a red job), 6 the nightly could not be read
 
-Usage: dev ci nightly-ack [OPTIONS] --fix-branch <FIX_BRANCH> <JOB>
+Usage: dev ci nightly-ack [OPTIONS] <JOB>
 
 Arguments:
   <JOB>  The red job, as the nightly run names it (quote it: `"crate (windows-latest)"`)
 
 Options:
-      --fix-branch <FIX_BRANCH>  The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing)
+      --fix-branch <FIX_BRANCH>  The pushed branch that fixes it (`refs/remotes/origin/<branch>` must exist: run `git fetch origin` after pushing). Its commit is what is recorded; the hold is lifted for the job until that commit is on main, and counts the job fixed then
       --json                     Write exactly one JSON object to standard output (errors included)
+      --commit <COMMIT>          The fix's commit, for a fix that already landed and whose branch is gone (or to pin a branch's commit): the hold counts the job fixed once this commit is an ancestor of `origin/main`
       --run <RUN>                The nightly run (default: the newest finished scheduled nightly on main)
       --repo <REPO>              The repository [default: decryp7/paddock]
       --server <SERVER>          The Gitea server [default: https://dev.decryptology.net]
