@@ -170,7 +170,7 @@ impl Notice {
             Notice::InfraServer { run, jobs } => (
                 "Paddock: CI server fault, run rerun".into(),
                 format!(
-                    "Run {run} failed only on infra: server ({}): rule 54 reruns the whole run once. If it fails again, check Gitea and the NAS.",
+                    "Run {run} failed only on infra faults ({}): rule 54 reruns its failed jobs once (the whole run for the plan's missing outputs). If it fails again, check Gitea and the NAS.",
                     jobs.join(", ")
                 ),
             ),

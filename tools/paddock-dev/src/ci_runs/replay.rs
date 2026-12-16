@@ -559,12 +559,12 @@ const SHAPES: &[Shape] = &[
         run: 10237,
         asking: None,
         touched: Touch::Nothing,
-        on_scope: V::NotMeasured("ended without its summary"),
+        on_scope: V::Red(Some(10237), "infra: runner runner-3 lost"),
         on_line: V::Red(None, "plan verdict: complete="),
-        on_landing: V::NotMeasured("ended without its summary"),
+        on_landing: V::Red(Some(10237), "infra: runner runner-3 lost"),
         reuse: None,
         trial: None,
-        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the verdict readers grade it as before (a cut nextest log is not measured); the rule 54 reader calls it `infra: server` from the log alone (the runners API is no longer read)",
+        why: "a train's full run whose `app spotter (windows-latest)` job lost its runner mid-run (user decision 393): the log stops inside the test step, every later step is `failure`, no result record was uploaded, and the server lists the runner as offline; the red names the runner (`runners.json` is the fake runners API)",
     },
     Shape {
         name: "gitea-state-log-succeeded",
@@ -585,11 +585,11 @@ const SHAPES: &[Shape] = &[
         run: 10144,
         asking: None,
         touched: Touch::Nothing,
-        on_scope: V::NotMeasured("infra: server"),
+        on_scope: V::NotMeasured("Gitea state disagrees with the log"),
         on_line: V::Red(None, "plan verdict: complete="),
-        on_landing: V::NotMeasured("infra: server"),
+        on_landing: V::NotMeasured("Gitea state disagrees with the log"),
         reuse: None,
-        trial: Some(T::NotMeasured("infra: server")),
+        trial: Some(T::NotMeasured("Gitea state disagrees with the log")),
         why: "a member's trial whose `app dyno (ubuntu-latest, e2e-1)` Gitea marked failed with no log and every step 'failed' in the same second (nothing ran) and no result record (user decision 388): not measured, never a pass, the next step one rerun of that job alone",
     },
 ];
@@ -989,31 +989,34 @@ const INFRA_SHAPES: &[InfraShape] = &[
     InfraShape {
         name: "runner-lost",
         run: 10237,
-        failed: &[("app spotter (windows-latest)", "infra: server")],
-        why: "case of the one rule (decision 438): the runner went away, the log stops inside the test step with no failure line",
+        failed: &[("app spotter (windows-latest)", "infra: runner runner-3 lost")],
+        why: "positive evidence (decisions 393 and 503): the log stops inside the test step with no failure line and `runners.json` lists the job's runner offline; with the runner online, unlisted or unreadable the same log is real (`a_cut_log_on_an_online_or_unknown_runner_is_real_never_rerun`)",
     },
     InfraShape {
         name: "teardown-stall",
         run: 9837,
-        failed: &[("ui (", "infra: server")],
-        why: "case of the one rule: every step passed and the log ends at the container clean-up",
+        failed: &[("ui (", "real")],
+        why: "decision 503 (revising 289 and 438): every step passed and the log ends at the container clean-up, but nothing in it is positive evidence of a server fault (the runner is not listed offline, no artifact-service error, the job started), so it stays real and is never rerun",
     },
     InfraShape {
         name: "gitea-state-log-succeeded",
         run: 10149,
-        failed: &[("crate (ubuntu-latest, 1/3)", "infra: server")],
-        why: "case of the one rule: the log ran clean to `Job succeeded` and Gitea closed steps as failed minutes later",
+        failed: &[("crate (ubuntu-latest, 1/3)", "real")],
+        why: "decision 503: the log ran clean to `Job succeeded` and Gitea closed steps as failed minutes later; no positive evidence for the rule, so rule 54 does not rerun it (the verdict readers still prove it green from a result record, decision 388)",
     },
     InfraShape {
         name: "gitea-state-no-log",
         run: 10144,
-        failed: &[("app dyno (ubuntu-latest, e2e-1)", "infra: server")],
-        why: "case of the one rule: no log and every step took no time (nothing ran)",
+        failed: &[("app dyno (ubuntu-latest, e2e-1)", "infra: the job never started")],
+        why: "positive evidence (decision 503): no log and every step took no time, the job never started; rerun as the run's failed jobs",
     },
     InfraShape {
         name: "infra-storage-createartifact",
         run: 10398,
-        failed: &[("rust tests", "infra: server"), ("end-to-end (shard 3/4)", "real")],
+        failed: &[
+            ("rust tests", "infra: the artifact service failed"),
+            ("end-to-end (shard 3/4)", "real"),
+        ],
         why: "debrief rule 54 on train bq (2026-12-15, NAS disk rebuild): `rust tests` passed its tests and failed only at `Test report (JUnit)`, whose action's CreateArtifact timed out five times (a step not named like an upload); beside it the e2e shard failed for real (the live-tail FLAKY), which no rerun of the storage fault explains",
     },
     InfraShape {
@@ -1025,23 +1028,24 @@ const INFRA_SHAPES: &[InfraShape] = &[
     InfraShape {
         name: "infra-matrix-outputs",
         run: 10400,
-        failed: &[("app ${{ matrix.app }}", "infra: server")],
+        failed: &[("app ${{ matrix.app }}", "infra: the plan's outputs are missing")],
         why: "pitwall-release's gates on train bq: the plan job succeeded at 15:14:19Z and the matrix job `app ${{ matrix.app }} (...)` failed at the same second with no runner, no step, no log and an epoch start (Gitea expanded the deferred matrix from outputs that were not all stored yet); `gates`, the caller, fails with it and is not a job of its own",
     },
 ];
 
-/// Decision 438: the verdict readers and rule 54 give one answer for a server fault. For each recorded shape of Gitea's state against its
-/// log, rule 54 reads `infra: server`; the verdict reader (`job_record::lost_report`) either names exactly that fault with the same next step
-/// (a whole-run rerun, never a pass) or, when the job's own result record proves it green (run 10149, decision 172), proves the report lost.
+/// Decisions 388 and 503: the verdict readers and rule 54 on the recorded shapes of Gitea's state against its log. Run 10149 (a log that ran
+/// clean to `Job succeeded`) is real for rule 54, which asks for positive evidence, and the verdict reader proves it green from the job's own
+/// result record (decision 172). Run 10144 (no log, nothing ran) never started: rule 54 reruns the failed jobs, and the verdict reader
+/// reports the same job as not measured, never a pass, with a rerun as its next step.
 #[test]
-fn the_verdict_readers_and_rule_54_give_the_same_answer_for_each_recorded_server_fault() {
+fn the_verdict_readers_and_rule_54_agree_on_each_recorded_state_mismatch() {
     use super::job_record::{Lost, lost_report};
-    for (name, run, named) in [("gitea-state-log-succeeded", 10149u64, false), ("gitea-state-no-log", 10144, true)] {
+    for (name, run, never_started) in [("gitea-state-log-succeeded", 10149u64, false), ("gitea-state-no-log", 10144, true)] {
         let mut f = serve(name);
         let read = super::rule54::read_run(&mut client(&mut f), run).unwrap();
         assert_eq!(read.failed.len(), 1, "{name}: {:?}", read.failed);
         let fault = read.failed[0].fault.to_string();
-        assert!(fault.starts_with("infra: server"), "{name}: {fault}");
+        assert_eq!(fault.starts_with("infra:"), never_started, "{name}: {fault}");
         let (info, job, log) = {
             let mut c = client(&mut f);
             let info = c.run(run).unwrap().unwrap();
@@ -1056,12 +1060,8 @@ fn the_verdict_readers_and_rule_54_give_the_same_answer_for_each_recorded_server
             (info, job, log)
         };
         let l = lost_report(&mut client(&mut f), &info, info.run_attempt.max(1), &job, log.as_deref());
-        match (&l, named) {
-            (Some(Lost::NotMeasured(w)), true) => {
-                assert!(w.starts_with(&fault), "{name}: the reader names `{fault}`: {w}");
-                assert!(w.contains("rerun the whole run once"), "{name}: {w}");
-                assert!(!w.contains("alone"), "{name}: no per-job rerun is named: {w}");
-            }
+        match (&l, never_started) {
+            (Some(Lost::NotMeasured(w)), true) => assert!(w.contains("rerun"), "{name}: {w}"),
             (Some(Lost::Proven(note)), false) => assert!(note.contains("report lost"), "{name}: {note}"),
             other => panic!("{name}: {other:?}"),
         }
@@ -1757,40 +1757,50 @@ const CLASSIFIED: &[(&str, u64, &str, &str)] = &[
     ("first-error-compile-error", 9846, "app pitcrew (windows-latest)", "real"),
     ("flaky-ci-header-reach", 9503, "crate (windows-latest)", "real"),
     ("flaky-noncargo-reach", 9329, "crate (windows-latest)", "real"),
-    ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)", "infra: server"),
-    ("gitea-state-no-log", 10144, "app dyno (ubuntu-latest, e2e-1)", "infra: server"),
+    ("gitea-state-log-succeeded", 10149, "crate (ubuntu-latest, 1/3)", "real"),
+    (
+        "gitea-state-no-log",
+        10144,
+        "app dyno (ubuntu-latest, e2e-1)",
+        "infra: the job never started",
+    ),
     ("infra-exit-beside-upload-timeout", 10398, "rust tests", "real"),
     (
         "infra-matrix-outputs",
         10400,
         "app ${{ matrix.app }} (${{ matrix.os }}${{ matrix.e2e_leg != '' && format(', {0}', matrix.e2e_leg) || '' }})",
-        "infra: server",
+        "infra: the plan's outputs are missing",
     ),
-    ("infra-storage-createartifact", 10398, "rust tests", "infra: server"),
+    (
+        "infra-storage-createartifact",
+        10398,
+        "rust tests",
+        "infra: the artifact service failed",
+    ),
     ("infra-storage-createartifact", 10398, "end-to-end (shard 3/4)", "real"),
     (
         "lost-log-quick-failed",
         9502,
         "quick checks (C99, audit, heavy tool)",
-        "infra: server",
+        "infra: the job never started",
     ),
     (
         "lost-log-record-all-passed",
         9502,
         "quick checks (C99, audit, heavy tool)",
-        "infra: server",
+        "infra: the job never started",
     ),
     (
         "lost-log-record-step-failed",
         9502,
         "quick checks (C99, audit, heavy tool)",
-        "infra: server",
+        "infra: the job never started",
     ),
     (
         "lost-report-ui-failed",
         9501,
         "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)",
-        "infra: server",
+        "real",
     ),
     ("lost-report-ui-failed", 9501, "paddock-dev (windows-latest)", "real"),
     ("nightly", 9103, "installers verdict (the nightly built them, or it fails)", "real"),
@@ -1813,20 +1823,20 @@ const CLASSIFIED: &[(&str, u64, &str, &str)] = &[
     ),
     ("nightly-red-scheduled", 10023, "quick checks (C99, audit, heavy tool)", "real"),
     ("red-one-flaky", 9168, "crate (windows-latest)", "real"),
-    ("runner-lost", 10237, "app spotter (windows-latest)", "infra: server"),
+    ("runner-lost", 10237, "app spotter (windows-latest)", "infra: runner runner-3 lost"),
     (
         "runner-lost-disk-access",
         10366,
         "real-app smoke (macos-latest)",
         "infra: runner lost disk access",
     ),
-    ("teardown-stall", 9795, "paddock-dev (ubuntu-latest, 2/3)", "infra: server"),
+    ("teardown-stall", 9795, "paddock-dev (ubuntu-latest, 2/3)", "real"),
     ("teardown-stall", 9795, "paddock-dev (windows-latest)", "real"),
     (
         "teardown-stall",
         9837,
         "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)",
-        "infra: server",
+        "real",
     ),
     ("trial-flaky-dyno-windows", 10218, "app dyno (windows-latest)", "real"),
     ("trial-flaky-spotter-render", 10216, "app spotter (windows-latest)", "real"),
@@ -1857,6 +1867,7 @@ fn classified_failed_jobs() -> Vec<(String, u64, String, String)> {
             }
             let mut f = serve(&folder);
             let mut c = client(&mut f);
+            let mut classifier = super::infra::Classifier::default();
             let Ok(Some(jobs)) = c.timed_jobs(run) else { continue };
             // per-item: one log per failed job of a recording (a test over fixtures, no server)
             for j in jobs
@@ -1864,7 +1875,7 @@ fn classified_failed_jobs() -> Vec<(String, u64, String, String)> {
                 .filter(|j| j.outcome == crate::job_outcome::JobOutcome::Failed && !j.is_caller())
             {
                 let log = c.log(j.id).unwrap();
-                let fault = super::infra::classify(j, log.as_deref()).to_string();
+                let fault = classifier.classify(&mut c, j, log.as_deref()).to_string();
                 let kind = fault.split(" (").next().unwrap_or_default().to_string();
                 out.push((folder.clone(), run, j.name.clone(), kind));
             }

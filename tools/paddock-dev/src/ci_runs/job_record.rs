@@ -284,7 +284,7 @@ pub fn steps_proof(job: &TimedJob) -> Result<(), String> {
 /// The record is asked for when the log is missing (run 9502), when the log and the step records agree that every step passed (run 9501),
 /// and when the log runs clean to `Job succeeded` against failing steps in the server's records (runs 10149 and 9280: Gitea's state
 /// disagrees with the log, [`super::infra::state_mismatch`]; user decision 388 (2026-12-12) over 137, which had called 9280's failure
-/// real; named `infra: server` with a whole-run rerun, decision 438, as `ci rule54` names it). `log` is the job's log, `None` when the server has none.
+/// real). `log` is the job's log, `None` when the server has none.
 pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &TimedJob, log: Option<&str>) -> Option<Lost> {
     // Gitea's state disagreeing with the job's log (user decision 388): a log that ends `Job succeeded` with no failed step, a skipped
     // conditional step beside it (run 10149), is asked for its record too, and a job with no record is named as that shape.
@@ -299,9 +299,9 @@ pub fn lost_report(client: &mut Client, run: &RunInfo, attempt: u64, job: &Timed
     let unproven = |record: String| {
         if mismatch {
             format!(
-                "{}: job {name:?} (job {}) is marked failed and {log_says}, and {record}; next: rerun the whole run once, its plan job included \
-                 (Gitea's `rerun` of run {}: `./dev ci rule54` does it for a release run, the integrator for a train), then read its new attempt",
-                super::infra::Fault::Infra(super::infra::SERVER_WHAT),
+                "{}: job {name:?} (job {}) is marked failed and {log_says}, and {record}; next: rerun that job alone once (Gitea's per-job rerun \
+                 of run {}: `./dev ci rule54` does it for a release run, the integrator for a train), then read its new attempt",
+                super::infra::STATE_MISMATCH_WHAT,
                 job.id,
                 run.id
             )
@@ -709,7 +709,7 @@ mod tests {
         let mut f = Fake::default();
         let l = lost_report(&mut client(&mut f), &run_info(), 1, &job, Some(log));
         assert!(
-            matches!(&l, Some(Lost::NotMeasured(w)) if w.starts_with("infra: server") && w.contains("rerun the whole run once")),
+            matches!(&l, Some(Lost::NotMeasured(w)) if w.starts_with(super::super::infra::STATE_MISMATCH_WHAT) && w.contains("rerun that job alone")),
             "{l:?}"
         );
     }

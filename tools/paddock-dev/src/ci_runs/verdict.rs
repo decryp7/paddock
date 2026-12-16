@@ -216,7 +216,7 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                                 "run {}: job {:?}, attempt {n}: {}; its rerun in attempt {} passed",
                                 run.id,
                                 j.name,
-                                super::infra::Fault::Infra(super::infra::SERVER_WHAT),
+                                super::infra::STATE_MISMATCH_WHAT,
                                 run.run_attempt
                             )),
                             Ok(_) => return Earlier::Unknown(format!("attempt {n}: {why}")),
@@ -1853,19 +1853,20 @@ mod tests {
         assert_eq!(ask(&mut f), Verdict::Green { run: 5 });
         let notes = green::take_notices();
         assert!(
-            notes
-                .iter()
-                .any(|n| n.contains("\"ui\"") && n.contains("attempt 1") && n.contains("infra: server") && n.contains("attempt 2 passed")),
+            notes.iter().any(|n| n.contains("\"ui\"")
+                && n.contains("attempt 1")
+                && n.contains(super::super::infra::STATE_MISMATCH_WHAT)
+                && n.contains("attempt 2 passed")),
             "{notes:?}"
         );
         // Positive control (ER-33): without that job passing in the later attempt it is not measured, named as the mismatch with the
-        // whole-run rerun as the next step, never a pass.
+        // rerun of that job alone as the next step, never a pass.
         for later in [json!(null), json!({"id": 12, "name": "ui", "conclusion": "skipped", "steps": []})] {
             let mut f = rerun_of_ui(never_ran_job(11), None);
             deciding(&mut f, later.clone());
             let v = ask(&mut f);
             assert!(
-                matches!(&v, Verdict::NotMeasured(w) if w.contains("infra: server") && w.contains("rerun the whole run once")),
+                matches!(&v, Verdict::NotMeasured(w) if w.contains(super::super::infra::STATE_MISMATCH_WHAT) && w.contains("rerun that job alone")),
                 "{later}: {v:?}"
             );
         }

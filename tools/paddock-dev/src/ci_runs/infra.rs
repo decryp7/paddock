@@ -1,27 +1,26 @@
-//! Whether a failed CI job failed because of the infrastructure, not the code: the one rule (ER-21, ER-33; user decision 438, 2026-12-16)
-//! that `ci rule54` reruns on (once, never more) and `ci triage` names. It replaced five recognisers of single faults (the artifact upload
-//! timeout of runs 10396 and 10398, the runner's teardown stall of run 9795, Gitea's state against the log of run 10149, a lost runner of run
-//! 10237 and the matrix Gitea never expanded of run 10400): each was a message to match, and the next fault would have been a sixth.
+//! Whether a failed CI job failed because of the infrastructure, not the code: the one rule (ER-21, ER-33) that `ci rule54` reruns on
+//! (once, never more) and `ci triage` names. User decision 503 (2026-12-17) revised decision 438: a fault is infra only on **positive
+//! evidence**, never because nothing shows the job's own work failing, so a hang or a crash of the job itself stays red. The evidence is:
 //!
-//! **`infra: server`** is defined by the *absence* of evidence that the job's own work failed, never by a message. A failed job that is
-//! no caller of a reusable workflow is `infra: server` when
+//! 1. **the job never started** ([`NEVER_STARTED_WHAT`]): it lists no step, or every step started and ended in the same second, and it has
+//!    no log (run 10144's `app dyno (ubuntu-latest, e2e-1)`); rerun as the run's failed jobs;
+//! 2. **the plan's outputs are missing** ([`PLAN_OUTPUTS_WHAT`]): a matrix job whose name still holds its template (`${{ matrix.app }}`),
+//!    never expanded (run 10400), the one shape that is rerun as the whole run, its plan job included, because a rerun of only the failed
+//!    jobs cannot recover outputs Gitea lost;
+//! 3. **the artifact service failed** ([`UPLOAD_WHAT`]): a failed step of the job has a failed request to the artifact service in its own
+//!    part of the log (runs 10396 and 10398, `Request timeout: .../ArtifactService/CreateArtifact`) and the job has no failure of its own
+//!    ([`own_failure`]: a failing test, an error annotation of its own, or a runner exit line outside the server steps' spans); rerun as the
+//!    failed jobs;
+//! 4. **the runner is listed offline** ([`Fault::RunnerLost`], decision 393): the job had a runner, its log is cut (no end line, no
+//!    failure line, no result record) and the server lists that runner as offline now ([`runner_lost`]); a runner that is online, or one
+//!    the server cannot be asked about, makes the cut log an unknown red (a hang cannot hide, ER-33); rerun as the failed jobs;
+//! 5. **the runner lost its disk access** ([`DISK_ACCESS_WHAT`], decision 421): rerun as that job alone.
 //!
-//! 1. nothing ran: it lists no step, or every step started and ended in the same second, and it has no log; or
-//! 2. its log is there and holds no job-owned failure evidence ([`own_failure`]). The evidence is: a `Failure - <step>` line of a step that
-//!    is not the server's (the runner writes it for post steps), a runner exit line (`Process completed with exit code N`, N not 0) that does not fall inside a server step's own part of the log, a failing or flaky test or spec, or an error
-//!    annotation inside a failed step's own part of the log that is not a failed request to the artifact service. The server's steps are
-//!    the runner's own (`Set up job`, `Complete job`) and a failed step that is an upload or whose own part of the log holds a failed
-//!    request to the artifact service (a step that fails for its own reason, such as an empty bundle, is the job's).
-//!
-//! A job with a log that cannot show the absence (no log but steps that took time, an empty log) is [`Fault::Real`]: unknown is never
-//! infra (decision 433, fail closed). A failed test, a step with its own error, a flaky test (ER-12 makes it red on purpose) stay real.
-//! The fault is rerun once as the whole run with its plan job (`POST .../runs/<run>/rerun`), because a rerun of only the failed jobs cannot
-//! recover plan outputs Gitea lost (run 10400); it is never a pass.
-//!
-//! Not part of the rule: [`state_mismatch`] stays for the verdict readers (decisions 172 and 388: a result record that shows every step
-//! passed proves the job green) and [`follows`] for a job that only reports another job's failure (decision 305).
+//! A reusable workflow's caller is no job of its own. A failed test, a step with its own error, a flaky test (ER-12 makes it red on
+//! purpose) stay real. Not part of the rule: [`state_mismatch`] stays for the verdict readers (decisions 172 and 388: a result record that
+//! shows every step passed proves the job green) and [`follows`] for a job that only reports another job's failure (decision 305).
 
-use super::client::TimedJob;
+use super::client::{RunnerInfo, TimedJob};
 use super::job_record::{LogShows, log_shows};
 use crate::log_text::plain;
 
@@ -36,8 +35,18 @@ pub const VERDICT_STEP: &str = "release-verdict";
 pub const FOLLOW_ON_WHAT: &str =
     "it only reports the failure of another job of the run, which was an infra fault (the release verdict after a failed bundle job)";
 
-/// What the one rule calls its fault.
-pub const SERVER_WHAT: &str = "infra: server (the job has no failed test and no failure of its own: it never ran, ran no step, or failed only in an upload or a runner step)";
+/// What a job that never started is called in a report.
+pub const NEVER_STARTED_WHAT: &str = "infra: the job never started (no log, and no step took any time)";
+
+/// What a matrix job Gitea never expanded is called in a report (run 10400): the plan's outputs it needs were not stored.
+pub const PLAN_OUTPUTS_WHAT: &str = "infra: the plan's outputs are missing (the matrix was never expanded)";
+
+/// What a failed request to the artifact service is called in a report (runs 10396 and 10398).
+pub const UPLOAD_WHAT: &str = "infra: the artifact service failed (an upload or report step's request timed out)";
+
+/// What a job Gitea marked failed against its own log is called in a report (user decision 388): the verdict readers report it as not
+/// measured when no result record proves the job passed, with a rerun of the failed jobs as the next step.
+pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log";
 
 /// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
 /// runner's work root answered `Operation not permitted`. It is a fault of the runner's machine that the job's own log shows, so the one
@@ -85,6 +94,8 @@ pub fn state_mismatch(job: &TimedJob, log: Option<&str>) -> bool {
 pub enum Fault {
     /// The infrastructure, not the code. Holds what was seen.
     Infra(&'static str),
+    /// The job's runner went away mid-run (user decision 393): its log is cut and the server lists the runner as offline. Holds its name.
+    RunnerLost(String),
     /// Anything else, or nothing provable: a real red.
     Real,
 }
@@ -92,13 +103,19 @@ pub enum Fault {
 impl Fault {
     /// Whether the fault is the infrastructure's: what the one rerun applies to (`ci rule54`).
     pub fn is_infra(&self) -> bool {
-        matches!(self, Fault::Infra(_))
+        matches!(self, Fault::Infra(_) | Fault::RunnerLost(_))
     }
 
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the runner of that job lost
-    /// its disk access (user decision 421), not something the whole run's failed jobs share. The server fault is rerun as the whole run.
+    /// its disk access (user decision 421).
     pub fn reruns_alone(&self) -> bool {
         matches!(self, Fault::Infra(DISK_ACCESS_WHAT))
+    }
+
+    /// Whether the fault is the plan's missing outputs, the one fault rerun as the whole run (user decision 503): the plan job's outputs
+    /// are what a rerun of only the failed jobs cannot recover (run 10400).
+    pub fn needs_whole_run(&self) -> bool {
+        matches!(self, Fault::Infra(PLAN_OUTPUTS_WHAT))
     }
 
     /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
@@ -109,8 +126,11 @@ impl Fault {
             Fault::Infra(DISK_ACCESS_WHAT) => Some(format!(
                 "{DISK_ACCESS_WHAT}; next step: re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
             )),
-            Fault::Infra(_) => Some(format!(
+            Fault::Infra(PLAN_OUTPUTS_WHAT) => Some(format!(
                 "{self}; next step: rerun the whole run once, its plan job included (`./dev ci rule54` does this itself)"
+            )),
+            Fault::Infra(_) | Fault::RunnerLost(_) => Some(format!(
+                "{self}; next step: rerun the run's failed jobs once (`./dev ci rule54` does this itself)"
             )),
         }
     }
@@ -122,20 +142,74 @@ impl std::fmt::Display for Fault {
             // Every infra text carries its own `infra:` prefix, never printed twice.
             Fault::Infra(what) if what.starts_with("infra:") => f.write_str(what),
             Fault::Infra(what) => write!(f, "infra: {what}"),
+            Fault::RunnerLost(runner) => write!(f, "infra: runner {runner} lost"),
             Fault::Real => f.write_str("real"),
         }
     }
 }
 
-/// The one classification of a failed `job` from its `log` (`None`: the server has none).
+/// The classification of a failed job on what its own records and log show: [`classify_with`] without the server's runner list, so a cut
+/// log is never a lost runner here (the runner is the server's to say).
 pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
+    classify_with(job, log, None)
+}
+
+/// The one classification of a failed `job` from its `log` (`None`: the server has none), and `runners`, the server's list (`None`: it
+/// could not be read, so nothing is taken as lost).
+pub fn classify_with(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Fault {
     if disk_access_lost(log) {
         Fault::Infra(DISK_ACCESS_WHAT)
-    } else if server_fault(job, log) {
-        Fault::Infra(SERVER_WHAT)
+    } else if let Some(what) = server_fault(job, log) {
+        Fault::Infra(what)
     } else {
-        Fault::Real
+        runner_lost(job, log, runners).map_or(Fault::Real, Fault::RunnerLost)
     }
+}
+
+/// The classification of the failed jobs of one read: the server's runners are asked at most once, and only for a job whose log is cut
+/// ([`runner_lost_shape`], read-only, ER-45). Every reader that classifies a run's jobs holds one of these (ER-22).
+#[derive(Default)]
+pub struct Classifier {
+    runners: Option<Option<Vec<RunnerInfo>>>,
+}
+
+impl Classifier {
+    /// The fault of the failed `job` from its `log` (`None`: the server has none).
+    pub fn classify(&mut self, client: &mut super::client::Client, job: &TimedJob, log: Option<&str>) -> Fault {
+        match classify(job, log) {
+            Fault::Real if runner_lost_shape(job, log) => {
+                let list = self.runners.get_or_insert_with(|| client.runners().ok().flatten());
+                classify_with(job, log, list.as_deref())
+            }
+            other => other,
+        }
+    }
+}
+
+/// The part of [`runner_lost`] that needs no server: the job had a runner, its log has no end line and no result record was uploaded.
+/// A caller asks for the runners only when this holds.
+pub fn runner_lost_shape(job: &TimedJob, log: Option<&str>) -> bool {
+    if job.runner_id == 0 || !matches!(log_shows(log), LogShows::Missing | LogShows::Unfinished(_)) {
+        return false;
+    }
+    !job.steps
+        .iter()
+        .any(|(name, _)| name.contains("job-record") && !job.unpassed_steps.contains(name))
+}
+
+/// The name of the runner a failed `job` lost (user decision 393), or `None`. All of these hold: the job had a runner; its log has no end
+/// line (none at all, empty, or it stops before the job's container clean-up, and shows no failure line); its own result record was
+/// not uploaded (no `job-record` step passed); and the server lists that runner, by id, as offline now. The runners API has no time of
+/// the last contact, so "offline now" is the whole evidence of the runner: a runner that is online, or unknown, reads as a real red
+/// (decision 503: a hang of the job itself cannot hide as a lost runner, ER-33).
+pub fn runner_lost(job: &TimedJob, log: Option<&str>, runners: Option<&[RunnerInfo]>) -> Option<String> {
+    if !runner_lost_shape(job, log) {
+        return None;
+    }
+    runners?
+        .iter()
+        .find(|r| r.id == job.runner_id && r.offline())
+        .map(|r| r.name.clone())
 }
 
 /// The part of a path act (the runner's job engine) puts after a job's own work folder: `<work root>/<job>/act/workflow/<file>`.
@@ -167,15 +241,30 @@ pub fn disk_access_lost(log: Option<&str>) -> bool {
     work_root_without_access(log).is_some()
 }
 
-/// The rule (see the module): no caller, and either nothing ran with no log, or a readable log with no job-owned failure in it.
-pub fn server_fault(job: &TimedJob, log: Option<&str>) -> bool {
+/// The positive evidence of a server fault in the job's own records and log (see the module): `None` when there is none. A reusable
+/// workflow's caller is no job of its own.
+pub fn server_fault(job: &TimedJob, log: Option<&str>) -> Option<&'static str> {
     if job.is_caller() {
-        return false;
+        return None;
     }
     match log.filter(|l| !l.trim().is_empty()) {
-        None => log.is_none() && nothing_ran(job),
-        Some(l) => own_failure(job, l).is_none(),
+        // An empty log is not "no log": it shows nothing either way.
+        None if log.is_none() && nothing_ran(job) => Some(if job.name.contains("${{") {
+            PLAN_OUTPUTS_WHAT
+        } else {
+            NEVER_STARTED_WHAT
+        }),
+        None => None,
+        Some(l) => (own_failure(job, l).is_none() && artifact_service_failed(job, l)).then_some(UPLOAD_WHAT),
     }
+}
+
+/// A failed step of the job (not a runner step) whose own part of the log holds a failed request to the artifact service.
+fn artifact_service_failed(job: &TimedJob, log: &str) -> bool {
+    job.failed_spans
+        .iter()
+        .filter(|sp| !RUNNER_STEPS.contains(&sp.name.as_str()))
+        .any(|sp| span_lines(log, sp).iter().any(|l| l.contains(ARTIFACT_SERVICE)))
 }
 
 /// The job lists no step, or every step started and ended in the same second (a step with no times is unknown, never "did not run").
@@ -442,37 +531,39 @@ mod tests {
 
     // ---- the five recorded shapes, each a case of the one rule ----
 
-    /// Run 9795/9837: every step passed or was skipped and the log ends at the container clean-up.
+    /// Run 9795/9837: every step passed or was skipped and the log ends at the container clean-up. User decision 503 (revising 438): no
+    /// positive evidence of a server fault in it (no offline runner, no artifact-service error, the job started), so it stays red.
     #[test]
-    fn shape_teardown_stall() {
+    fn shape_teardown_stall_has_no_positive_evidence_and_stays_real() {
         let j = with_skips(&["Install", "Windows only", "Lint"], &[], &["Windows only"]);
-        assert!(infra(&j, Some(&stalled())));
-        assert_eq!(classify(&j, Some(&stalled())), Fault::Infra(SERVER_WHAT));
+        assert!(!infra(&j, Some(&stalled())));
     }
 
-    /// Run 10149: the log ran clean to `Job succeeded` and Gitea closed steps as failed minutes later.
+    /// Run 10149: the log ran clean to `Job succeeded` and Gitea closed steps as failed minutes later: no positive evidence (the verdict
+    /// readers still prove it green from a result record, decision 388), so the rule leaves it real. Run 10144: no log and every step took
+    /// no time: the job never started, which is positive evidence.
     #[test]
     fn shape_state_mismatch_with_the_log() {
         let j = job(
             &["Install", "Orphan guardian as a user", "Dependency policy"],
             &["Orphan guardian as a user", "Dependency policy"],
         );
-        assert!(infra(&j, Some(&succeeded())));
-        // Run 10144: no log and every step took no time.
+        assert!(!infra(&j, Some(&succeeded())));
         let mut none = job(&["Checkout", "Test"], &["Checkout", "Test"]);
         none.steps = vec![("Checkout".into(), Some(0.0)), ("Test".into(), Some(0.0))];
-        assert!(infra(&none, None));
+        assert_eq!(classify(&none, None), Fault::Infra(NEVER_STARTED_WHAT));
     }
 
-    /// Run 10237: the runner went away; the log stops inside a step and holds no failure.
+    /// Run 10237: the runner went away; the log stops inside a step and holds no failure. Without the server listing that runner offline
+    /// (the rule's `classify` has no runner list) a cut log is a hang or a crash of the job's own and stays red (decision 503).
     #[test]
-    fn shape_lost_runner() {
+    fn a_cut_log_without_an_offline_runner_stays_real() {
         let j = job(
             &["Install", "Run ./.gitea/actions/app-gates", "Run ./.gitea/actions/job-record"],
             &["Run ./.gitea/actions/app-gates", "Run ./.gitea/actions/job-record"],
         );
         let cut = "2026-12-12T17:55:56.7Z Job: app\n2026-12-12T17:58:08.1Z Starting 351 tests across 22 binaries\n";
-        assert!(infra(&j, Some(cut)));
+        assert!(!infra(&j, Some(cut)));
     }
 
     /// Runs 10396 and 10398: a step that is not named like an upload failed only on its request to the artifact service. The log is the
@@ -482,7 +573,7 @@ mod tests {
         use super::super::step_log::StepSpan;
         let mut j = job(&["Run tests", "Test report (JUnit)"], &["Test report (JUnit)"]);
         j.failed_spans = vec![report_span()];
-        assert!(infra(&j, Some(REAL_UPLOAD_TIMEOUT)));
+        assert_eq!(classify(&j, Some(REAL_UPLOAD_TIMEOUT)), Fault::Infra(UPLOAD_WHAT));
         // A step named like an upload is the server's too: its exit line inside its span is discounted.
         let mut up = job(&["Upload the bundle"], &["Upload the bundle"]);
         up.failed_spans = vec![StepSpan {
@@ -503,7 +594,7 @@ mod tests {
         j.start = Some(0.0);
         j.end = Some(1_765_811_659_000.0);
         assert!(!j.is_caller(), "its epoch start must not make it a caller");
-        assert!(infra(&j, None));
+        assert_eq!(classify(&j, None), Fault::Infra(PLAN_OUTPUTS_WHAT));
     }
 
     // ---- the controls: job-owned failure evidence keeps a job real ----
@@ -588,7 +679,7 @@ mod tests {
         let line = "Failure - Post ";
         for name in ["Upload report", "Save artifacts"] {
             let j = job(&[name], &[name]);
-            assert!(infra(&j, Some(&format!("2026-12-15T14:23:47.0Z {line}{name}\n"))), "{name}");
+            assert_eq!(own_failure(&j, &format!("2026-12-15T14:23:47.0Z {line}{name}\n")), None, "{name}");
         }
         let request =
             "::error::Failed to CreateArtifact: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact";
@@ -656,12 +747,10 @@ mod tests {
             Some("step failed: Post ./.gitea/actions/job-isolation")
         );
         // A runner step's line, and an upload step's line (named like an upload): the server's.
-        assert!(infra(
-            &job(&["Set up job"], &["Set up job"]),
-            Some("2026-12-14T23:46:24.1Z Failure - Set up job\n")
-        ));
+        let set_up = job(&["Set up job"], &["Set up job"]);
+        assert_eq!(own_failure(&set_up, "2026-12-14T23:46:24.1Z Failure - Set up job\n"), None);
         let up = job(&["Upload report"], &["Upload report"]);
-        assert!(infra(&up, Some("2026-12-14T23:46:24.1Z Failure - Post Upload report\n")));
+        assert_eq!(own_failure(&up, "2026-12-14T23:46:24.1Z Failure - Post Upload report\n"), None);
     }
 
     /// Fail closed (decision 433): a job whose log cannot show the absence of a failure is never infra.
@@ -693,14 +782,60 @@ mod tests {
         assert!(caller.is_caller() && !infra(&caller, None));
     }
 
+    /// Every infra fault says `infra:` once, and the next step names the rerun it gets: the whole run only for the plan's missing outputs,
+    /// the failed jobs for the rest, that job alone for a lost disk (decision 503). A runner's own steps are the server's, never evidence.
     #[test]
-    fn the_runners_own_steps_are_the_servers_and_an_infra_fault_says_infra_once_and_a_full_rerun() {
+    fn an_infra_fault_says_infra_once_and_names_its_rerun() {
         let j = job(&["Set up job"], &["Set up job"]);
         let log = "2026-12-12T10:00:00.0Z Job: ui\n2026-12-12T10:00:02.0Z Cleaning up container for job ui\n";
-        assert!(infra(&j, Some(log)));
-        let f = classify(&j, Some(log));
-        assert!(f.to_string().starts_with("infra: server") && !f.to_string().contains("infra: infra"));
-        assert!(f.next_step().unwrap().contains("rerun the whole run once"));
+        assert_eq!(own_failure(&j, log), None);
+        assert!(!infra(&j, Some(log)), "no positive evidence");
+        for (fault, rerun) in [
+            (Fault::Infra(UPLOAD_WHAT), "rerun the run's failed jobs once"),
+            (Fault::Infra(NEVER_STARTED_WHAT), "rerun the run's failed jobs once"),
+            (Fault::RunnerLost("runner-3".into()), "rerun the run's failed jobs once"),
+            (Fault::Infra(PLAN_OUTPUTS_WHAT), "rerun the whole run once"),
+            (Fault::Infra(DISK_ACCESS_WHAT), "rerun that job alone once"),
+        ] {
+            let text = fault.to_string();
+            assert!(text.starts_with("infra:") && !text.contains("infra: infra"), "{text}");
+            assert!(fault.next_step().unwrap().contains(rerun), "{fault:?}: {:?}", fault.next_step());
+            assert_eq!(fault.needs_whole_run(), fault == Fault::Infra(PLAN_OUTPUTS_WHAT));
+            assert_eq!(fault.reruns_alone(), fault == Fault::Infra(DISK_ACCESS_WHAT));
+        }
         assert_eq!(Fault::Real.next_step(), None);
+        assert!(!Fault::Real.is_infra() && !Fault::Real.needs_whole_run() && !Fault::Real.reruns_alone());
+    }
+
+    /// Decision 503: a cut log is the server's only when the runner list says that job's runner is offline (decision 393); an online runner,
+    /// another runner, no list and a job that left its result record are unknown, so real (a hang or a crash of the job itself cannot hide).
+    #[test]
+    fn a_cut_log_is_a_lost_runner_only_when_that_runner_is_listed_offline() {
+        let runner = |id: u64, status: &str| RunnerInfo {
+            id,
+            name: format!("runner-{id}"),
+            status: status.into(),
+            labels: vec![],
+        };
+        let j = job(&["Install", "Run tests"], &["Run tests"]);
+        let cut = "2026-12-12T17:55:56.7Z Job: app\n2026-12-12T17:58:08.1Z Starting 351 tests across 22 binaries\n";
+        let offline = [runner(31, "offline")];
+        assert_eq!(classify_with(&j, Some(cut), Some(&offline)), Fault::RunnerLost("runner-31".into()));
+        assert_eq!(classify_with(&j, None, Some(&offline)), Fault::RunnerLost("runner-31".into()));
+        for (what, list) in [
+            ("online", Some(vec![runner(31, "online")])),
+            ("another runner offline", Some(vec![runner(99, "offline")])),
+            ("empty list", Some(vec![])),
+            ("no list", None),
+        ] {
+            assert_eq!(classify_with(&j, Some(cut), list.as_deref()), Fault::Real, "{what}");
+        }
+        // A job that has no runner, whose log ends cleanly or that left its result record is not a lost runner.
+        let mut no_runner = job(&["Install", "Run tests"], &["Run tests"]);
+        no_runner.runner_id = 0;
+        assert_eq!(classify_with(&no_runner, Some(cut), Some(&offline)), Fault::Real);
+        assert_eq!(classify_with(&j, Some(&succeeded()), Some(&offline)), Fault::Real);
+        let recorded = job(&["Run tests", "Run ./.gitea/actions/job-record"], &["Run tests"]);
+        assert_eq!(classify_with(&recorded, Some(cut), Some(&offline)), Fault::Real);
     }
 }

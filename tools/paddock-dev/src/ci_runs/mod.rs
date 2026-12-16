@@ -63,8 +63,8 @@ pub enum Rerun {
     /// The job with this id alone (Gitea's per-job rerun, which also reruns the jobs that need it and starts the next attempt; user
     /// decisions 388 and 421).
     Job(u64),
-    /// The whole run, its plan job included (`rerun`; user decision 438: a rerun of only the failed jobs cannot recover plan outputs
-    /// Gitea lost, run 10400).
+    /// The whole run, its plan job included (`rerun`; user decision 503: only for the plan's missing outputs, which a rerun of only the
+    /// failed jobs cannot recover, run 10400).
     Whole,
 }
 

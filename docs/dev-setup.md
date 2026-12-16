@@ -669,10 +669,7 @@ measured>` to `~/Library/Application Support/paddock-runner-health/storage-laten
 can be read after the fact. `runner-health` exits 5 while the storage is bad. Nothing needs to be re-installed: the plist runs the same
 command; update the checkout it runs from to a commit that has this change. Review date: 2027-01-15 (delete it if it caught nothing real).
 
-The matching reader is one rule (user decision 438, `tools/paddock-dev/src/ci_runs/infra.rs`): a failed job with no job-owned failure
-evidence (never ran, ran no step, or failed only in an upload or runner step; no failed test, no step with its own error) is
-`infra: server`. `ci rule54` reruns the whole run once, plan job included, tells you through the runner-health notice and notifier, and
-`ci triage` names it; it is never a pass. It replaced the recognisers of runs 9795, 10149, 10237, 10396/10398 and 10400.
+The matching reader is one rule on positive evidence (user decision 503, revising 438; `tools/paddock-dev/src/ci_runs/infra.rs`): a failed job is infra only when it never started, the plan's outputs are missing, a failed step's part of the log holds a failed request to the artifact service with no failure of the job's own beside it, or the runners API lists its runner offline for a cut log. `ci rule54` reruns the run's failed jobs once (the whole run only for the plan's missing outputs), tells you through the runner-health notice and notifier, and `ci triage` names it; it is never a pass. A cut log on an online runner stays red, so a hang cannot hide.
 
 #### Detailed privacy (TCC) logging, to find out why access is lost
 

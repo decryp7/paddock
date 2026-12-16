@@ -695,7 +695,7 @@ fn the_release_verdict_after_an_infra_failed_bundle_job_follows_the_infra_fault_
         TODAY,
         &mut Vec::new(),
     );
-    assert_eq!(s.reruns, [(9859, 1, crate::ci_runs::Rerun::Whole)]);
+    assert_eq!(s.reruns, [(9859, 1, crate::ci_runs::Rerun::FailedJobs)]);
     assert!(rows[0].reran.is_some(), "{}", rows[0].line());
 }
 
