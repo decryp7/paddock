@@ -715,16 +715,6 @@ review_by = 2026-12-20
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/spotter/crates/spotter-render/tests/install.rs"
-tests = ["the_real_pinned_archive_extracts_and_runs"]
-gate = "not-gated"
-reason = "ignored or env-gated: needs a downloaded Chrome for Testing archive"
-owner = "Spotter 1.0"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "crates/paddock-pitwall/tests/contract.rs"
 tests = ["pitwalls_router_still_has_every_route_of_the_contract"]
 gate = "not-gated"
