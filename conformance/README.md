@@ -59,6 +59,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C39 | Tests never free a port they probe | both | gate | all | ported |
 | C53 | Nothing is ended by a bare pid | both | gate | all | ported |
 | C57 | No tracked file is a symlink | root | gate | all | ported |
+| C58 | the copies register (docs/known-copies.toml) names files that exist, and no marked copy lacks an entry | root | gate | all | born in Rust |
 | C79 | Binaries that start supervised children call the orphan guardian | root | gate | all | ported |
 | C112 | Markdown tables render as tables | root | gate | all | ported |
 | C120 | No guessing of the cargo build-folder layout | both | gate | all | ported |

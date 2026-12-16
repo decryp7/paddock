@@ -27,6 +27,7 @@ modules = [
     "http",
     "input_hash",
     "job_outcome",
+    "light",
     "log_text",
     "nextest_log",
     "npm_allow",
@@ -95,10 +96,15 @@ modules = [
     "append_driver",
     "check",
     "check_ids",
+    "port",
+    "port_retire",
+    "registrations",
+    "scaffold",
     "ci_run",
     "escape",
     "gates",
     "ipc_endpoints",
+    "known_copies",
     "lessons_driver",
     "lists_driver",
     "os_placement",
@@ -148,6 +154,8 @@ name = "bin"
 uses = ["gates"]
 modules = [
     "cli",
+    "cmd",
+    "cmd_scan",
     "lib",
     "main",
 ]

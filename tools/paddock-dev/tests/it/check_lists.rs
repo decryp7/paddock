@@ -104,9 +104,9 @@ fn a_new_check_file_reaches_the_registry_and_the_test_module_lines() {
     let at = |s: &str| after.find(&format!("Box::new({s}")).unwrap();
     assert!(at("c39::") < at("c120::") && at("c120::") < at("c999::"), "{after}");
     assert!(!after.contains("c53_liveness") && !after.contains("scan"), "{after}");
-    let mods = scan::test_mods_source(&tests).unwrap();
+    let mods = paddock_dev::cmd_scan::mods_source(&tests, "", &["main"]).unwrap();
     assert!(
-        mods.contains("mod check_c120;") && mods.contains("mod check_c999;") && !mods.contains("check_engine"),
+        mods.contains("mod check_c120;") && mods.contains("mod check_c999;") && !mods.contains("mod main;"),
         "{mods}"
     );
 }

@@ -17,3 +17,17 @@ pub const KEPT_FOLDERS: &str = "docs/kept-folders.toml";
 
 /// The register of rule 54's accepted reds and dispatch order ([`crate::ci_runs::rule54`]), repository-relative.
 pub const RULE54: &str = "docs/ci-rule54.toml";
+
+/// `text` (the lessons file) with `entry` added at the end, the one way a tool adds an entry to [`LESSONS`]: after a paragraph the bullet gets its blank line, after another bullet it continues the list.
+pub fn append_entry(text: &str, entry: &str) -> String {
+    let mut out = text.to_string();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let last = text.trim_end().lines().last().unwrap_or("");
+    if !(last.starts_with("- ") || last.starts_with("  ")) {
+        out.push('\n');
+    }
+    out.push_str(entry);
+    out
+}

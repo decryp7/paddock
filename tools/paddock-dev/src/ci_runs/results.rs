@@ -416,6 +416,17 @@ pub fn read_job(fetched: &Fetched, log: Option<&str>) -> JobFindings {
     out
 }
 
+/// The one way a reader that has a job's log takes the job's tests (decision 398): the results artifact first ([`fetch`], [`read_job`]),
+/// the log for a tool with no lines, and a `::notice::` line saying `read from log` whenever the log was used. `attempt` names the
+/// artifact (the run attempt the job belongs to).
+pub fn of_job(client: &mut Client, run: u64, attempt: u64, job: &str, log: &str) -> JobFindings {
+    let found = read_job(&fetch(client, run, attempt, job), Some(log));
+    for note in &found.notes {
+        super::green::notice(&format!("test results of job {job:?} of run {run}: {note}"));
+    }
+    found
+}
+
 fn line_tool(l: &Line) -> Option<Tool> {
     match l {
         Line::Test { tool, .. } | Line::Problem { tool, .. } | Line::End { tool, .. } => Some(*tool),

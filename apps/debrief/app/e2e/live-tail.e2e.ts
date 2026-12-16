@@ -18,6 +18,33 @@ async function liveOn(page: Page): Promise<void> {
   await expect(liveButton(page)).toHaveAttribute('aria-pressed', 'true');
 }
 
+/** What the page exposes about live tail: the last `setLive` call the mock backend received (`?mockLive=1`). */
+async function liveEnabled(page: Page): Promise<boolean | undefined> {
+  return (await liveCalls(page)).at(-1)?.enabled;
+}
+
+/**
+ * A step's wall time in the test process, kept for the test's attachment (ER-27): where the time goes on a slow runner, per step
+ * (the page's own clock is Playwright's, so timings read in the page would include its jumps).
+ */
+class StepTimes {
+  private readonly rows: { step: string; ms: number; ok: boolean }[] = [];
+  async step<T>(step: string, run: () => Promise<T>): Promise<T> {
+    const at = Date.now();
+    let ok = false;
+    try {
+      const out = await run();
+      ok = true;
+      return out;
+    } finally {
+      this.rows.push({ step, ms: Date.now() - at, ok });
+    }
+  }
+  async attach(testInfo: { attach: (name: string, o: { body: string; contentType: string }) => Promise<void> }): Promise<void> {
+    await testInfo.attach('live-tail-step-times.json', { body: JSON.stringify({ steps: this.rows }, null, 2), contentType: 'application/json' });
+  }
+}
+
 /*
  * Live ticks are expensive in CI's headless WebKit (Linux): each tick of the mock live tail (every 250 ms) costs the page about a
  * second of main-thread work (3 to 18 frames in 3 s with ticks, 184 with live tail on and no ticks), so every click, read and axe
@@ -33,6 +60,8 @@ const QUIET_LIVE = '?mockLive=1&mockLiveRate=1&mockLiveMs=120000&mockLiveRotateM
 /** Turns live tail off once a test has the lines it needs (see above). */
 async function liveOff(page: Page): Promise<void> {
   await liveButton(page).click();
+  // The state the page exposes first (the backend has been told), then what it shows: a late render cannot hide which of the two lagged.
+  await expect.poll(() => liveEnabled(page), { message: 'the mock backend received setLive(false)' }).toBe(false);
   await expect(liveButton(page)).toHaveAttribute('aria-pressed', 'false');
 }
 
@@ -163,18 +192,28 @@ test.describe('live tail: alerts', () => {
   test('the alerts panel lists, filters, clears, counts on its tab, and passes axe', async ({ page }, testInfo) => {
     // Two axe scans and every simulated frame of live tail rendered: CPU work, not waiting on timers.
     test.slow();
-    await openOnClock(page, `${ALERTS}&mockLiveAlertMs=500`);
-    await openView(page, 'Alerts');
+    const timing = new StepTimes();
+    try {
+      await openOnClock(page, `${ALERTS}&mockLiveAlertMs=500`);
+      await openView(page, 'Alerts');
+      const panel = page.locator('debrief-alerts-view');
+      await expect(panel).toContainText('No alerts yet');
+      await timing.step('live on: click until the mock backend has the call and the button is pressed', () => liveOn(page));
+      // Three alerts (one of each kind) are due within 1.5 s of live ticks.
+      await timing.step('2 s of page clock: every due live tick runs (their cost)', () => page.clock.runFor(2_000));
+      await timing.step('the three alert rows are listed', () =>
+        expect.poll(() => panel.getByTestId('alert-row').count()).toBeGreaterThanOrEqual(3),
+      );
+      await expect(page.locator('.debrief-tab-label', { hasText: /^Alerts \(\d+\)$/ })).toBeVisible();
+      // The panel has what the scans need: no further tick helps, and each costs the page about a second of main-thread time on the
+      // Linux WebKit runner (run 10369: the click after the scans found the button still pressed 15 s later). Live tail goes off
+      // first, and the test waits on what the page exposes (the backend's setLive calls), not on how soon it renders.
+      await timing.step('live off before the scans: click until the mock backend has the call', () => liveOff(page));
+      await timing.step('axe scan of the alerts panel', () => expectNoSeriousViolations(page, testInfo, 'alerts-panel', 'debrief-alerts-view'));
+    } finally {
+      await timing.attach(testInfo);
+    }
     const panel = page.locator('debrief-alerts-view');
-    await expect(panel).toContainText('No alerts yet');
-    await liveOn(page);
-    // Three alerts (one of each kind) are due within 1.5 s of live ticks.
-    await page.clock.runFor(2_000);
-    await expect.poll(() => panel.getByTestId('alert-row').count()).toBeGreaterThanOrEqual(3);
-    await expect(page.locator('.debrief-tab-label', { hasText: /^Alerts \(\d+\)$/ })).toBeVisible();
-    await expectNoSeriousViolations(page, testInfo, 'alerts-panel', 'debrief-alerts-view');
-    await liveButton(page).click();
-    await expect(liveButton(page)).toHaveAttribute('aria-pressed', 'false');
     // The toasts float over the panel (critical ones stay until closed): close them so they cannot cover its buttons.
     const dismiss = page.getByRole('button', { name: 'Dismiss notification' });
     // (A warning toast may time out on its own between the count and the click.)
