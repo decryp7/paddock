@@ -435,7 +435,7 @@ fn both<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + 
 
 #[cfg(test)]
 mod merge_tests {
-    use super::{Merge, both};
+    use super::{Finding, Kind, Merge, both, findings_text};
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
@@ -485,5 +485,36 @@ mod merge_tests {
         assert_eq!((m.message.as_str(), m.commit.as_deref()), ("msg", Some("c")));
         assert_eq!((m.target_name.as_str(), m.member_name.as_str()), ("main", "feat/x"));
         assert_eq!(m.parents, ["a", "b"]);
+    }
+
+    /// ER-27: the `::error::` line, the one an annotation or a log filter keeps, names each finding (kind, path, reason) and not only
+    /// their count, so a refusal of the trial or of a train merge says its cause without the lines above it.
+    #[test]
+    fn the_error_line_names_each_finding_with_its_kind_path_and_reason() {
+        let finding = |kind, subject: &str, detail: &str| Finding {
+            kind,
+            subject: subject.into(),
+            detail: detail.into(),
+            excerpts: Vec::new(),
+            commit: None,
+        };
+        let found = vec![
+            finding(Kind::WholeFile, "docs/benchmarks.md", "taken whole from parent 2"),
+            finding(Kind::DroppedHunk, "src/a.rs", "2 hunks missing"),
+        ];
+        let text = findings_text("trial", &found);
+        let error = text.lines().find(|l| l.starts_with("::error::")).expect("an error line");
+        for want in [
+            "[whole-file] docs/benchmarks.md: taken whole from parent 2",
+            "[dropped-hunk] src/a.rs: 2 hunks missing",
+            "2 finding(s)",
+        ] {
+            assert!(error.contains(want), "{want} is missing from the error line: {error}");
+        }
+        assert_eq!(
+            text.lines().filter(|l| l.starts_with("::error::")).count(),
+            1,
+            "one error line: {text}"
+        );
     }
 }

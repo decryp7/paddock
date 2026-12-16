@@ -12,7 +12,9 @@
 //! - `--run <log>`: until the throttled command whose run log this is has ended: the one final record throttle writes as the last
 //!   line of the log (exit code, seconds, ran or hung; user decision 422), read through throttle's own reader
 //!   (`paddock_throttle::capture::read_end`), never a pattern over the log text, so queue lines that look like an ending never end it;
-//! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed).
+//! - `--ci-run <id>`: until the Gitea Actions run completes (`GITEA_TOKEN` from the environment, never printed);
+//! - `--until <RFC 3339 time>`: until that clock time (the end of a quiet window), read through the clock port
+//!   ([`Clock::now_unix`], user decision 358); a clock that cannot say the time is NOT MEASURED, never a pass.
 //!
 //! `--max <duration>` is required: the wait always ends, with an `::error::` line that names the cause and the next step.
 //! Phase lines go to standard error as they happen; the result goes to standard output (or JSON with `--json`).
@@ -51,6 +53,11 @@ pub trait Clock {
     fn elapsed(&self) -> Duration;
     /// Wait `d`.
     fn sleep(&mut self, d: Duration);
+    /// The wall clock in whole seconds since the Unix epoch, for `--until`; `None` when this clock cannot say (a wait on a clock time
+    /// then ends NOT MEASURED, ER-33). The real clock reads it through the clock port (`paddock_env::clock`).
+    fn now_unix(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The real clock.
@@ -75,6 +82,70 @@ impl Clock for SystemClock {
     }
     fn sleep(&mut self, d: Duration) {
         std::thread::sleep(d);
+    }
+    fn now_unix(&self) -> Option<u64> {
+        use paddock_env::clock::Clock as _;
+        Some(paddock_env::clock::SystemClock.unix_secs())
+    }
+}
+
+/// The condition of `--until`: only the clock decides, so the probe always looks "not yet" and [`wait_until`] ends the wait.
+struct UntilProbe {
+    text: String,
+}
+
+impl Probe for UntilProbe {
+    fn describe(&self) -> String {
+        format!("the time {}", self.text)
+    }
+    fn poll(&mut self) -> Result<Poll, String> {
+        Ok(Poll::Pending(format!("before {}", self.text)))
+    }
+    fn next_step(&self) -> String {
+        format!("run it again with a --max that reaches {}, or wait for an earlier time", self.text)
+    }
+}
+
+/// Waits until the wall clock reaches `until` (Unix seconds) or `max` passes, whichever is first. The clock decides after every
+/// stretch, so a pause of the monotonic clock (a sleeping laptop) cannot end it early or late.
+fn wait_until(
+    probe: &mut UntilProbe,
+    until: u64,
+    clock: &mut dyn Clock,
+    max: Duration,
+    interval: Duration,
+    log: &mut dyn Write,
+) -> Result<(Outcome, String), CliError> {
+    let not_measured = || {
+        CliError::new(
+            paddock_cli::Exit::NotMeasured,
+            "::error::wait: --until NOT MEASURED: this clock cannot say the time of day. Next step: wait on something else (--file, --pid, --ci-run) or run `./dev wait` where the clock is readable.".to_string(),
+        )
+    };
+    let start = clock.now_unix().ok_or_else(not_measured)?;
+    let began = clock.elapsed();
+    let deadline = start.saturating_add(max.as_secs());
+    loop {
+        let now = clock.now_unix().ok_or_else(not_measured)?;
+        if now >= until {
+            let elapsed = clock.elapsed().saturating_sub(began);
+            let detail = format!("the time {} has come", probe.text);
+            let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+            return Ok((Outcome::Done { detail, elapsed }, String::new()));
+        }
+        let stop = until.min(deadline);
+        if now >= stop {
+            let last = format!("before {}", probe.text);
+            let _ = writeln!(log, "wait: limit {} reached; last seen: {last}", fmt_duration(max));
+            return Ok((Outcome::TimedOut { last, max }, probe.next_step()));
+        }
+        // One stretch to `stop` (or to the first report), then the wall clock is read again.
+        let stretch = Duration::from_secs(stop - now);
+        let limit = clock.elapsed() + stretch;
+        match wait_for(probe, clock, limit, interval, log) {
+            Outcome::TimedOut { .. } => {}
+            other => return Ok((other, probe.next_step())),
+        }
     }
 }
 
@@ -965,7 +1036,7 @@ impl Http for CurlHttp {
 
 /// `wait`'s arguments.
 #[derive(Args)]
-#[command(group(ArgGroup::new("what").required(true).args(["plock", "pid", "file", "run", "ci_run"])))]
+#[command(group(ArgGroup::new("what").required(true).args(["plock", "pid", "file", "run", "ci_run", "until"])))]
 pub struct WaitArgs {
     /// Until the shared build queue reports `<name> done`.
     #[arg(long, value_name = "NAME")]
@@ -985,6 +1056,9 @@ pub struct WaitArgs {
     /// Until this Gitea Actions run completes (the token is read from GITEA_TOKEN).
     #[arg(long, value_name = "ID")]
     ci_run: Option<u64>,
+    /// Until this clock time (RFC 3339, for example 2026-12-14T22:30:00Z): the end of a quiet window.
+    #[arg(long, value_name = "TIME")]
+    until: Option<String>,
     /// The longest to wait, for example 90s, 10m, 2h. Required: a wait always ends.
     #[arg(long, value_name = "DURATION")]
     max: String,
@@ -1109,7 +1183,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
     if max.is_zero() || max > MAX_LIMIT {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", args.max)));
     }
-    let default_interval = if args.ci_run.is_some() {
+    let default_interval = if args.ci_run.is_some() || args.until.is_some() {
         Duration::from_secs(15)
     } else {
         Duration::from_secs(2)
@@ -1135,6 +1209,8 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         format!("run:{}", absolute(l))
     } else if let Some(r) = args.ci_run {
         format!("ci-run:{}/{}/{r}", args.server, args.repo)
+    } else if let Some(t) = &args.until {
+        format!("until:{t}")
     } else {
         String::new()
     };
@@ -1268,9 +1344,19 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
         let mut probe = CiRunProbe::new(env.http, &args.server, &args.repo, run, token.trim().to_string());
         run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+    } else if let Some(text) = &args.until {
+        kind = "until";
+        let ms = crate::rfc3339::parse_ms(text).ok_or_else(|| {
+            usage(format!(
+                "--until {text} is not an RFC 3339 time with a zone (for example 2026-12-14T22:30:00Z or 2026-12-15T06:30:00+08:00)."
+            ))
+        })?;
+        let until = if ms < 0.0 { 0 } else { (ms / 1000.0).floor() as u64 };
+        let mut probe = UntilProbe { text: text.clone() };
+        wait_until(&mut probe, until, clock, max, interval, log)
     } else {
         return Err(usage(
-            "say what to wait for: --plock, --pid, --file with --line, --run, or --ci-run.".into(),
+            "say what to wait for: --plock, --pid, --file with --line, --run, --ci-run, or --until.".into(),
         ));
     };
     finish(kind, outcome?, log)
@@ -1407,6 +1493,8 @@ mod tests {
     struct FakeClock {
         now: Duration,
         sleeps: Vec<Duration>,
+        /// The wall clock at the start, in Unix seconds; `None`: this clock cannot say the time of day.
+        wall: Option<u64>,
     }
     impl Clock for FakeClock {
         fn elapsed(&self) -> Duration {
@@ -1415,6 +1503,9 @@ mod tests {
         fn sleep(&mut self, d: Duration) {
             self.sleeps.push(d);
             self.now += d;
+        }
+        fn now_unix(&self) -> Option<u64> {
+            self.wall.map(|w| w + self.now.as_secs())
         }
     }
 
@@ -1976,6 +2067,97 @@ mod tests {
         (r, String::from_utf8(log).unwrap())
     }
 
+    /// An `--until` wait on `clock`.
+    fn run_until(rest: &[&str], clock: &mut FakeClock) -> (Result<Report, CliError>, String) {
+        let a = args(rest);
+        let process = |_: u32| None;
+        let files = FakeFiles::default();
+        let mut http = FakeHttp {
+            answers: vec![],
+            urls: vec![],
+        };
+        let env = Env {
+            var: &|_| None,
+            throttle_dir: &|| None,
+            files: &files,
+            http: &mut http,
+            alive: Box::new(|_| Presence::Running),
+            process: &process,
+            look: &|_| Presence::Running,
+            locks: None,
+            worktree: None,
+            health: None,
+        };
+        let mut log = Vec::new();
+        let r = run_with(&a, env, clock, &mut log);
+        (r, String::from_utf8(log).unwrap())
+    }
+
+    /// 2026-12-14T22:30:00Z in Unix seconds (the end of the nightly's quiet window).
+    const WINDOW_END: u64 = 1_797_287_400;
+
+    #[test]
+    fn until_waits_for_the_clock_time_through_the_clock_port_and_not_longer() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 95),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "10m"], &mut clock);
+        let report = r.unwrap_or_else(|e| panic!("{}: {log}", e.message));
+        assert_eq!(report.json()["result"], "done", "{log}");
+        assert_eq!(clock.sleeps.iter().sum::<Duration>(), Duration::from_secs(95), "{log}");
+        assert_eq!(clock.now_unix(), Some(WINDOW_END), "it ends at the time, not after it");
+        // A zone offset names the same instant.
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 10),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-15T06:30:00+08:00", "--max", "1m"], &mut clock);
+        assert!(r.is_ok(), "{log}");
+        assert_eq!(clock.now_unix(), Some(WINDOW_END));
+    }
+
+    #[test]
+    fn until_a_time_already_past_is_done_at_once() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END + 5),
+            ..FakeClock::default()
+        };
+        let (r, _) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "1m"], &mut clock);
+        assert!(r.is_ok());
+        assert!(clock.sleeps.is_empty());
+    }
+
+    #[test]
+    fn until_a_time_beyond_max_gives_up_at_max_with_the_error_line() {
+        let mut clock = FakeClock {
+            wall: Some(WINDOW_END - 3600),
+            ..FakeClock::default()
+        };
+        let (r, log) = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "5m"], &mut clock);
+        let e = r.unwrap_err();
+        assert!(e.message.contains("::error::wait: gave up after 5m"), "{}", e.message);
+        assert_eq!(clock.sleeps.iter().sum::<Duration>(), Duration::from_secs(300), "{log}");
+    }
+
+    /// Positive control (ER-33): a clock that cannot say the time is not a pass, and a bad time is a usage error.
+    #[test]
+    fn until_without_a_readable_clock_is_not_measured_and_a_bad_time_is_refused() {
+        let mut clock = FakeClock::default();
+        let e = run_until(&["--until", "2026-12-14T22:30:00Z", "--max", "1m"], &mut clock)
+            .0
+            .unwrap_err();
+        assert!(e.message.contains("NOT MEASURED"), "{}", e.message);
+        assert_eq!(e.exit, paddock_cli::Exit::NotMeasured);
+        let mut clock = FakeClock {
+            wall: Some(0),
+            ..FakeClock::default()
+        };
+        let e = run_until(&["--until", "tomorrow", "--max", "1m"], &mut clock).0.unwrap_err();
+        assert!(e.message.contains("not an RFC 3339 time"), "{}", e.message);
+        assert_eq!(e.exit, paddock_cli::Exit::Usage);
+    }
+
     /// `run_looking` for a `--ci-run` wait with the health gate over `reach` (both services of the test environment).
     fn run_held(a: &WaitArgs, http: &mut FakeHttp, reach: &mut crate::health::tests::Scripted) -> (Result<Report, CliError>, String) {
         let var = |k: &str| (k == "GITEA_TOKEN").then(|| "tok".to_string());
@@ -2163,6 +2345,8 @@ mod tests {
             exit: 7,
             seconds: 3.2,
             hung: false,
+            class: None,
+            quiet_max_secs: None,
         };
         files.put(&text, &format!("{chatter}{}\n", end.record(&log_path)));
         let (r, _) = run(&a, &files, &mut http, &[]);

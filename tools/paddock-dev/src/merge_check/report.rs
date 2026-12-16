@@ -23,9 +23,14 @@ pub(super) fn findings_text(label: &str, found: &[Finding]) -> String {
     if hack > 0 {
         next.push("run `cargo hakari generate` in crates/ and refresh the lockfiles that list a changed crate (a merge message cannot excuse a stale workspace-hack; if cargo-hakari could not run, install it with `cargo install --locked cargo-hakari` and run `cargo hakari generate --diff` yourself)".to_string());
     }
+    let causes: Vec<String> = found
+        .iter()
+        .map(|f| format!("[{}] {}: {}", f.kind.name(), f.subject, f.detail))
+        .collect();
     lines.push(format!(
-        "::error::{label}: {} finding(s). Next step: {}, then run it again.",
+        "::error::{label}: {} finding(s): {}. Next step: {}, then run it again.",
         found.len(),
+        causes.join("; "),
         next.join("; and ")
     ));
     lines.join("\n")

@@ -11,7 +11,7 @@ Chromium and WebKit with their dependencies, sccache) and adds what jobs still f
 | shellcheck | 0.11.0 (same pin and checksum as engineering-playbook's `ci.yml`) | GitHub release, SHA-256 checked |
 | libduckdb | 1.5.6 (the `duckdb` crate's), in `/opt/libduckdb`, `DUCKDB_LIB_DIR` set | GitHub release, SHA-256 checked |
 | Chrome for Testing | 156.0.8078.47 (the build the apps download: `paddock-chromium`'s `chromium.toml`; Playwright keeps its own Chromium), `CHROMIUM_TEST_PATH` set | Google storage, SHA-256 checked (amd64 only) |
-| draw.io desktop | 32.6.10 (GitHub release jgraph/drawio-desktop, the `.deb`, 2026-11-04; `scripts/svg-drift.mjs` re-exports every `.drawio` with it), amd64 only | GitHub release, SHA-256 checked |
+| draw.io desktop | 32.6.10 (GitHub release jgraph/drawio-desktop, the `.deb`, 2026-11-04; `./dev svg-drift` re-exports every `.drawio` with it), amd64 only | GitHub release, SHA-256 checked |
 | Node | the major in `/.nvmrc` (checked, not installed) | garage |
 | Playwright | the version the root `package-lock.json` locks | garage, re-installed if absent |
 
