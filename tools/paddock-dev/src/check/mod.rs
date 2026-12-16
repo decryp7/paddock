@@ -36,6 +36,49 @@ pub mod waivers;
 // The registry and the `pub mod c<n>;` lines are written by build.rs from the file names `src/check/c<n>.rs` (user decision, 2026-11-28:
 // each check declares itself once, in its own `impl Check`, and the lists are generated, ER-40). A new check is one new file whose unit
 // struct `C<n>` implements [`Check`]; nothing here names it. The registry is in id order (the order of `conformance/src/checks/index.mjs`).
+// generated-mods:begin (`./dev check lists` writes these lines from the file names; never edited by hand, ER-40)
+pub mod c06;
+pub mod c15;
+pub mod c16;
+pub mod c24;
+pub mod c31;
+pub mod c34;
+pub mod c39;
+pub mod c53;
+pub mod c57;
+pub mod c58;
+pub mod c79;
+pub mod c112;
+pub mod c120;
+pub mod c123;
+pub mod c131;
+pub mod c139;
+pub mod c141;
+pub mod c145;
+pub mod c154;
+pub mod c155;
+pub mod c173;
+pub mod c174;
+pub mod c175;
+pub mod c176;
+pub mod c177;
+pub mod c178;
+pub mod c179;
+pub mod c180;
+pub mod c181;
+pub mod c182;
+pub mod c183;
+pub mod c184;
+pub mod c186;
+pub mod c187;
+pub mod c188;
+pub mod c189;
+pub mod c190;
+pub mod c191;
+pub mod c192;
+pub mod c194;
+pub mod c195;
+// generated-mods:end
 include!(concat!(env!("OUT_DIR"), "/check_registry.rs"));
 
 use config::Config;

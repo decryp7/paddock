@@ -3,7 +3,10 @@
 //! `Subcommand` enum is left in `cli.rs` or `src/cmd/` (the file two branches add a command to at once), and that the check sees one.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_dev::cmd_scan::{Kind, all_sources, command_name, declared_order, entries, group_source, hand_listed, mods_source, variant};
+use paddock_dev::check::lists::region_files;
+use paddock_dev::cmd_scan::{
+    Kind, all_sources, command_name, declared_order, entries, group_source, hand_listed, mods_source, variant, with_region,
+};
 use std::path::{Path, PathBuf};
 
 fn src() -> PathBuf {
@@ -133,7 +136,6 @@ fn a_new_module_file_is_a_mod_line_with_no_list_edited() {
     let text = mods_source(d.path(), "pub", &["lib", "main", "test_sleeper", "cli"]).unwrap();
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("pub mod")).collect();
     assert_eq!(lines, ["pub mod alpha;", "pub mod folder;", "pub mod zeta;"], "{text}");
-    assert!(text.contains("folder/mod.rs"), "a folder module is loaded from its mod.rs:\n{text}");
     std::fs::write(d.path().join("beta.rs"), "").unwrap();
     assert!(mods_source(d.path(), "", &["lib", "main"]).unwrap().contains("\nmod beta;\n"));
     assert!(
@@ -142,8 +144,134 @@ fn a_new_module_file_is_a_mod_line_with_no_list_edited() {
     );
 }
 
-/// The files of src/ and tests/it/ are the modules: every one is declared by the generated list, so none can be left out of the build
-/// (the old hand-written list needed a test for that).
+/// The files of src/ and tests/it/ are the modules: every one is declared by a committed `mod` line, so none can be left out of the build
+/// and rustfmt walks every one. The committed regions equal what the scan writes (`./dev check lists` rewrites them).
+#[test]
+fn the_committed_mod_regions_equal_what_the_scan_writes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let regions = region_files(root).unwrap();
+    let paths: Vec<&str> = regions.iter().map(|(p, _)| p.as_str()).collect();
+    for p in [
+        "src/lib.rs",
+        "tests/it/main.rs",
+        "src/cmd/mod.rs",
+        "src/cmd/ci/mod.rs",
+        "src/cmd/ci/slot/mod.rs",
+    ] {
+        assert!(paths.contains(&p), "no region for {p}: {paths:?}");
+    }
+    for (path, lines) in &regions {
+        let have = std::fs::read_to_string(root.join(path)).unwrap();
+        assert_eq!(
+            with_region(&have, lines).unwrap(),
+            have,
+            "{path}: the generated-mods region is stale: run `./dev check lists`"
+        );
+    }
+    let lib = &regions.iter().find(|(p, _)| p == "src/lib.rs").unwrap().1;
+    for m in ["pub mod cmd;", "pub mod ci_runs;", "pub mod check;"] {
+        assert!(lib.contains(m), "{m} missing:\n{lib}");
+    }
+    let it = &regions.iter().find(|(p, _)| p == "tests/it/main.rs").unwrap().1;
+    for m in ["mod cmd_registry;", "mod check_c123;", "mod append_merge;"] {
+        assert!(it.contains(m), "{m} missing:\n{it}");
+    }
+}
+
+/// Positive control (ER-33): a stale region is seen, a missing or repeated marker is an error, and the lines outside are kept.
+#[test]
+fn a_region_is_rewritten_between_its_markers_and_a_stale_one_differs() {
+    let text = "a\n// generated-mods:begin (x)\nmod old;\n// generated-mods:end\nb\n";
+    let new = with_region(text, "mod new;\n").unwrap();
+    assert_eq!(new, "a\n// generated-mods:begin (x)\nmod new;\n// generated-mods:end\nb\n");
+    assert_ne!(new, text, "the stale region must differ from the rewritten one");
+    assert!(with_region("no markers\n", "mod a;\n").is_err());
+    assert!(with_region(&format!("{text}{text}"), "mod a;\n").is_err());
+}
+
+/// The module tree is declared by `mod` lines, never by an `include!` of a generated file: rustfmt follows `mod` declarations only, so a
+/// module reachable through `include!` alone is never formatted and the fmt row passes it blind (ER-33; 94 files of src/cmd). The
+/// generated group sources hold no `mod` line, and no `include!` brings in a `*_mods.rs` list.
+#[test]
+fn no_module_is_declared_only_through_an_include() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (name, text) in all_sources(&root.join("src/cmd")).unwrap() {
+        assert!(!has_mod_line(&text), "{name} declares modules through an include:\n{text}");
+    }
+    let mut files = vec![root.join("src/lib.rs"), root.join("tests/it/main.rs")];
+    rust_files(&root.join("src/cmd"), &mut files);
+    assert!(files.len() > 100, "the probe sees only {} files", files.len());
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            !text.contains("_mods.rs\""),
+            "{}: a module list is included, not declared",
+            f.display()
+        );
+    }
+    // Positive control: the probe sees a declaration in a generated text.
+    assert!(has_mod_line("#[path = \"/x/a.rs\"]\nmod a;\n"));
+    assert!(has_mod_line("pub mod a;\n"));
+    assert!(!has_mod_line("pub(crate) enum Sub { A }\n// mod a;\n"));
+}
+
+fn has_mod_line(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("mod ") || l.starts_with("pub mod ") || l.starts_with("#[path")
+    })
+}
+
+/// What rustfmt visits from `entry` (its own parser, `-v`), with `--check`'s verdict: `(visited files, check passed)`.
+fn rustfmt_walk(dir: &Path, entries: &[&str]) -> (Vec<PathBuf>, bool) {
+    let mut cmd = std::process::Command::new("rustfmt");
+    cmd.args(["--edition", "2024", "--check", "-v"]).args(entries).current_dir(dir);
+    let out = cmd.output().expect("rustfmt starts");
+    let text = String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    let seen = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("Formatting "))
+        .map(PathBuf::from)
+        .collect();
+    (seen, out.status.success())
+}
+
+/// The fmt row is not blind to `src/cmd`: rustfmt, started from the crate's entry files, visits every file under `src/cmd`, `src/` and
+/// `tests/it/`. Positive controls (ER-33): in a temporary crate a module declared by `mod` is visited and its unformatted text fails
+/// `--check`, and one reachable only through `include!` is not visited (the blindness this test exists to catch).
+#[test]
+fn rustfmt_walks_every_module_and_an_unformatted_one_fails() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("lib.rs"), "mod seen;\ninclude!(\"hidden_decl.rs\");\n").unwrap();
+    std::fs::write(d.path().join("hidden_decl.rs"), "mod hidden;\n").unwrap();
+    std::fs::write(d.path().join("seen.rs"), "fn   a( ) { }\n").unwrap();
+    std::fs::write(d.path().join("hidden.rs"), "fn   b( ) { }\n").unwrap();
+    let (seen, ok) = rustfmt_walk(d.path(), &["lib.rs"]);
+    assert!(!ok, "an unformatted module under `mod` must fail --check");
+    assert!(seen.iter().any(|p| p.ends_with("seen.rs")), "{seen:?}");
+    assert!(
+        !seen.iter().any(|p| p.ends_with("hidden.rs")),
+        "rustfmt reads an include!d `mod`: the control no longer shows the blindness: {seen:?}"
+    );
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (seen, _) = rustfmt_walk(root, &["src/lib.rs", "src/main.rs", "tests/it/main.rs"]);
+    let seen: std::collections::BTreeSet<PathBuf> = seen.iter().map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())).collect();
+    let mut all = Vec::new();
+    rust_files(&root.join("src"), &mut all);
+    all.retain(|p| !p.ends_with("test_sleeper.rs"));
+    assert!(all.iter().filter(|p| p.starts_with(root.join("src/cmd"))).count() > 100);
+    let missed: Vec<String> = all
+        .iter()
+        .filter(|p| !seen.contains(&p.canonicalize().unwrap()))
+        .map(|p| p.strip_prefix(root).unwrap().display().to_string())
+        .collect();
+    assert!(
+        missed.is_empty(),
+        "rustfmt never reads these files (declared only through an include!?): {missed:?}"
+    );
+}
+
 #[test]
 fn every_source_and_test_file_of_the_real_tree_is_listed() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
