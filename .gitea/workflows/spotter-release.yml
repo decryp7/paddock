@@ -98,6 +98,12 @@ jobs:
           # Full when the gates job runs (a tag, or a dispatch with gates on): the scope of the plan action's verdict line.
           full: ${{ startsWith(github.ref, 'refs/tags/spotter-v') || github.event.inputs.gates == 'true' }}
 
+      # C07 (one version, the release job needs every gate) and C08 (the shared release scripts, no drifted copy) on the tagged commit,
+      # before any gate or installer starts (docs/gates.toml: the apps' C07 and C08 ran nowhere; user decision 446).
+      - name: Release consistency (C07, C08)
+        if: ${{ startsWith(github.ref, 'refs/tags/spotter-v') }}
+        run: node conformance/bin/paddock-conformance.mjs --app spotter --root apps/spotter --only C07,C08 --paddock .
+
   # A tag is gated by exactly Spotter's legs of ci.yml (all of them, both halves, on the tagged commit).
   gates:
     name: gates
