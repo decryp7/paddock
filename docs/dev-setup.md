@@ -78,6 +78,11 @@ The derivation is `tools/paddock-dev/src/places.rs`; scripts ask `./dev places` 
 ignore every environment variable). The hooks, which run before any binary is built, have the one copy,
 `.claude/hooks/lib/paddockpaths.py` (docs/known-copies.toml, `dev-places`; a parity test runs both on one table).
 
+**Probes read this machine for real, tests never do (ER-14).** `./dev probe list` names the diagnostics that read the developer's own machine (its
+mounts, Full Disk Access, login items, sockets, the credential store) and those that need a test machine or an administrator (`elevated-vm`, printed as
+"elevated, not measured"); `./dev probe run <name>` runs one by hand, never in CI. The table is `tools/paddock-dev/src/probe.rs`; the code of a probe is
+an `#[ignore]`d test that only this command runs, and docs/gates.toml registers it as `gate = "tool:tools/paddock-dev/src/probe.rs"`.
+
 The Mac mini's layout since 2026-11-14 (one SSD for all dev data; media and backups are on another disk, which no tool reads):
 
 | Name | Folder |
