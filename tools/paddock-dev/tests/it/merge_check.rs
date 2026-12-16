@@ -1777,6 +1777,70 @@ fn a_reland_by_revert_of_revert_does_not_warn() {
     assert!(!text.contains(WARNING), "{text}");
 }
 
+/// main merges `feat/x` (M) and reverts it (R); `feat/x` then gets a new commit, as `feat/e2e-prod-build-all` did after train bp's
+/// revert 808b0186e. A plain merge of it brings only that new commit: the revert stays in force and the work is lost without a word.
+/// Returns the repository (on main) and R.
+fn own_merge_reverted() -> (Repo, String) {
+    let r = Repo::new();
+    r.write("base.txt", "base\n");
+    r.commit("base");
+    r.git(&["checkout", "-q", "-b", "feat/x"]);
+    r.write("x.txt", "x\n");
+    r.commit("feat: x");
+    r.git(&["checkout", "-q", "main"]);
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x'", "feat/x"]);
+    let m = r.git(&["rev-parse", "HEAD"]);
+    let revert = revert_merge(&r, &m);
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("x2.txt", "x2\n");
+    r.commit("feat: x again");
+    r.git(&["checkout", "-q", "main"]);
+    (r, revert)
+}
+
+const OWN_ARGS: [&str; 5] = ["--branch", "feat/x", "--target", "main", "--no-generators"];
+
+#[test]
+fn a_member_whose_own_merge_the_target_reverted_is_refused_without_a_reland() {
+    let (r, revert) = own_merge_reverted();
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 5, "a plain merge would keep the revert in force: {text}");
+    let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
+    assert_eq!(errors.len(), 1, "{text}");
+    assert!(errors[0].contains(&revert[..9]), "names the revert: {text}");
+    assert!(
+        errors[0].contains("merge member") && errors[0].contains("--reland"),
+        "names the command: {text}"
+    );
+}
+
+#[test]
+fn a_member_that_re_applied_the_revert_passes() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["checkout", "-q", "feat/x"]);
+    r.write("reapply.txt", "x is back\n");
+    r.commit(&format!("revert: reapply x\n\nThis reverts commit {revert}.\n"));
+    r.git(&["checkout", "-q", "main"]);
+    let (code, text) = r.check(&OWN_ARGS);
+    assert_eq!(code, 0, "{text}");
+    assert!(!text.contains("::error::"), "{text}");
+}
+
+#[test]
+fn a_train_merge_that_names_the_reland_passes_and_one_that_does_not_is_refused() {
+    let (r, revert) = own_merge_reverted();
+    r.git(&["merge", "-q", "--no-ff", "-m", "Merge feat/x into main", "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 5, "{text}");
+    assert!(text.contains("::error::") && text.contains(&revert[..9]), "{text}");
+    r.git(&["reset", "-q", "--hard", "HEAD^"]);
+    let msg = format!("Merge feat/x into main\n\nPaddock-Member: feat/x\nPaddock-Reland: {revert}\n");
+    r.git(&["merge", "-q", "--no-ff", "-m", &msg, "feat/x"]);
+    let (code, text) = r.check(&["HEAD", "--no-generators"]);
+    assert_eq!(code, 0, "named in the trailer, so the merge is accepted: {text}");
+    assert!(!text.contains("::error::"), "{text}");
+}
+
 #[test]
 fn a_clean_member_is_silent() {
     let r = reverted_base_repo(|_, _| {});
