@@ -99,6 +99,7 @@ pub mod input_hash;
 pub mod ipc_endpoints;
 pub mod job_outcome;
 pub mod kept_folders;
+pub mod known_copies;
 pub mod lessons_driver;
 pub mod light;
 pub mod lists_driver;

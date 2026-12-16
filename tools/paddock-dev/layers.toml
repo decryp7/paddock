@@ -103,6 +103,7 @@ modules = [
     "escape",
     "gates",
     "ipc_endpoints",
+    "known_copies",
     "lessons_driver",
     "lists_driver",
     "os_placement",

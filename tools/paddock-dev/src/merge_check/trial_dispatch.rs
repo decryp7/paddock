@@ -39,6 +39,8 @@ const TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// What a trial carries besides its member and train.
 pub struct Extra<'a> {
+    /// The workflow dispatched: `ci.yml`, or an app's own (`debrief.yml`, whose apps have no `ci.yml` leg: decision 405).
+    pub workflow: &'a str,
     /// The full shas of the train's reverts of this member's own merges that the sync tip re-applies (`--reland`).
     pub relands: &'a [String],
     /// The apps to switch on in the trial's tree (`--activate`, user decision 306): the ones the member reaches through a shared crate
@@ -142,7 +144,16 @@ impl Dispatcher for Real {
         };
         let mut cmd = command(program);
         cmd.args([
-            "ci", "dispatch", "ci.yml", "--trial", member, "--onto", train, "--max", max, "--root",
+            "ci",
+            "dispatch",
+            extra.workflow,
+            "--trial",
+            member,
+            "--onto",
+            train,
+            "--max",
+            max,
+            "--root",
         ])
         .arg(root);
         for r in extra.relands {
@@ -305,16 +316,21 @@ pub fn run_id(text: &str) -> Option<u64> {
 /// for a member's sync ref, `merge ready-check` for a queued branch, decision 387), so a trial made by either is the same command with the
 /// same `--activate` apps, held by the same dispatch token and the same runner-busy wait.
 pub fn start(dispatcher: &dyn Dispatcher, root: &Path, trial_dir: &Path, member: &str, train: &str, max: &str, extra: &Extra<'_>) -> Step {
-    interpret(dispatcher.dispatch(root, trial_dir, member, train, max, extra), member, train)
+    interpret(
+        dispatcher.dispatch(root, trial_dir, member, train, max, extra),
+        extra.workflow,
+        member,
+        train,
+    )
 }
 
 /// The step for what the dispatch answered: the run id on a dispatch that exited 0 and printed one; anything else is not a started trial.
-pub fn interpret(answer: Result<GateRun, String>, member: &str, train: &str) -> Step {
+pub fn interpret(answer: Result<GateRun, String>, workflow: &str, member: &str, train: &str) -> Step {
     let fail = |why: String, tail: &str| Step {
         text: vec![
             tail.to_string(),
             format!(
-                "::error::merge sync-member: CI trial NOT DISPATCHED: {why}. Next step: read the lines above, fix that on the member, push and re-sync; or run `./dev ci dispatch ci.yml --trial {member} --onto {train} --max {DEFAULT_MAX}` yourself; or --no-trial \"<reason>\". A member with no trial is not a member that passed."
+                "::error::merge sync-member: CI trial NOT DISPATCHED: {why}. Next step: read the lines above, fix that on the member, push and re-sync; or run `./dev ci dispatch {workflow} --trial {member} --onto {train} --max {DEFAULT_MAX}` yourself; or --no-trial \"<reason>\". A member with no trial is not a member that passed."
             ),
         ],
         data: json!({"outcome": "not measured", "why": why}),
@@ -327,7 +343,7 @@ pub fn interpret(answer: Result<GateRun, String>, member: &str, train: &str) -> 
     match (run.code, run_id(&run.text)) {
         (Some(0), Some(id)) => Step {
             text: vec![format!(
-                "CI trial dispatched: run {id} (the affected jobs of {member} on {train}); read it with `./dev merge check --gates` or `./dev wait --ci-run {id} --max <duration>`"
+                "CI trial dispatched: run {id} ({workflow}, the affected jobs of {member} on {train}); read it with `./dev merge check --gates` or `./dev wait --ci-run {id} --max <duration>`"
             )],
             data: json!({"outcome": "dispatched", "run": id}),
             exit: Exit::Ok,
@@ -368,7 +384,7 @@ mod tests {
 
     #[test]
     fn a_dispatch_that_printed_a_run_is_started_and_names_it() {
-        let s = interpret(ran(0, "guards ok\nrun 8123"), "feat/x", "origin/train/t");
+        let s = interpret(ran(0, "guards ok\nrun 8123"), "ci.yml", "feat/x", "origin/train/t");
         assert_eq!(s.exit, Exit::Ok);
         assert!(s.text.join("\n").contains("run 8123"), "{:?}", s.text);
         assert_eq!(s.data["run"], 8123);
@@ -383,7 +399,7 @@ mod tests {
             ran(1, "run 9"),
             Err("no tool".into()),
         ] {
-            let s = interpret(a, "feat/x", "origin/train/t");
+            let s = interpret(a, "ci.yml", "feat/x", "origin/train/t");
             assert_eq!(s.exit, Exit::NotMeasured);
             assert!(s.text.join("\n").contains("NOT DISPATCHED"), "{:?}", s.text);
         }

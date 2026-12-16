@@ -465,6 +465,17 @@ pub enum Trial {
     NoRun,
     /// Nothing was measured: the list or the commit cannot be read, or the run ended cancelled.
     NotMeasured(String),
+    /// Apps whose CI is their own workflow (Debrief's `debrief.yml`), so no `ci.yml` trial has a leg of them, and that workflow's trial
+    /// of this head is still running (`run`) or was never made (`None`): not a pass (decision 405). Its wire state is `running` or
+    /// `no-run`; its words name the workflow and the run that covers the apps, never "no trial run" once one is dispatched.
+    OwnLeg {
+        /// The apps, comma separated.
+        apps: String,
+        /// Their workflow file.
+        workflow: String,
+        /// Its trial run of this head, when one is listed.
+        run: Option<u64>,
+    },
 }
 
 /// The newest `workflow` run on `trial/<branch>` whose trial merge has `member_sha` as its second parent (the trial merge is
@@ -525,13 +536,35 @@ pub fn trial_with_own_workflows(
 ) -> Trial {
     let (own_apps, ci_needs): (Vec<&String>, Vec<&String>) = needs.iter().partition(|a| own(a).is_some_and(|w| w != workflow));
     let ci_needs: Vec<String> = ci_needs.into_iter().cloned().collect();
-    let mut parts = vec![trial_touching(client, workflow, branch, member_sha, &ci_needs, only_run, touched)];
+    // Every needed app has its own workflow: `workflow` holds no leg of them, so its trial of this head is not asked for (decision 405).
+    let mut parts = Vec::new();
+    if !ci_needs.is_empty() || own_apps.is_empty() {
+        parts.push(trial_touching(client, workflow, branch, member_sha, &ci_needs, only_run, touched));
+    }
     let mut done = std::collections::BTreeSet::new();
-    for app in own_apps {
+    for app in &own_apps {
         let Some(wf) = own(app) else { continue };
         if done.insert(wf.clone()) {
             // Each own workflow's trial of this member stands for the apps whose CI it is: its own plan job declares what it ran.
-            parts.push(trial_touching(client, &wf, branch, member_sha, &[], None, touched));
+            let covered: Vec<&str> = own_apps
+                .iter()
+                .filter(|a| own(a).as_deref() == Some(wf.as_str()))
+                .map(|a| a.as_str())
+                .collect();
+            let part = trial_touching(client, &wf, branch, member_sha, &[], None, touched);
+            parts.push(match part {
+                Trial::Running { run } => Trial::OwnLeg {
+                    apps: covered.join(", "),
+                    workflow: wf,
+                    run: Some(run),
+                },
+                Trial::NoRun => Trial::OwnLeg {
+                    apps: covered.join(", "),
+                    workflow: wf,
+                    run: None,
+                },
+                other => other,
+            });
         }
     }
     worst_of(parts)
@@ -542,8 +575,8 @@ fn worst_of(parts: Vec<Trial>) -> Trial {
     let rank = |t: &Trial| match t {
         Trial::Red { .. } => 0,
         Trial::NotMeasured(_) => 1,
-        Trial::Running { .. } => 2,
-        Trial::NoRun => 3,
+        Trial::Running { .. } | Trial::OwnLeg { run: Some(_), .. } => 2,
+        Trial::NoRun | Trial::OwnLeg { run: None, .. } => 3,
         Trial::Green { .. } => 4,
     };
     let first_green = parts.iter().find(|t| matches!(t, Trial::Green { .. })).cloned();

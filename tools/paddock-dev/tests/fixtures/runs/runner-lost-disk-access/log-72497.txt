@@ -1,0 +1,15 @@
+2026-12-14T23:15:43.1024310Z Job: bundle
+2026-12-14T23:24:36.3358830Z Success - Post ./.gitea/actions/job-isolation
+2026-12-14T23:24:36.3366540Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-14T23:24:36.3387340Z Success - Post ./dev tool cache
+2026-12-14T23:24:36.3392440Z Success - Post ./.gitea/actions/node-caches
+2026-12-14T23:24:36.3419650Z Success - Post ./.gitea/actions/build-folder
+2026-12-14T23:24:36.3446610Z Success - Post ./dev tool cache
+2026-12-14T23:24:36.3453640Z Success - Post ./.gitea/actions/setup-rust
+2026-12-14T23:24:36.3461380Z Success - Post ./.gitea/actions/stable-workspace
+2026-12-14T23:24:36.3467770Z Success - Post ./.gitea/actions/job-isolation
+2026-12-14T23:24:36.3471980Z Success - Post ./dev tool cache
+2026-12-14T23:24:36.3473300Z Success - Post ./.gitea/actions/build-jobs
+2026-12-14T23:24:37.3037900Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-14T23:24:37.3052350Z Cleaning up container for job bundle (macos-latest)
+2026-12-14T23:24:37.3345890Z Job succeeded

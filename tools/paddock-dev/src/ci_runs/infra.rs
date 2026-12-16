@@ -61,6 +61,10 @@ pub const TEARDOWN_STALL_WHAT: &str =
 /// when no result record proves the job passed, with one rerun of that job alone as the next step.
 pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log";
 
+/// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
+/// runner's work root answered `Operation not permitted`.
+pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
+
 /// The runner's last line when it finished a job and reported it green.
 pub const SUCCEEDED_LINE: &str = "Job succeeded";
 
@@ -111,9 +115,9 @@ impl Fault {
 
 impl Fault {
     /// Whether the rerun of a run with this one failed job applies to that job alone (Gitea's per-job rerun): the job's own state or runner
-    /// was at fault (users decisions 388 and 393), not something the whole run's failed jobs share.
+    /// was at fault (users decisions 388, 393 and 421), not something the whole run's failed jobs share.
     pub fn reruns_alone(&self) -> bool {
-        matches!(self, Fault::Infra(STATE_MISMATCH_WHAT) | Fault::RunnerLost(_))
+        matches!(self, Fault::Infra(STATE_MISMATCH_WHAT | DISK_ACCESS_WHAT) | Fault::RunnerLost(_))
     }
 
     /// The report line of an infra fault and the next step it names, `None` for [`Fault::Real`]: the one wording every reader (triage, the
@@ -123,6 +127,9 @@ impl Fault {
             Fault::Real => None,
             Fault::Infra(STATE_MISMATCH_WHAT) => Some(format!(
                 "{STATE_MISMATCH_WHAT}; next step: rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
+            )),
+            Fault::Infra(DISK_ACCESS_WHAT) => Some(format!(
+                "{DISK_ACCESS_WHAT}; next step: re-grant the runner's disk access (docs/dev-setup.md, Mac CI runner), then rerun that job alone once (Gitea's per-job rerun; `./dev ci rule54` does this itself)"
             )),
             Fault::RunnerLost(_) => Some(format!(
                 "{self}; next step: rerun that job alone once, when its runner is back online (Gitea's per-job rerun; `./dev ci rule54` does this itself), then triage its new attempt"
@@ -174,6 +181,8 @@ pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
         Fault::Infra(TEARDOWN_STALL_WHAT)
     } else if state_mismatch(job, log) {
         Fault::Infra(STATE_MISMATCH_WHAT)
+    } else if disk_access_lost(log) {
+        Fault::Infra(DISK_ACCESS_WHAT)
     } else {
         Fault::Real
     }
@@ -197,6 +206,35 @@ pub fn runner_lost_shape(job: &TimedJob, log: Option<&str>) -> bool {
     !job.steps
         .iter()
         .any(|(name, _)| name.contains("job-record") && !job.unpassed_steps.contains(name))
+}
+
+/// The part of a path act (the runner's job engine) puts after a job's own work folder: `<work root>/<job>/act/workflow/<file>`.
+const ACT_WORKFLOW: &str = "/act/workflow/";
+
+/// The job's own work root, read from its log: the folder in front of `/act/workflow/` in an error annotation (`::error::`, or the
+/// runner's `##[error]`) that says `Operation not permitted` (EPERM) about a file there (user decision 421, run 10366: act could not
+/// write its own `outputcmd.txt`). Whatever disk the runner's work root is on, the log names it; no mount point is assumed (ER-62).
+/// `None` for a log without such a line, test output that happens to print the words, or a path that is not absolute.
+pub fn work_root_without_access(log: Option<&str>) -> Option<String> {
+    log?.lines().find_map(|line| {
+        let line = plain(line);
+        let lower = line.to_ascii_lowercase();
+        if !(lower.contains("::error::") || lower.contains("##[error]")) || !lower.contains("operation not permitted") {
+            return None;
+        }
+        line.split_whitespace()
+            .map(|w| w.trim_matches(|c: char| matches!(c, '"' | '\'' | ':' | ',')))
+            .find_map(|w| {
+                let root = &w[..w.find(ACT_WORKFLOW)?];
+                (root.starts_with('/') && root.len() > 1).then(|| root.to_string())
+            })
+    })
+}
+
+/// A runner that lost its access to the disk (user decision 421, run 10366): [`work_root_without_access`] finds the job's work root in
+/// the log. Keyed on the error and the job's own work folder, never on one file or on where the disk is mounted.
+pub fn disk_access_lost(log: Option<&str>) -> bool {
+    work_root_without_access(log).is_some()
 }
 
 /// The name of the runner a failed `job` lost (user decision 393), or `None`. All of these hold: the job had a runner; its log has no end
