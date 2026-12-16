@@ -1,6 +1,7 @@
 # 61. Controls stay put while a view loads
 
 - Status: Accepted (2026-10-24, for 1.1.1)
+- Amendment 2026-12-16 (user decision 444): fixed reserved status-bar slots in the shared shell for all apps, and a check: [../../../../docs/adr/amendments/0061-debrief-status-bar-slots-2026-12-16.md](../../../../docs/adr/amendments/0061-debrief-status-bar-slots-2026-12-16.md).
 - Date: 2026-10-24
 - Related: Paddock rules 5, 18 and 40; ADR 0056 (layout by declared constraints)
 
