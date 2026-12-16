@@ -1,0 +1,11 @@
+2026-12-15T14:17:39.3214806Z Job: e2e
+2026-12-15T14:19:47.6751795Z Running 355 tests using 2 workers, shard 3 of 4
+2026-12-15T14:40:24.9285833Z   1 flaky
+2026-12-15T14:40:24.9285905Z     [webkit] › e2e/live-tail.e2e.ts:163:7 › live tail: alerts › the alerts panel lists, filters, clears, counts on its tab, and passes axe 
+2026-12-15T14:40:24.9285947Z   9 skipped
+2026-12-15T14:40:24.9285965Z   345 passed (20.7m)
+2026-12-15T14:40:24.9287329Z 
+2026-12-15T14:40:25.0012913Z ##[error]Process completed with exit code 1.
+2026-12-15T14:40:27.2138573Z Success - Post ./.gitea/actions/node-caches
+2026-12-15T14:40:27.4440758Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:40:27.4441910Z Cleaning up container for job end-to-end (shard 3/4)

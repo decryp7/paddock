@@ -611,6 +611,33 @@ plist after you change the template (`launchctl bootout` then `bootstrap`, steps
 folder, the system's words and the fix (grant the terminal access in System Settings > Privacy & Security), instead of a bare
 `Operation not permitted` later. `ci runner-health` is exempt, so it can still report the loss.
 
+### The CI storage watch (ER-21 monitor, after 2026-12-15)
+
+During a NAS disk rebuild on 2026-12-15 Gitea's artifact storage got slow: `CreateArtifact` timed out in runs 10396 (jobs 72920, 72922)
+and 10398 (job 72978), and Gitea probably lost a job's outputs in run 10400. Nobody was told; red runs showed it hours later. Every
+5 minutes the same probe now also measures the storage path (`tools/paddock-dev/src/ci_runner_health/storage.rs`), and tells you through
+the same notification when a reading fails or takes longer than the limit, and once when it is well again:
+
+- **Artifact read through Gitea.** The newest unexpired artifact of at most 256 KiB is listed (`GET /api/v1/repos/<repo>/actions/artifacts`)
+  and downloaded (`.../<id>/zip`); Gitea answers 302 to its own `/zip/raw` and serves the bytes from its artifact storage. It needs no
+  admin right (the runner-health token's `read:repository` is enough). Gitea's API has no artifact write for a token (only a job's task
+  token can create one), so no artifact write is measured; the S3 round trip below stands for the write side.
+- **S3 round trip of the CI cache store.** One small object is put, read back, listed and deleted under
+  `v<schema>/selfcheck/storage-health-<time>/` of the test-results bucket (`S3Store::probe`, the same call as `ci test-cache selfcheck`),
+  with the endpoint and keys `ci test-cache` uses (the environment, else the lines of `~/.config/paddock/sccache-s3.env`). The object is
+  removed on every path. A machine without those keys has this half `NOT MEASURED` (a `::warning::` line each probe), never a pass.
+
+The limit is `--storage-limit-secs` (default 20 s per reading): a hang detector from the measured normal time, with its numbers in
+docs/benchmarks.md, "CI storage watch" (ER-12). Every probe appends one row `<unix s>\t<artifact ms>\t<S3 ms>\t<ok|slow|failed|not
+measured>` to `~/Library/Application Support/paddock-runner-health/storage-latency.tsv` (the newest 2016 rows, 7 days), so the latency
+can be read after the fact. `runner-health` exits 5 while the storage is bad. Nothing needs to be re-installed: the plist runs the same
+command; update the checkout it runs from to a commit that has this change. Review date: 2027-01-15 (delete it if it caught nothing real).
+
+The matching readers: a job that failed only in its artifact upload step with `Failed to CreateArtifact` and `Request timeout` in its
+log is `infra: storage`, and a matrix job that Gitea never expanded (no runner, no step, its name still `${{ matrix.` ...) is
+`infra: gitea matrix outputs` (`tools/paddock-dev/src/ci_runs/infra.rs`); `ci rule54` reruns each once and `ci triage` names them, neither
+is ever a pass.
+
 #### Detailed privacy (TCC) logging, to find out why access is lost
 
 These are yours to run; no agent runs them. Turn the detailed log on (it needs sudo and survives a restart):

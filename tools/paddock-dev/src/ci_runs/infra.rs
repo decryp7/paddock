@@ -2,8 +2,15 @@
 //! on (once, never more) and `ci triage` names. Anything it does not recognise is [`Fault::Real`]: an unrecognised red is never rerun
 //! and never green (ER-33). Three shapes, each read from the job's own step records and its own log:
 //!
-//! - **The artifact upload timed out** ([`upload_timeout`]): every failed step is an upload step and the log shows both parts of the
-//!   upload's timeout (`Failed to CreateArtifact`, `Request timeout`).
+//! - **The artifact upload timed out: `infra: storage`** ([`upload_timeout`]): every failed step is an upload step (the tests before it
+//!   passed) and the log shows both parts of the upload's timeout (`Failed to CreateArtifact`, `Request timeout`). The failed step may be named
+//!   like anything (`Test report (JUnit)` in run 10398): [`report_step_timeout`] reads its own part of the log. Gitea's artifact
+//!   storage did not answer: runs 10396 (jobs 72920, 72922) and 10398 (job 72978), 2026-12-15, during a NAS disk rebuild. The monitor
+//!   half is the storage watch of `ci runner-health` (`ci_runner_health/storage.rs`), which tells the developer while it happens.
+//! - **A matrix that was never expanded: `infra: gitea matrix outputs`** ([`matrix_unexpanded`](super::client::TimedJob::matrix_unexpanded)):
+//!   a job whose name still holds `${{ matrix.` and that has no runner and no step, failed at the instant its need finished (run 10400,
+//!   job 73045). Gitea expands a deferred matrix from the plan job's outputs and stores those after the job's state, so it can read them
+//!   before they are there (review note of train bq, 2026-12-16; not confirmed from the server's log). One rerun, never a pass.
 //! - **The runner stalled in its teardown** ([`teardown_stall`], user decision 289, 2026-12-06): the server's records list steps,
 //!   every one ended `success` or `skipped` (a step whose `if:` did not hold) and at least one `success`, the log shows no failure line, and its last line is the job's container clean-up (`Cleaning up
 //!   container for job ...`), with no `Cleaning up network` and no `Job succeeded` after it; the server closed the job as failed
@@ -40,7 +47,12 @@ pub const UPLOAD_TIMEOUT: [&str; 2] = ["Failed to CreateArtifact", "Request time
 pub const CLEANUP_LINE: &str = "Cleaning up container for job";
 
 /// What an upload timeout is called in a report.
-pub const UPLOAD_TIMEOUT_WHAT: &str = "the artifact upload timed out (CreateArtifact: Request timeout)";
+pub const UPLOAD_TIMEOUT_WHAT: &str =
+    "infra: storage (the artifact upload timed out: CreateArtifact, Request timeout; Gitea's artifact storage did not answer)";
+
+/// What a matrix job Gitea never expanded is called in a report.
+pub const MATRIX_OUTPUTS_WHAT: &str =
+    "infra: gitea matrix outputs (the matrix job was never expanded: no runner, no step, its name still holds `${{ matrix.`)";
 
 /// What `release-verdict` prints when the installers job of its run failed ([`conformance/ci/release-verdict.mjs`], the one producer): the
 /// part that is the same for every app.
@@ -168,12 +180,14 @@ impl std::fmt::Display for Fault {
 
 /// The one classification of a failed `job` from its `log` (`None`: the server has none).
 pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
-    if upload_timeout(&job.failed_steps, log) {
+    if upload_timeout(&job.failed_steps, log) || report_step_timeout(job, log) {
         Fault::Infra(UPLOAD_TIMEOUT_WHAT)
     } else if teardown_stall(job, log) {
         Fault::Infra(TEARDOWN_STALL_WHAT)
     } else if state_mismatch(job, log) {
         Fault::Infra(STATE_MISMATCH_WHAT)
+    } else if job.matrix_unexpanded() {
+        Fault::Infra(MATRIX_OUTPUTS_WHAT)
     } else {
         Fault::Real
     }
@@ -247,6 +261,25 @@ pub fn upload_timeout(failed_steps: &[String], log: Option<&str>) -> bool {
         Some(l) => !failed_steps.is_empty() && failed_steps.iter().all(upload) && UPLOAD_TIMEOUT.iter().all(|p| l.contains(p)),
         None => false,
     }
+}
+
+/// An upload timeout in a step that is not named like one (run 10398's `rust tests`: the failed step was `Test report (JUnit)`, an action that
+/// uploads the report): every failed step either looks like an upload or holds both parts of the timeout in its own part of the log (the
+/// step list's times cut it, [`super::step_log::step_lines`]), so a step that failed for another reason, tests included, is never explained
+/// by an upload timeout somewhere else in the log.
+pub fn report_step_timeout(job: &TimedJob, log: Option<&str>) -> bool {
+    let Some(log) = log else { return false };
+    if job.failed_steps.is_empty() || !UPLOAD_TIMEOUT.iter().all(|p| log.contains(p)) {
+        return false;
+    }
+    job.failed_steps.iter().all(|name| {
+        let upload = name.to_ascii_lowercase();
+        upload.contains("upload")
+            || upload.contains("artifact")
+            || job.failed_spans.iter().filter(|sp| sp.name == *name).any(|sp| {
+                super::step_log::step_lines(log, sp).is_some_and(|lines| UPLOAD_TIMEOUT.iter().all(|p| lines.iter().any(|l| l.contains(p))))
+            })
+    })
 }
 
 /// A teardown stall (see the module): every recorded step passed, the log shows no failure and runs to the clean-up, and the clean-up
@@ -509,5 +542,97 @@ mod tests {
         assert!(!upload_timeout(&[], Some(log)));
         assert!(!upload_timeout(&["Upload".to_string()], None));
         assert!(!upload_timeout(&["Upload".to_string()], Some("Failed to CreateArtifact\n")));
+    }
+
+    #[test]
+    fn an_upload_that_timed_out_reads_infra_storage_once() {
+        let up = job(&["Upload the bundle"], &["Upload the bundle"]);
+        let log = "Failed to CreateArtifact\nRequest timeout\n";
+        let fault = classify(&up, Some(log));
+        assert!(fault.to_string().starts_with("infra: storage"), "{fault}");
+        assert!(!fault.to_string().contains("infra: infra"), "{fault}");
+        assert!(fault.next_step().unwrap().contains("rerun the run's failed jobs once"));
+    }
+
+    /// A matrix job as run 10400 had it: the template still in its name, no runner, no step, an epoch start and an end.
+    fn unexpanded() -> TimedJob {
+        let mut j = job(&[], &[]);
+        j.name = "app ${{ matrix.app }} (${{ matrix.os }})".into();
+        j.runner_id = 0;
+        j.runner = None;
+        j.start = Some(0.0);
+        j.end = Some(1_765_811_659_000.0);
+        j.labels = vec!["${{ matrix.os }}".into()];
+        j
+    }
+
+    #[test]
+    fn a_matrix_job_that_was_never_expanded_reads_infra_gitea_matrix_outputs_and_is_no_caller() {
+        let j = unexpanded();
+        assert!(j.matrix_unexpanded() && !j.is_caller(), "its epoch start must not make it a caller");
+        for log in [None, Some("")] {
+            let fault = classify(&j, log);
+            assert_eq!(fault, Fault::Infra(MATRIX_OUTPUTS_WHAT));
+            assert!(fault.to_string().starts_with("infra: gitea matrix outputs"), "{fault}");
+            assert!(fault.is_infra() && !fault.reruns_alone());
+        }
+    }
+
+    /// Positive control (ER-33): each part of the shape is needed; without one the red is real or a caller, never infra.
+    #[test]
+    fn only_the_whole_unexpanded_shape_is_infra() {
+        let mut named = unexpanded();
+        named.name = "app dyno (ubuntu-latest)".into();
+        assert!(!named.matrix_unexpanded());
+        assert_eq!(
+            classify(&named, None),
+            Fault::Real,
+            "an expanded job with no steps is not this shape"
+        );
+        assert!(named.is_caller(), "and a real caller stays a caller");
+        let mut ran = unexpanded();
+        ran.runner_id = 31;
+        assert_eq!(classify(&ran, None), Fault::Real);
+        let mut stepped = unexpanded();
+        stepped.steps = vec![("Run".into(), Some(3.0))];
+        stepped.failed_steps = vec!["Run".into()];
+        stepped.unpassed_steps = vec!["Run".into()];
+        assert_eq!(classify(&stepped, Some("::error::failed (exit 1): cargo test\n")), Fault::Real);
+    }
+
+    /// Run 10398's shape: the failed step's name says nothing of an upload, its own part of the log holds the timeout.
+    #[test]
+    fn a_report_step_whose_own_log_holds_the_upload_timeout_is_infra_storage_and_a_step_that_failed_otherwise_is_not() {
+        use super::super::step_log::StepSpan;
+        let span = |name: &str, from: &str, to: &str| StepSpan {
+            name: name.into(),
+            started: Some(from.into()),
+            completed: Some(to.into()),
+        };
+        let log = "2026-12-15T14:22:50.0Z Attempt 1 of 5 failed with error: Request timeout: x. Retrying\n\
+                   2026-12-15T14:23:47.5Z ::error::Failed to CreateArtifact: Failed to make request after 5 attempts: Request timeout: /twirp/x/CreateArtifact\n\
+                   2026-12-15T14:26:57.2Z Cleaning up container for job rust tests\n";
+        let mut j = job(&["Run tests", "Test report (JUnit)"], &["Test report (JUnit)"]);
+        j.failed_spans = vec![span("Test report (JUnit)", "2026-12-15T14:22:49Z", "2026-12-15T14:23:48Z")];
+        assert!(!upload_timeout(&j.failed_steps, Some(log)), "the step is not named like an upload");
+        let fault = classify(&j, Some(log));
+        assert!(fault.to_string().starts_with("infra: storage"), "{fault}");
+        // Positive controls: tests failed too, or the timeout is outside the failed step's own part, or the step has no times.
+        let mut both = j.clone();
+        both.failed_steps.push("Run tests".into());
+        both.failed_spans
+            .push(span("Run tests", "2026-12-15T14:10:00Z", "2026-12-15T14:12:00Z"));
+        assert_eq!(
+            classify(&both, Some(log)),
+            Fault::Real,
+            "a failed test step is never explained by an upload timeout"
+        );
+        let mut elsewhere = j.clone();
+        elsewhere.failed_spans = vec![span("Test report (JUnit)", "2026-12-15T14:30:00Z", "2026-12-15T14:31:00Z")];
+        assert_eq!(classify(&elsewhere, Some(log)), Fault::Real);
+        let mut untimed = j.clone();
+        untimed.failed_spans = Vec::new();
+        assert_eq!(classify(&untimed, Some(log)), Fault::Real, "no step times, no proof");
+        assert_eq!(classify(&j, None), Fault::Real);
     }
 }

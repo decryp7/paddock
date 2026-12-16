@@ -117,7 +117,14 @@ impl TimedJob {
     /// Whether the job is the caller of a reusable workflow: no runner and no steps of its own, but a real start before its
     /// end (it spans its children, which are listed beside it). It has no log and nothing to measure of its own.
     pub fn is_caller(&self) -> bool {
-        self.runner_id == 0 && self.steps.is_empty() && self.start.zip(self.end).is_some_and(|(s, e)| s < e)
+        self.runner_id == 0 && self.steps.is_empty() && self.start.zip(self.end).is_some_and(|(s, e)| s < e) && !self.matrix_unexpanded()
+    }
+
+    /// Whether the job is a matrix job Gitea never expanded: no runner, no step, and a name that still holds the template (`${{ matrix.`).
+    /// Run 10400's job 73045 had that name, an epoch start (`1970-01-01`) and an end at the second its need finished, so it looked like a
+    /// caller; a caller is a real job whose children are listed beside it, this one is a job that was never made.
+    pub fn matrix_unexpanded(&self) -> bool {
+        self.runner_id == 0 && self.steps.is_empty() && self.name.contains("${{ matrix.")
     }
 
     /// Whether the job has no step timings: no runner took it and it is not a caller (no real times, or start equal to end),

@@ -1,0 +1,15 @@
+2026-12-15T14:41:58.2431190Z Job: tauri-smoke
+2026-12-15T14:43:58.9181560Z Success - Post ./.gitea/actions/job-isolation
+2026-12-15T14:43:58.9191990Z Success - Post ./.gitea/actions/sccache-stats
+2026-12-15T14:43:58.9205620Z Success - Post ./dev tool cache
+2026-12-15T14:43:58.9210340Z Success - Post ./.gitea/actions/node-caches
+2026-12-15T14:43:58.9223620Z Success - Post ./.gitea/actions/build-folder
+2026-12-15T14:43:58.9237490Z Success - Post ./dev tool cache
+2026-12-15T14:43:58.9242110Z Success - Post ./.gitea/actions/setup-rust
+2026-12-15T14:43:58.9258980Z Success - Post ./.gitea/actions/stable-workspace
+2026-12-15T14:43:58.9267420Z Success - Post ./.gitea/actions/job-isolation
+2026-12-15T14:43:58.9279540Z Success - Post ./dev tool cache
+2026-12-15T14:43:58.9284110Z Success - Post ./.gitea/actions/build-jobs
+2026-12-15T14:43:59.4821530Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:43:59.4834850Z Cleaning up container for job real-app smoke (macos-latest)
+2026-12-15T14:43:59.5052100Z Job succeeded

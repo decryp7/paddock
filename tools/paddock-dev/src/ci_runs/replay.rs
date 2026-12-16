@@ -874,6 +874,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .map(|s| s.name.to_string())
         .chain(ARTIFACT_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
+        .chain(INFRA_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .collect();
     named.sort();
@@ -882,6 +883,59 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// A recorded failed run whose failed jobs are all one infra fault of Gitea's own storage or state (ER-21, 2026-12-15 to 16): `ci rule54`
+/// reads the run, names each failed job's fault, and reruns it once, never counting it as a pass.
+struct InfraShape {
+    /// The folder below `tests/fixtures/runs`.
+    name: &'static str,
+    /// The run.
+    run: u64,
+    /// The jobs the reader lists as failed (their names start with this) and what each one's fault reads.
+    failed: &'static [(&'static str, &'static str)],
+    /// Why: one line.
+    why: &'static str,
+}
+
+/// The infra shapes. Add one when a new fault of the server is recognised in `ci_runs::infra`.
+const INFRA_SHAPES: &[InfraShape] = &[
+    InfraShape {
+        name: "infra-storage-createartifact",
+        run: 10398,
+        failed: &[("rust tests", "infra: storage"), ("end-to-end (shard 3/4)", "real")],
+        why: "debrief rule 54 on train bq (2026-12-15, NAS disk rebuild): `rust tests` passed its tests and failed only at `Test report (JUnit)`, whose action's CreateArtifact timed out five times (a step not named like an upload); beside it the e2e shard failed for real (the live-tail FLAKY), which no rerun of the storage fault explains",
+    },
+    InfraShape {
+        name: "infra-matrix-outputs",
+        run: 10400,
+        failed: &[("app ${{ matrix.app }}", "infra: gitea matrix outputs")],
+        why: "pitwall-release's gates on train bq: the plan job succeeded at 15:14:19Z and the matrix job `app ${{ matrix.app }} (...)` failed at the same second with no runner, no step, no log and an epoch start (Gitea expanded the deferred matrix from outputs that were not all stored yet); `gates`, the caller, fails with it and is not a job of its own",
+    },
+];
+
+#[test]
+fn a_recorded_run_that_failed_for_the_servers_own_fault_names_it_infra_and_nothing_else() {
+    for shape in INFRA_SHAPES {
+        let mut f = serve(shape.name);
+        let read = super::rule54::read_run(&mut client(&mut f), shape.run).unwrap();
+        let got: Vec<(String, String)> = read.failed.iter().map(|j| (j.name.clone(), j.fault.to_string())).collect();
+        assert_eq!(got.len(), shape.failed.len(), "{}: {got:?} ({})", shape.name, shape.why);
+        for ((name, fault), (want_name, want_fault)) in got.iter().zip(shape.failed) {
+            assert!(
+                name.starts_with(want_name),
+                "{}: {name:?} is not {want_name:?}: {}",
+                shape.name,
+                shape.why
+            );
+            assert!(
+                fault.starts_with(want_fault),
+                "{}: {name:?} reads {fault:?}: {}",
+                shape.name,
+                shape.why
+            );
+        }
+    }
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on

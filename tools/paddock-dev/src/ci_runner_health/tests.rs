@@ -74,6 +74,7 @@ fn probe(dir: &Path, api: &mut FakeApi, n: &mut FakeNotifier, now: u64) -> (Resu
         now,
         threshold_secs: LIMIT,
         disk: None,
+        storage: None,
     }
     .run();
     (out, path)
@@ -357,6 +358,7 @@ fn probe_disk(dir: &Path, disk: &mut FakeDisk, n: &mut FakeNotifier, now: u64) -
         now,
         threshold_secs: LIMIT,
         disk: Some(DiskWatch { port: disk, dir: &root }),
+        storage: None,
     }
     .run()
     .expect("probe")

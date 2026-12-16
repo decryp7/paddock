@@ -1,0 +1,6 @@
+2026-12-15T15:12:04.0416442Z Job: plan
+2026-12-15T15:12:28.4997411Z plan verdict: complete=true
+2026-12-15T15:12:28.5879194Z plan scope: {"v":3,"workflow":"pitwall-release.yml","rerun":false,"ran":{"jobs":["gates"],"engines":["chromium"],"apps":["pitwall"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need":{"jobs":["gates"],"engines":["chromium"],"apps":["pitwall"],"whole":true,"os_full":true,"smoke":[],"affected":[]},"need_whole":true,"expected":{"gates":{"job":"gates","leg":{},"projects":[]},"installers":{"job":"installers","leg":{},"projects":[]},"installers + release":{"job":"release","leg":{},"projects":[]},"installers verdict":{"job":"verdict","leg":{},"projects":[]},"paddock-setup Windows tests":{"job":"setup-windows-tests","leg":{},"projects":[]},"plan":{"job":"plan","leg":{},"projects":[]}}}
+2026-12-15T15:12:28.7700327Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T15:12:28.8103839Z Cleaning up container for job plan
+2026-12-15T15:12:31.4391165Z Job succeeded

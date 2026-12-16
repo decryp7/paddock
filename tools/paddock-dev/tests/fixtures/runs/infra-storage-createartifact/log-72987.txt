@@ -1,0 +1,7 @@
+2026-12-15T14:22:08.0232829Z Job: bundle
+2026-12-15T14:33:49.1583298Z Success - Post Angular build cache
+2026-12-15T14:33:50.0404972Z Success - Post npm download cache
+2026-12-15T14:33:50.0822670Z Success - Post ./.gitea/actions/node-caches
+2026-12-15T14:33:50.3359832Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-15T14:33:54.3973261Z Cleaning up container for job bundle (ubuntu-latest)
+2026-12-15T14:33:55.9789302Z Job succeeded

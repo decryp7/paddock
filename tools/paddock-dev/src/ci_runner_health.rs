@@ -9,6 +9,8 @@
 //! One notice per offline episode and one when the runner is back. When the API itself cannot be read for that long, the probe says so
 //! the same way (the pseudo runner [`API`]): a probe that cannot look must not read as "all well" (ER-33).
 
+pub mod storage;
+
 use crate::http::Http;
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -40,6 +42,12 @@ pub struct RunnerHealthArgs {
     /// The state file (default: `~/Library/Application Support/paddock-runner-health/state.json`).
     #[arg(long)]
     state: Option<PathBuf>,
+    /// The repository whose artifacts the storage watch reads.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// Notify when one CI storage reading takes longer than this many seconds (a hang detector: docs/benchmarks.md, "CI storage watch").
+    #[arg(long, default_value_t = storage::DEFAULT_LIMIT_SECS)]
+    storage_limit_secs: u64,
 }
 
 /// What the API says of one runner.
@@ -58,6 +66,8 @@ pub struct State {
     pub offline: BTreeMap<String, Episode>,
     /// Whether the dev disk was lost at the last probe (the loss was announced; one notice when it is back).
     pub disk_lost: bool,
+    /// Whether the CI storage was slow or failing at the last probe (announced; one notice when it is well again).
+    pub storage_bad: bool,
 }
 
 /// One runner's offline episode.
@@ -77,7 +87,7 @@ impl State {
             .iter()
             .map(|(n, e)| (n.clone(), serde_json::json!({ "since": e.since, "announced": e.announced })))
             .collect();
-        serde_json::json!({ "offline": map, "disk_lost": self.disk_lost })
+        serde_json::json!({ "offline": map, "disk_lost": self.disk_lost, "storage_bad": self.storage_bad })
     }
 
     /// Parses the file's JSON; an episode without a `since` makes the whole file unreadable (never a guessed time).
@@ -96,6 +106,7 @@ impl State {
         Ok(State {
             offline,
             disk_lost: v["disk_lost"].as_bool().unwrap_or(false),
+            storage_bad: v["storage_bad"].as_bool().unwrap_or(false),
         })
     }
 }
@@ -122,6 +133,13 @@ pub enum Notice {
         /// The folder probed.
         dir: String,
     },
+    /// The CI storage (artifact reads, the CI cache store) is slow or failing: what the readings said.
+    StorageBad {
+        /// The readings that were over the limit or failed, in words.
+        detail: String,
+    },
+    /// The CI storage reads and writes well again, after a notified episode.
+    StorageBack,
     /// Back, after a notified episode.
     Back {
         /// The runner (or [`API`]).
@@ -140,6 +158,16 @@ impl Notice {
             Notice::DiskBack { dir } => (
                 "Paddock: dev disk access back".into(),
                 format!("The dev disk is readable and writable again ({dir})."),
+            ),
+            Notice::StorageBad { detail } => (
+                "Paddock: CI storage slow or failing".into(),
+                format!(
+                    "{detail}. Artifact uploads may time out and outputs may be lost: check the NAS (a disk rebuild, load) before rerunning red CI runs."
+                ),
+            ),
+            Notice::StorageBack => (
+                "Paddock: CI storage well again".into(),
+                "The artifact read and the CI cache store round trip are within their limits again.".into(),
             ),
             Notice::Offline { name, minutes } if name == API => (
                 "Paddock: Gitea not readable".into(),
@@ -372,6 +400,8 @@ pub struct Probe<'a> {
     pub threshold_secs: u64,
     /// The dev disk watch, when the disk root is known.
     pub disk: Option<DiskWatch<'a>>,
+    /// The CI storage watch (user decision 412 follow-up, ER-21).
+    pub storage: Option<storage::StorageWatch<'a>>,
 }
 
 /// The dev disk the probe looks at.
@@ -443,6 +473,27 @@ impl Probe<'_> {
             disk_cleared = !lost;
             notices.extend(notice);
         }
+        next.storage_bad = state.storage_bad;
+        if let Some(w) = self.storage.as_mut() {
+            // The object of the round trip is named by the time, so two probes never share a prefix.
+            let readings = [
+                (storage::Part::ArtifactRead, w.port.artifact_read()),
+                (
+                    storage::Part::S3RoundTrip,
+                    w.port.s3_round_trip(&format!("storage-health-{}", self.now)),
+                ),
+            ];
+            let verdict = storage::judge(&readings, w.limit);
+            lines.extend(verdict.lines.iter().cloned());
+            if let Some(path) = w.history
+                && let Err(e) = storage::record(path, &storage::history_row(self.now, &readings, &verdict))
+            {
+                lines.push(format!("::warning::runner-health: the storage history is not kept: {e}"));
+            }
+            let (bad, notice) = storage::storage_step(state.storage_bad, &verdict);
+            next.storage_bad = bad;
+            notices.extend(notice);
+        }
         let mut failed = Vec::new();
         for n in &notices {
             let (title, text) = n.text();
@@ -468,6 +519,8 @@ impl Probe<'_> {
                     next.disk_lost = true;
                     disk_cleared = false;
                 }
+                Notice::StorageBad { .. } => next.storage_bad = false,
+                Notice::StorageBack => next.storage_bad = true,
                 Notice::Back { .. } => {}
             }
         }
@@ -483,6 +536,9 @@ impl Probe<'_> {
             .collect();
         if next.disk_lost {
             down.push(DISK.to_string());
+        }
+        if next.storage_bad {
+            down.push(storage::STORAGE.to_string());
         }
         Ok(Outcome { lines, down })
     }
@@ -523,6 +579,19 @@ pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
         port: &mut real_disk,
         dir: dir.as_path(),
     });
+    // The storage watch: Gitea through a transport that never retries (a retry hides slowness), the CI cache store from the machine's usual
+    // settings (the key file outside the repository, `PADDOCK_SCCACHE_S3_ENDPOINT`), its scratch files beside the state file.
+    let state_dir = state_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let process_env = storage::store_env(crate::process_env::vars().collect());
+    let mut once = crate::wait::CurlOnce;
+    let mut real_storage = storage::RealStorage {
+        http: &mut once,
+        server: &server,
+        repo: &a.repo,
+        token: &token,
+        s3: crate::test_cache::s3::S3Store::from_env(&process_env, state_dir.join("storage-scratch")),
+    };
+    let history = state_path.with_file_name(storage::HISTORY_FILE);
     let mut probe = Probe {
         http: &mut http,
         notifier: &mut notifier,
@@ -532,6 +601,11 @@ pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
         now,
         threshold_secs: a.offline_minutes * 60,
         disk,
+        storage: Some(storage::StorageWatch {
+            port: &mut real_storage,
+            limit: std::time::Duration::from_secs(a.storage_limit_secs),
+            history: Some(&history),
+        }),
     };
     let out = probe.run().map_err(|e| {
         CliError::new(
@@ -550,7 +624,7 @@ pub fn command(a: &RunnerHealthArgs) -> Result<Report, CliError> {
         Err(CliError::new(
             Exit::Findings,
             format!(
-                "{text}\n::error::runner-health: offline for more than {} min: {}",
+                "{text}\n::error::runner-health: needs attention (a runner or the API offline for more than {} min, the dev disk lost, or CI storage slow or failing): {}",
                 a.offline_minutes,
                 out.down.join(", ")
             ),
