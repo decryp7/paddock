@@ -89,6 +89,35 @@ pub struct Register {
     pub last: Vec<String>,
     /// The accepted reds.
     pub accepted: Vec<Accepted>,
+    /// The phase switch (user decision 431): `Some` while a train's rule 54 builds only the phase's apps.
+    pub phase: Option<Phase>,
+}
+
+/// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each train's rule 54 builds only the demo apps; the
+/// product apps' release builds run once a night on main (a red one stops the line, decision 410), and a product tag still needs a full
+/// rule 54 on its exact commit. One switch, in [`REGISTER`]: `phase = "foundation"` with the apps it builds, the decision and the day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phase {
+    /// The phase's name (`foundation`).
+    pub name: String,
+    /// The only apps a train's rule 54 plans and a landing requires while it is set.
+    pub apps: BTreeSet<String>,
+    /// The user decision number.
+    pub decision: u32,
+    /// The day it was decided.
+    pub decided: String,
+}
+
+impl Phase {
+    /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
+    pub fn why_not_built(&self) -> String {
+        format!(
+            "phase {} (user decision {}): a train builds only {}; the product apps' release builds run in the nightly, and a tag still needs a full rule 54 on its commit",
+            self.name,
+            self.decision,
+            self.apps.iter().cloned().collect::<Vec<_>>().join(", ")
+        )
+    }
 }
 
 fn day(t: &toml::Table, key: &str, what: &str) -> Result<String, String> {
@@ -127,8 +156,21 @@ impl Register {
     /// Parses the register; an unknown key, a missing field or a bad day is an error, never "nothing accepted" by accident (ER-33).
     pub fn parse(text: &str) -> Result<Register, String> {
         let t: toml::Table = text.parse().map_err(|e| format!("{REGISTER} is not TOML: {e}"))?;
-        if let Some(k) = t.keys().find(|k| !["policy", "last", "accepted"].contains(&k.as_str())) {
-            return Err(format!("{REGISTER}: unknown key {k:?} (keys: policy, last, accepted)"));
+        if let Some(k) = t.keys().find(|k| {
+            ![
+                "policy",
+                "last",
+                "accepted",
+                "phase",
+                "phase_apps",
+                "phase_decision",
+                "phase_decided",
+            ]
+            .contains(&k.as_str())
+        }) {
+            return Err(format!(
+                "{REGISTER}: unknown key {k:?} (keys: policy, last, accepted, phase, phase_apps, phase_decision, phase_decided)"
+            ));
         }
         let policy = t
             .get("policy")
@@ -183,7 +225,43 @@ impl Register {
                 reason: text_of("reason")?,
             });
         }
-        Ok(Register { policy, last, accepted })
+        let phase = match t.get("phase") {
+            None => {
+                if let Some(k) = ["phase_apps", "phase_decision", "phase_decided"]
+                    .iter()
+                    .find(|k| t.contains_key(**k))
+                {
+                    return Err(format!(
+                        "{REGISTER}: `{k}` without `phase`: set `phase = \"foundation\"` or remove it"
+                    ));
+                }
+                None
+            }
+            Some(v) => {
+                let name = v.as_str().filter(|n| *n == "foundation").ok_or_else(|| {
+                    format!("{REGISTER}: `phase` is {v:?}, not \"foundation\" (the only phase; remove the key to ask the full rule 54)")
+                })?;
+                let apps: BTreeSet<String> = words(&t, "phase_apps", "the register", true)?.into_iter().collect();
+                let decision = t
+                    .get("phase_decision")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| format!("{REGISTER}: `phase_decision` (the user decision number) is missing"))?;
+                Some(Phase {
+                    name: name.to_string(),
+                    apps,
+                    decision,
+                    decided: day(&t, "phase_decided", "the register")?,
+                })
+            }
+        };
+        Ok(Register {
+            policy,
+            last,
+            accepted,
+            phase,
+        })
     }
 
     /// The register of the tree `src` reads (the train tip's, never the working checkout's).
@@ -213,6 +291,49 @@ impl Register {
         }
         self.accepts(app, j.tests.as_deref())
     }
+}
+
+impl Register {
+    /// `apps` less the ones the phase leaves to the nightly (all of them when no phase is set), and the left-out ones with why.
+    pub fn in_phase(&self, apps: &BTreeSet<String>) -> (BTreeSet<String>, Vec<(String, String)>) {
+        let Some(p) = &self.phase else {
+            return (apps.clone(), Vec::new());
+        };
+        let (kept, left): (BTreeSet<String>, BTreeSet<String>) = apps.iter().cloned().partition(|a| p.apps.contains(a));
+        (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
+    }
+
+    /// `release` less the apps the phase leaves to the nightly: what a train's rule 54, a landing and a member's gate ask of.
+    pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
+        match &self.phase {
+            None => release,
+            Some(p) => release.into_iter().filter(|(a, _)| p.apps.contains(a)).collect(),
+        }
+    }
+}
+
+/// [`release_workflows`] as the phase leaves it ([`Register::release_in_phase`]), the register read from the same tree `src`.
+pub fn release_workflows_in_phase(src: &dyn Source) -> Result<BTreeMap<String, Target>, String> {
+    let register = Register::read(src)?;
+    Ok(register.release_in_phase(release_workflows(src)?))
+}
+
+/// The reason a member's own CI trial is not dispatched or required while the foundation phase is set (user decision 432: no per-member CI
+/// trials; the train's own full run covers the members), `None` when no phase is set or the register of `rev`'s tree cannot be read (then
+/// the trial is asked as before: nothing is skipped by accident, ER-33). The same switch as [`Register::phase`].
+pub fn phase_trial_skip(root: &std::path::Path, rev: &str) -> Option<String> {
+    let git = crate::git::Git::new(root);
+    let register = Register::read(&AtRev {
+        git: &git,
+        rev: rev.to_string(),
+    })
+    .ok()?;
+    register.phase.map(|p| {
+        format!(
+            "phase {} (user decision 432, switch decided in decision {}): no per-member CI trials, the train's own full run covers the members",
+            p.name, p.decision
+        )
+    })
 }
 
 // ---- which apps, in which order ----
@@ -935,7 +1056,7 @@ pub const MAX_HISTORY: usize = 200;
 /// the record read from the state folder. `tested` are the apps the tip's counting `ci.yml` run tested ([`History::tested`]).
 pub fn landing_state(root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
     let git = crate::git::Git::new(root);
-    let release = match release_workflows(&AtRev {
+    let release = match release_workflows_in_phase(&AtRev {
         git: &git,
         rev: tip.to_string(),
     }) {
@@ -1117,9 +1238,12 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     let register = Register::read(&src).map_err(|e| CliError::failure(e).with_hint("Restore docs/ci-rule54.toml."))?;
     let release = release_workflows(&src).map_err(CliError::failure)?;
     let active = active_apps(&src).map_err(CliError::failure)?;
+    // An explicit `--apps` list is asked for by name (the full rule 54 a product tag needs, decision 431); the planner's reach and `--all`
+    // are what a train asks, which the phase narrows.
+    let explicit = !a.apps.is_empty() && !a.all;
     let reached: BTreeSet<String> = if a.all {
         release.keys().cloned().collect()
-    } else if !a.apps.is_empty() {
+    } else if explicit {
         a.apps.iter().cloned().collect()
     } else {
         let plan = crate::queue::real::run_planner(&root, &a.base, &tip).map_err(|e| {
@@ -1135,7 +1259,13 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
     if let Some(bad) = reached.iter().find(|app| !known.contains(app)) {
         return Err(usage(format!("{bad} is not an app (no apps/{bad}/paddock.ci.json).")));
     }
-    let (targets, skipped) = select(&reached, &release, &register);
+    let (reached, phased_out) = if explicit {
+        (reached, Vec::new())
+    } else {
+        register.in_phase(&reached)
+    };
+    let (targets, mut skipped) = select(&reached, &release, &register);
+    skipped.extend(phased_out);
     // The apps the tip's counting `ci.yml` run tested (read only when it could change the answer): their gates are that run's.
     let tested = if a.gates {
         BTreeSet::new()

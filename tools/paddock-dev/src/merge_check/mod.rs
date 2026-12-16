@@ -781,7 +781,18 @@ fn check(req: &Request) -> Result<Checked, CliError> {
                             "a branch is checked before it is merged; run `./dev merge check --gates <merge-commit>` after merging",
                         )
                     } else {
-                        trial_step(&root, &merge, req.no_trial.as_deref(), &member_trial::Real)
+                        {
+                            let phase_skip = req
+                                .commit
+                                .as_deref()
+                                .and_then(|c| crate::ci_runs::rule54::phase_trial_skip(&root, c));
+                            trial_step(
+                                &root,
+                                &merge,
+                                req.no_trial.as_deref().or(phase_skip.as_deref()),
+                                &member_trial::Real,
+                            )
+                        }
                     }),
                 );
                 steps.push(

@@ -34,7 +34,9 @@ on:
   # after the nightly's longest run (05:30 + 123 min = 07:33); it still yields to a train. There is no daily run that ends with only its plan
   # job green (runs 9525 and 9548 did, and hid 201 broken WebKit tests since 2026-11-26).
   schedule:
-    - cron: "3 0 * * 0" # Sunday 08:03 UTC+8, Windows leg
+    # Nightly again (user decision 431, 2026-12-16: the product apps' release builds run once a night on main during the foundation phase; it
+    # was weekly since decision 193). Same time of day, 08:03 UTC+8, after the nightly's longest run; `max-gap-hours` below follows.
+    - cron: "3 0 * * *" # 08:03 UTC+8, Windows leg
   workflow_dispatch:
     inputs:
       bundles:
@@ -131,13 +133,13 @@ jobs:
           saved: n/a
 
       # A scheduled run ends early while a train's dispatch run is queued or running (ADR 0093 amendment 2026-11-12), and then runs on the
-      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a weekly workflow). It does not end for an
+      # next schedule: never skipped twice in a row, nor past 192 h since its last measured run (a nightly workflow again since decision 431; it was weekly, 192 h, under decision 193). It does not end for an
       # inactive Debrief (user decision 193): the weekly run is what measures an inactive app.
       - id: train
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: debrief.yml
-          max-gap-hours: "192"
+          max-gap-hours: "36"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # ER-49, test a commit once: a push to main of a commit that a complete green run of this workflow already tested (the train's
