@@ -495,106 +495,6 @@ review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
-path = "apps/dyno/app/src-tauri/src/tray_text.rs"
-tests = ["measure_text"]
-gate = "measurement"
-reason = "a measurement (rule 48) whose results block is not written yet: measure_text"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/src/helper_readers/processes.rs"
-tests = ["measure_merge_cost"]
-gate = "measurement"
-reason = "a measurement (rule 48) whose results block is not written yet: measure_merge_cost"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/bench_units.rs"
-tests = ["a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing", "cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left", "a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one"]
-gate = "tool:tools/paddock-dev/src/ci_dyno_linux_units.rs"
-reason = "systemd unit benchmarks that need a user manager: `./dev ci dyno-linux-units` (the linux-units job of dyno-release.yml) runs them with --ignored when the runner has one; no CI container has a user manager, so the job says NOT MEASURED there, exit 0 (user decisions 159, 2026-11-29, and 293); the by-hand Linux check is step 2c of apps/dyno/docs/releasing.md"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/disk_cache_bench.rs"
-tests = ["a_map_at_one_million_nodes", "a_map_at_the_hard_limit"]
-gate = "measurement"
-reason = "measurements of a saved disk map at 1M and 5M nodes, run by hand in release mode; the times are printed beside the ADR's budgets and not asserted (ER-12); the results block is in apps/dyno/docs/performance.md"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/src/sampler.rs"
-tests = ["tick_state_cost_with_5000_alarms"]
-gate = "measurement"
-reason = "performance test run by hand: a measurement, not a check: run it by hand in release mode (apps/dyno/docs/performance.md, tick state with 5,000 alarms)"
-owner = "Dyno 1.1.1"
-since = 2026-11-19
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/finder_bench.rs"
-tests = ["the_finder_on_a_generated_tree"]
-gate = "measurement"
-reason = "performance test run by hand: a measurement, not a check: run it by hand in release mode"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-agent/tests/helper_processes.rs"
-tests = ["measure_a_real_sweep"]
-gate = "measurement"
-reason = "a measurement (rule 48) whose results block is not written yet: measure_a_real_sweep"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-core/src/intel/tests.rs"
-tests = ["bench_index"]
-gate = "measurement"
-reason = "a measurement (rule 48) whose results block is not written yet: bench_index"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/src/macos/iokit_disk.rs"
-tests = ["measure_disk_reader_cpu"]
-gate = "measurement"
-reason = "a measurement (rule 48) whose results block is not written yet: measure_disk_reader_cpu"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
-path = "apps/dyno/crates/dyno-platform/tests/maintenance_bench.rs"
-tests = ["maintenance_status_cost"]
-gate = "measurement"
-reason = "performance test run by hand: a measurement; run it in release mode"
-owner = "Dyno 1.1.1"
-since = 2026-11-08
-review_by = 2026-12-20
-approved = "coordinator"
-
-[[ignored]]
 path = "apps/debrief/crates/debrief-store-duck/tests/import_ready.rs"
 tests = ["import_until_search_is_ready"]
 gate = "not-gated"
@@ -772,14 +672,6 @@ reason = "ER-41: report-only until its first green run on the real tree, recorde
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
 review_by = 2026-12-25
-approved = "user"
-
-[[report_only]]
-id = "C190"
-reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c190.rs, then flip the mode to Gate. A call whose path ends in hard_link (std::fs::hard_link, fs::hard_link, hard_link) in any Rust file outside crates/paddock-env/src/program_file.rs is one finding at the call, unless its line or the line above says `conformance: not-a-program` with a reason: on macOS a removed hard link of a starting program gets the processes sharing its inode killed by syspolicyd (rule 112). Read with syn (ER-42), lexical by design: a call inside macro tokens or through a renamed import is not seen, and whether the file is a program is the waiver's to say. No baseline file (ER-46). Positive control in the check and tests/it/check_c190.rs: bare links in three path forms go red, the shared function, a reasoned waiver, a method named is_hard_link and a string stay green"
-owner = "ER-21 class, seen twice: a program run through a hard link whose other links are removed (stand-ins killed on 2026-12-05; ./dev's holds, the paddock-shim install, the Debrief fake plug-in; decisions 282 and 283)"
-since = 2026-12-06
-review_by = 2026-12-20
 approved = "user"
 
 [[report_only]]
