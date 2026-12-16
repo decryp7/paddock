@@ -179,6 +179,149 @@ pub const PROBES: &[Probe] = &[
         command: "cargo test --locked -p dyno-platform --test windows_wake_timer_vm -- --ignored --nocapture a_wake_timer_is_registered_cancelled_and_fires",
     },
     Probe {
+        name: "dyno-bench-tray-text",
+        kind: Kind::RealMachine,
+        reads: "what rasterising 32 tray items' text costs per tick, uncached and cached (a measurement that asserts nothing about time; release mode; macOS)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/app/src-tauri/src/tray_text.rs",
+        test: "measure_text",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-app --lib -- --ignored --nocapture tray_text::tests::measure_text",
+    },
+    Probe {
+        name: "dyno-bench-process-merge",
+        kind: Kind::RealMachine,
+        reads: "what the sampling thread pays per tick to merge the helper's sweep at the sweep cap (a measurement, rule 48; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/src/helper_readers/processes.rs",
+        test: "measure_merge_cost",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --lib -- --ignored --nocapture helper_readers::processes::tests::measure_merge_cost",
+    },
+    Probe {
+        name: "dyno-bench-tick-alarms",
+        kind: Kind::RealMachine,
+        reads: "one sampler tick under the core lock with 5,000 alarms loaded, with and without alarm work (a measurement; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/src/sampler.rs",
+        test: "tick_state_cost_with_5000_alarms",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --lib -- --ignored --nocapture sampler::tests::tick_state_cost_with_5000_alarms",
+    },
+    Probe {
+        name: "dyno-bench-unit-wait",
+        kind: Kind::RealMachine,
+        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a unit run waits for go and leaves nothing; needs a systemd user manager and fails without one (the linux-units job of dyno-release.yml runs it where there is one)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
+        test: "a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test bench_units -- --ignored --nocapture a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing",
+    },
+    Probe {
+        name: "dyno-bench-unit-cancel",
+        kind: Kind::RealMachine,
+        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), cancel stops an all-core burner within two seconds; needs a systemd user manager and fails without one",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
+        test: "cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test bench_units -- --ignored --nocapture cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left",
+    },
+    Probe {
+        name: "dyno-bench-unit-restart",
+        kind: Kind::RealMachine,
+        reads: "LINUX ONLY: the systemd benchmark-unit check (ADR 0030 D5), a restart stops a recorded leftover unit and leaves a foreign one; needs a systemd user manager and fails without one",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/bench_units.rs",
+        test: "a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test bench_units -- --ignored --nocapture a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one",
+    },
+    Probe {
+        name: "dyno-bench-disk-map-1m",
+        kind: Kind::RealMachine,
+        reads: "a saved disk map at 1M nodes against the ADR's budgets (start-up listing, first level, save); asserts only the footprint (release mode, a quiet machine)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/disk_cache_bench.rs",
+        test: "a_map_at_one_million_nodes",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test disk_cache_bench -- --ignored --nocapture a_map_at_one_million_nodes",
+    },
+    Probe {
+        name: "dyno-bench-disk-map-5m",
+        kind: Kind::RealMachine,
+        reads: "a saved disk map at the 5M-node hard limit (release mode, a quiet machine)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/disk_cache_bench.rs",
+        test: "a_map_at_the_hard_limit",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test disk_cache_bench -- --ignored --nocapture a_map_at_the_hard_limit",
+    },
+    Probe {
+        name: "dyno-bench-finder",
+        kind: Kind::RealMachine,
+        reads: "the file finder on a generated tree at 1, 2, 4 and 8 threads (a measurement; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/finder_bench.rs",
+        test: "the_finder_on_a_generated_tree",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test finder_bench -- --ignored --nocapture the_finder_on_a_generated_tree",
+    },
+    Probe {
+        name: "dyno-bench-real-sweep",
+        kind: Kind::RealMachine,
+        reads: "what one real helper process sweep and its pages cost on this machine: reads this computer's own process list (release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-agent/tests/helper_processes.rs",
+        test: "measure_a_real_sweep",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-agent --test helper_processes -- --ignored --nocapture measure_a_real_sweep",
+    },
+    Probe {
+        name: "dyno-bench-intel-index",
+        kind: Kind::RealMachine,
+        reads: "the threat-list index build and lookup at 100k and 1M entries (a benchmark, rule 48; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-core/src/intel/tests.rs",
+        test: "bench_index",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-core --lib -- --ignored --nocapture intel::tests::bench_index",
+    },
+    Probe {
+        name: "dyno-bench-disk-reader-cpu",
+        kind: Kind::RealMachine,
+        reads: "macOS: the CPU cost of the disk-counter reader at its 2 s cadence over 60 s, through ioreg and through IOKit (a 2 minute measurement; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-platform/src/macos/iokit_disk.rs",
+        test: "measure_disk_reader_cpu",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-platform --lib -- --ignored --nocapture macos::iokit_disk::tests::measure_disk_reader_cpu",
+    },
+    Probe {
+        name: "dyno-bench-maintenance",
+        kind: Kind::RealMachine,
+        reads: "what the maintenance-window status costs, with this machine's zone and a POSIX zone (a measurement; release mode)",
+        workspace: "apps/dyno",
+        file: "apps/dyno/crates/dyno-platform/tests/maintenance_bench.rs",
+        test: "maintenance_status_cost",
+        env: &[],
+        caller_env: &[],
+        command: "cargo test --locked --release -p dyno-platform --test maintenance_bench -- --ignored --nocapture maintenance_status_cost",
+    },
+    Probe {
         name: "model-replay",
         kind: Kind::RealMachine,
         reads: "replays one path of the service crash model printed by a failure (MODEL_REPLAY='config|step;step'): the OS calls of every step, the record and the invariants of the end; reads no real machine state",
@@ -429,6 +572,34 @@ mod tests {
     #[test]
     fn tree_every_probe_names_an_ignored_test_that_exists() {
         assert_eq!(table_problems(PROBES, &real), Vec::<String>::new());
+    }
+
+    /// Dyno 1.1.1's by-hand benchmarks and measurements are probes, not register entries (user decisions 446 and 476): each test is a row
+    /// of the table, and the register lists none of them. Hiding a row turns this red (ER-33).
+    #[test]
+    fn tree_the_dyno_measurements_are_probe_rows() {
+        let tests = [
+            "measure_text",
+            "measure_merge_cost",
+            "tick_state_cost_with_5000_alarms",
+            "a_unit_run_waits_for_go_runs_at_nice_0_without_a_memory_limit_and_leaves_nothing",
+            "cancel_stops_an_all_core_burner_within_two_seconds_and_nothing_is_left",
+            "a_restart_stops_a_recorded_leftover_unit_and_leaves_a_foreign_one",
+            "a_map_at_one_million_nodes",
+            "a_map_at_the_hard_limit",
+            "the_finder_on_a_generated_tree",
+            "measure_a_real_sweep",
+            "bench_index",
+            "measure_disk_reader_cpu",
+            "maintenance_status_cost",
+        ];
+        for t in tests {
+            assert!(PROBES.iter().any(|p| p.test == t), "no probe row runs {t}");
+        }
+        let register = real("docs/gates.toml").unwrap();
+        for t in tests {
+            assert!(!register.contains(&format!("\"{t}\"")), "docs/gates.toml still lists {t}");
+        }
     }
 
     /// The positive control (ER-33): a test that is gone, one that is not ignored and a file that is missing are each named.
