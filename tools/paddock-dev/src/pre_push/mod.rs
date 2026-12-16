@@ -1900,6 +1900,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        repo_inputs: crate::repo_inputs::load(root),
     }
 }
 

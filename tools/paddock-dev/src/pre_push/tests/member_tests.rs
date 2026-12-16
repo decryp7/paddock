@@ -145,7 +145,8 @@ fn a_developers_push_runs_the_tests_of_the_packages_it_reaches_and_a_docs_change
         ..member()
     };
     dev.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
-    let c141 = change(&["tools/paddock-dev/src/check/c141.rs"]);
+    // A manifest is a graph input (decision 450), so the row is whole here and equal to the member gate's.
+    let c141 = change(&["tools/paddock-dev/src/check/c141.rs", "tools/paddock-dev/Cargo.lock"]);
     let planned = plan_gates(&plan2(), &c141, &dev);
     let g = *run_gates(&planned)
         .iter()
@@ -422,4 +423,128 @@ fn a_touched_workspace_gets_its_ci_tests_on_the_host_with_heavys_thread_share() 
         "{:?}",
         tool.args
     );
+}
+
+/// User decision 450 (2026-12-16, build decision 481b; cost-vs-catch item 4): a developer's push leaves the `graph_` and `tree_` cost
+/// classes (ADR 0121) out of `tests tools/paddock-dev` unless the change reaches the planner's or the graph's inputs
+/// ([`crate::pre_push::gates::WHOLE_TREE_INPUTS`]); the member gate keeps them. The row says so in its notice (ER-33): a narrowed row is
+/// never a plain pass.
+fn dev_push() -> Facts {
+    let mut f = Facts {
+        member_gate: false,
+        ..member()
+    };
+    f.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+    f
+}
+
+fn dev_tests_row<'a>(planned: &'a [Planned]) -> &'a Gate {
+    run_gates(planned)
+        .into_iter()
+        .find(|g| g.id == "tests tools/paddock-dev")
+        .expect("the tests row is planned")
+}
+
+#[test]
+fn a_developers_push_drops_the_whole_tree_classes_when_no_planner_or_graph_input_changed() {
+    let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/light.rs"]), &dev_push());
+    let row = dev_tests_row(&planned);
+    let at = row.args.iter().position(|a| a == "--filter").expect("the row carries a filter");
+    let filter = &row.args[at + 1];
+    for class in crate::test_cost::Class::ALL {
+        assert!(filter.contains(&class.filter()), "the filter leaves out {}: {filter}", class.name());
+    }
+    assert!(filter.contains("package(=paddock-dev)"), "the reach stays: {filter}");
+    assert!(
+        row.notice.as_deref().is_some_and(|n| n.contains("graph_") && n.contains("tree_")),
+        "{:?}",
+        row.notice
+    );
+}
+
+/// Positive control: the same row reruns the classes when one input changes, whichever input it is.
+#[test]
+fn a_planner_or_graph_input_brings_the_whole_tree_classes_back() {
+    for file in [
+        "tools/paddock-dev/src/plan.rs",
+        "tools/paddock-dev/src/plan_graph/reach.rs",
+        "tools/paddock-dev/src/repo_model/reads.rs",
+        "tools/paddock-dev/src/test_cost.rs",
+        "docs/repo-graph.toml",
+        "docs/gates.toml",
+        "docs/kept-folders.toml",
+        ".gitea/workflows/ci.yml",
+        "rust-toolchain.toml",
+        "tsconfig/base.json",
+        "conformance/ci/some.sh",
+        "crates/paddock-repo-graph/src/lib.rs",
+        "crates/Cargo.toml",
+        "package-lock.json",
+    ] {
+        let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/light.rs", file]), &dev_push());
+        let row = dev_tests_row(&planned);
+        assert!(
+            !row.args.iter().any(|a| a.contains("graph_")),
+            "{file} keeps the classes: {:?}",
+            row.args
+        );
+        assert!(row.notice.is_none(), "{file}: the row is whole, no notice");
+    }
+    // A rename or a delete changes what the whole-tree tests read, whatever it touched (git rename detection): fail closed.
+    let mut moved = change(&["tools/paddock-dev/src/light.rs"]);
+    moved.moved = true;
+    assert!(
+        !dev_tests_row(&plan_gates(&plan2(), &moved, &dev_push()))
+            .args
+            .iter()
+            .any(|a| a.contains("graph_"))
+    );
+    // No base: nothing is known about what changed, so the row is whole (ER-33).
+    let mut unknown = change(&["tools/paddock-dev/src/light.rs"]);
+    unknown.base = None;
+    assert!(
+        !dev_tests_row(&plan_gates(&plan2(), &unknown, &dev_push()))
+            .args
+            .iter()
+            .any(|a| a.contains("graph_"))
+    );
+}
+
+/// The member gate runs every test, and a workspace without the classes is never narrowed.
+#[test]
+fn the_member_gate_and_other_workspaces_keep_every_test() {
+    let mut gate = member();
+    gate.member_gate = true;
+    gate.test_filters.insert("tools/paddock-dev".into(), "package(=paddock-dev)".into());
+    let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/light.rs"]), &gate);
+    assert!(!dev_tests_row(&planned).args.iter().any(|a| a.contains("graph_")));
+    let planned = plan_gates(
+        &plan2(),
+        &change(&["crates/paddock-proc/src/lib.rs", "tools/paddock-dev/src/light.rs"]),
+        &dev_push(),
+    );
+    let crates = run_gates(&planned)
+        .into_iter()
+        .find(|g| g.id == "tests crates")
+        .expect("crates row");
+    assert!(!crates.args.iter().any(|a| a.contains("graph_")), "{:?}", crates.args);
+}
+
+/// The declared inputs come from `docs/repo-graph.toml` itself (ER-42), read for real: a file of a declared input that reaches no
+/// paddock-dev test (a lessons file) leaves the classes out, and declarations that cannot be read bring them back (ER-33).
+#[test]
+fn the_inputs_come_from_the_repo_graph_declarations_and_an_unreadable_file_fails_closed() {
+    let planned = plan_gates(
+        &plan2(),
+        &change(&["tools/paddock-dev/src/light.rs", "docs/lessons.md"]),
+        &dev_push(),
+    );
+    assert!(
+        dev_tests_row(&planned).args.iter().any(|a| a.contains("graph_")),
+        "a doc the graph does not hand to paddock-dev keeps the narrowing"
+    );
+    let mut facts = dev_push();
+    facts.repo_inputs = Err("docs/repo-graph.toml cannot be read".into());
+    let planned = plan_gates(&plan2(), &change(&["tools/paddock-dev/src/light.rs"]), &facts);
+    assert!(!dev_tests_row(&planned).args.iter().any(|a| a.contains("graph_")));
 }
