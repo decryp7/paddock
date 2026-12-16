@@ -87,12 +87,22 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The scheduled run asks as every scheduled workflow does (the schedule-skip action: never skipped twice in a row, nor past 36 h since its
+      # last measured run); the step below asks for any event, a manual run too, as the shards do.
+      - id: train
+        if: github.event_name == 'schedule'
+        uses: ./.gitea/actions/schedule-skip
+        with:
+          workflow: mutants.yml
+          dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - name: Yield to a train
         id: yield
         env:
           PLAN_TOKEN: ${{ github.token }}
+          ACTION_SKIP: ${{ steps.train.outputs.skip }}
         run: |
           out=$(mktemp)
+          if [ "$ACTION_SKIP" = true ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "::notice::skipped: a train is in CI (schedule-skip action)"; exit 0; fi
           if GITHUB_OUTPUT="$out" ./dev ci schedule-skip --any-event --workflow mutants.yml; then skip=$(sed -n 's/^skip=//p' "$out"); else echo "::warning::mutants: ./dev ci schedule-skip did not run; this run proceeds (fail open)"; skip=false; fi
           echo "skip=${skip:-false}" >> "$GITHUB_OUTPUT"
       - name: The base of the diff

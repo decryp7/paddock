@@ -1741,7 +1741,7 @@ fn the_phase_keys_are_all_or_nothing_and_a_bad_one_is_an_error_never_the_full_ru
     // No phase at all asks the full rule 54.
     let base = std::fs::read_to_string(repo_root().join(REGISTER)).unwrap();
     let cut = base.find("# The foundation phase").unwrap();
-    let end = base.find("[[accepted]]").unwrap();
+    let end = base.find("\n[[accepted]]\n").unwrap();
     let full = Register::parse(&format!("{}{}", &base[..cut], &base[end..])).unwrap();
     assert_eq!(full.phase, None);
     let reached: BTreeSet<String> = ["debrief", "shell-demo"].iter().map(|a| a.to_string()).collect();
@@ -1815,7 +1815,8 @@ fn a_landing_needs_a_record_for_the_demos_only_and_a_demo_only_record_holds() {
 fn a_members_gate_asks_the_demos_only_while_the_phase_is_set() {
     let reg = register();
     let release: BTreeMap<String, Target> = ["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect();
-    let active: BTreeSet<String> = ["dyno", "shell-demo"].iter().map(|a| a.to_string()).collect();
+    // Inactive apps are the ones a member's gate asks (an active app's legs run in ci.yml): both are inactive here.
+    let active: BTreeSet<String> = BTreeSet::new();
     let plan = json!({"all": false, "apps": ["dyno", "shell-demo"]});
     let phased_out = reg.release_in_phase(release.clone());
     assert_eq!(
@@ -1871,7 +1872,7 @@ fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit(
     assert!(why.contains("decision 432") && why.contains("no per-member CI trials"), "{why}");
     // Control: the same register without its phase keys asks for the trial as before.
     let cut = real.find("# The foundation phase").unwrap();
-    let end = real.find("[[accepted]]").unwrap();
+    let end = real.find("\n[[accepted]]\n").unwrap();
     let off = tempfile::tempdir().unwrap();
     let tip = commit_register(off.path(), &format!("{}{}", &real[..cut], &real[end..]));
     assert_eq!(phase_trial_skip(off.path(), &tip), None);
@@ -1879,4 +1880,25 @@ fn no_member_trial_is_asked_only_while_the_phase_is_set_read_from_a_real_commit(
     let bad = tempfile::tempdir().unwrap();
     let tip = commit_register(bad.path(), "this is not = [toml");
     assert_eq!(phase_trial_skip(bad.path(), &tip), None);
+}
+
+#[test]
+fn mutation_testing_runs_once_a_night_after_the_nightly_window_and_not_after_each_landing() {
+    // User decision 432: mutants.yml has a nightly schedule and no push trigger, and still yields to trains.
+    let text = std::fs::read_to_string(repo_root().join(".gitea/workflows/mutants.yml")).unwrap();
+    let doc = &yaml_rust2::YamlLoader::load_from_str(&text).unwrap()[0];
+    let on = &doc["on"];
+    assert!(on["push"].is_badvalue(), "no run per landing");
+    assert!(!on["workflow_dispatch"].is_badvalue(), "a manual run stays");
+    let crons: Vec<&str> = on["schedule"].as_vec().unwrap().iter().filter_map(|s| s["cron"].as_str()).collect();
+    assert_eq!(crons.len(), 1);
+    // 22:33 UTC is 06:33 UTC+8: after the nightly's quiet window (04:30 to 06:30 local, 20:30 to 22:30 UTC).
+    let mut parts = crons[0].split(' ');
+    let (minute, hour): (u32, u32) = (parts.next().unwrap().parse().unwrap(), parts.next().unwrap().parse().unwrap());
+    assert!(hour * 60 + minute > 22 * 60 + 30, "{} starts after the quiet window", crons[0]);
+    assert!(
+        text.contains("schedule-skip --any-event --workflow mutants.yml"),
+        "the shards keep their own guard"
+    );
+    assert!(text.contains("uses: ./.gitea/actions/schedule-skip\n        with:\n          workflow: mutants.yml\n"));
 }
