@@ -107,6 +107,9 @@ pub fn action(v: Option<&Verdict>, local_why: &str, has_mac: bool) -> Action {
     }
 }
 
+/// Runs the given gates on this machine and returns their rows (the real one is `run_all_limited`).
+pub type Rerun<'a> = dyn FnMut(&[Planned]) -> Vec<(String, Row)> + 'a;
+
 /// What settling the driver's answer produced.
 #[derive(Debug, Default)]
 pub struct Settled {
@@ -129,7 +132,7 @@ pub fn settle(
     secs: f64,
     subject: &Subject,
     sha: &str,
-    rerun: &mut dyn FnMut(&[Planned]) -> Vec<(String, Row)>,
+    rerun: &mut Rerun<'_>,
 ) -> Settled {
     let mut out = Settled::default();
     let mut again: Vec<Planned> = Vec::new();

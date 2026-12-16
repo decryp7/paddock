@@ -166,13 +166,14 @@ pub fn run_rows(rows: &[RowSpec], runner: &mut dyn Runner, check_every: u32) -> 
             }
             runner.tick();
             ticks += 1;
-            if check_every > 0 && ticks.is_multiple_of(check_every) {
-                if let Ok(Some(why)) = runner.yield_now() {
-                    running.stop();
-                    let w = format!("yielded to {why}");
-                    yielded = Some(why);
-                    break Verdict::NotMeasured(w);
-                }
+            if check_every > 0
+                && ticks.is_multiple_of(check_every)
+                && let Ok(Some(why)) = runner.yield_now()
+            {
+                running.stop();
+                let w = format!("yielded to {why}");
+                yielded = Some(why);
+                break Verdict::NotMeasured(w);
             }
         };
         out.push((row.id.clone(), verdict));

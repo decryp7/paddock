@@ -66,7 +66,7 @@ impl Runner for Real<'_> {
     }
     fn start(&mut self, row: &RowSpec) -> Result<Box<dyn Running>, String> {
         let exe = crate::tool_cache::self_exe().map_err(|e| e.to_string())?;
-        let mut cmd = std::process::Command::new(exe);
+        let mut cmd = paddock_proc::command(exe);
         cmd.args(["ci", "test-cache", "run", "--workspace", &row.workspace]);
         if !row.filter.trim().is_empty() {
             cmd.args(["--filter", &row.filter]);
