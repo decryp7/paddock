@@ -80,7 +80,8 @@ The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
 | debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once; about 3 h at 2 at a time | 2 (`max-parallel: 2`), alone in its window |
 | nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
-| debrief | `3 0 * * 0` | Sunday 08:03 | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
+| mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards two at a time, yields to trains) | 2 (`max-parallel: 2`) |
+| debrief | `3 0 * * *` | 08:03 (nightly again since user decision 431, 2026-12-16; Sunday only before) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 | tag-rehearsal | `3 1 * * *` | 09:03 | Linux, Windows, macOS | not measured (never ran; first green run id: not yet) | 1 (Linux), the four apps chained |
 
@@ -113,7 +114,7 @@ The file is read only through `tools/paddock-dev/src/active_apps.rs` (ER-42).
 - **A run of an inactive app that measured nothing is NOT MEASURED, never green (user decision 193, 2026-11-30, ER-33).** Evidence: debrief.yml's
   daily runs 9525 and 9548 ran only their plan job and showed success, hiding 201 broken WebKit tests since 2026-11-26. Gitea cannot mark a run
   whose plan job passed as neutral, so the form is: (1) no scheduled run of debrief.yml ends for an inactive app any more: its one
-  scheduled run is weekly (Sunday 08:03 UTC+8, `3 0 * * 0`), plans every app like the nightly (`active_apps::every_app`) and is a full
+  scheduled run is nightly again (08:03 UTC+8, `3 0 * * *`, user decision 431; weekly on Sundays under decision 193), plans every app like the nightly (`active_apps::every_app`) and is a full
   run, with the train yield and the 192 h bound of schedule-skip; (2) the push run of an inactive app prints `::notice::<app>: NOT MEASURED ...`
   and its job summary says `NOT MEASURED: nothing ran, the green mark of this run is its plan job only`. Every reader of this repository
   already counts such a run as not complete (its scope line declares `ran` as nothing); only Gitea's own conclusion says success, so read
