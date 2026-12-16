@@ -2163,6 +2163,8 @@ mod tests {
             exit: 7,
             seconds: 3.2,
             hung: false,
+            class: None,
+            quiet_max_secs: None,
         };
         files.put(&text, &format!("{chatter}{}\n", end.record(&log_path)));
         let (r, _) = run(&a, &files, &mut http, &[]);
