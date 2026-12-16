@@ -5,7 +5,8 @@
 # turns it off in the fix. Review date 2026-12-23 (ER-41): measured week, then keep or delete.
 
 # Run the host-test rows (tests, overlap-tests, text-audits) of a push on an idle Linux runner, with the local fallback.
-remote = true
+# Stays false until the first live gate run is green and matches a local run of the same tree (user, 2026-12-16).
+remote = false
 
 # Phase 1: the test rows only. Clippy rows wait for a pinned cargo-xwin in the CI image (ER-26).
 phase = 1

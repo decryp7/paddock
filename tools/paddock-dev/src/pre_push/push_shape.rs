@@ -28,7 +28,7 @@ use super::skip::{NotHere, SkipReason};
 use crate::gate_rows as rows;
 
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
-pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
+pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/", "refs/heads/gate/"];
 
 /// The prefixes of the reservation refs (blobs, no commit): the check ids of `check new-id` and the port claims of `port claim`, both taken
 /// with a push that only one builder can make ([`crate::check_ids::take_ref`]).
@@ -272,6 +272,17 @@ mod tests {
             ),
             (
                 line("refs/heads/trial/sync/feat/x/abcdef123", &sha()),
+                Shape::Scratch,
+                Rule {
+                    gate: true,
+                    main_guard: false,
+                    skip_slow: true,
+                    detach_slow: false,
+                },
+            ),
+            (
+                // Remote gate rows (decision 481a): the tool's own `gate/<branch>/<sha>` ref carries a commit the push gate already judged.
+                line("refs/heads/gate/feat/x/abcdef123456", &sha()),
                 Shape::Scratch,
                 Rule {
                     gate: true,
