@@ -580,6 +580,59 @@ mod tests {
         assert!(!infra(&extra, Some(&log)));
     }
 
+    /// Which failed steps are the server's (mutations of `server_steps` and `span_lines`): a step named like an upload or an artifact step,
+    /// or one whose part of the log holds a failed request to the artifact service, also when the log is unstamped or the step has no times
+    /// (its part cannot be cut, so none of the log is ruled out).
+    #[test]
+    fn a_step_is_the_servers_by_its_name_or_by_a_failed_artifact_request_in_its_part_of_the_log() {
+        let line = "Failure - Post ";
+        for name in ["Upload report", "Save artifacts"] {
+            let j = job(&[name], &[name]);
+            assert!(infra(&j, Some(&format!("2026-12-15T14:23:47.0Z {line}{name}\n"))), "{name}");
+        }
+        let request =
+            "::error::Failed to CreateArtifact: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact";
+        let name = "Test report (JUnit)";
+        // An unstamped log with a step that has times: the whole log is read.
+        let mut with_times = job(&[name], &[name]);
+        with_times.failed_spans = vec![report_span()];
+        assert!(infra(&with_times, Some(&format!("{request}\nFailure - {name}\n"))));
+        // A stamped log with a step that has no times: the same.
+        let mut no_times = job(&[name], &[name]);
+        no_times.failed_spans = vec![super::super::step_log::StepSpan {
+            started: None,
+            completed: None,
+            ..report_span()
+        }];
+        assert!(infra(
+            &no_times,
+            Some(&format!(
+                "2026-12-15T14:23:47.0Z {request}\n2026-12-15T14:23:47.9Z Failure - {name}\n"
+            ))
+        ));
+        // Control: a failed step with no request to the service anywhere is the job's own.
+        let mut own = job(&[name], &[name]);
+        own.failed_spans = vec![report_span()];
+        assert!(!infra(&own, Some(&format!("2026-12-15T14:23:47.9Z Failure - {name}\n"))));
+    }
+
+    /// A failed step of the job's own that the step list gave no span for (mutations of `own_exit`'s `unspanned`): its exit line cannot be
+    /// attributed away from it, even when the one exit line of the log falls inside the upload step's span. A runner step with no span is the
+    /// server's and a server step with no span is not a step of the job's own.
+    #[test]
+    fn a_failed_step_with_no_span_keeps_the_exit_line_inside_an_upload_span_real() {
+        let mut j = job(&["Lint", "Test report (JUnit)"], &["Lint", "Test report (JUnit)"]);
+        j.failed_spans = vec![report_span()];
+        assert!(!infra(&j, Some(REAL_UPLOAD_TIMEOUT)), "{:?}", own_failure(&j, REAL_UPLOAD_TIMEOUT));
+        let mut runner = job(&["Set up job", "Test report (JUnit)"], &["Set up job", "Test report (JUnit)"]);
+        runner.failed_spans = vec![report_span()];
+        assert!(
+            infra(&runner, Some(REAL_UPLOAD_TIMEOUT)),
+            "{:?}",
+            own_failure(&runner, REAL_UPLOAD_TIMEOUT)
+        );
+    }
+
     /// The upload's own mistake (no files), not a failed request to the service, stays real.
     #[test]
     fn an_upload_with_its_own_error_stays_real() {
@@ -590,6 +643,25 @@ mod tests {
         }];
         let mine = "2026-12-15T14:23:00.0Z ##[error]No files were found with the provided path: report/. No artifacts will be uploaded.\n";
         assert!(!infra(&up, Some(mine)), "{:?}", own_failure(&up, mine));
+    }
+
+    /// The runner's own `Failure - <step>` lines (it writes them for post steps, run 10366's log): one of a step that is the job's own is
+    /// evidence of its failure; one of a runner step or of an upload step is the server's (mutations of `own_failure`: `!is_server` and its `||`).
+    #[test]
+    fn a_failure_line_of_a_post_step_of_the_job_is_evidence_and_one_of_a_server_step_is_not() {
+        let real = "2026-12-14T23:46:24.1165980Z Failure - Post ./.gitea/actions/job-isolation\n";
+        let own = job(&["Run tests"], &["Run tests"]);
+        assert_eq!(
+            own_failure(&own, real).as_deref(),
+            Some("step failed: Post ./.gitea/actions/job-isolation")
+        );
+        // A runner step's line, and an upload step's line (named like an upload): the server's.
+        assert!(infra(
+            &job(&["Set up job"], &["Set up job"]),
+            Some("2026-12-14T23:46:24.1Z Failure - Set up job\n")
+        ));
+        let up = job(&["Upload report"], &["Upload report"]);
+        assert!(infra(&up, Some("2026-12-14T23:46:24.1Z Failure - Post Upload report\n")));
     }
 
     /// Fail closed (decision 433): a job whose log cannot show the absence of a failure is never infra.
