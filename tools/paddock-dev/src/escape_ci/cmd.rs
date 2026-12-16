@@ -107,6 +107,40 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
     }
 }
 
+/// The key under which the plan job also keeps its scope line (`plan scope: {json}`) in the record: the log that holds it can be
+/// lost or cut short by the server (run 10253: 7.8 KB of the plan job's log), the artifact is not.
+pub const SCOPE_KEY: &str = "scope";
+
+/// `record` (the JSON [`save_ci`] wrote) with the scope `line` under [`SCOPE_KEY`]; every other field is kept, so [`crate::escape::Record::parse`]
+/// reads it as before.
+pub fn record_with_scope(record: &str, line: &str) -> Result<String, String> {
+    let mut v: serde_json::Value = serde_json::from_str(record).map_err(|e| format!("not JSON: {e}"))?;
+    v.as_object_mut().ok_or("not an object")?.insert(SCOPE_KEY.into(), line.into());
+    serde_json::to_string(&v).map_err(|e| e.to_string())
+}
+
+/// Adds the plan's scope line to the record [`save_ci`] wrote, so a reader that finds the plan job's log cut short reads the same
+/// declaration from the artifact ([`super::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
+/// the record was not saved) it does nothing, and a record that cannot be rewritten is a `::warning::` (the log line is the other copy).
+pub fn add_scope(line: &str, log: &mut dyn FnMut(&str)) {
+    if !std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {
+        return;
+    }
+    let Some(file) = std::env::var_os(RECORD_FILE_ENV).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let file = std::path::PathBuf::from(file);
+    let Ok(text) = std::fs::read_to_string(&file) else {
+        return;
+    };
+    let rewritten = record_with_scope(&text, line).and_then(|t| std::fs::write(&file, t).map_err(|e| format!("{}: {e}", file.display())));
+    if let Err(e) = rewritten {
+        log(&format!(
+            "::warning::the plan's scope line was not added to its record ({e}); a reader that cannot read this job's log cannot read the scope either. Next: nothing; the log line is the other copy."
+        ));
+    }
+}
+
 /// The failures of a nightly's run, from its failed jobs: a job names its project (the run's scope line, or the leg's app) and its OS. A failed
 /// job that cannot be mapped is returned as a line: not measured, never dropped.
 pub fn failures_of(plan: &crate::plan_since::SincePlan) -> (Vec<Failure>, Vec<String>) {
@@ -217,14 +251,41 @@ pub fn previous_green(http: &mut dyn crate::http::Http, env: &dyn Fn(&str) -> Op
     pick_green(&body, current).ok_or_else(|| NO_GREEN_NIGHTLY.to_string())
 }
 
-/// The head commit of the newest green nightly run in an API answer, apart from `current`.
+/// The head commit of the newest green nightly run in an API answer, apart from the run whose id is `current` (a run id, never a run number: nightly 10242).
 pub fn pick_green(body: &Value, current: u64) -> Option<String> {
     body["workflow_runs"]
         .as_array()?
         .iter()
         .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
-        .filter(|r| r["conclusion"] == "success" && r["run_number"].as_u64() != Some(current) && r["id"].as_u64() != Some(current))
+        .filter(|r| r["conclusion"] == "success" && r["id"].as_u64() != Some(current))
         .find_map(|r| r["head_sha"].as_str().map(str::to_string))
+}
+
+/// What [`nightly_to_judge`] answers when no finished nightly is among the newest runs.
+pub const NO_FINISHED_NIGHTLY: &str = "no finished nightly run was found among the newest 50 runs";
+
+/// The nightly the monitor judges (user decision 427): the newest run of `nightly.yml` that has finished with a verdict (`success` or
+/// `failure`; a cancelled run measured nothing and a run still going is never judged), as `(run id, head commit)`. The monitor runs as its own
+/// workflow after the night's usual end, so what it reads has an end and it cannot see itself. `Err` says why none could be chosen.
+pub fn nightly_to_judge(body: &Value) -> Result<(u64, String), String> {
+    let nightly: Vec<&Value> = body["workflow_runs"]
+        .as_array()
+        .ok_or("the runs answer has no workflow_runs")?
+        .iter()
+        .filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some("nightly.yml")))
+        .collect();
+    let judged = nightly
+        .iter()
+        .filter(|r| r["status"] == "completed" && matches!(r["conclusion"].as_str(), Some("success" | "failure")))
+        .filter_map(|r| Some((r["id"].as_u64()?, r["head_sha"].as_str()?.to_string())))
+        .max_by_key(|(id, _)| *id);
+    judged.ok_or_else(|| {
+        if nightly.iter().any(|r| r["status"] != "completed") {
+            format!("{NO_FINISHED_NIGHTLY}: the newest is still running, so it is not judged (run this monitor after the night ends)")
+        } else {
+            NO_FINISHED_NIGHTLY.to_string()
+        }
+    })
 }
 
 /// `dev plan --escapes --head <sha> --since <sha> (--results <file> | --run <id>) [--bisect-cmd <script>] [--register <run> <date>]`.
@@ -237,19 +298,52 @@ pub fn command(
     let mut a = args.iter();
     let (mut head, mut since, mut results, mut run, mut bisect) = (None, None, None, None, None);
     let mut register_at: Option<(u64, String)> = None;
+    let mut nightly = false;
     while let Some(k) = a.next() {
         let mut val = || a.next().cloned().ok_or(format!("{k} needs a value"));
         match k.as_str() {
             "--head" => head = Some(val()?),
             "--since" => since = Some(val()?),
             "--results" => results = Some(PathBuf::from(val()?)),
-            "--run" => run = Some(val()?.parse::<u64>().map_err(|_| "--run needs a run number".to_string())?),
+            "--run" => {
+                run = Some(
+                    val()?
+                        .parse::<u64>()
+                        .map_err(|_| "--run needs a run id (github.run_id, not the run number)".to_string())?,
+                )
+            }
+            // The newest finished nightly: its run and its commit (user decision 427).
+            "--nightly" => nightly = true,
             "--bisect-cmd" => bisect = Some(PathBuf::from(val()?)),
             "--register" => {
                 let id = val()?.parse::<u64>().map_err(|_| "--register needs <run> <date>".to_string())?;
                 register_at = Some((id, val()?));
             }
             other => return Err(format!("dev plan --escapes: unknown argument {other:?}")),
+        }
+    }
+    if nightly {
+        if run.is_some() || head.is_some() {
+            return Err("dev plan --escapes: --nightly picks the run and its commit; it takes neither --run nor --head".into());
+        }
+        let mut http = crate::wait::CurlHttp;
+        let server = crate::ci_server::resolve(None, env)?;
+        let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
+        let url = format!("{}/api/v1/repos/{repo}/actions/runs?limit=50", server.trim_end_matches('/'));
+        let body = crate::http::Http::get_json(&mut http, &url, &env("PLAN_TOKEN").unwrap_or_default())
+            .map_err(|e| format!("the nightly runs could not be read ({e})"))?;
+        match nightly_to_judge(&body) {
+            Ok((id, sha)) => {
+                eprintln!("escape monitor: judging nightly run {id} on {sha}");
+                run = Some(id);
+                head = Some(sha);
+            }
+            Err(e) if e.starts_with(NO_FINISHED_NIGHTLY) => {
+                return Ok(nothing_measured(format!(
+                    "::error::escape: not measured: {e}. Next step: look at the nightly's run (it may be stuck); the monitor judges the newest finished one on its next run"
+                )));
+            }
+            Err(e) => return scope_not_measured(&e).ok_or(e),
         }
     }
     let head = head.unwrap_or_else(|| "HEAD".to_string());
@@ -286,7 +380,7 @@ pub fn command(
             read_failures(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?,
             Vec::new(),
         ),
-        (None, Some(id)) => match crate::plan_cmd::read_run(root, env, id, true) {
+        (None, Some(id)) => match crate::plan_cmd::read_run(root, env, id, false) {
             Ok(run) => failures_of(&run),
             Err(e) => return scope_not_measured(&e).ok_or(e),
         },

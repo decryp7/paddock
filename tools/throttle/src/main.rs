@@ -117,13 +117,19 @@ fn real_main() -> i32 {
         }
         return 0;
     }
-    if matches!(parsed, Cli::Run(_)) && cfg.runs.is_none() {
+    if matches!(parsed, Cli::Run(_) | Cli::QuietReport) && cfg.runs.is_none() {
         cfg.runs = dev_targets.map(|d| d.join("runs"));
     }
     let h: Throttle = boot::throttle(cfg, &warnings, &run_id, "throttle");
     match parsed {
         Cli::Status => {
             print!("{}", h.status());
+            0
+        }
+        Cli::QuietReport => {
+            for line in paddock_throttle::quiet::read_report(&h.cfg.runs_dir()).lines() {
+                println!("{line}");
+            }
             0
         }
         Cli::Mark { name, pid, remove } => {
@@ -192,6 +198,7 @@ fn real_main() -> i32 {
                     .as_deref()
                     .and_then(|k| paddock_throttle::history::History::of(&h.cfg).expected_secs(k)),
                 row,
+                light: r.light,
             };
             let (int, term, hup) = stop_flags();
             let stop = move || exit::stop_code(int.load(Ordering::SeqCst), term.load(Ordering::SeqCst), hup.load(Ordering::SeqCst));
@@ -201,7 +208,15 @@ fn real_main() -> i32 {
                 queue_max: r.queue_max.map(std::time::Duration::from_secs_f64),
                 queue_stall: r.queue_stall.map(std::time::Duration::from_secs_f64),
                 run_max: r.run_max.map(std::time::Duration::from_secs_f64),
-                stall: r.stall.map(std::time::Duration::from_secs_f64).or(h.cfg.stall),
+                // The flag wins over THROTTLE_STALL; with neither, the class default of the command applies (decision 411).
+                stall: paddock_throttle::quiet::resolve(
+                    match r.stall {
+                        Some(0.0) => paddock_throttle::quiet::Stall::Off,
+                        Some(s) => paddock_throttle::quiet::Stall::After(std::time::Duration::from_secs_f64(s)),
+                        None => h.cfg.stall,
+                    },
+                    paddock_throttle::quiet::classify(&r.command),
+                ),
             };
             // Inside a run that holds a slot (THROTTLE_HELD from a live holder): run in that slot, never queue for it (ER-43).
             if let Some(outer) = paddock_throttle::runner::held_by(&h, env_get(paddock_throttle::runner::HELD_VAR).as_deref()) {

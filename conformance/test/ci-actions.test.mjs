@@ -12,7 +12,7 @@ import { executableIn, platformId } from '../ci/install-test-browser.mjs';
 import { isMain } from '../src/util/is-main.mjs';
 import { parseSteps } from '../src/util/workflows.mjs';
 import { conjuncts, expr, job as workflowJob, loadAction, loadWorkflow, needsOf, parseYaml, stepsOf } from './lib/workflow.mjs';
-import { PADDOCK } from './helpers.mjs';
+import { PADDOCK, testLimitClass } from './helpers.mjs';
 import { parse as parseYamlPackage } from 'yaml';
 
 const ACTIONS = join(PADDOCK, '.gitea', 'actions');
@@ -850,13 +850,15 @@ test('stable-workspace ends a hung phase with one ::error:: line naming it, and 
   mkdirSync(bin);
   // `mv` waits for ever, as on a runner where a process left from an earlier job holds a file.
   writeFileSync(join(bin, 'mv'), '#!/bin/sh\necho "waiting for a lock" >&2\nexec sleep 120\n', { mode: 0o755 });
-  const started = Date.now();
-  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: '2' });
-  assert.ok(Date.now() - started < 30_000, 'the step ended by itself, long before the sleeping mv');
+  // The limit bounds every phase, so it must stay above the slowest healthy one on a busy machine: the class "script-phase" of
+  // docs/test-time-limits.json (decision 392). The test asserts no elapsed time (ER-12): the one ::error:: line that names the phase
+  // proves the step ended by its limit, because the sleeping mv would otherwise end it with the move done.
+  const limit = testLimitClass('script-phase').ms / 1000;
+  const r = runStableWorkspace('macOS', root, { PATH: `${bin}:/usr/bin:/bin`, PADDOCK_STABLE_WORKSPACE_TIMEOUT: String(limit) });
   assert.notEqual(r.status, 0);
   const errors = r.stdout.split('\n').filter((l) => l.startsWith('::error::'));
   assert.equal(errors.length, 1, r.stdout);
-  assert.match(errors[0], /stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within 2 s/);
+  assert.match(errors[0], new RegExp(`stable-workspace: 'move the checkout to .*decryp7_paddock-crate-s1' did not finish within ${limit} s`));
   assert.match(errors[0], /waiting for a lock/, 'the last output of the phase is in the message');
   assert.match(errors[0], /Next step:/);
   assert.match(r.stdout, /stable-workspace: resolve the job slot's kept folder: done in \d+ s/);
@@ -1291,14 +1293,13 @@ test("a kit app's end-to-end legs and failure report: ci.yml forwards the shard,
   assert.equal(ciContract('spotter').e2eArtifacts, 'apps/spotter/app/.angular/playwright-results', "the folder the old spotter.yml uploaded");
 });
 
-test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string, and the release dispatch asks for it', () => {
+test('a manual ci.yml run can ask for WebKit (workflow_dispatch input), compared as a boolean or a string', () => {
   const ci = read(join(WORKFLOWS, 'ci.yml'));
   const dispatch = /^  workflow_dispatch:\n((?:    .*\n|\n)+)/m.exec(ci)?.[1] ?? '';
   assert.match(dispatch, /^      webkit:\n(?:        .*\n)*?        type: boolean\n        default: false/m, 'workflow_dispatch has a webkit input');
   assert.match(ci, /PLAN_WEBKIT: \$\{\{ \(inputs\.webkit == true \|\| inputs\.webkit == 'true'\) && '1' \|\| '' \}\}/, 'the plan job turns the input into the WebKit leg');
   assert.match(ci, /name: app-\$\{\{ matrix\.app \}\}\$\{\{ matrix\.e2e_leg != '' && format\('-\{0\}', matrix\.e2e_leg\) \|\| '' \}\}/, 'parallel legs of one app never share an Angular cache');
-  const gates = /^  gates:\n(?:    .*\n|\n)+/m.exec(read(join(WORKFLOWS, 'spotter-release.yml')))?.[0] ?? '';
-  assert.match(gates, /webkit: \$\{\{ github\.event_name == 'workflow_dispatch' \}\}/, "the pre-tag dispatch covers WebKit like the old bundles run");
+  // That a release workflow's gates job asks for no WebKit on a manual dispatch (decision 382) is `contracts.rs`'s test, which reads the YAML through its parser.
 });
 
 function runNodeCaches(os, env = {}) {
@@ -1776,8 +1777,8 @@ test('every job that runs check-temp-leaks gets its temp and socket folders firs
 });
 
 test('every job on a macOS or Windows host gets the job temp folder (job-isolation acquire or job-tmpdir), and only job-tmpdir.sh sets TMPDIR', () => {
-  // Exempt, with the reason: a job that checks nothing out and writes no file.
-  const exempt = new Map([['debrief-runner-check.yml:host', 'prints the host tools\' versions; no checkout, no files']]);
+  // Exempt, with the reason: a job that checks nothing out and writes no file (none now).
+  const exempt = new Map();
   // Exempt, with the reason, though it checks out: the optional early build of ./dev (ADR 0126). It builds the tool in
   // the CI home's shared tools folder, as the legs' own `build-jobs` step does before their job-isolation, and takes no slot (a slot held
   // for the build would be one the legs may need). It must stay an optional job (`continue-on-error: true` on the job).
@@ -2455,30 +2456,73 @@ test('no workflow passes every secret on (`secrets: inherit`): a called workflow
   }
 });
 
-test('a release or installer job never runs a downloaded ./dev: PADDOCK_DEV_DOWNLOAD is "0" in each, and in ci.yml on a tag', () => {
+// Decision 383: only a tag (or its rehearsal) is a release. A rule-54 run (the throwaway ref's dispatch of each app's release workflow) and
+// a manual run with gates build the same jobs on a branch: they take the prebuilt ./dev and the shared compile cache like any branch run.
+const TAG_ONLY = /PADDOCK_DEV_DOWNLOAD: \$\{\{ (?:startsWith\(github\.ref, 'refs\/tags\/'\)|\(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\)) && '0' \|\| '' \}\}/;
+const TAG_OR_REHEARSAL = /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}/;
+
+test('only a tag run builds ./dev from source: publish jobs say "0", installer and gate jobs the tag rule, never `inputs.release` (decision 383)', () => {
   const dir = join(PADDOCK, '.gitea', 'workflows');
   const jobsOf = (file) => parseJobs(readFileSync(join(dir, file), 'utf8'));
-  // Every job of a *-release.yml that takes a host slot (builds installers), plus the named ones.
-  const named = { 'app-release.yml': ['bundle', 'release'], 'shell-demo-release.yml': ['bundle'], 'workbench-demo-release.yml': ['bundle'], 'debrief.yml': ['bundle'] };
-  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml'))) {
-    for (const job of jobsOf(file)) if (job.text.includes('actions/job-isolation')) (named[file] ??= []).push(job.id);
-  }
-  let checked = 0;
-  for (const [file, ids] of Object.entries(named)) {
-    for (const id of new Set(ids)) {
+  // The jobs that publish: they run only on a tag (or stand in for it in a rehearsal), so they keep the literal.
+  const publish = { 'app-release.yml': ['release', 'rehearse-release'], 'debrief.yml': ['release'] };
+  for (const [file, ids] of Object.entries(publish)) {
+    for (const id of ids) {
       const job = jobsOf(file).find((j) => j.id === id);
       assert.ok(job, `${file}: job ${id} exists`);
-      assert.match(job.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, `${file}:${id}: release and installer jobs set PADDOCK_DEV_DOWNLOAD: "0" (ADR 0022: they bypass every cache)`);
+      assert.match(job.text, /\n    env:\n(?:      .*\n|\s*\n)*?      PADDOCK_DEV_DOWNLOAD: "0"/, `${file}:${id}: a publish job builds the tool from source`);
+    }
+  }
+  // Every other job of a release workflow (installers, gates, plan, units) builds from source on a tag only.
+  let checked = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml') || f === 'debrief.yml')) {
+    for (const job of jobsOf(file)) {
+      if ((publish[file] ?? []).includes(job.id) || !/PADDOCK_DEV_DOWNLOAD:/.test(job.text)) continue;
+      const rule = file === 'app-release.yml' ? TAG_OR_REHEARSAL : TAG_ONLY;
+      for (const line of job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l))) {
+        assert.match(line, rule, `${file}:${job.id}: a rule-54 or manual run of this job is not a release: ${line.trim()}`);
+      }
       checked += 1;
     }
   }
-  assert.ok(checked >= 5, `found the release jobs (${checked})`);
+  assert.ok(checked >= 8, `found the release workflows' build jobs (${checked})`);
+  // ci.yml and the actions: a run with \`release: true\` (rule 54's gates) on a branch downloads the tool like any branch run.
   let tagJobs = 0;
   for (const job of jobsOf('ci.yml').filter((j) => j.text.includes('\n      PADDOCK_DEV_TOKEN:'))) {
-    assert.match(job.text, /PADDOCK_DEV_DOWNLOAD: \$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}/, `ci.yml:${job.id}: a run for a tag builds the tool from source`);
+    assert.match(job.text, TAG_ONLY, `ci.yml:${job.id}: only a run for a tag builds the tool from source`);
     tagJobs += 1;
   }
   assert.equal(tagJobs, 6, 'the ci.yml jobs that read the prebuilt tool with the credential at job level: the three that take a host slot, conformance, crates and quick (the heavy tool and audit steps; setup-rust runs ./dev); ui (with the ESLint preset and icons steps), e2e, e2e-webkit (on Linux since 2026-11-25, ADR 0120) and tools (`./dev ci run`) set it on their ./dev steps only (WP-3 review)');
+  const root = join(PADDOCK, '.gitea');
+  const texts = [...workflowTexts()].map(([f, t]) => [f, t]);
+  for (const d of readdirSync(join(root, 'actions'))) {
+    const f = join(root, 'actions', d, 'action.yml');
+    if (existsSync(f)) texts.push([join('actions', d), readFileSync(f, 'utf8')]);
+  }
+  const fromRelease = texts.flatMap(([f, t]) => t.split('\n').filter((l) => /PADDOCK_DEV_DOWNLOAD:.*inputs\.release\b/.test(l)).map((l) => `${f}: ${l.trim()}`));
+  assert.deepEqual(fromRelease, [], 'no workflow or action makes a `release` input (rule 54, a manual gates run) build ./dev from source');
+});
+
+test('a macOS or Windows installer leg of a release workflow keeps the shell path: a branch run never builds ./dev there (decision 383, run 10226)', () => {
+  // Measured on workbench-demo-release.yml, run 10226 against 10219: with the tool no longer forced to source on every leg, the
+  // macOS bundle leg built ./dev in 68 s and the Windows one in 163 s (whole jobs +122 s and +133 s) on the two single-machine runners
+  // rule 54 waits for; before, the shell path made no ./dev there (0 s and 4 s). Only the Linux leg gains (147 s to 9 s), so only it drops "0".
+  const dir = join(PADDOCK, '.gitea', 'workflows');
+  const OFF_LINUX = /matrix\.os != 'ubuntu-latest'/;
+  let legs = 0;
+  for (const file of readdirSync(dir).filter((f) => f.endsWith('-release.yml') || f === 'debrief.yml')) {
+    for (const job of parseJobs(readFileSync(join(dir, file), 'utf8')).filter((j) => j.id === 'bundle')) {
+      if (!/(macos|windows)-latest/.test(job.text)) continue; // no macOS or Windows leg
+      const lines = job.text.split('\n').filter((l) => /^\s*PADDOCK_DEV_DOWNLOAD:/.test(l));
+      assert.equal(lines.length, 1, `${file}:${job.id}: one PADDOCK_DEV_DOWNLOAD line`);
+      assert.ok(
+        /PADDOCK_DEV_DOWNLOAD: "0"/.test(lines[0]) || OFF_LINUX.test(lines[0]),
+        `${file}:${job.id}: the macOS and Windows legs must keep PADDOCK_DEV_DOWNLOAD "0" (\`matrix.os != 'ubuntu-latest'\` in the expression): ${lines[0].trim()}`,
+      );
+      legs += 1;
+    }
+  }
+  assert.ok(legs >= 4, `found the release workflows' bundle jobs with a macOS or Windows leg (${legs}: app-release, debrief, the two demos)`);
 });
 
 test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store is written only by main)', () => {
@@ -2487,7 +2531,7 @@ test('dev-tool.yml publishes only from main, in every job (ADR 0022: the store i
   for (const job of jobs) assert.match(job.text, /\n    if: \$\{\{ github\.ref == 'refs\/heads\/main'/, `dev-tool.yml:${job.id}: runs only on refs/heads/main`);
 });
 
-const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
+const TAG_RULE = /PADDOCK_DEV_DOWNLOAD: (?:"0"|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| inputs\.rehearsal == true(?: \|\| matrix\.os != 'ubuntu-latest')?\) && '0' \|\| '' \}\}|\$\{\{ \(startsWith\(github\.ref, 'refs\/tags\/'\) \|\| matrix\.os != 'ubuntu-latest'\) && '0' \|\| '' \}\}|\$\{\{ startsWith\(github\.ref, 'refs\/tags\/'\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == true \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\}|\$\{\{ \(inputs\.release == 'true' \|\| startsWith\(github\.ref, 'refs\/tags\/'\)\) && '0' \|\| '' \}\})/;
 
 /**
  * Where a tag run could still download the tool (ADR 0022: tag jobs bypass every cache). Two rules, both on parsed jobs and steps:
@@ -2551,7 +2595,7 @@ test('the tag-rule check sees a mutated workflow: a token without the rule, and 
   assert.ok(tokenProblems.some((p) => p.includes('PADDOCK_DEV_TOKEN')), `token rule reports: ${tokenProblems.join(' | ')}`);
   // Usage rule: a release workflow whose bundle job no longer sets PADDOCK_DEV_DOWNLOAD (it has no token at all).
   const shell = texts.get(join('workflows', 'shell-demo-release.yml'));
-  const usageProblems = tagRuleProblems('shell-demo-release.yml', shell.replaceAll('      PADDOCK_DEV_DOWNLOAD: "0"\n', ''));
+  const usageProblems = tagRuleProblems('shell-demo-release.yml', shell.replace(/^ {6}PADDOCK_DEV_DOWNLOAD: .*\n/gm, ''));
   assert.ok(usageProblems.some((p) => p.includes('job-isolation runs ./dev')), `usage rule reports: ${usageProblems.join(' | ')}`);
   // And a direct `./dev` step without the rule (the plan job's: its job and its step set it).
   const plan = ci.replace(/^ {6}(?: {4})?PADDOCK_DEV_DOWNLOAD:.*\n/gm, '');

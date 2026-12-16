@@ -19,7 +19,7 @@ use crate::merge_check::gates::GateRun;
 use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_RULE54;
 use paddock_cli::Exit;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// What the member's rule 54 state is read through: the real reader, or a test's answer.
@@ -29,14 +29,65 @@ pub trait Look {
     /// The state of `head`, whose trial is the ref `synced` (`None`: no source names it).
     fn state(&self, root: &Path, head: &str, synced: Option<&str>, bases: &[String]) -> MemberState;
 
-    /// What `branch` at `head` owes rule 54, its own trial being `trial/<branch>` (user decision 340): `merge ready-check`'s read. The
-    /// apps first (no trial is read for a branch that reaches none), then the trial of the head.
-    fn reach(&self, root: &Path, branch: &str, head: &str, bases: &[String]) -> Result<Reach, String> {
-        let required = self.required(root, head, bases)?;
-        Ok(reach_with(Ok(required), Some(branch), &|b, _| {
-            self.state(root, head, Some(b), bases)
-        }))
+    /// [`Look::state`] for a branch that must run `required` only (a part of what it reaches): the reader answers for those apps. A
+    /// reader that cannot tell them apart answers for the whole of the head.
+    fn state_for(&self, root: &Path, head: &str, synced: Option<&str>, required: &BTreeSet<String>, bases: &[String]) -> MemberState {
+        let _ = required;
+        self.state(root, head, synced, bases)
     }
+
+    /// The apps of `required` whose whole CI is a workflow of their own, by that workflow (Debrief's `debrief.yml`, decision 405): no
+    /// `ci.yml` trial has a leg of them. None by default.
+    fn own_workflows(&self, root: &Path, head: &str, required: &BTreeSet<String>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+        let _ = (root, head, required);
+        Ok(BTreeMap::new())
+    }
+
+    /// The state of `branch`'s trial of `head` for `apps`, which have no `ci.yml` leg: their own workflow's run on `trial/<branch>`
+    /// (decision 405). A reader that cannot read one holds nothing.
+    fn own_state(&self, root: &Path, branch: &str, head: &str, apps: &BTreeSet<String>, bases: &[String]) -> MemberState {
+        let _ = (root, branch, head, apps, bases);
+        MemberState::NotHeld("this reader cannot read the trial of an app's own workflow".into())
+    }
+
+    /// What `branch` at `head` owes rule 54, its own trial being `trial/<branch>` (user decision 340): `merge ready-check`'s read. The
+    /// apps first (no trial is read for a branch that reaches none), then the trial of the head: one part for the apps with `ci.yml`
+    /// legs (an apps-on `ci.yml` trial) and one for each workflow that carries an app's whole CI (decision 405: Debrief's `debrief.yml`
+    /// run on the branch).
+    fn reach(&self, root: &Path, branch: &str, head: &str, bases: &[String]) -> Result<Vec<Part>, String> {
+        let required = self.required(root, head, bases)?;
+        let own = if required.is_empty() {
+            BTreeMap::new()
+        } else {
+            self.own_workflows(root, head, &required)?
+        };
+        let ci: BTreeSet<String> = required.iter().filter(|a| !own.values().any(|s| s.contains(*a))).cloned().collect();
+        let mut parts = vec![Part {
+            workflow: CI_WORKFLOW.to_string(),
+            reach: reach_with(Ok(ci), Some(branch), &|b, req| self.state_for(root, head, Some(b), req, bases)),
+        }];
+        // per-item: one trial read per own workflow of the apps the branch reaches (Debrief's is the only one today)
+        for (workflow, apps) in own {
+            let state = self.own_state(root, branch, head, &apps, bases);
+            parts.push(Part {
+                reach: reach_in(&workflow, state, &apps, branch),
+                workflow,
+            });
+        }
+        Ok(parts)
+    }
+}
+
+/// The workflow whose apps-on trial covers the apps that are legs of it.
+pub const CI_WORKFLOW: &str = "ci.yml";
+
+/// One part of what a branch owes rule 54: the workflow whose trial of the head covers the apps `reach` names (decision 405).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Part {
+    /// `ci.yml`, or the app's own workflow (`debrief.yml`).
+    pub workflow: String,
+    /// What that workflow's trial says.
+    pub reach: Reach,
 }
 
 /// The real reader: the planner, git and the trial reader.
@@ -137,6 +188,38 @@ impl Look for Real {
         };
         state_of_required(root, head, synced, &required, bases)
     }
+
+    fn state_for(&self, root: &Path, head: &str, synced: Option<&str>, required: &BTreeSet<String>, bases: &[String]) -> MemberState {
+        if let Some(s) = process_stand_in() {
+            return s;
+        }
+        state_of_required(root, head, synced, required, bases)
+    }
+
+    fn own_workflows(&self, root: &Path, head: &str, required: &BTreeSet<String>) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+        if process_stand_in().is_some() {
+            return Ok(BTreeMap::new());
+        }
+        crate::ci_runs::rule54::member::own_workflow_apps(root, head, required)
+    }
+
+    fn own_state(&self, root: &Path, branch: &str, head: &str, apps: &BTreeSet<String>, bases: &[String]) -> MemberState {
+        if let Some(s) = process_stand_in() {
+            return s;
+        }
+        // The trial reader answers for apps with no ci.yml leg from their own workflow's run alone (`ci trial-verdict --needs-apps`).
+        let needs: Vec<String> = apps.iter().cloned().collect();
+        let read = |b: &str, sha: &str| member_trial::Real.read(root, b, sha, &needs);
+        let first = state_from_trial(read(branch, head), apps);
+        if !matches!(first, MemberState::Missing(_)) {
+            return first;
+        }
+        let git = crate::git::Git::new(root);
+        match crate::ci_runs::rule54::member::chain(&git, head, bases) {
+            Ok(chain) => state_over_chain(&read, branch, &chain, apps, first),
+            Err(_) => first,
+        }
+    }
 }
 
 /// The state of `head`'s apps-on trial (the ref `synced`) for a member that must run `required`, read through the one trial reader. The
@@ -150,11 +233,9 @@ pub fn state_of_required(root: &Path, head: &str, synced: Option<&str>, required
     let Some(synced) = synced else {
         return MemberState::NotHeld("no sync ref names the member's trial, so it cannot be read".into());
     };
-    // Only apps with legs in ci.yml can be asked of the trial (Debrief's CI is debrief.yml).
-    let needs: Vec<String> = match crate::ci_runs::rule54::member::ci_leg_apps(root, head, required) {
-        Ok(n) => n.into_iter().collect(),
-        Err(e) => return MemberState::NotHeld(format!("rule 54: {e}")),
-    };
+    // Every required app is asked of the trial reader: the ones with a leg in ci.yml from its apps-on trial, an app whose CI is its own
+    // workflow (Debrief's debrief.yml) from that workflow's trial of the same branch (decision 405; `ci trial-verdict --needs-apps`).
+    let needs: Vec<String> = required.iter().cloned().collect();
     let read = |branch: &str, sha: &str| member_trial::Real.read(root, branch, sha, &needs);
     let first = state_from_trial(read(synced, head), required);
     if !matches!(first, MemberState::Missing(_)) {
@@ -239,19 +320,29 @@ pub enum Reach {
 
 /// The command that makes the apps-on trial of a pushed branch (the one `sync-member` dispatches for a member, on the branch itself).
 pub fn trial_command(branch: &str, apps: &[String]) -> String {
+    trial_command_in(CI_WORKFLOW, branch, apps)
+}
+
+/// [`trial_command`] in `workflow`: an app whose whole CI is its own workflow has its trial there (decision 405).
+pub fn trial_command_in(workflow: &str, branch: &str, apps: &[String]) -> String {
     format!(
-        "./dev ci dispatch ci.yml --trial {branch} --onto origin/main --activate {} --max 2h",
+        "./dev ci dispatch {workflow} --trial {branch} --onto origin/main --activate {} --max 2h",
         apps.join(",")
     )
 }
 
 /// [`Reach`] from the state of `head`'s trial for a branch that must run `required`.
 pub fn reach_of(state: MemberState, required: &BTreeSet<String>, branch: &str) -> Reach {
+    reach_in(CI_WORKFLOW, state, required, branch)
+}
+
+/// [`reach_of`] for the trial in `workflow`.
+pub fn reach_in(workflow: &str, state: MemberState, required: &BTreeSet<String>, branch: &str) -> Reach {
     let apps: Vec<String> = required.iter().cloned().collect();
     let needed = |why: String| Reach::Needed {
         next: format!(
             "push the branch, then run `{}` and wait for it (`./dev wait --ci-run <id> --max <duration>`); the member gate refuses the member without it (decision 306)",
-            trial_command(branch, &apps)
+            trial_command_in(workflow, branch, &apps)
         ),
         apps: apps.clone(),
         why,

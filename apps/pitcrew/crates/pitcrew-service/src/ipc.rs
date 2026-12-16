@@ -3,12 +3,16 @@
 //!
 //! - Windows: `\\.\pipe\pitcrew`, created as the first instance (nobody can have squatted the name), remote clients
 //!   rejected, with the security descriptor [`PIPE_SDDL`]: full access for SYSTEM, Administrators and the pipe's
-//!   owner, read/write for interactive users (the logged-on user's app), nothing for anyone else (services, network
-//!   logons, other sessions' non-interactive tokens).
+//!   owner, read and write data (and no right to create a pipe instance) for interactive users (the logged-on user's app),
+//!   nothing for anyone else (services, network logons, other sessions' non-interactive tokens). The ACL only decides who may
+//!   connect; **who may ask for what is decided per request from the caller's identity** ([`crate::caller`], rule 77).
 //! - Unix: `<socket folder>/pitcrew.sock` (the data folder, or `$XDG_RUNTIME_DIR/pitcrew` on Linux) in a 0700 folder, the socket itself 0600: only the user who runs the agent.
+//! - Every request after the hello passes [`crate::caller::authorise`] before the supervisor sees it; a refusal is answered with
+//!   `PermissionDenied` and logged with the caller's account and the request's name (never its content).
 //! - Every connection starts with a hello; frames are bounded by `MAX_FRAME`; at most [`MAX_CONNECTIONS`] at once.
 //!   A subscribed connection receives pushed events until either side closes it.
 
+use crate::caller::{authorise, Caller};
 use crate::supervisor::Msg;
 use pitcrew_core::protocol::{decode_body, encode_frame, frame_len, ErrorCode, FrameError, Request, Response, ServiceError};
 use std::sync::mpsc::Sender;
@@ -47,9 +51,14 @@ pub fn pipe_name_for(data_dir: &std::path::Path, installed: Option<&std::path::P
 pub const SOCKET_FILE: &str = pitcrew_core::service_paths::SOCKET_FILE;
 /// Most connections at once.
 pub const MAX_CONNECTIONS: usize = 32;
-/// The pipe's security descriptor (SDDL): SYSTEM, Administrators and the owner full access; interactive users
-/// read and write.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;IU)";
+/// The pipe's security descriptor (SDDL): SYSTEM, Administrators and the owner full access; interactive users read and write
+/// data with exactly [`pitcrew_core::service_paths::PIPE_CLIENT_ACCESS`] (`0x12019b`), the narrowest access the app needs.
+/// `GRGW` would include `FILE_CREATE_PIPE_INSTANCE` (`GENERIC_WRITE` has `FILE_APPEND_DATA`, the same bit on a pipe), so no
+/// interactive user can create a second instance of the LIVE pipe. The ACL is not the authorisation: it lets the app connect,
+/// and every request is then judged by the caller's identity ([`crate::caller`]). It closes only that instance bit: an account can
+/// still create the pipe's NAME before the service starts (the service then refuses to start and says so), and a client handle
+/// kept open across a restart may keep an old instance alive (not measured).
+pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)";
 
 /// How long a client has to say hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
@@ -81,8 +90,51 @@ fn timeout_for(r: &Request) -> Duration {
     }
 }
 
-/// Serves one connection.
-pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S, tx: Sender<Msg>) {
+/// Refusals are logged once per request kind per connection; the rest are counted and summed up when the connection ends (a
+/// program that retries a refused request in a loop must not fill the service log).
+#[derive(Default)]
+struct RefusalLog {
+    seen: std::collections::HashMap<&'static str, u32>,
+}
+
+impl RefusalLog {
+    fn note(&mut self, kind: &'static str, caller: &Caller, why: &str) {
+        let n = self.seen.entry(kind).or_insert(0);
+        *n += 1;
+        if *n == 1 {
+            eprintln!("pitcrew-service: refused {kind} from {}: {why}", caller.describe());
+        }
+    }
+
+    fn flush(self, caller: Option<&Caller>) {
+        let who = caller.map_or_else(|| "an unidentified caller".to_string(), Caller::describe);
+        for (kind, n) in self.seen {
+            if n > 1 {
+                eprintln!("pitcrew-service: refused {kind} from {who} {} more times on this connection", n - 1);
+            }
+        }
+    }
+}
+
+/// Serves one connection. `identify` says who the caller is; it is asked once, when the first request that changes something
+/// arrives (the OS can tell only after the client's first bytes).
+pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, tx: Sender<Msg>, identify: impl FnOnce() -> Caller + Send) {
+    let mut refusals = RefusalLog::default();
+    let mut caller = None;
+    serve_connection(stream, tx, identify, &mut caller, &mut refusals).await;
+    refusals.flush(caller.as_ref());
+}
+
+async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    mut stream: S,
+    tx: Sender<Msg>,
+    identify: impl FnOnce() -> Caller + Send,
+    caller: &mut Option<Caller>,
+    refusals: &mut RefusalLog,
+) {
+    let mut identify = Some(identify);
+    // The stand-in for a request that changes nothing: the check does not read the caller for it.
+    let not_asked = Caller::Unreadable("not asked: the request changes nothing".into());
     let hello = match tokio::time::timeout(HELLO_TIMEOUT, read_frame(&mut stream)).await {
         Ok(Ok(r)) => r,
         _ => return,
@@ -119,6 +171,31 @@ pub async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send>(mut stream: S,
             return;
         }
         let wait = timeout_for(&req);
+        // The caller is read when the first request that changes something arrives: the OS can tell only after the client's
+        // first bytes, and a reader of status needs no identity.
+        let who: &Caller = if req.mutates() {
+            caller.get_or_insert_with(|| {
+                identify
+                    .take()
+                    .map_or_else(|| Caller::Unreadable("the caller was not asked".into()), |f| f())
+            })
+        } else {
+            &not_asked
+        };
+        let (kind, admin) = (req.kind(), req.requires_admin());
+        let req = match authorise(req, who) {
+            Ok(req) => req,
+            Err(refusal) => {
+                refusals.note(kind, who, &refusal.message);
+                if write_frame(&mut stream, &Response::Error(refusal)).await.is_err() {
+                    return;
+                }
+                continue;
+            }
+        };
+        if admin {
+            eprintln!("pitcrew-service: accepted {kind} from {}", who.describe());
+        }
         let (otx, orx) = tokio::sync::oneshot::channel();
         if tx.send(Msg::Request(Box::new(req), otx)).is_err() {
             let _ = write_frame(
@@ -219,7 +296,7 @@ mod platform {
     #![allow(unsafe_code)]
 
     use super::{connection, Gate, Msg, PIPE_SDDL};
-    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::sync::mpsc::Sender;
     use std::sync::Arc;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -267,9 +344,12 @@ mod platform {
                 return Ok(());
             };
             let (tx, gate) = (tx.clone(), gate.clone());
+            let raw = connected.as_raw_handle() as usize;
             tokio::spawn(async move {
-                gate.hold(connected.as_raw_handle() as usize).await;
-                connection(connected, tx).await;
+                gate.hold(raw).await;
+                // The handle lives as long as `connected`, which `connection` owns until it returns. The caller is the pipe
+                // client's own token (rule 77): the pipe's ACL lets every interactive user connect.
+                connection(connected, tx, move || crate::caller::level_of_pipe(raw as RawHandle)).await;
                 drop(permit);
             });
         }
@@ -278,7 +358,7 @@ mod platform {
 
 #[cfg(unix)]
 mod platform {
-    use super::{connection, Gate, Msg, SOCKET_FILE};
+    use super::{connection, Caller, Gate, Msg, SOCKET_FILE};
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::Sender;
@@ -302,7 +382,8 @@ mod platform {
             let (tx, gate) = (tx.clone(), gate.clone());
             tokio::spawn(async move {
                 gate.hold(stream.as_raw_fd()).await;
-                connection(stream, tx).await;
+                // The socket is the service's own user's (mode 0600 in a 0700 folder): nobody else can connect.
+                connection(stream, tx, Caller::local).await;
                 drop(permit);
             });
         }
@@ -356,7 +437,7 @@ mod tests {
             }
         });
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), Caller::local));
         send(
             &mut client,
             &Request::Hello {
@@ -375,7 +456,7 @@ mod tests {
 
         // A wrong protocol or no hello closes the connection with a reason.
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), Caller::local));
         send(&mut client, &Request::Hello { protocol: 1 }).await;
         assert!(matches!(
             recv(&mut client).await,
@@ -386,7 +467,7 @@ mod tests {
         ));
         task.await.unwrap();
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx.clone()));
+        let task = tokio::spawn(connection(server, tx.clone(), Caller::local));
         send(&mut client, &Request::Status).await;
         assert!(matches!(
             recv(&mut client).await,
@@ -399,7 +480,7 @@ mod tests {
 
         // Junk after the hello is answered and the connection closed.
         let (mut client, server) = tokio::io::duplex(4096);
-        let task = tokio::spawn(connection(server, tx));
+        let task = tokio::spawn(connection(server, tx, Caller::local));
         send(
             &mut client,
             &Request::Hello {
@@ -423,8 +504,272 @@ mod tests {
 }
 
 #[cfg(test)]
+mod caller_tests {
+    use super::*;
+    use pitcrew_core::protocol::PROTOCOL_VERSION;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn send(c: &mut tokio::io::DuplexStream, r: &Request) {
+        c.write_all(&encode_frame(r).unwrap()).await.unwrap();
+    }
+
+    async fn recv(c: &mut tokio::io::DuplexStream) -> Response {
+        let mut h = [0u8; 4];
+        c.read_exact(&mut h).await.unwrap();
+        let mut b = vec![0u8; frame_len(h).unwrap()];
+        c.read_exact(&mut b).await.unwrap();
+        decode_body(&b).unwrap()
+    }
+
+    /// Serves one connection of `caller` against a stand-in supervisor that answers `Ok` and counts what it saw; returns the
+    /// answers to `requests` (after the hello) and how many requests reached the supervisor.
+    async fn run(caller: Caller, requests: Vec<Request>) -> (Vec<Response>, usize) {
+        let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let counter = seen.clone();
+        std::thread::spawn(move || {
+            for m in rx {
+                if let Msg::Request(_, reply) = m {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let _ = reply.send(Response::Ok);
+                }
+            }
+        });
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(connection(server, tx, move || caller));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        assert!(matches!(recv(&mut client).await, Response::Hello { .. }));
+        let mut answers = Vec::new();
+        for r in &requests {
+            send(&mut client, r).await;
+            answers.push(recv(&mut client).await);
+        }
+        drop(client);
+        task.await.unwrap();
+        (answers, seen.load(Ordering::SeqCst))
+    }
+
+    fn save_settings() -> Request {
+        Request::SaveSettings {
+            config: pitcrew_core::config::Config::default(),
+        }
+    }
+
+    fn denied(r: &Response) -> bool {
+        matches!(
+            r,
+            Response::Error(ServiceError {
+                code: ErrorCode::PermissionDenied,
+                ..
+            })
+        )
+    }
+
+    /// The hole of pitcrew-v1.0.1 (rule 77): a request that changes what runs from a caller the pipe let in, who is not an
+    /// elevated administrator, must never reach the supervisor.
+    #[tokio::test]
+    async fn a_standard_caller_cannot_change_what_runs_and_the_supervisor_never_sees_it() {
+        let name = pitcrew_core::names::RunnerName::parse("a").unwrap();
+        let (answers, reached) = run(
+            Caller::Standard("S-1-5-21-1-2-3-1001".into()),
+            vec![save_settings(), Request::Stop { runner: name }, Request::Status],
+        )
+        .await;
+        assert!(denied(&answers[0]), "{:?}", answers[0]);
+        assert_eq!(
+            (answers[1].clone(), answers[2].clone()),
+            (Response::Ok, Response::Ok),
+            "operating and reading stay open"
+        );
+        assert_eq!(reached, 2, "the refused request was never forwarded");
+    }
+
+    #[tokio::test]
+    async fn an_elevated_administrator_may_change_what_runs() {
+        let (answers, reached) = run(Caller::Elevated("S-1-5-21-1-2-3-1001".into()), vec![save_settings()]).await;
+        assert_eq!((answers, reached), (vec![Response::Ok], 1));
+    }
+
+    /// Fail closed: a caller the OS could not identify changes nothing, however small, and may still read.
+    #[tokio::test]
+    async fn an_unidentified_caller_changes_nothing_and_may_read() {
+        let name = pitcrew_core::names::RunnerName::parse("a").unwrap();
+        let (answers, reached) = run(
+            Caller::Unreadable("OpenThreadToken: denied".into()),
+            vec![Request::Stop { runner: name }, save_settings(), Request::Status],
+        )
+        .await;
+        assert!(denied(&answers[0]) && denied(&answers[1]), "{answers:?}");
+        assert_eq!((answers[2].clone(), reached), (Response::Ok, 1));
+    }
+
+    /// The caller is read once per connection and only when something changes: a reader of status is never asked.
+    #[tokio::test]
+    async fn the_caller_is_asked_once_and_only_for_a_request_that_changes_something() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+        std::thread::spawn(move || {
+            for m in rx {
+                if let Msg::Request(_, reply) = m {
+                    let _ = reply.send(Response::Ok);
+                }
+            }
+        });
+        let counter = asked.clone();
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let task = tokio::spawn(connection(server, tx, move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Caller::Elevated("S-1-5-21-1-2-3-1001".into())
+        }));
+        send(
+            &mut client,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .await;
+        let _ = recv(&mut client).await;
+        send(&mut client, &Request::Status).await;
+        let _ = recv(&mut client).await;
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "a read asks nobody");
+        send(&mut client, &save_settings()).await;
+        send(&mut client, &save_settings()).await;
+        let _ = (recv(&mut client).await, recv(&mut client).await);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        drop(client);
+        task.await.unwrap();
+    }
+}
+
+#[cfg(test)]
 mod pipe_name_tests {
-    use super::{pipe_name_for, PIPE_NAME};
+    use super::{pipe_name_for, PIPE_NAME, PIPE_SDDL};
+
+    /// `FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_EA | FILE_WRITE_EA | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES |
+    /// READ_CONTROL | SYNCHRONIZE`: `FILE_GENERIC_READ` plus the three write bits that are not `FILE_APPEND_DATA`, the bit that
+    /// is `FILE_CREATE_PIPE_INSTANCE` on a pipe. The one mask interactive users may have, so that no other right (a generic
+    /// right the pipe maps to the instance bit, `WRITE_DAC`, `WRITE_OWNER`, `DELETE`) can come in with an edit of the text.
+    const INTERACTIVE_USERS_MASK: u32 = 0x0012_019b;
+
+    /// Each allow entry of `sddl` as (SID alias, mask text), after the `D:P` prefix: a descriptor without `P` inherits entries
+    /// from the folder, so the prefix is part of what the text promises.
+    fn entries(sddl: &str) -> Vec<(&str, &str)> {
+        let dacl = sddl.strip_prefix("D:P").expect("a protected DACL: the text starts with D:P");
+        dacl.split('(')
+            .skip(1)
+            .map(|ace| {
+                let fields: Vec<&str> = ace.strip_suffix(')').expect("an entry in parentheses").split(';').collect();
+                assert_eq!(fields.len(), 6, "{ace}");
+                assert_eq!(fields[0], "A", "only allow entries are expected: {ace}");
+                (fields[5], fields[2])
+            })
+            .collect()
+    }
+
+    /// Interactive users get exactly [`INTERACTIVE_USERS_MASK`] (a hexadecimal mask is taken raw by Windows, generic bits and
+    /// all), the descriptor starts `D:P`, and no other account is named. The control shows the reader sees a mask that differs.
+    #[test]
+    fn interactive_users_get_exactly_the_mask_that_cannot_create_pipe_instances() {
+        assert_eq!(
+            INTERACTIVE_USERS_MASK,
+            pitcrew_core::service_paths::PIPE_CLIENT_ACCESS,
+            "the app opens the pipe with the mask the ACL grants"
+        );
+        let mask_of = |sddl: &str| {
+            let (_, mask) = *entries(sddl).iter().find(|(sid, _)| *sid == "IU").expect("an entry for IU");
+            u32::from_str_radix(mask.strip_prefix("0x").expect("a hexadecimal mask"), 16).expect("hexadecimal digits")
+        };
+        assert_ne!(
+            mask_of("D:P(A;;0x4012019b;;;IU)"),
+            INTERACTIVE_USERS_MASK,
+            "the reader does not see a mask that differs"
+        );
+        assert_eq!(mask_of(PIPE_SDDL), INTERACTIVE_USERS_MASK, "{PIPE_SDDL}");
+        let mut sids: Vec<&str> = entries(PIPE_SDDL).iter().map(|(sid, _)| *sid).collect();
+        sids.sort_unstable();
+        assert_eq!(sids, ["BA", "IU", "OW", "SY"], "{PIPE_SDDL}");
+    }
+
+    /// The pipe's descriptor is the one paddock-ipc gives a service for interactive users, apart from its `O:SY` owner (the
+    /// service's own pipe is owned by its creator): two copies of the string must not drift (rules 22, 42).
+    #[test]
+    fn the_dacl_equals_paddock_ipcs() {
+        let shared = paddock_ipc::Access::service_for_interactive_users().sddl;
+        assert_eq!(shared.strip_prefix("O:SY"), Some(PIPE_SDDL), "{shared}");
+    }
+
+    /// Windows' own parse of [`PIPE_SDDL`], the call `create` makes (no pipe is opened and no service is touched): the
+    /// descriptor is protected, and its allow entries are exactly SYSTEM, Administrators and Owner Rights with `GENERIC_ALL`
+    /// and interactive users with [`INTERACTIVE_USERS_MASK`].
+    #[cfg(windows)]
+    #[test]
+    #[allow(unsafe_code)]
+    fn windows_reads_the_descriptor_as_the_text_says() {
+        use windows::core::{PCWSTR, PWSTR};
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        };
+        use windows::Win32::Security::{
+            GetAce, GetSecurityDescriptorControl, GetSecurityDescriptorDacl, ACCESS_ALLOWED_ACE, ACL, PSECURITY_DESCRIPTOR, PSID,
+            SE_DACL_PROTECTED,
+        };
+
+        let wide: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the descriptor is freed at the end of this test.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(wide.as_ptr()), SDDL_REVISION_1, &mut descriptor, None) }
+            .expect("Windows parses the descriptor");
+
+        let mut control = 0u16;
+        let mut revision = 0u32;
+        // SAFETY: `descriptor` was made above; both out pointers are valid.
+        unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }.expect("the control flags");
+        assert_ne!(control & SE_DACL_PROTECTED.0, 0, "the DACL is not protected (control {control:#x})");
+
+        let (mut present, mut defaulted) = (false.into(), false.into());
+        let mut acl: *mut ACL = std::ptr::null_mut();
+        // SAFETY: as above; `acl` points into `descriptor`, which lives until the free below.
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) }.expect("the DACL");
+        assert!(present.as_bool() && !acl.is_null(), "a DACL is present");
+
+        let mut found = std::collections::BTreeMap::new();
+        // SAFETY: `acl` is a valid ACL of `AceCount` entries; each entry is read only after its type is checked, and the SID
+        // starts at `SidStart` inside it.
+        unsafe {
+            for index in 0..u32::from((*acl).AceCount) {
+                let mut ace: *mut core::ffi::c_void = std::ptr::null_mut();
+                GetAce(acl, index, &mut ace).expect("an entry");
+                let ace = &*(ace as *const ACCESS_ALLOWED_ACE);
+                assert_eq!(ace.Header.AceType, 0, "only allow entries (ACCESS_ALLOWED_ACE_TYPE)");
+                let mut text = PWSTR::null();
+                ConvertSidToStringSidW(PSID(std::ptr::addr_of!(ace.SidStart) as *mut _), &mut text).expect("a SID text");
+                let sid = text.to_string().expect("UTF-16");
+                let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+                found.insert(sid, ace.Mask);
+            }
+            let _ = LocalFree(Some(HLOCAL(descriptor.0)));
+        }
+
+        let generic_all = 0x1000_0000;
+        let expected: std::collections::BTreeMap<String, u32> = [
+            ("S-1-5-18", generic_all),           // SY
+            ("S-1-5-32-544", generic_all),       // BA
+            ("S-1-3-4", generic_all),            // OW, Owner Rights
+            ("S-1-5-4", INTERACTIVE_USERS_MASK), // IU, interactive
+        ]
+        .into_iter()
+        .map(|(sid, mask)| (sid.to_string(), mask))
+        .collect();
+        assert_eq!(found, expected, "Windows reads {PIPE_SDDL} differently");
+    }
+
     use std::path::Path;
 
     #[test]

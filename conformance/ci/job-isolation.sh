@@ -35,6 +35,9 @@
 #   PADDOCK_CI_MIN_FREE_GB (default 30), every idle slot's folders from the highest slot down. The first job in slot s1
 #   renames a kept folder of the old unslotted layout to its -s1 name (a warm cache, no second copy).
 #
+# macOS: acquire first reads and writes the work folder, the job temp folder and the CI home, and fails with one ::error:: naming the lost
+# Removable Volumes access and the next step (user decision 419; volume_check below).
+#
 # Slot affinity: `acquire` tries first the slot the same kind of job (workflow, job, OS) held last (`<ci-home>/slots/last/<key>`, written
 # by the holder once it holds a slot) and, when that slot is busy, takes any free one and prints a `::notice::` that its cache is cold.
 # PADDOCK_CI_SLOTS: the most slots one host hands out (default 4); set it in every runner's environment (config.yaml
@@ -366,14 +369,43 @@ export_slot() {
   GITHUB_ENV="$out" bash "$here/job-tmpdir.sh" setup
 }
 
+# macOS only (user decision 419): the job can still read and write each folder given. On 2026-12-14 the Mac runner lost its access to the
+# external work volume in the middle of a job ("Operation not permitted", also in the runner's teardown; rule 54 run 10353): macOS privacy
+# control (Removable Volumes), not code. Fails at once with one ::error:: naming the cause and the next step. A check changes nothing
+# (ER-45): the probe file it writes is removed at once, and a folder that does not exist is skipped (the caller's own checks name it).
+# Same text and rules as ci_isolation/volume.rs.
+volume_check() {
+  [ "${RUNNER_OS:-}" = macOS ] || return 0
+  local d err probe
+  for d in "$@"; do
+    [ -n "$d" ] || continue
+    err=$(ls -d -- "$d" 2>&1 >/dev/null) || {
+      case "$err" in *"No such file"*) continue ;; esac
+      volume_lost "cannot look at $d" "${err##*: }"
+    }
+    [ -d "$d" ] || continue
+    err=$(ls -- "$d" 2>&1 >/dev/null) || volume_lost "cannot read $d" "${err##*: }"
+    probe="$d/.paddock-volume-access.$$"
+    err=$( (: >"$probe") 2>&1) || volume_lost "cannot write in $d" "${err##*: }"
+    rm -f -- "$probe" 2>/dev/null || volume_lost "cannot remove a file in $d" "rm failed"
+  done
+}
+volume_lost() {
+  echo "::error::job-isolation: Removable Volumes access lost for the runner: $1 ($2); re-grant it in System Settings > Privacy & Security (Removable Volumes and Full Disk Access for the runner), then rerun" >&2
+  exit 1
+}
+
 cmd_acquire() {
   if is_linux; then echo "job-isolation: no slot in a Linux container (one job per Linux host; ADR 0025)" >&2; return 0; fi
   local out="${GITHUB_ENV:?GITHUB_ENV is not set}" temp home max said code=0 slot token tries=0 wait floor free key_args
   temp="$(job_temp)"
+  # First of all, before any message about a missing folder: a lost volume grant makes folders look missing (the home is checked again below).
+  volume_check "${GITHUB_WORKSPACE:-}" "$temp" "${PADDOCK_CI_HOME-}"
   [ -d "$temp" ] || die "the runner's per-job temp folder $temp does not exist"
   max="$(max_slots)"
   if [[ "${PADDOCK_CI_SLOT:-}" =~ ^s[1-9][0-9]*$ ]]; then echo "job-isolation: this job already holds $PADDOCK_CI_SLOT" >&2; return 0; fi
   home="$(ci_home)"
+  volume_check "$home"
   wait="${PADDOCK_SLOT_WAIT_TRIES:-20}"
   # Slot affinity: the kind of job (workflow, job, OS) gets the slot it held last, where its kept folders and compile cache are warm.
   # No workflow or job name (a run outside the runner): no key, the first free slot as before. Same key as ci_isolation/slotflow.rs

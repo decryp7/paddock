@@ -5,7 +5,7 @@
 # `bash conformance/ci/kit.sh <step> ...` and nothing else.
 #
 #   kit.sh which                     prints dev or shell (the reason goes to stderr)
-#   kit.sh release-path              prints true on a release, rule 54 or tag run, else false (the trigger goes to stderr): the compile
+#   kit.sh release-path              prints true on a release or tag run, else false (the trigger goes to stderr): the compile
 #                                    cache never reads the shared S3 store on one
 #   kit.sh isolation <args>          `./dev ci isolation <args>` (or job-isolation.sh <args>)
 #   kit.sh build-jobs [<split>]      `./dev ci build-jobs [<split>]` (or build-jobs.sh [<split>])
@@ -24,7 +24,7 @@
 #   check-bundle.sh run it; the Rust copy is job-tmpdir's rule in process. WP-5, docs/plans/ci-in-rust.md.)
 #
 # The shell is used for: PADDOCK_CI_KIT=shell (the fallback switch: one variable away, plan section 7), a tag run, a run that never
-# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: release and rule 54 jobs), a checkout without tools/paddock-dev (another repository
+# downloads the tool (PADDOCK_DEV_DOWNLOAD=0: a tag's jobs and the publish jobs), a checkout without tools/paddock-dev (another repository
 # using the actions) and a machine without rustc (./dev hashes and builds itself with it). Every call prints one `kit:` line on
 # standard error naming the choice and why (ER-27). The scripts stay until WP-11 deletes them with this shim; both implementations are
 # held equal by tools/paddock-dev/tests/it/build_jobs.rs, tools/paddock-dev/tests/it/host_steps.rs and
@@ -84,15 +84,16 @@ if [ "${1:-}" = portable ]; then
   esac
 fi
 
-# release_reason: the one definition of "this is a release, rule 54 or tag run" (it prints the reason and succeeds; prints nothing and fails
+# release_reason: the one definition of "this is a release or tag run" (it prints the reason and succeeds; prints nothing and fails
 # otherwise). The kit choice below and the compile cache's S3 guard (`kit.sh release-path`, setup-rust) both ask it, so the two never
-# disagree. PADDOCK_DEV_DOWNLOAD=0 counts here because the release and rule 54 WORKFLOWS set it; setup-rust's own export of it for a job
-# with no read token comes later and is not asked.
+# disagree. PADDOCK_DEV_DOWNLOAD=0 counts here because the release WORKFLOWS set it, on a tag only (and in the publish jobs, which run only
+# for a tag or its rehearsal); setup-rust's own export of it for a job with no read token comes later and is not asked. A rule-54 run is
+# not a release (decision 383): it is a branch run of the release workflows, sets no 0, and takes the prebuilt tool and the shared cache.
 release_reason() {
   case "${GITHUB_REF:-}" in refs/tags/*) echo "a tag run"; return 0 ;; esac
   # The tag rehearsal takes the tag's path (is-tag-run.mjs; a rehearsal on a real tag never gets here: the build step refuses it first).
   if [ "${PADDOCK_TAG_REHEARSAL:-}" = 1 ]; then echo "a tag rehearsal"; return 0; fi
-  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release or rule 54 run)"; return 0; fi
+  if [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ]; then echo "PADDOCK_DEV_DOWNLOAD=0 (a release run)"; return 0; fi
   return 1
 }
 

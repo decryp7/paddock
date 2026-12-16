@@ -11,7 +11,7 @@
 use crate::ci_setup_rust::sha256_file;
 use crate::ci_tool::{NETWORK_ENV, ToolCall, tail};
 use clap::Args;
-use paddock_ci_config::settings::{PADDOCK_DEV_TOKEN, PADDOCK_TEST_RUN, PADDOCK_THROTTLE_RELEASES};
+use paddock_ci_config::settings::{PADDOCK_DEV_TOKEN, PADDOCK_THROTTLE_RELEASES};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::collections::HashMap;
@@ -24,18 +24,12 @@ pub const RELEASES_ENV: &str = PADDOCK_THROTTLE_RELEASES.name;
 pub const DEFAULT_RELEASES: &str = "https://dev.decryptology.net/decryp7/paddock/releases/download";
 
 /// The releases URL: [`RELEASES_ENV`], else [`DEFAULT_RELEASES`]; the real default is refused under a test run (ER-14).
-///
-/// A small local guard: it should later move onto the shared `ci_server` seam of `fix/tests-never-reach-ci` (`under_test`, `check_with`),
-/// which refuses the real Gitea host the same way; until that lands this file keeps its own marker list.
+/// The test run is told by the one guard, [`crate::ci_server::under_test`].
 pub fn releases_base(env: &dyn Fn(&str) -> Option<String>) -> Result<String, String> {
     if let Some(v) = env(RELEASES_ENV).filter(|v| !v.is_empty()) {
         return Ok(v);
     }
-    let under_test = cfg!(test)
-        || [PADDOCK_TEST_RUN.name, "NEXTEST_RUN_ID", "RUST_TEST_THREADS"]
-            .iter()
-            .any(|k| env(k).is_some());
-    if under_test {
+    if crate::ci_server::under_test(env) {
         return Err(format!(
             "a test reached the real releases server ({DEFAULT_RELEASES}): set {RELEASES_ENV} to a fake server; tests never reach a real service (ER-14)"
         ));

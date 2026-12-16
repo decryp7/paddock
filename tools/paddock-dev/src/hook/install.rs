@@ -265,12 +265,16 @@ fn shim_state(root: &Path) -> &'static str {
 
 /// The merge driver of `docs/lessons.md` (`merge=lessons` in .gitattributes): its configuration key and value. The value is relative
 /// to the folder git runs the merge in, which is a worktree's top folder, where the tracked `./dev` wrapper is.
-pub const LESSONS_DRIVER: (&str, &str) = ("merge.lessons.driver", "./dev merge lessons-driver %O %A %B");
+pub const LESSONS_DRIVER: (&str, &str) = (crate::git::LESSONS_DRIVER_KEY, "./dev merge lessons-driver %O %A %B");
 
 /// The strict append driver of `CHANGELOG.md` (`merge=append`; user decision 258): its configuration key and value, relative as
 /// [`LESSONS_DRIVER`] is. `%P` is the path, which picks the file's rule. A linked worktree shares the clone's `--local` configuration,
 /// so this one setting reaches every worktree and train worktree.
-pub const APPEND_DRIVER: (&str, &str) = ("merge.append.driver", "./dev merge append-driver %O %A %B %P");
+pub const APPEND_DRIVER: (&str, &str) = (crate::git::APPEND_DRIVER_KEY, "./dev merge append-driver %O %A %B %P");
+
+/// The merge driver of the generated check lists (`merge=lists`; user decision 404): its configuration key and value, relative as
+/// [`LESSONS_DRIVER`] is.
+pub const LISTS_DRIVER: (&str, &str) = ("merge.lists.driver", "./dev merge lists-driver %O %A %B %P");
 
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,
 /// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
@@ -318,7 +322,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     text.push('\n');
     place_bytes(text.as_bytes(), &stamp_path, false).map_err(|e| fail(&format!("{} could not be written", stamp_path.display()), e))?;
 
-    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER] {
+    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER] {
         exec.run("git", &["config", "--local", key, value], root, None)
             .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
     }
@@ -561,7 +565,7 @@ mod tests {
         );
         assert_eq!(git(&f, &["status", "--porcelain", "--untracked-files=all"]), tracked_before);
         // The merge drivers (lessons and append) are the git settings written.
-        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER] {
+        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER] {
             assert_eq!(
                 f.exec
                     .run("git", &["config", "--local", "--get", key], &f.root, None)

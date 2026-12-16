@@ -81,16 +81,12 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             "commit them in a branch of their own, then run this again; a train merge starts from a clean tree",
         ));
     }
-    // The member: the name as given, else the remote's.
-    let sha = match at(member)? {
-        Some(s) => s,
-        None => at(&format!("origin/{member}"))?.ok_or_else(|| {
-            step(
-                format!("no branch or ref named {member}"),
-                "run `git fetch origin` and give the member's branch or its `sync/<member>/<sha>` ref",
-            )
-        })?,
-    };
+    // The member: origin's pushed head, through the one resolver (decision 364); a `sync/<member>/<sha>` ref stays as given.
+    let resolved = super::member_commit::resolve(&git, member).map_err(|e| CliError::failure(format!("::error::merge member: {e}")))?;
+    if let Some(line) = &resolved.stale_local {
+        eprintln!("::warning::merge member: {line}");
+    }
+    let sha = resolved.sha;
     let who = trailers::named(member);
     let mut relands = Vec::new();
     let mut reland_lines = Vec::new();
@@ -130,6 +126,17 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
             .map_err(|e| step(e.to_string(), "run `git show` on the revert"))?;
         reland_lines.extend(trailers::reland_lines(&full, &files));
         relands.push(full);
+    }
+    // A member whose own merge the train reverted must re-apply the revert (found above or named): a plain merge would bring back
+    // nothing and the work would stay out (train bq, decision 407).
+    let named: Vec<String> = relands.clone();
+    let open = super::reverted_base::own_open(&git, "HEAD", &sha, &who.branch, &named)
+        .map_err(|e| step(e, "run `git log HEAD..<member>` to see why, or name the revert with --reland"))?;
+    if !open.is_empty() {
+        return Err(CliError::new(
+            paddock_cli::Exit::Findings,
+            super::reverted_base::own_open_line("merge member", &who.branch, &open),
+        ));
     }
     // The `Reverted:` lines the check would ask for, found the way `--write-reverted` finds them, on the merge as it would be made.
     // A merge that conflicts has no result to read: the lines are then left to the check after the person's commit.
@@ -322,6 +329,17 @@ mod tests {
                 git_in(build, &["commit", "-q", "-m", &format!("feat: {file}")]);
             }
             git_in(build, &["checkout", "-q", "main"]);
+            // Every member is pushed: its commit is origin's head (decision 364); the fixture's branches stand for pushed ones.
+            for branch in ["feat/flagged", "feat/flip"] {
+                git_in(
+                    build,
+                    &[
+                        "update-ref",
+                        &format!("refs/remotes/origin/{branch}"),
+                        &format!("refs/heads/{branch}"),
+                    ],
+                );
+            }
         });
         let d = tempfile::tempdir().unwrap();
         paddock_testkit::git_fixture::copy_tree(&t, d.path());
@@ -395,5 +413,81 @@ mod tests {
             assert!(ok.text.contains("join rows: passed"), "{m}: {}", ok.text);
             assert_eq!(rows.bases.borrow().len(), 1, "{m}: the join rows ran once");
         }
+    }
+
+    /// The train `main` merged `feat/x` (M) and reverted it (R); `feat/x` then got a commit (train bq: `feat/e2e-prod-build-all` after
+    /// revert 808b0186e). Built once per machine; each test copies it. Returns the copy and R.
+    fn own_merge_reverted() -> (tempfile::TempDir, String) {
+        let t = paddock_testkit::git_fixture::template("merge-member-own-reverted", include_str!("member.rs"), |build, _ready| {
+            git_in(build, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(build);
+            let cfg = build.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            let step = |file: &str, subject: &str| {
+                std::fs::write(build.join(file), format!("{file}\n")).unwrap();
+                git_in(build, &["add", "-A"]);
+                git_in(build, &["commit", "-q", "-m", subject]);
+            };
+            step("base.txt", "chore: base");
+            git_in(build, &["checkout", "-q", "-b", "feat/x"]);
+            step("x.txt", "feat: x");
+            git_in(build, &["checkout", "-q", "main"]);
+            git_in(build, &["merge", "-q", "--no-ff", "-m", "Merge feat/x into main", "feat/x"]);
+            let merge = git_in(build, &["rev-parse", "HEAD"]);
+            git_in(build, &["revert", "-m", "1", "--no-edit", &merge]);
+            git_in(build, &["checkout", "-q", "feat/x"]);
+            step("x2.txt", "feat: x again");
+            git_in(build, &["update-ref", "refs/remotes/origin/feat/x", "refs/heads/feat/x"]);
+            git_in(build, &["checkout", "-q", "main"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        let revert = git_in(d.path(), &["rev-parse", "HEAD"]);
+        (d, revert)
+    }
+
+    /// Train bq: `merge member` made a plain merge of a member whose own merge the train had reverted, and the revert stayed in force
+    /// (684 lines lost, the check passed). It now refuses, naming the revert and the way out; nothing is merged.
+    #[test]
+    fn a_member_whose_own_merge_the_train_reverted_is_refused_and_nothing_is_merged() {
+        let (d, revert) = own_merge_reverted();
+        let r = d.path();
+        let before = git_in(r, &["rev-parse", "HEAD"]);
+        let e = command_with(Some(r), "feat/x", &OPTS, &Conformance::default()).unwrap_err();
+        assert_eq!(e.exit, paddock_cli::Exit::Findings, "{}", e.message);
+        assert!(
+            e.message.contains("::error::merge member: feat/x") && e.message.contains(&revert[..9]) && e.message.contains("--reland"),
+            "{}",
+            e.message
+        );
+        assert_eq!(git_in(r, &["rev-parse", "HEAD"]), before, "nothing was merged");
+    }
+
+    /// The control: the member re-applied the revert (`git revert` of it, which writes git's own line), so it joins.
+    #[test]
+    fn a_member_that_re_applied_the_revert_joins() {
+        let (d, revert) = own_merge_reverted();
+        let r = d.path();
+        git_in(r, &["checkout", "-q", "feat/x"]);
+        std::fs::write(r.join("reapply.txt"), "x is back\n").unwrap();
+        git_in(r, &["add", "-A"]);
+        git_in(
+            r,
+            &[
+                "commit",
+                "-q",
+                "-m",
+                &format!("revert: reapply x\n\nThis reverts commit {revert}.\n"),
+            ],
+        );
+        git_in(r, &["update-ref", "refs/remotes/origin/feat/x", "refs/heads/feat/x"]);
+        git_in(r, &["checkout", "-q", "main"]);
+        let ok = command_with(Some(r), "feat/x", &OPTS, &Conformance::default());
+        assert!(ok.is_ok(), "{:?}", ok.err().map(|e| e.message));
     }
 }

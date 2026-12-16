@@ -16,11 +16,32 @@ use crate::log_text::plain;
 use crate::wait::CurlHttp;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 /// The server name every recording carries instead of the real one.
 pub const PLACEHOLDER_HOST: &str = "gitea.invalid";
 /// The account and owner name a recording carries.
 pub const PLACEHOLDER_OWNER: &str = "example";
+
+/// Arguments of `ci record-fixture`.
+#[derive(clap::Args)]
+pub struct RecordArgs {
+    /// The finished runs to record (ids from the runs' URLs).
+    #[arg(required = true)]
+    runs: Vec<u64>,
+    /// The folder the files are written to (create it under the test folder of the tool that reads them).
+    #[arg(long, conflicts_with = "name", required_unless_present = "name")]
+    out: Option<PathBuf>,
+    /// Record a replay shape: the files go to `tools/paddock-dev/tests/fixtures/runs/<name>/` (docs/testing/ci-replay.md).
+    #[arg(long)]
+    name: Option<String>,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = super::SERVER)]
+    server: String,
+}
 
 /// Replaces the identities in an API answer with invented values, in place. `runners` keeps one `runner-N` per real runner name
 /// across the answers of one recording, so a recording still tells two runners apart.
@@ -123,7 +144,7 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         let before_exit = lines
             .get(i + 1)
             .is_some_and(|n| plain(n).starts_with("##[error]Process completed with exit code "));
-        if before_exit || keep.is_match(&plain(l)) {
+        if before_exit || keep.is_match(&plain(l)) || crate::ci_runs::logfind::reads(&plain(l)) {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();
@@ -295,7 +316,7 @@ pub fn valid_shape(name: &str) -> bool {
 }
 
 /// The folder to write: `--out`, or the shape's folder below the repository root.
-fn out_dir(a: &super::RecordArgs) -> Result<std::path::PathBuf, paddock_cli::CliError> {
+fn out_dir(a: &RecordArgs) -> Result<std::path::PathBuf, paddock_cli::CliError> {
     use paddock_cli::CliError;
     match (&a.out, &a.name) {
         (Some(out), None) => Ok(out.clone()),
@@ -313,7 +334,7 @@ fn out_dir(a: &super::RecordArgs) -> Result<std::path::PathBuf, paddock_cli::Cli
 }
 
 /// `ci record-fixture`, against the real server.
-pub fn command(a: &super::RecordArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
+pub fn command(a: &RecordArgs) -> Result<paddock_cli::Report, paddock_cli::CliError> {
     let out = out_dir(a)?;
     let token = super::token()?;
     let mut http = CurlHttp;
@@ -349,6 +370,36 @@ mod tests {
                 "clone_url": "https://real.example.net/jdoe/paddock.git", "avatar_url": ""},
             "jobs": [{"runner_name": "Gitea Action Runner (box-1)"}, {"runner_name": "Gitea Action Runner (box-2)"},
                 {"runner_name": "Gitea Action Runner (box-1)"}, {"runner_name": ""}, {"runner_name": "undefined"}]})
+    }
+
+    #[test]
+    fn a_trimmed_log_keeps_what_the_playwright_and_vitest_readers_need() {
+        // Run 10212's recording kept 843 bytes and lost the Playwright summary, so a replay saw a failure in "a step that is not a test".
+        let log = "2026-12-12T08:20:00.0000000Z Job: app\n\
+                   2026-12-12T08:21:00.0000000Z Running 226 tests using 1 worker\n\
+                   2026-12-12T08:38:09.2223804Z   \u{2718}  138 [chromium] \u{203a} e2e/layout.spec.ts:271:7 \u{203a} wraps (6.1s)\n\
+                   2026-12-12T08:42:14.5932318Z   1) [chromium] \u{203a} e2e/layout.spec.ts:271:7 \u{203a} wraps \u{2500}\u{2500}\n\
+                   2026-12-12T08:42:14.5948232Z   1 flaky\n\
+                   2026-12-12T08:42:14.5948397Z     [chromium] \u{203a} e2e/layout.spec.ts:271:7 \u{203a} wraps \u{2500}\u{2500}\u{2500}\n\
+                   2026-12-12T08:42:14.5948494Z   224 passed (17.4m)\n\
+                   2026-12-12T08:43:00.0000000Z  RUN  v5.0.5 /workspace/app\n\
+                   2026-12-12T08:43:09.0000000Z  Test Files  1 failed | 3 passed (4)\n\
+                   2026-12-12T08:43:10.0000000Z some other output line\n";
+        let kept = trim_log(log, "dev.example", "owner");
+        for want in [
+            "Running 226 tests using",
+            "  1 flaky",
+            "e2e/layout.spec.ts:271:7 \u{203a} wraps \u{2500}\u{2500}\u{2500}",
+            "224 passed",
+            "RUN  v5.0.5",
+            "Test Files  1 failed",
+        ] {
+            assert!(kept.contains(want), "{want:?} is missing from {kept:?}");
+        }
+        assert!(!kept.contains("some other output line"));
+        // What the reader makes of the trimmed log is what it makes of the whole one.
+        assert_eq!(crate::ci_runs::logfind::read(&kept), crate::ci_runs::logfind::read(log));
+        assert_eq!(crate::ci_runs::logfind::read(&kept).flaky.len(), 1);
     }
 
     #[test]

@@ -1,11 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["@angular/localize"],
-    "paths": {
-      "@decryp7/paddock-ui": ["../../../ui/dist/paddock-ui"],
-      "@decryp7/paddock-ui/*": ["../../../ui/dist/paddock-ui/*"]
-    }
+    "types": []
   },
   "include": ["src/**/*.ts"],
   "exclude": ["src/**/*.spec.ts", "src/test-setup.ts"]
