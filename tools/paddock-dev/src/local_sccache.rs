@@ -3479,31 +3479,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port() {
-        // A real listener of this machine on a port the test holds: `nc -l` (no sccache, no real server, no cache).
+    fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children() {
+        // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache.
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
-        drop(held);
-        let Ok(mut child) = std::process::Command::new("nc")
-            .args(["-l", "127.0.0.1", &port.to_string()])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        else {
-            return;
-        };
-        let started = std::time::Instant::now();
-        // Not `listening()`: `nc -l` takes one connection and ends, and a probe by connect would be it.
-        while listener_pid(port).is_none() && started.elapsed() < Duration::from_secs(5) {
-            std::thread::yield_now();
-        }
-        let command = listener_command(port);
-        let kids = listener_has_children(port);
+        let me = std::env::current_exe().unwrap();
+        let command = listener_command(port).expect("lsof and ps see this process");
+        assert!(command.contains(me.file_name().unwrap().to_str().unwrap()), "{command}");
+        assert!(!listener_has_children(port), "a test process has no child here");
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let busy = listener_has_children(port);
         let _ = child.kill();
         let _ = child.wait();
-        assert!(command.is_some_and(|c| c.contains("nc") && c.contains(&port.to_string())));
-        assert!(!kids, "nc has no child process");
+        assert!(busy, "a child process of the listener is a compile running through it");
+        // Nothing listens on a port nobody holds: not measured, so never ours and (for children) taken as busy.
+        let free = free_port();
+        assert!(listener_command(free).is_none() && listener_has_children(free));
     }
 
     #[test]
