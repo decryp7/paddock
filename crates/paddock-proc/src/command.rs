@@ -72,11 +72,14 @@ pub fn lower_spawned(child: &std::process::Child) -> bool {
     crate::sys::lower_child(child)
 }
 
-/// Lowers the priority of a running process this program did not start (Unix: nice 10, never raising a lower one; Windows: not
-/// done, false). Acts only when `id` is **confirmed running** (the pid still belongs to that start, rule 53); false when it is
-/// not, or the OS refused (another user's process).
-pub fn lower_process(id: crate::ProcessId) -> bool {
-    id.confirmed_running() && crate::sys::lower_pid(id.pid())
+/// The nice value of a lowered process (below normal priority on Windows).
+pub const LOWERED_NICE: i32 = 10;
+
+/// Lowers the priority of a running process this program did not start to the nice value `nice` ([`LOWERED_NICE`] in production;
+/// Unix, never raising a lower one; Windows: not done, false). Acts only when `id` is **confirmed running** (the pid still belongs to
+/// that start, rule 53); false when it is not, or the OS refused (another user's process).
+pub fn lower_process(id: crate::ProcessId, nice: i32) -> bool {
+    id.confirmed_running() && crate::sys::lower_pid(id.pid(), nice)
 }
 
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or

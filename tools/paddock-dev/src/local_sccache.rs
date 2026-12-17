@@ -91,12 +91,12 @@ fn parse_ps(text: &str) -> Option<(u32, i32, String)> {
     Some((uid.parse().ok()?, ni.parse().ok()?, comm.trim().to_string()))
 }
 
-/// Lowers a running sccache server of ours to nice 10 (user decision 584): it does the compiling for every step, so at nice 0 it would
+/// Lowers a running sccache server of ours to `level` (production: nice 10, user decision 584): it does the compiling for every step, so at nice 0 it would
 /// take the CPU back from a CI job on this machine. The owner of the port is read from the OS (`lsof`), taken by identity (pid plus
 /// start time, rule 53) and touched only when it is this user's and runs our sccache program. One `::warning::` when it cannot be
 /// lowered; nothing when it already runs at 10 or lower, or when there is no listener. Unix only (Windows servers start below normal).
 #[cfg(unix)]
-fn lower_running_server(env: &HashMap<String, String>, bin: &Path) {
+fn lower_running_server(env: &HashMap<String, String>, bin: &Path, level: i32) {
     let ask = |program: &str, args: Vec<String>| {
         let ran = ToolCall::new(program)
             .args(args)
@@ -123,18 +123,18 @@ fn lower_running_server(env: &HashMap<String, String>, bin: &Path) {
     let (Some((uid, ni, comm)), Some((me, _, _))) = (ps(pid), ps(std::process::id())) else {
         return;
     };
-    if uid != me || Path::new(&comm).file_name() != bin.file_name() || ni >= 10 {
+    if uid != me || Path::new(&comm).file_name() != bin.file_name() || ni >= level {
         return;
     }
-    if !paddock_proc::lower_process(id) {
+    if !paddock_proc::lower_process(id, level) {
         eprintln!(
-            "::warning::local-sccache: the sccache server on port {port} (pid {pid}) runs at nice {ni} and could not be lowered to 10, so its compiles compete with CI jobs. Next: restart it with `sccache --stop-server` (the next build starts it lowered)"
+            "::warning::local-sccache: the sccache server on port {port} (pid {pid}) runs at nice {ni} and could not be lowered to {level}, so its compiles compete with CI jobs. Next: restart it with `sccache --stop-server` (the next build starts it lowered)"
         );
     }
 }
 
 #[cfg(not(unix))]
-fn lower_running_server(_env: &HashMap<String, String>, _bin: &Path) {}
+fn lower_running_server(_env: &HashMap<String, String>, _bin: &Path, _level: i32) {}
 
 /// Whether [`prepare`] may download the pinned release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1243,7 +1243,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         // A server that was already running (started before this change, or by another worktree's tool) does the compiling at the
         // priority it was started with: lower it in place, never restart it (a restart is the stamp's business, not this one's).
         if !started_here {
-            lower_running_server(env, &bin);
+            lower_running_server(env, &bin, paddock_proc::LOWERED_NICE);
         }
         // A plain-disk server on this tool's own folder, while this run wants the chain: it was started when the store was down (an `auto`
         // run that fell back), so it is replaced once, now that the store answers; left alone, every later build would be uncached
@@ -1634,6 +1634,7 @@ mod tests {
         assert!(!server.call("--show-adv-stats").is_lowered());
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_listener_and_the_process_line_are_read_and_a_doubtful_one_is_not() {
         assert_eq!(listener_pid("p123\nf5\n"), Some(123));
@@ -1647,12 +1648,12 @@ mod tests {
         assert_eq!(parse_ps("501 nope sccache"), None);
     }
 
-    /// The real thing: a listener started at nice 0 (`nc -l`, standing in for the daemon) is found by its port, taken by identity and
-    /// lowered in place to 10; one that is not our program is left alone. Unix with `nc` and `lsof` only. The listener inherits this
-    /// process's level, so a test run that is itself at nice 10 cannot show it: that run says so instead of passing.
+    /// The real thing: a listener (`nc -l`, standing in for the daemon) is found by its port, taken by identity and
+    /// lowered in place to the level asked for (this process's own plus 5, so it holds at any caller level); one that is not our program
+    /// is left alone. Unix with `nc` and `lsof` only.
     #[cfg(unix)]
     #[test]
-    fn a_running_server_at_nice_0_is_lowered_in_place_and_a_foreign_program_is_not() {
+    fn a_running_server_is_lowered_in_place_to_the_level_asked_for_and_a_foreign_program_is_not() {
         use paddock_testkit::TestCommand;
         // conformance: test-env — only a `PATH` for `ToolCall`, which clears the rest; the programs are ps and lsof
         let path = std::env::var("PATH").unwrap_or_default();
@@ -1689,17 +1690,20 @@ mod tests {
             .unwrap()
             .1
         };
-        // A listener inherits this process's level: at nice 0 it shows the lowering; in a run that is itself at nice 10 (through
-        // `./dev throttle`) it can only show that a server already at 10 is left alone.
+        // The listener inherits this process's level, whatever it is (a gate's own steps run at nice 10): the level asked for is that
+        // plus 5, which lowering always allows, so the check never depends on the caller's level.
         let before = ni_of(nc.id());
         assert_eq!(Some(before), own_ni, "control: the listener starts at the level of this process");
-        lower_running_server(&env, Path::new("/somewhere/else/sccache"));
+        let level = before + 5;
+        lower_running_server(&env, Path::new("/somewhere/else/sccache"), level);
         assert_eq!(ni_of(nc.id()), before, "a program that is not our sccache is left alone");
-        lower_running_server(&env, Path::new("/usr/bin/nc"));
+        lower_running_server(&env, Path::new("/usr/bin/nc"), before);
+        assert_eq!(ni_of(nc.id()), before, "a server already at the level is left alone");
+        lower_running_server(&env, Path::new("/usr/bin/nc"), level);
         assert_eq!(
             ni_of(nc.id()),
-            before.max(10),
-            "the server of ours is lowered in place (never raised)"
+            level,
+            "the server of ours is lowered in place to the level asked for"
         );
         let _ = nc.kill();
         let _ = nc.wait();
