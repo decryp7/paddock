@@ -1,15 +1,16 @@
 //! (A top-level module of layer core, so `audit` (host) and the check C195 (repo) share the one reader, C178.)
 //! The family's approved npm audit exceptions: `scripts/npm-audit-allow.json`, whose owner is `dev audit npm` (`plain.rs`, the app jobs' plain
-//! audit). `dev audit` reads the same file, in its declared format and with the same checks and the same rule: an entry counts while
-//! its review day is after today, and on its review day it stops counting (ER-46; ER-42: one declared source, never a second list).
+//! audit). `dev audit` reads the same file, in its declared format and with the same checks and the same rule.
+//!
+//! An entry has NO date (user decision 526). It ends by CONDITION, read from npm's own report (`audit::Fix`): it turns red as soon
+//! as the report shows a fixed version inside the allowed range (`fixAvailable`), and the nightly turns it red when no lockfile reports
+//! the advisory any more. A report whose `fixAvailable` cannot be read is not measured, never a pass (ER-33). The list may only shrink
+//! (ER-46; ER-42: one declared source, never a second list).
 //! `parse_allow` is tested on the shared fixtures recorded from the script it replaced.
 
 use paddock_approvals::{Approver, Claim, Verdict};
 use serde_json::Value;
 use std::path::Path;
-
-/// The longest an exception may run: its review day is at most this many days after its approval day (as the script `dev audit npm` replaced had it).
-pub const MAX_DAYS: i64 = 90;
 
 /// Where the list lives, relative to the repository root.
 pub const ALLOW_FILE: &str = "scripts/npm-audit-allow.json";
@@ -23,40 +24,12 @@ pub struct Exception {
     pub reason: String,
     /// Who approved it.
     pub approved_by: String,
-    /// The approval day, `YYYY-MM-DD`.
+    /// The approval day, `YYYY-MM-DD` (history, not a deadline).
     pub approved: String,
-    /// The review day: from this day on the entry no longer counts.
-    pub review_by: String,
-}
-
-impl Exception {
-    /// Whether it counts on `today` (`YYYY-MM-DD`; days compare as text).
-    pub fn live(&self, today: &str) -> bool {
-        self.review_by.as_str() > today
-    }
 }
 
 fn is_day(s: &str) -> bool {
-    let b = s.as_bytes();
-    b.len() == 10
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() })
-}
-
-/// The number of days since 1970-01-01 of a `YYYY-MM-DD` that is a real calendar day (civil-from-days inverse), else `None`.
-pub fn day_number(s: &str) -> Option<i64> {
-    if !is_day(s) {
-        return None;
-    }
-    let (y, m, d): (i64, i64, i64) = (s[0..4].parse().ok()?, s[5..7].parse().ok()?, s[8..10].parse().ok()?);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    (day_of(days) == s).then_some(days)
+    s.len() == 10 && s.parse::<jiff::civil::Date>().is_ok()
 }
 
 fn is_ghsa(s: &str) -> bool {
@@ -68,8 +41,8 @@ fn is_ghsa(s: &str) -> bool {
             .all(|p| p.len() == 4 && p.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
 }
 
-/// The list, parsed and checked as the script `dev audit npm` replaced did: every entry has an id, a reason, an approver, an approval
-/// day and a later review day at most 90 days on, and no id is listed twice.
+/// The list, parsed and checked: every entry has an id, a reason, an approver and an approval day, no entry has a date that could
+/// expire (`reviewBy` is refused, so dates cannot creep back), and no id is listed twice.
 pub fn parse_allow(text: &str) -> Result<Vec<Exception>, String> {
     let doc: Value = serde_json::from_str(text).map_err(|e| format!("the allow list is not JSON: {e}"))?;
     let entries = doc
@@ -85,12 +58,16 @@ pub fn parse_allow(text: &str) -> Result<Vec<Exception>, String> {
                 _ => Err(format!("entry {n} has no {k}")),
             }
         };
+        if e.get("reviewBy").is_some() {
+            return Err(format!(
+                "entry {n} has a reviewBy: exceptions carry no dates since user decision 526 (they end when a fix exists or the advisory is gone). Remove the reviewBy line"
+            ));
+        }
         let x = Exception {
             id: field("id")?,
             reason: field("reason")?,
             approved_by: field("approvedBy")?,
             approved: field("approved")?,
-            review_by: field("reviewBy")?,
         };
         if !is_ghsa(&x.id) {
             return Err(format!("entry {n}: {} is not a GHSA id", x.id));
@@ -102,17 +79,8 @@ pub fn parse_allow(text: &str) -> Result<Vec<Exception>, String> {
             Verdict::Missing { line_to_add } => return Err(format!("entry {n} ({}): add {line_to_add}", x.id)),
             Verdict::Mismatch { why } | Verdict::Stale { why } => return Err(format!("entry {n} ({}): {why}", x.id)),
         }
-        let (Some(from), Some(to)) = (day_number(&x.approved), day_number(&x.review_by)) else {
-            return Err(format!("entry {n} ({}): days are YYYY-MM-DD", x.id));
-        };
-        if to <= from {
-            return Err(format!("entry {n} ({}): the review day is not after the approval day", x.id));
-        }
-        if to - from > MAX_DAYS {
-            return Err(format!(
-                "entry {n} ({}): the review day is more than {MAX_DAYS} days after the approval day",
-                x.id
-            ));
+        if !is_day(&x.approved) {
+            return Err(format!("entry {n} ({}): the approval day is YYYY-MM-DD", x.id));
         }
         if out.iter().any(|o| o.id == x.id) {
             return Err(format!("entry {n}: {} is listed twice", x.id));
@@ -129,30 +97,7 @@ pub fn load(root: &Path) -> Result<Vec<Exception>, String> {
     parse_allow(&text).map_err(|e| format!("{} is broken: {e}", file.display()))
 }
 
-/// What makes two entries the same for the list's growth (ER-46): the id and both days. The reason is not the signal, and a later review
-/// day or a changed approval day is growth (renewing an exception needs the user too).
+/// What makes two entries the same for the list's growth (ER-46): the id and the approval day. The reason is not the signal.
 pub fn growth_key(e: &Exception) -> String {
-    format!("{}\0{}\0{}", e.id, e.approved, e.review_by)
-}
-
-/// Today's date in UTC, `YYYY-MM-DD` (civil-from-days, Howard Hinnant's algorithm), as the script read it.
-pub fn today_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    day_of(i64::try_from(secs / 86_400).unwrap_or(0))
-}
-
-/// The civil day of a count of days since 1970-01-01.
-pub fn day_of(days: i64) -> String {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
+    format!("{}\0{}", e.id, e.approved)
 }

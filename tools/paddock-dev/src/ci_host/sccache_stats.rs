@@ -2,7 +2,7 @@
 //! of the `sccache-stats` action; the last step of a job, with `if: always()`). Does nothing when sccache is absent. A server on
 //! the default port is never stopped: only CI's own server, whose port setup-rust sets (`SCCACHE_SERVER_PORT`).
 //!
-//! A job whose cache missed everywhere gets one `::warning::` ([`miss_warning`]; report-only until [`MISS_WARNING_REVIEW_BY`]).
+//! A job whose cache missed everywhere gets one `::warning::` ([`miss_warning`]; report-only, no deadline).
 //! A job on a kept build folder whose few executed requests all missed gets one `::notice::` ([`warm_label`]): its 0% is not a fault.
 //!
 //! sccache gets `SCCACHE_*` only (the server's port and settings), never the job's tokens ([`ToolCall`]). Never fails the job.
@@ -19,12 +19,6 @@ use std::time::Duration;
 const STATS_TIMEOUT: Duration = Duration::from_secs(120);
 /// How many lines of the server's error log the job log shows.
 const ERROR_LOG_LINES: usize = 20;
-
-/// ER-41: the warning below is report-only and is reviewed by this date (ER-41, user 2026-11-25): if no real run showed it by then it is
-/// deleted, not extended; one that fired on a cold job stays only with the user's yes. It is recorded here and in the warning's own text, not in
-/// docs/gates.toml: the register holds checks (C100 names an entry for anything else a nonexistent check, and one for the gated
-/// `action:sccache-stats` a stale entry).
-pub const MISS_WARNING_REVIEW_BY: &str = "2026-12-09";
 
 /// The most S3 (L1) misses a job may have with no hit at any level before [`miss_warning`] speaks: a small job misses a few crates
 /// by itself (jobs 50162 and 50136, 2026-11-25: 62 and 90 misses; only the second had no hit at all).
@@ -53,7 +47,7 @@ pub(super) fn miss_warning(stats: &str, leg: &str, slot: &str) -> Option<String>
         format!(
             "::warning::sccache-stats: leg {leg} (slot {slot}): 0 cache hits, S3 (L1) 0 hits and {l1_misses} misses; not judged: the counters cannot tell a \
              cold cache, a change cascade (first-party crates downstream of a changed crate miss by design) or a key fault (a changing \
-             path in the keys) apart. Report-only, reviewed by {MISS_WARNING_REVIEW_BY}."
+             path in the keys) apart. Report-only."
         )
     })
 }
@@ -351,7 +345,6 @@ Multi-level cache levels              2
             w.contains("not judged") && w.contains("change cascade") && !w.contains("cache keys may contain"),
             "no key fault is claimed from counters alone: {w}"
         );
-        assert!(w.contains(MISS_WARNING_REVIEW_BY), "the review date is in the line: {w}");
     }
 
     /// The counters of a Mac paddock-dev leg on its kept build folder (run 9248: 3 requests executed, 101 non-cacheable calls): only

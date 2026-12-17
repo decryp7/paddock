@@ -5,7 +5,7 @@ import { pathMatches } from '../src/util/fs.mjs';
 import { applyWaivers, parseWaivers } from '../src/util/waivers.mjs';
 import { makeApp } from './helpers.mjs';
 
-const W = (check, path) => `[[waiver]]\ncheck = "${check}"\npath = "${path}"\nreason = "known"\nexpires = "2099-01-01"\n`;
+const W = (check, path) => `[[waiver]]\ncheck = "${check}"\npath = "${path}"\nreason = "known"\n`;
 
 test('waivers: one that waives nothing in a check that ran is a W003 warning; one for a check that did not run is not', () => {
   const finding = { check: 'C16', severity: 'error', file: 'app/mock/a.ts', message: 'm' };

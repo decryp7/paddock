@@ -791,7 +791,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -804,7 +804,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -817,7 +817,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -830,7 +830,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "the child process binds it and the start retries on a taken port",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -843,7 +843,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "handed to a child",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -856,7 +856,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "reason with CRLF",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -869,7 +869,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "- a",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -882,7 +882,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "abc",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -895,7 +895,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "😀a",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -908,7 +908,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "é😀",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -921,7 +921,7 @@
       "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
       "waiver": {
         "reason": "a handle we own",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -934,7 +934,7 @@
       "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
       "waiver": {
         "reason": "😀b",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -947,7 +947,7 @@
       "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
       "waiver": {
         "reason": "the pid came from a child handle this process owns",
-        "expires": "inline"
+        "inline": true
       }
     }
   ],

@@ -5,11 +5,11 @@ Conventional Commits; one semver tag for the whole repo.
 ## Unreleased
 
 ### C190 blocks; Dyno's by-hand measurements are probes (ER-41, decisions 446, 476 and 495)
-- C190 (a program is placed with `paddock_env::program_file::place`, never a bare `hard_link`) is a gate; the live tree has no finding. First green run: FIRST_GREEN_RUN.
+- C190 (a program is placed with `paddock_env::program_file::place`, never a bare `hard_link`) is a gate; the live tree has no finding.
 - Ten Dyno 1.1.1 `[[ignored]]` entries are gone. The thirteen by-hand benchmarks and measurements they listed are rows of `./dev probe list` (`dyno-bench-*`), run with `./dev probe run <name>` in release mode, and the three systemd unit checks of `bench_units.rs` stay in the `linux-units` job.
 
 ### C172 and C189 block (ER-41; rules 101 and decision 270)
-- C172 (local gate code starts no VM or container) is a gate. Its four findings were name comparisons, not starts (`is_container_command`, the throttle `mask_args` tool match, the disk cleaner's protected-name list); each now carries its `conformance: no-local-vm` reason. C189 (an app test that reads outside its app declares it in `textAudits`) is a gate; it had no finding. Blocking since its flip commit; `./dev gates list` shows the first green run, read from the CI verdict records (decision 495). C192 stays report-only (268 live-tree findings; user to decide).
+- C172 (local gate code starts no VM or container) is a gate. Its four findings were name comparisons, not starts (`is_container_command`, the throttle `mask_args` tool match, the disk cleaner's protected-name list); each now carries its `conformance: no-local-vm` reason. C189 (an app test that reads outside its app declares it in `textAudits`) is a gate; it had no finding. C192 stays report-only (268 live-tree findings; user to decide).
 
 ### Pitcrew: the Windows service checks the caller of every request (user decision 445; rule 77, ER-38)
 - pitcrew-v1.0.1's LocalSystem service authorised by its pipe ACL alone, which admitted every interactive user. Now every request passes

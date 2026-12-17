@@ -6,7 +6,7 @@ use super::{Change, Facts, Gate, Planned, dev_run, gate, strs};
 /// a merge its own branch held took that work out (a branch merged two fixes, then main, which had reverted them). One `::warning::` per
 /// lost merge, from the reader the train merge check uses (`./dev merge intake-reverts`, one process for every pushed range). Whatever
 /// changed (ER-41): the class comes from history, not from files. Report-only until its first green run on the real tree is recorded
-/// (`merged_intake::REVIEW_BY`, review 2026-12-16): the command exits 0, so this row passes.
+/// (no deadline, user decision 526): the command exits 0, so this row passes.
 pub(super) fn merged_revert_intake(change: &Change, facts: &Facts) -> Planned {
     if change.ranges.is_empty() {
         return Planned::Skip {

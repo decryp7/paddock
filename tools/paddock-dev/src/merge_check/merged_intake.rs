@@ -15,7 +15,7 @@
 //!   brings in the same branch again (the re-merge).
 //!
 //! Report-only until its first green run on the real tree is recorded here, by run id, in the same change that makes the row block
-//! ([`REVIEW_BY`]: flip the row to blocking or delete it). A thing it could not read (a shallow clone, a revert whose target this clone
+//! (it has no deadline, user decision 526). A thing it could not read (a shallow clone, a revert whose target this clone
 //! lacks, a git failure) is a `::warning::` that says NOT MEASURED, never a pass (ER-33). The exit is 0 either way.
 
 use super::reverted_base::{look, reapplied};
@@ -24,9 +24,6 @@ use crate::trailers::{TRAILERS_FORMAT, merge_member};
 use paddock_cli::{CliError, Report};
 use serde_json::json;
 use std::path::Path;
-
-/// The review date of the report-only phase (ER-41): by then the row blocks, or it is deleted.
-pub const REVIEW_BY: &str = "2026-12-16";
 
 /// One lost merge.
 #[derive(Debug, PartialEq, Eq)]
@@ -156,7 +153,7 @@ pub fn command(root: Option<&Path>, ranges: &[String]) -> Result<Report, CliErro
     }
     let item = |l: &Lost| json!({"intake": l.intake, "revert": l.revert, "undone": l.undone, "subject": l.subject, "branch": l.branch});
     Ok(Report::new(
-        json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread, "review_by": REVIEW_BY}),
+        json!({"lost": found.lost.iter().map(item).collect::<Vec<_>>(), "unread": found.unread}),
         text.join("\n"),
     ))
 }

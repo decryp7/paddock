@@ -362,7 +362,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "Pitcrew: two refused-connection tests on freed ports; to use HeldPort::reset or a mapping test",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -375,7 +375,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "Pitcrew: two refused-connection tests on freed ports; to use HeldPort::reset or a mapping test",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -388,7 +388,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "Spotter: an unreachable-source test on a freed port; to use HeldPort::reset",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -401,7 +401,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9: the process tree view shows parent pids without a start-time check (display only)",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -414,7 +414,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: tree_members follows parent pids without start times (usage and leftover candidates); use paddock_proc::descendants",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -427,7 +427,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: a file-wide allow of disallowed_methods; allow it on the items that start programs",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -440,7 +440,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6 (test): killpg of a recorded pid; use paddock_proc",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -453,7 +453,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: kill_tree is taskkill /T or killpg on a pid, including adopted runners from the state file, and the macOS spawned kill ignores the reaped flag; kill by ProcessId",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -466,7 +466,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: kill_tree is taskkill /T or killpg on a pid, including adopted runners from the state file, and the macOS spawned kill ignores the reaped flag; kill by ProcessId",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -479,7 +479,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: kill_tree is taskkill /T or killpg on a pid, including adopted runners from the state file, and the macOS spawned kill ignores the reaped flag; kill by ProcessId",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -492,7 +492,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: has_job_children follows parent pids without start times",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -505,7 +505,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "ADR 0033 WP-6: the taskkill /T fallback, killpg before reaping, and test walks by parent pid; use paddock_proc::Supervised and descendants",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -518,7 +518,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: the taskkill /T fallback, killpg before reaping, and test walks by parent pid; use paddock_proc::Supervised and descendants",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -531,7 +531,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: the taskkill /T fallback, killpg before reaping, and test walks by parent pid; use paddock_proc::Supervised and descendants",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -544,7 +544,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6: the taskkill /T fallback, killpg before reaping, and test walks by parent pid; use paddock_proc::Supervised and descendants",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -557,7 +557,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-6 (test): a file-wide allow of disallowed_methods and a kill command by pid; use paddock_proc::end",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -570,7 +570,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -583,7 +583,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -596,7 +596,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -609,7 +609,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -622,7 +622,7 @@
    "fix": "Fix the site through paddock_proc (ADR 0033), or give it a dated waiver in paddock.waivers.toml.",
    "waiver": {
     "reason": "ADR 0033 WP-9 (test): a file-wide allow, and taskkill or kill of the slot holder by the pid it reported; use paddock_proc::ProcessId::of_recorded and end",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -635,7 +635,7 @@
    "fix": "Remove the entry.",
    "waiver": {
     "reason": "ADR 0033 WP-6: has_job_children follows parent pids without start times",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -648,7 +648,7 @@
    "fix": "Remove the entry.",
    "waiver": {
     "reason": "ADR 0033 WP-6: has_job_children follows parent pids without start times",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -661,7 +661,7 @@
    "fix": "Put the rows into a paddock_proc table (paddock_proc::Listed, table_of_listing) and ask paddock_proc::parent_of or descendants, which follow a link only from an older process to a newer one (ADR 0033). A read that only feeds that table, or checks the parent's start time itself, carries `// conformance: parent-pid — <reason>`.",
    "waiver": {
     "reason": "ADR 0033 WP-9: the process tree view shows parent pids without a start-time check (display only)",
-    "expires": "2026-12-31"
+    "inline": false
    }
   },
   {
@@ -674,7 +674,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "refusal is the case under test; if the port were taken, the endpoint would answer and the assert fails",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -687,7 +687,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "refusal is the case under test; if the port were taken, the send would not be refused and the assert fails",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -700,7 +700,7 @@
    "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
    "waiver": {
     "reason": "the case measured is a closed listener with a client in its backlog; nothing connects to the port again",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -713,7 +713,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "this process itself (`GetCurrentProcess`), not a pid read earlier",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -726,7 +726,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we own (the process object cannot be handed on while it is open)",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -739,7 +739,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we own (the process object cannot be handed on while it is open)",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -752,7 +752,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we own (the process object cannot be handed on while it is open)",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -765,7 +765,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we own (the process object cannot be handed on while it is open)",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -778,7 +778,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a job handle we own: no pid is looked up",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -791,7 +791,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "this process itself (`GetCurrentProcess`), not a pid read earlier",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -804,7 +804,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle held since the identity (pid and start time) was verified: no pid is looked up here",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -817,7 +817,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a job handle this value owns: no pid is looked up",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -830,7 +830,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we opened at the start and still hold",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -843,7 +843,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a process handle we opened at the start and still hold",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -856,7 +856,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a pattern that finds these words in source text; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -869,7 +869,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a program name the rule matches; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -882,7 +882,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -895,7 +895,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -908,7 +908,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -921,7 +921,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -934,7 +934,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -947,7 +947,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -960,7 +960,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -973,7 +973,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -986,7 +986,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -999,7 +999,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1012,7 +1012,7 @@
    "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
    "waiver": {
     "reason": "a command text the rule must refuse or allow; nothing here ends a process",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1025,7 +1025,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1038,7 +1038,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1051,7 +1051,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1064,7 +1064,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "this is the raw-pid function itself; callers hold a ProcessId",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1077,7 +1077,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1090,7 +1090,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1103,7 +1103,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1116,7 +1116,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1129,7 +1129,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1142,7 +1142,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "a test of the raw-pid answer itself or of a child this test owns",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1155,7 +1155,7 @@
    "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
    "waiver": {
     "reason": "existence of a lock record's pid; Unknown counts as existing, never as free",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1168,7 +1168,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the old layout's `deps` folder is the input under test; `binary_in` reads both layouts",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1181,7 +1181,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the old layout's `deps` folder is the input under test; `binary_in` reads both layouts",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1194,7 +1194,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "searches `deps` and `build` both, so it finds the test binary in either cargo layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1207,7 +1207,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a stand-in program placed in one of the two layouts profile_dir_of_exe reads",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1220,7 +1220,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a stand-in program placed in one of the two layouts profile_dir_of_exe reads",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1233,7 +1233,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a stand-in program placed in one of the two layouts profile_dir_of_exe reads",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1246,7 +1246,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the expected message names the old layout it explains",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1259,7 +1259,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "searches `deps` and `build` both, so it finds the test binary in either cargo layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1272,7 +1272,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1285,7 +1285,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1298,7 +1298,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1311,7 +1311,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1324,7 +1324,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1337,7 +1337,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1350,7 +1350,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1363,7 +1363,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1376,7 +1376,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1389,7 +1389,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1402,7 +1402,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1415,7 +1415,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's old test layout for the guard's own test, not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1428,7 +1428,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a shell fixture for the strict-mode test, not a layout this code computes",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1441,7 +1441,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1454,7 +1454,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1467,7 +1467,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1480,7 +1480,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1493,7 +1493,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1506,7 +1506,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "a sample of cargo's own output, or the test binary it names; not a computed layout",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1519,7 +1519,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1532,7 +1532,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the prune code never names `deps`; its tests use it only as filler data for a build folder to prune",
-    "expires": "inline"
+    "inline": true
    }
   },
   {
@@ -1545,7 +1545,7 @@
    "fix": "Use `paddock_env::cargo_layout` (`paddock_testkit::cargo_layout` in tests), which reads both cargo layouts and returns `None` for any other. A justified case carries `// conformance: layout-guess — <reason>`.",
    "waiver": {
     "reason": "the text of a seed file for the check itself, not a layout this test computes",
-    "expires": "inline"
+    "inline": true
    }
   }
  ],

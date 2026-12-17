@@ -27,7 +27,7 @@
 //! Cost per run: see docs/benchmarks.md, "C189 per run" (a text prefilter parses only the files that hold a word). Justification (PRINCIPLES,
 //! one in, one out): it replaces no check; it holds the declarations that the planner and the `text-audits` row act on complete.
 //!
-//! **Errors, blocking (mode gate) since its flip commit** (ER-41, decision 495): `./dev gates list` derives its first green run from the CI verdict records. Lists only shrink (ER-46): no baseline, no waiver. Rust host only.
+//! **Errors, blocking (mode gate) from day one** (user decision 530). Lists only shrink (ER-46): no baseline, no waiver. Rust host only.
 
 use super::finding::Finding;
 use super::record::Precondition;

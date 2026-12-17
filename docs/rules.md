@@ -27,15 +27,11 @@ citation and sets the rule field of each check that names it (a check with an un
 5. **Every bug fix starts with a failing regression test.** A test-only failure is fixed properly (deterministic, no
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
-   check starts report-only, with zero findings on the real tree (rule 118), and blocks only after its first green run on the real tree (ER-41). The flip commit records only
-   `blocking since its flip commit`; the run is read from the CI verdict records, by the reader `./dev ci landing-held` uses, and shown by `./dev gates list`,
-   never typed, and one that cannot be read is `not measured` (user decision 495, 2026-12-17). Its report-only phase is short: a report-only check, register or port registered after
-   2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
-   later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
-   before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
-   The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
-   by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
-   Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).
+   check starts report-only, with zero findings on the real tree (rule 118), and blocks only after its first green run on the real tree, recorded by run id where the
+   gate is defined (ER-41). No register entry, report-only or other, carries a date: nothing expires and nothing is "reviewed by" a day (user decision 526; the
+   gates register and the other registers refuse an entry that still has one). What replaces a date: the lists only shrink (ER-46), and an
+   exception to a security check ends by condition (npm audit exceptions turn red when a fixed version exists in range or the advisory is
+   gone). `./dev gates list` shows what is open.
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).
    A FLAKY test (fails, then passes on its one retry) blocks a landing only when the change touches the test itself or the
@@ -622,7 +618,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (d) The landing needs the normal green gates and is a merge or fast-forward, never a rebase or squash, so the tag is an ancestor of main (later release notes read the history from the previous tag). Fixes for other products go on their own line, not on the release branch.
     *Why:* Dyno 1.1.0 was correctly blocked by Paddock run 7485 (mostly code Dyno ships). Run 7489 failed in the shell-demo's i18n check (outside Dyno) and in aggregate coverage; the coverage gate printed no per-crate output and a crate Dyno depends on was in it, so that blocked under (b) until the gate was fixed and a full run was green. The failures also skipped the dependency audit and several ui steps, which (a) asks to be cleared.
 
-101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (report-only, review 2026-12-09) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o); C172 report-only until its first green run on the real tree (ER-41), review 2026-12-09.
+101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o); C172 report-only until its first green run on the real tree (ER-41).
 
 ## Git fixtures (user decision 74, 2026-11-26)
 102. **A test that needs a git repository builds it once per machine and recipe through `paddock_testkit::git_fixture`** (ER-20, ER-22,
@@ -731,7 +727,7 @@ looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 20
 name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
 `place` copies on macOS (a clone on APFS: no bytes written, an inode of its own) and hard-links elsewhere, copying where a link cannot
 be made. A link of a file that is never run (a lock file, a test's data file) takes `// conformance: not-a-program — <why>`; C190
-(a gate, first green run FIRST_GREEN_RUN) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
+(a gate) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
 path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
 reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
 <https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief
@@ -784,7 +780,7 @@ C192 (report-only) flags a test opening such a file by its real path. *Why:* the
 is never dropped; the failure is logged with how it ended and its last stderr lines** (user decision 291, 2026-12-06, in chat; ER-27, ER-33, ER-41,
 ER-42, ER-21). In shell a probe runs through `probe <what> <command>` (conformance/ci/boot-volume.sh), in Rust the result goes through
 `ci_tool::probe_failure(what, &ran)`; a probe that may stay quiet says why in a `# probe-quiet: <reason>` or `// probe-quiet: <reason>` comment on or
-directly above the site, and a waiver with no reason is a finding. C191 (report-only, review 2026-12-20; `./dev conformance --only C191`) reads shell with
+directly above the site, and a waiver with no reason is a finding. C191 (report-only; `./dev conformance --only C191`) reads shell with
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. **A `./dev` call never has its stderr thrown away, deciding or not** (user decision 394, 2026-12-13): the tool can build
 itself in the step (the build-jobs step did, 59 s on the Mac and 158 s on Windows, run 10233, and said nothing). C194 (a gate, landed at zero findings;
 `./dev conformance --only C194`) reads `./dev`, `bash ./dev`, `$PADDOCK_DEV`, `dev_tool` and the cache script's `"${dev[@]}"` in `.gitea/` run steps and

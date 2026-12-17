@@ -7,7 +7,6 @@ use crate::queue::real::GitTrain;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-const TODAY: &str = "2026-12-05";
 
 pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -69,7 +68,6 @@ binary = "endings"
 test_prefix = "the_act_gate_sees_"
 decision = 226
 decided = "2026-12-03"
-review = "2026-12-19"
 ends = "ends when the fix lands"
 reason = "accepted for the test"
 "#,
@@ -104,15 +102,15 @@ last = ["pitcrew"]
         ("policy = \"p\"\n", "last"),
         ("policy = \"p\"\nlast = [\"a\"]\nextra = 1\n", "unknown key"),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nends = \"e\"\nreason = \"r\"\n",
             "not a day",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nends = \"e\"\nreason = \"r\"\n",
             "decision",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreason = \"r\"\n",
             "unknown key",
         ),
     ] {
@@ -152,7 +150,7 @@ fn an_entry_accepts_only_its_app_and_exactly_one_failing_test_of_its_binary_and_
 #[test]
 fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
     let (read, urls) = read_shape("green", 7001);
-    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Green);
     // Budget (rule 85): the run and its jobs, no log of a green run.
     assert_eq!(urls.len(), 2, "{urls:?}");
 }
@@ -160,7 +158,7 @@ fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
 #[test]
 fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     let (read, urls) = read_shape("real-red", 7002);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "bundle (windows-latest)");
             assert_eq!(error, "cannot find module 'paddock-ui'");
@@ -206,7 +204,7 @@ fn span(name: &str, from: &str, to: &str) -> crate::ci_runs::step_log::StepSpan 
 #[test]
 fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
     let (read, _) = read_shape("compile-error-after-script-line", 9846);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "app pitcrew (windows-latest)");
             assert!(error.starts_with("error[E0433]") && !error.contains("rustup"), "{error}");
@@ -220,7 +218,7 @@ fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
 #[test]
 fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
     let (read, _) = read_shape("debrief-bundles-skipped", 9840);
-    match judge(&read, &real_target("debrief"), true, &register(), TODAY) {
+    match judge(&read, &real_target("debrief"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -231,7 +229,7 @@ fn an_upload_timeout_in_an_upload_step_is_an_infra_fault_that_is_rerunnable() {
     let (read, _) = read_shape("infra-upload-timeout", 7003);
     assert!(matches!(read.failed[0].fault, Fault::Infra(_)), "{:?}", read.failed);
     assert!(
-        matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
         "until it is rerun it is red"
     );
     assert!(infra_only(&read, "pitcrew", &register()));
@@ -244,7 +242,7 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
     let (read, _) = read_shape("upload-step-without-timeout", 7004);
     assert_eq!(read.failed[0].fault, Fault::Real);
     assert!(!infra_only(&read, "pitcrew", &register()));
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { error, .. } => assert!(error.contains("the bundle is empty"), "{error}"),
         other => panic!("{other:?}"),
     }
@@ -369,7 +367,7 @@ fn a_recorded_gitea_state_mismatch_is_infra_and_a_real_failure_is_not() {
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
     let (read, _) = read_shape("green-without-bundle", 7005);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -379,7 +377,7 @@ fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
 fn a_cancelled_run_is_not_measured() {
     let (read, _) = read_shape("cancelled", 7006);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::NotMeasured(_)
     ));
 }
@@ -388,21 +386,22 @@ fn a_cancelled_run_is_not_measured() {
 fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_ends() {
     let (read, _) = read_shape("accepted-red", 7007);
     assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Accepted(why) => assert!(why.contains("decision 226") && why.contains("Pitcrew pipe train"), "{why}"),
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &empty, TODAY),
+        judge(&read, &real_target("pitcrew"), true, &empty),
         Verdict::Red { .. }
     ));
     assert!(
-        matches!(judge(&read, &real_target("dyno"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("dyno"), true, &register()), Verdict::Red { .. }),
         "another app"
     );
-    match judge(&read, &real_target("pitcrew"), true, &register(), "2027-01-01") {
-        Verdict::Accepted(why) => assert!(why.contains("OVERDUE"), "{why}"),
+    // user decision 526: an accepted red has no review date, so it never reads OVERDUE however old it is
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
+        Verdict::Accepted(why) => assert!(!why.contains("OVERDUE") && !why.contains("review"), "{why}"),
         other => panic!("{other:?}"),
     }
 }
@@ -418,7 +417,7 @@ fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
     ] {
         let (read, _) = read_shape(shape, run);
         assert!(
-            matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+            matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
             "{shape}: {:?}",
             read.failed
         );
@@ -748,7 +747,6 @@ fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
         MAX,
         script,
         &register(),
-        TODAY,
         &mut log,
     )
 }
@@ -850,7 +848,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         proof: bundle_only(),
         own_workflow: false,
     }];
-    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), TODAY, &mut Vec::new());
+    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
 }
 

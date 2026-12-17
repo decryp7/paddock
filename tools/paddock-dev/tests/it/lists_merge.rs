@@ -51,7 +51,7 @@ fn files(without: Option<&str>) -> Vec<(&'static str, String)> {
         .collect();
     let skip: serde_json::Map<String, serde_json::Value> =
         ids.iter().map(|i| (i.to_string(), serde_json::json!("see gates.toml"))).collect();
-    let tooling = serde_json::to_string_pretty(&serde_json::json!({"review_by": "2026-12-26", "allow": allow})).unwrap() + "\n";
+    let tooling = serde_json::to_string_pretty(&serde_json::json!({"allow": allow})).unwrap() + "\n";
     let contract = serde_json::to_string_pretty(&serde_json::json!({"conformance": {"skip": skip, "strict": ids}})).unwrap() + "\n";
     let imports: String = ids.iter().map(|i| format!("import {i} from './{i}-x.mjs';\n")).collect();
     let index = format!("{imports}export const checks = [{}];\n", ids.join(", "));

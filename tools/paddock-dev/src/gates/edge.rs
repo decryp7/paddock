@@ -264,28 +264,6 @@ fn merge_base(root: &Path, base: &str) -> Result<String, String> {
         .unwrap_or(tip))
 }
 
-/// The commits of `base`'s first-parent line that contain `flip`, oldest first, at most `limit`: the landings that carry a flip commit to
-/// main (user decision 495). A `flip` that is not an ancestor of `base`, or a base that cannot be resolved, gives none (the caller then
-/// has only the flip commit itself to ask about).
-pub fn landings_after(root: &Path, flip: &str, base: &str, limit: usize) -> Result<Vec<String>, String> {
-    let tip = crate::base_ref::resolve(root, base)?;
-    let out = Real
-        .run(
-            "git",
-            &[
-                "rev-list",
-                "--first-parent",
-                "--reverse",
-                "--ancestry-path",
-                &format!("{flip}..{tip}"),
-            ],
-            root,
-            None,
-        )
-        .map_err(|e| format!("git rev-list {flip}..{tip}: {}", e.message))?;
-    Ok(out.lines().take(limit).map(str::to_string).collect())
-}
-
 /// The `--format` that gives a commit's trailers as git's own parser reads them (ER-42: the one reader, `merge_check::trailers`).
 fn trailers_format() -> String {
     format!("--format={}", crate::trailers::TRAILERS_FORMAT)
@@ -512,171 +490,11 @@ mod tests {
             .unwrap_or_else(|e| panic!("git {args:?}: {}", e.message));
     }
 
-    fn entry(review: &str) -> String {
+    /// A register with one ratchet whose target release is `target`: the one thing a commit may move only with the user's trailer.
+    fn entry(target: &str) -> String {
         format!(
-            "version = 1\n[[not_gated]]\nid = \"X\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-08\nreview_by = {review}\napproved = \"coordinator\"\n"
+            "version = 1\n[[ratchet]]\nid = \"C13\"\napp = \"debrief\"\nnot_yet = [\"a\"]\nowner = \"o\"\ntarget = \"{target}\"\napproved = \"user\"\n"
         )
-    }
-
-    /// The sunset extension (user decision 335, 2026-12-08), over real git history: a report-only entry made on 2026-11-25 with
-    /// `review_by` 2026-12-09 may go past since + 14 once, to since + 28 at most, in a move carrying `approved: user`.
-    mod sunset_extension {
-        use super::*;
-        use crate::gates::register::{Date, parse, sunset_limits};
-
-        const FIRST: &str = "2026-12-09";
-
-        fn entry(review: &str) -> String {
-            format!(
-                "version = 1\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-11-25\nreview_by = {review}\napproved = \"user\"\n"
-            )
-        }
-
-        const IDENT: [&str; 6] = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-
-        /// The fixture repository (a register with the entry at [`FIRST`]), built once per machine and recipe, copied per test.
-        fn repo() -> tempfile::TempDir {
-            let t = paddock_testkit::git_fixture::template("gates-sunset", include_str!("edge.rs"), |build, _ready| {
-                git(build, &["init", "-q", "-b", "main"]);
-                paddock_testkit::git_fixture::lf_only(build);
-                std::fs::create_dir_all(build.join("docs")).unwrap();
-                std::fs::write(build.join("docs/gates.toml"), entry(FIRST)).unwrap();
-                git(build, &["add", "."]);
-                git(build, &[&IDENT[..], &["commit", "-q", "-m", "feat: register"]].concat());
-            });
-            let dir = tempfile::tempdir().unwrap();
-            paddock_testkit::git_fixture::copy_tree(&t, dir.path());
-            dir
-        }
-
-        /// Moves `review_by` in a commit whose trailer block is `trailer` (none: a bare message).
-        fn move_to(root: &Path, new: &str, trailer: Option<&str>) {
-            std::fs::write(root.join("docs/gates.toml"), entry(new)).unwrap();
-            let mut args = vec!["commit", "-q", "-am", "docs: move the date"];
-            if let Some(t) = trailer {
-                args.extend(["-m", t]);
-            }
-            git(root, &[&IDENT[..], &args].concat());
-        }
-
-        fn user(old: &str, new: &str) -> String {
-            format!("Gates-date: C900 {old} -> {new}; approved: user")
-        }
-
-        /// The problems the sunset limits give for the register at HEAD with the real history of the repository.
-        fn problems(root: &Path) -> Vec<String> {
-            let h = register_history(root, "main").unwrap();
-            let reg = parse(&h.last().unwrap().text).0;
-            sunset_limits(&reg, None, Date::parse("2026-12-01").unwrap(), &h)
-                .into_iter()
-                .map(|p| p.message)
-                .collect()
-        }
-
-        #[test]
-        fn plus_28_with_a_user_trailer_passes() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-23", Some(&user(FIRST, "2026-12-23")));
-            assert_eq!(problems(dir.path()), Vec::<String>::new());
-        }
-
-        #[test]
-        fn plus_28_with_a_coordinator_trailer_fails() {
-            let dir = repo();
-            move_to(
-                dir.path(),
-                "2026-12-23",
-                Some("Gates-date: C900 2026-12-09 -> 2026-12-23; approved: coordinator"),
-            );
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("approved: user"), "{p:?}");
-        }
-
-        #[test]
-        fn plus_29_with_a_user_trailer_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-24", Some(&user(FIRST, "2026-12-24")));
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("more than 28 days"), "{p:?}");
-        }
-
-        #[test]
-        fn a_second_user_extension_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-16", Some(&user(FIRST, "2026-12-16")));
-            assert_eq!(problems(dir.path()), Vec::<String>::new(), "one extension is allowed");
-            move_to(dir.path(), "2026-12-23", Some(&user("2026-12-16", "2026-12-23")));
-            let p = problems(dir.path());
-            assert!(p.len() == 1 && p[0].contains("second extension"), "{p:?}");
-        }
-
-        #[test]
-        fn plus_15_without_a_trailer_fails() {
-            let dir = repo();
-            move_to(dir.path(), "2026-12-10", None);
-            let p = problems(dir.path());
-            assert!(
-                p.len() == 1 && p[0].contains("more than 14 days") && p[0].contains("approved: user"),
-                "{p:?}"
-            );
-        }
-    }
-
-    /// User decision 495, over real git: the flip commit is the register version that took the entry out, and the landings after it are
-    /// the first-parent commits of the base that contain it, oldest first and capped. A flip that is not on the base has none.
-    #[test]
-    fn the_flip_commit_and_its_landings_are_read_from_real_history() {
-        use crate::gates::first_green::flip_commits;
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let ident = [
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-        ];
-        let commit = |msg: &str| git(root, &[&ident[..], &["commit", "-q", "--allow-empty", "-am", msg]].concat());
-        git(root, &["init", "-q", "-b", "main"]);
-        std::fs::create_dir_all(root.join("docs")).unwrap();
-        std::fs::write(
-            root.join("docs/gates.toml"),
-            "version = 1\n\n[[report_only]]\nid = \"C900\"\nreason = \"r\"\nowner = \"o\"\nsince = 2026-12-01\nreview_by = 2026-12-14\napproved = \"user\"\n",
-        )
-        .unwrap();
-        git(root, &["add", "."]);
-        commit("feat: C900 report-only");
-        std::fs::write(root.join("docs/gates.toml"), "version = 1\n").unwrap();
-        commit("feat: C900 blocks");
-        let flip = Real.run("git", &["rev-parse", "HEAD"], root, None).unwrap().trim().to_string();
-        commit("chore: one");
-        commit("chore: two");
-        commit("chore: three");
-        let versions = register_history(root, "main").unwrap();
-        assert_eq!(
-            flip_commits(&versions).get("C900"),
-            Some(&flip),
-            "the commit that removed the entry"
-        );
-        let land = landings_after(root, &flip, "main", 2).unwrap();
-        assert_eq!(land.len(), 2, "capped: {land:?}");
-        let all = landings_after(root, &flip, "main", 10).unwrap();
-        assert_eq!(all.len(), 3, "{all:?}");
-        assert_eq!(land[..], all[..2], "oldest first");
-        assert!(!all.contains(&flip), "the flip commit is asked on its own");
-        // control: a commit that is not an ancestor of the base has no landing
-        git(root, &["checkout", "-q", "-b", "side", &flip]);
-        commit("side: not on main");
-        let side = Real.run("git", &["rev-parse", "HEAD"], root, None).unwrap().trim().to_string();
-        assert!(landings_after(root, &side, "main", 10).unwrap().is_empty());
     }
 
     #[test]
@@ -692,7 +510,7 @@ mod tests {
 
     #[test]
     fn main_judges_each_merge_as_one_version_and_a_direct_move_without_a_trailer_fails() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -709,43 +527,43 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), entry(review)).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write("2026-12-06");
+        write("debrief-v1.2.0");
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         // a branch moves the date twice (the first commit alone has no trailer; the net move has one)
         git(root, &["checkout", "-q", "-b", "topic"]);
-        write("2026-12-20");
+        write("debrief-v1.3.0");
         git_c(&["commit", "-q", "-am", "docs: re-plan"]);
-        write("2027-01-07");
+        write("debrief-v1.4.0");
         git_c(&[
             "commit",
             "-q",
             "-am",
             "docs: re-plan again",
             "-m",
-            "Gates-date: X 2026-12-06 -> 2027-01-07; approved: coordinator",
+            "Gates-date: C13 debrief debrief-v1.2.0 -> debrief-v1.4.0; approved: user",
         ]);
         git(root, &["checkout", "-q", "main"]);
         git_c(&["merge", "-q", "--no-ff", "-m", "Merge topic", "topic"]);
         // on main the merge is ONE version carrying the messages it brings in
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.len(), 2, "{:?}", h.iter().map(|v| &v.trailers).collect::<Vec<_>>());
-        assert!(date_history(&h).is_empty(), "{:?}", date_history(&h));
+        assert!(ratchet_history(&h).is_empty(), "{:?}", ratchet_history(&h));
         // a later direct commit on main that moves the date without a trailer is caught
-        write("2027-01-06");
+        write("debrief-v1.3.5");
         git_c(&["commit", "-q", "-am", "docs: quiet move"]);
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.len(), 3);
         assert!(
-            date_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
+            ratchet_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
             "{:?}",
-            date_history(&h)
+            ratchet_history(&h)
         );
     }
 
     #[test]
     fn git_reads_the_trailers_so_a_line_in_prose_or_in_a_subject_approves_nothing() {
-        use crate::gates::register::date_history_by_commit;
+        use crate::gates::register::ratchet_history_by_commit;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -762,24 +580,24 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         // three moves, each with the approval line written another way: inside prose, as the subject, and as a real trailer
-        let t = |old: &str, new: &str| format!("Gates-date: X {old} -> {new}; approved: user");
+        let t = |old: &str, new: &str| format!("Gates-date: C13 debrief {old} -> {new}; approved: user");
         let moves = [
             (
-                "2026-12-06",
-                "2026-12-07",
+                "debrief-v1.2.0",
+                "debrief-v1.2.1",
                 "docs: one".to_string(),
-                format!("The line {} is how a move is approved.", t("2026-12-06", "2026-12-07")),
+                format!("The line {} is how a move is approved.", t("debrief-v1.2.0", "debrief-v1.2.1")),
             ),
-            ("2026-12-07", "2026-12-08", t("2026-12-07", "2026-12-08"), String::new()),
+            ("debrief-v1.2.1", "debrief-v1.2.2", t("debrief-v1.2.1", "debrief-v1.2.2"), String::new()),
             (
-                "2026-12-08",
-                "2026-12-09",
+                "debrief-v1.2.2",
+                "debrief-v1.2.3",
                 "docs: three".to_string(),
-                format!("why\n\n{}", t("2026-12-08", "2026-12-09")),
+                format!("why\n\n{}", t("debrief-v1.2.2", "debrief-v1.2.3")),
             ),
         ];
         for (_, new, subject, body) in &moves {
@@ -787,7 +605,7 @@ mod tests {
             git_c(&["commit", "-q", "-am", subject, "-m", body]);
         }
         let h = register_history(root, "main").unwrap();
-        let problems = date_history_by_commit(&h);
+        let problems = ratchet_history_by_commit(&h);
         let flagged: Vec<&str> = h
             .iter()
             .map(|v| v.sha.as_str())
@@ -804,7 +622,7 @@ mod tests {
 
     #[test]
     fn a_branch_whose_commits_carry_no_trailer_still_has_its_version_so_its_date_move_is_found() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -821,24 +639,24 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         git(root, &["checkout", "-q", "-b", "topic"]);
-        write(entry("2026-12-20"));
+        write(entry("debrief-v1.3.0"));
         git_c(&["commit", "-q", "-am", "docs: re-plan"]);
         let h = register_history(root, "main").unwrap();
         assert_eq!(h.last().map(|v| v.sha.as_str()), Some("HEAD"), "{h:?}");
         assert!(
-            date_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
+            ratchet_history(&h).iter().any(|p| p.message.contains("without a `Gates-date:")),
             "{:?}",
-            date_history(&h)
+            ratchet_history(&h)
         );
     }
 
     #[test]
     fn a_trailer_of_a_later_branch_commit_is_still_a_trailer_in_the_joined_messages() {
-        use crate::gates::register::date_history;
+        use crate::gates::register::ratchet_history;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let init = [
@@ -855,27 +673,27 @@ mod tests {
             std::fs::write(root.join("docs/gates.toml"), text).unwrap();
         };
         git(root, &["init", "-q", "-b", "main"]);
-        write(entry("2026-12-06"));
+        write(entry("debrief-v1.2.0"));
         git(root, &["add", "."]);
         git_c(&["commit", "-q", "-m", "feat: register"]);
         git(root, &["checkout", "-q", "-b", "topic"]);
         // an earlier commit of the branch touches the register without moving a date, the later one moves it with its trailer
-        write(format!("{}# note\n", entry("2026-12-06")));
+        write(format!("{}# note\n", entry("debrief-v1.2.0")));
         git_c(&["commit", "-q", "-am", "docs: a note"]);
-        write(format!("{}# note\n", entry("2026-12-20")));
+        write(format!("{}# note\n", entry("debrief-v1.3.0")));
         git_c(&[
             "commit",
             "-q",
             "-am",
             "docs: re-plan",
             "-m",
-            "Gates-date: X 2026-12-06 -> 2026-12-20; approved: coordinator",
+            "Gates-date: C13 debrief debrief-v1.2.0 -> debrief-v1.3.0; approved: user",
         ]);
         let h = register_history(root, "main").unwrap();
         assert!(
-            date_history(&h).is_empty(),
+            ratchet_history(&h).is_empty(),
             "{:?} in {:?}",
-            date_history(&h),
+            ratchet_history(&h),
             h.last().map(|v| &v.trailers)
         );
     }

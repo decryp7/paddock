@@ -5557,3 +5557,11 @@ Cause: the register took every skipped test and every unrun `check-*` script as 
 Fix: make the kind structural, so no date is needed. A capture is tagged `@shot` and leaves the test projects (`grepInvert`); a `capture` project runs it on request and a capture without its folder variable fails (never skips). A measurement is `gate = "measurement"` with a results block that names it (rule 48); wall-clock asserts became recordings (ER-12). A child probe says it is the "child half of `parent`" and C100 counts it through the parent when the parent is a test CI runs and starts the child by its path (`scan::child_probes`, fail closed). C07 and C08 run in the release workflow of each app on the tagged commit. A test that guards something runs, and a check never reads a pass from a missing input.
 
 **Rule:** before a skipped test or an unrun script goes into the register, name its kind; only a guard that should run and does not belongs there, and it is fixed or deleted, not dated.
+
+## Dates in the registers stopped trains and were moved instead of the cause being fixed (2026-12-17, user decision 526, ER-41)
+
+Cause: 55 gate-register entries carried a `review_by`; dates stopped trains on 2026-12-06, 12-07 and twice since, and each time people moved the date. The waiver file, the rule 54 register, the npm audit exceptions and the known-failing list each had their own date as well. A date is a deadline nobody owns, so it measures the calendar and not the thing it was meant to watch.
+
+Fix: every register entry lost its date (`since` stays as history), and an entry that still has one is refused, so dates cannot creep back. The lists only shrink (ER-46). A security exception ends by condition: an npm audit exception turns red as soon as `npm audit` shows a fixed version inside the allowed range, and the nightly turns it red when no lockfile reports the advisory any more; a `fixAvailable` that cannot be read is not measured, never a pass. `./dev gates due`, `./dev gates review-ahead`, the sunset rule, the `Gates-date:` trailer for dates and the land-train date step are deleted (the trailer stays for a ratchet's target).
+
+**Rule:** a register entry names a cause and an owner, never a day; what makes it end is a condition a tool reads, or a list that only shrinks.

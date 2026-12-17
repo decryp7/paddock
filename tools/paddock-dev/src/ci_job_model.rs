@@ -12,7 +12,7 @@
 //! - while `plan_gitea::CI_JOBS` exists: a job whose derived projects differ from it (the bridge to ADR 0117 D12).
 //!
 //! **Report-only (ER-41).** [`BLOCKING`] is `false`: a finding is a `::warning::` and the exit is 0. It becomes `true` after the first
-//! green run on the real tree, recorded in [`BLOCKING_RECORD`]; the review date is [`REVIEW_BY`]. Two places run it: a step of ci.yml's
+//! green run on the real tree, recorded in [`BLOCKING_RECORD`]; it has no deadline (user decision 526). Two places run it: a step of ci.yml's
 //! plan job and the member gate's `job-model` row (`pre_push/gates/job_model.rs`); a test fails when either is removed (ER-33).
 
 use crate::plan_ci::{self, LINUX_PARTITIONS};
@@ -31,10 +31,6 @@ pub const BLOCKING: bool = false;
 /// Where the first green run that makes the check blocking is recorded: empty while it is report-only (set the constant above and this
 /// to the run id and date together; ER-41).
 pub const BLOCKING_RECORD: &str = "";
-
-/// The check's review date (ER-41): three months after it starts reporting (2026-11-27). A check that caught nothing real by then is
-/// deleted; one that did is made blocking (a test fails once the date has passed with the check still report-only and unrecorded).
-pub const REVIEW_BY: &str = "2027-02-27";
 
 /// The workflow and the inputs file the check reads.
 const WORKFLOW: &str = ".gitea/workflows/ci.yml";
@@ -513,7 +509,6 @@ pub fn command(a: &JobModelArgs) -> Result<Report, CliError> {
     let data = json!({
         "findings": found.iter().map(|f| json!({"job": f.job, "message": f.message})).collect::<Vec<_>>(),
         "blocking": blocking,
-        "review_by": REVIEW_BY,
     });
     let text = if found.is_empty() {
         "job-model check: ci.yml models, every job keeps the conventions and every name is unique over the planner's legs\n".to_string()
@@ -521,7 +516,7 @@ pub fn command(a: &JobModelArgs) -> Result<Report, CliError> {
         text
     } else {
         format!(
-            "{text}job-model check: report-only until its first green run is recorded (review by {REVIEW_BY}); {} finding(s)\n",
+            "{text}job-model check: report-only until its first green run is recorded; {} finding(s)\n",
             found.len()
         )
     };
@@ -800,15 +795,5 @@ mod tests {
             INPUTS,
         );
         assert!(found.iter().any(|f| f.message.contains("would rename")), "{found:?}");
-    }
-
-    /// The review date has not passed with the check still report-only and unrecorded (ER-41).
-    #[test]
-    fn a_check_past_its_review_date_is_blocking_or_recorded() {
-        let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date().to_string();
-        assert!(
-            today.as_str() <= REVIEW_BY || BLOCKING || !BLOCKING_RECORD.is_empty(),
-            "the job-model check is past its review date {REVIEW_BY}: make it blocking or delete it (ER-41)"
-        );
     }
 }

@@ -2,15 +2,16 @@
 //! (`scripts/npm-audit-allow.json`, ER-46). The port of `scripts/npm-audit.mjs` (user decision 379: the script is gone), with the same
 //! lines and exit codes, which `tests/golden/npm-audit/cases.json` holds as recorded from the script:
 //!
-//! - exit 0: passed; 1: an advisory not allowed or an exception on or past its review day; 2: a broken allow list or usage;
+//! - exit 0: passed; 1: an advisory not allowed or an exception that has ended (no date, user decision 526: a fix exists in range); 2: a broken allow list or usage;
 //!   6: the audit did not look (npm could not run, a report that cannot be read or judged), never a pass (ER-33).
 //! - A finding is an advisory (an object in a vulnerability's `via`) at `high` or `critical`; it passes only while the list names its
-//!   id and the entry's review day is after today.
+//!   id and npm shows no fixed version inside the allowed range (`fixAvailable`); an unreadable `fixAvailable` is not measured.
 //!
 //! It is not `parse_npm`: that one judges a whole repository with the paths of each finding, this one answers per app folder with the
 //! script's ids (the GHSA id found in the advisory url, else `npm-<source>`), one finding per id.
 
 use super::allow::{self, Exception};
+use super::parse::{Fix, fix_of};
 use super::{Real, Runner};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
@@ -29,9 +30,6 @@ pub struct NpmArgs {
     /// Judge a saved `npm audit --json` report (`-` reads standard input) instead of running npm here.
     #[arg(long)]
     pub report: Option<String>,
-    /// Judge as of this day, `YYYY-MM-DD` (default: today, UTC).
-    #[arg(long)]
-    pub today: Option<String>,
 }
 
 /// One advisory of a report.
@@ -47,6 +45,8 @@ pub struct Advisory {
     pub title: String,
     /// Its url.
     pub url: String,
+    /// Whether npm shows a fixed version inside the allowed range.
+    pub fix: Fix,
 }
 
 /// What a report said: its parsed document, or why npm did not look.
@@ -62,11 +62,13 @@ pub enum Measured {
 pub struct Judged {
     /// Advisories the list does not allow.
     pub blocked: Vec<Advisory>,
-    /// Advisories a live entry allows.
+    /// Advisories an entry allows (no fix in range).
     pub allowed: Vec<Advisory>,
-    /// Entries on or past their review day.
-    pub expired: Vec<Exception>,
-    /// Live entries that matched nothing.
+    /// Entries whose condition has come: a fixed version exists in range for an advisory they allow (they have no date, decision 526).
+    pub ended: Vec<(Exception, String)>,
+    /// Allowed advisories whose `fixAvailable` the report does not say: not measured, never a pass (ER-33).
+    pub unread: Vec<Advisory>,
+    /// Entries that matched nothing in this app (another app may still use them: a warning here, the nightly judges it).
     pub unused: Vec<Exception>,
 }
 
@@ -113,6 +115,7 @@ pub fn advisories(report: &Value) -> Vec<Advisory> {
                 severity: sev.to_string(),
                 title: via.get("title").map_or(String::new(), |t| js_text(Some(t))),
                 url: url.to_string(),
+                fix: fix_of(entry),
             };
             match out.iter_mut().find(|o| o.id == a.id) {
                 Some(slot) => *slot = a,
@@ -178,21 +181,31 @@ pub fn measure(text: &str) -> Measured {
     Measured::Report(report)
 }
 
-/// The verdict: findings not allowed, entries that expired, entries that matched nothing.
-pub fn judge(report: &Value, allow: &[Exception], today: &str) -> Judged {
+/// The verdict: findings not allowed, entries that ended, allowed findings whose fix is unreadable, entries that matched nothing.
+pub fn judge(report: &Value, allow: &[Exception]) -> Judged {
     let found = advisories(report);
-    let live = |id: &str| allow.iter().any(|e| e.id == id && e.live(today));
-    let expired = allow.iter().filter(|e| !e.live(today)).cloned().collect();
-    let unused = allow
-        .iter()
-        .filter(|e| e.live(today) && !found.iter().any(|a| a.id == e.id))
-        .cloned()
-        .collect();
-    let (allowed, blocked) = found.into_iter().partition(|a| live(&a.id));
+    let unused = allow.iter().filter(|e| !found.iter().any(|a| a.id == e.id)).cloned().collect();
+    let (covered, blocked): (Vec<Advisory>, Vec<Advisory>) = found.into_iter().partition(|a| allow.iter().any(|e| e.id == a.id));
+    let mut ended: Vec<(Exception, String)> = Vec::new();
+    let (mut allowed, mut unread) = (Vec::new(), Vec::new());
+    for a in covered {
+        match a.fix {
+            Fix::NotInRange => allowed.push(a),
+            Fix::InRange => {
+                if let Some(e) = allow.iter().find(|e| e.id == a.id)
+                    && !ended.iter().any(|(x, _)| x == e)
+                {
+                    ended.push((e.clone(), format!("npm audit shows a fixed version of {} inside the allowed range", a.name)));
+                }
+            }
+            Fix::Unknown => unread.push(a),
+        }
+    }
     Judged {
         blocked,
         allowed,
-        expired,
+        ended,
+        unread,
         unused,
     }
 }
@@ -203,21 +216,27 @@ pub fn lines(v: &Judged, allow: &[Exception]) -> (Vec<String>, bool) {
     for a in &v.allowed {
         if let Some(e) = allow.iter().find(|x| x.id == a.id) {
             out.push(format!(
-                "npm-audit: {} ({}, {}) allowed until {}: {} (approved by {}, {})",
-                a.id, a.name, a.severity, e.review_by, e.reason, e.approved_by, e.approved
+                "npm-audit: {} ({}, {}) allowed while no fix is available in range: {} (approved by {}, {})",
+                a.id, a.name, a.severity, e.reason, e.approved_by, e.approved
             ));
         }
     }
     for e in &v.unused {
         out.push(format!(
-            "::warning::npm-audit: {} is allowed but no longer found here; remove it from scripts/npm-audit-allow.json when no app reports it.",
+            "::warning::npm-audit: {} is allowed but no longer found here; remove it from scripts/npm-audit-allow.json when no app reports it (the nightly `dev audit nightly` fails an entry no lockfile uses).",
             e.id
         ));
     }
-    for e in &v.expired {
+    for (e, why) in &v.ended {
         out.push(format!(
-            "::error::npm-audit: the exception for {} expired on {}. Next step: renew it with the user's approval (ER-46) or remove it in scripts/npm-audit-allow.json.",
-            e.id, e.review_by
+            "::error::npm-audit: the exception for {} has ended: {why}. Next step: remove it from scripts/npm-audit-allow.json and update the dependency (it has no date: it ends by this condition).",
+            e.id
+        ));
+    }
+    for a in &v.unread {
+        out.push(format!(
+            "::error::npm-audit: NOT MEASURED: {} ({}) is allowed but npm audit does not say whether a fix exists (fixAvailable is missing or unreadable). Not a pass; next step: run `npm audit --omit=dev --json` and read it.",
+            a.id, a.name
         ));
     }
     for a in &v.blocked {
@@ -227,13 +246,14 @@ pub fn lines(v: &Judged, allow: &[Exception]) -> (Vec<String>, bool) {
         ));
     }
     out.push(format!(
-        "npm-audit: {} high or critical advisory(ies), {} allowed, {} not allowed, {} expired exception(s).",
-        v.allowed.len() + v.blocked.len(),
+        "npm-audit: {} high or critical advisory(ies), {} allowed, {} not allowed, {} ended exception(s), {} not measured.",
+        v.allowed.len() + v.blocked.len() + v.ended.len() + v.unread.len(),
         v.allowed.len(),
         v.blocked.len(),
-        v.expired.len()
+        v.ended.len(),
+        v.unread.len()
     ));
-    (out, v.blocked.is_empty() && v.expired.is_empty())
+    (out, v.blocked.is_empty() && v.ended.is_empty() && v.unread.is_empty())
 }
 
 /// A run that ends with one `::error::` line and an exit code (the line goes to the log as the script printed it, ER-27).
@@ -257,7 +277,6 @@ pub fn run(
     root: &std::path::Path,
     cwd: &std::path::Path,
     report: Option<&str>,
-    today: &str,
     stdin: &mut dyn Read,
 ) -> Result<Report, CliError> {
     let allow = match allow::load(root) {
@@ -265,7 +284,7 @@ pub fn run(
         Err(e) => {
             return ended(
                 Exit::Usage,
-                format!("::error::npm-audit: {e}. Next step: fix the entry (id, reason, approvedBy, approved, reviewBy)."),
+                format!("::error::npm-audit: {e}. Next step: fix the entry (id, reason, approvedBy, approved; no dates)."),
             );
         }
     };
@@ -309,16 +328,21 @@ pub fn run(
         Measured::Report(r) => r,
         Measured::NotMeasured(why) => return not_measured(&why, cwd),
     };
-    let verdict = judge(&parsed, &allow, today);
+    let verdict = judge(&parsed, &allow);
     let (out, pass) = lines(&verdict, &allow);
-    let data = json!({"blocked": verdict.blocked.len(), "allowed": verdict.allowed.len(), "expired": verdict.expired.len(), "unused": verdict.unused.len()});
-    Ok(Report::new(data, out.join("\n")).with_exit(if pass { Exit::Ok } else { Exit::Failure }))
+    let data = json!({"blocked": verdict.blocked.len(), "allowed": verdict.allowed.len(), "ended": verdict.ended.len(), "unread": verdict.unread.len(), "unused": verdict.unused.len()});
+    Ok(Report::new(data, out.join("\n")).with_exit(if pass {
+        Exit::Ok
+    } else if verdict.blocked.is_empty() && verdict.ended.is_empty() {
+        Exit::NotMeasured
+    } else {
+        Exit::Failure
+    }))
 }
 
 /// `audit npm` from the command line.
 pub fn command(a: NpmArgs) -> Result<Report, CliError> {
     let root = crate::repo_root::repo_root(None)?;
     let cwd: PathBuf = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder cannot be read: {e}")))?;
-    let today = a.today.unwrap_or_else(allow::today_utc);
-    run(&Real, &root, &cwd, a.report.as_deref(), &today, &mut std::io::stdin())
+    run(&Real, &root, &cwd, a.report.as_deref(), &mut std::io::stdin())
 }

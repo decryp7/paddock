@@ -6,7 +6,7 @@ import { exitStatus, EXIT, measure, isMeasured, Unmeasured } from '../src/outcom
 import { main } from '../src/cli.mjs';
 import { makeApp } from './helpers.mjs';
 
-const waiver = (id) => `[[waiver]]\ncheck = "${id}"\npath = "*"\nreason = "plant"\nexpires = "2099-01-01"\n`;
+const waiver = (id) => `[[waiver]]\ncheck = "${id}"\npath = "*"\nreason = "plant"\n`;
 const run = (check, extra = {}) => runChecks({ root: makeApp({ a: 'x', 'paddock.waivers.toml': waiver('C00'), ...extra }), app: 'demo', registry: [{ id: 'C00', title: 't', rule: 1, run: check }] });
 
 test('a throw of any shape is a crash finding, never a rejected run (P2-1)', async () => {
