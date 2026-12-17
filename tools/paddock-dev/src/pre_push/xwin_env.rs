@@ -3,7 +3,7 @@
 //! `cargo xwin <command>` removes and recreates links in one cache folder of the user (`~/Library/Caches/cargo-xwin/clang-cl/...`) every
 //! time it starts. Several gate rows start at the same moment now (no number of rows at once, user decision 652), and two starts at once
 //! failed with "failed to symlink file ...: File exists". The cause is a shared resource, not a machine number: this module asks
-//! `cargo xwin env` once, while holding a file lock that every gate run of this machine takes first, and the rows run plain
+//! `cargo xwin env` once, while holding a file lock that every gate run of the repository's worktrees takes first (the checkout's own state folder; another clone of the repository has its own), and the rows run plain
 //! `cargo <command> --target ...` with the environment it printed (the very variables `cargo xwin <command>` sets for its child), so no
 //! row starts `cargo xwin` again and no row touches the cache folder.
 
@@ -23,7 +23,7 @@ pub fn parse_exports(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Runs `prepare` (the call of `cargo xwin env`) while holding the lock file `lock`, which every gate run of this machine takes: the
+/// Runs `prepare` (the call of `cargo xwin env`) while holding the lock file `lock`, which every gate run of the repository's worktrees takes: the
 /// set-up of the shared cache never runs twice at once, however many rows or runs start together. The wait is for the lock's own release
 /// (the kernel frees it when its holder ends, so a dead holder never holds it); a lock file that cannot be opened is said and `prepare`
 /// runs without it, as the build-folder locks do.
@@ -33,6 +33,7 @@ pub fn prepare_locked<T>(lock: &Path, prepare: impl FnOnce() -> T) -> T {
     }
     let held = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(lock)
         .ok()

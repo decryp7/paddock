@@ -1132,8 +1132,8 @@ impl RealExec {
         if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
             return None;
         }
-        let lock = crate::places::dev_targets(&self.root, &|k| self.env.get(k).cloned())
-            .map_or_else(|_| self.state.join("xwin-cache.lock"), |d| d.join("locks").join("xwin-cache.lock"));
+        // In the checkout's own state folder (every worktree of the repository shares it, as the build-folder locks of this gate do).
+        let lock = self.state.join("xwin-cache.lock");
         let prepared = super::xwin_env::environment(&lock, || {
             let call = ToolCall::new("cargo")
                 .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
