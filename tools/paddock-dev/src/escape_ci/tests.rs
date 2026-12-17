@@ -1,7 +1,7 @@
 // ci-runs-reader: tests of the escape monitor's CI edges: scripted Actions API answers (runs, artifacts) and the runs list for pick_green, no verdict of any run
 //! The tests of the escape monitor's CI edges: the artifact store and the `ci.yml` side of the record, and the nightly command's readers.
 
-use super::artifact::{ARTIFACT_NAME, ArtifactStore, FileSink, RECORD_FILE, unzip_one};
+use crate::ci_runs::artifact::{ARTIFACT_NAME, ArtifactStore, FileSink, RECORD_FILE, unzip_one};
 use crate::ci_runs::client::Client;
 use crate::escape::testutil::{c, fail_ui, rec};
 use crate::escape::{Load, NoRunner, Outcome, RETENTION_DAYS, Record, Store, WHOLE_JOB, judge, save};
@@ -134,17 +134,17 @@ fn a_record_keeps_the_plans_scope_line_and_is_read_as_before() {
     api.zips
         .insert(format!("{API}/artifacts/9/zip"), zip_of(RECORD_FILE, with.as_bytes(), true));
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
-    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(Some(line.to_string())));
     // A record from before the line was kept, and a run with no artifact: no scope, not an error.
     let mut api = Api::default();
     serve_artifacts(&mut api, 7, vec![artifact(9, false)]);
     api.zips.insert(format!("{API}/artifacts/9/zip"), record_zip(&rec(4, true)));
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
-    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(None));
     let mut api = Api::default();
     serve_artifacts(&mut api, 7, vec![]);
     let mut client = Client::new(&mut api, "https://gitea.invalid", "decryp7/paddock", "tok");
-    assert_eq!(crate::escape_ci::artifact::scope_of_run(&mut client, 7), Ok(None));
+    assert_eq!(crate::ci_runs::artifact::scope_of_run(&mut client, 7), Ok(None));
 }
 
 #[test]

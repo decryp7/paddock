@@ -13,7 +13,7 @@
 //! and a run with no trace artifact at all, are said, never a silent empty answer (ER-33, ER-51).
 
 use super::client::Client;
-use crate::escape_ci::artifact::{unzip_one, zip_names};
+use crate::ci_runs::artifact::{unzip_one, zip_names};
 use std::path::{Path, PathBuf};
 
 /// What the results artifacts of the browser legs are called (ci.yml): an app leg's `<app>-<leg>-results-<n>` and the ui job's

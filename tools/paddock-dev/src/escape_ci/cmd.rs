@@ -2,7 +2,7 @@
 //! The edges of the escape monitor: the record a CI plan run saves and the nightly's `dev plan --escapes` (ADR 0117 WP-9). The
 //! judgement itself is [`crate::escape::judge`]; this file reads the tree, the run and the arguments.
 
-use super::artifact::{ArtifactStore, FileSink};
+use crate::ci_runs::artifact::{ArtifactStore, FileSink};
 use crate::escape::{Failure, Record, Sel, WHOLE_JOB, register};
 use crate::plan::Request;
 use crate::plan_ci::LINUX;
@@ -134,7 +134,7 @@ pub fn record_with_scope(record: &str, line: &str) -> Result<String, String> {
 }
 
 /// Adds the plan's scope line to the record [`save_ci`] wrote, so a reader that finds the plan job's log cut short reads the same
-/// declaration from the artifact ([`super::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
+/// declaration from the artifact ([`crate::ci_runs::artifact::scope_of_run`]). Never fails the plan: with no record file (not a workflow run, or
 /// the record was not saved) it does nothing, and a record that cannot be rewritten is a `::warning::` (the log line is the other copy).
 pub fn add_scope(line: &str, log: &mut dyn FnMut(&str)) {
     if !std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true") {

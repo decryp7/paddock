@@ -83,7 +83,7 @@ pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, Str
     };
     let text = unzip_one(&zip, RECORD_FILE, MAX_RECORD_BYTES)?;
     let v: serde_json::Value = serde_json::from_slice(&text).map_err(|e| format!("the record of run {run} is not JSON: {e}"))?;
-    Ok(v[super::cmd::SCOPE_KEY].as_str().map(str::to_string))
+    Ok(v[crate::escape_ci::cmd::SCOPE_KEY].as_str().map(str::to_string))
 }
 
 impl Store for ArtifactStore<'_> {

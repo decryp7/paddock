@@ -15,7 +15,7 @@
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::logfind;
-use crate::escape_ci::artifact::unzip_one;
+use crate::ci_runs::artifact::unzip_one;
 use crate::log_text::plain;
 use clap::{Args, Subcommand};
 use paddock_cli::{CliError, Report};

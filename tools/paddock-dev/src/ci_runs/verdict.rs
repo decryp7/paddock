@@ -645,7 +645,7 @@ fn declared_of_run(
     };
     let read = match from_log {
         Ok(read) => read,
-        Err(why) => match crate::escape_ci::artifact::scope_of_run(client, run_id) {
+        Err(why) => match crate::ci_runs::artifact::scope_of_run(client, run_id) {
             Ok(Some(line)) => run_scope::read(&line).ok_or_else(|| format!("{why}; and its plan record's scope is no scope line"))?,
             Ok(None) => return Err(format!("{why}; and its plan record keeps no scope")),
             Err(e) => return Err(format!("{why}; and its plan record could not be read: {e}")),

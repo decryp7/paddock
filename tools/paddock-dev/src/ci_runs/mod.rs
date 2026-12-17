@@ -13,6 +13,7 @@
 //! The API client ([`client`]) reuses the planner's [`Http`](crate::http::Http) and [`GiteaRuns`](crate::plan_since::GiteaRuns).
 //! The token is read from `GITEA_TOKEN`, travels in a header only and is printed nowhere.
 
+pub mod artifact;
 pub mod cache_audit;
 pub mod cancel;
 pub mod client;
