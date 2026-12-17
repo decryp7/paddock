@@ -564,9 +564,69 @@ fn sccache_stats(port: Option<&'static str>) -> Step {
         shell: vec!["conformance/ci/host/sccache-stats.sh"],
         shell_env: vec![],
         rust: vec!["sccache-stats"],
-        env: port.map(|p| vec![("SCCACHE_SERVER_PORT", p.to_string())]).unwrap_or_default(),
+        // The job's cgroup folder is a parameter of both (an absent folder prints no memory line, on any OS, so the real machine's
+        // numbers never reach the parity check).
+        env: port
+            .map(|p| vec![("SCCACHE_SERVER_PORT", p.to_string())])
+            .unwrap_or_default()
+            .into_iter()
+            .chain([("PADDOCK_CGROUP_DIR", "<ROOT>/cgroup".to_string())])
+            .collect(),
         cwd: None,
     }
+}
+
+#[test]
+fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words() {
+    let put = |fx: &Fx, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(fx.p("cgroup")).unwrap();
+        for (f, v) in files {
+            std::fs::write(fx.p(&format!("cgroup/{f}")), v).unwrap();
+        }
+    };
+    let shim = |fx: &Fx| fx.shim("sccache", |a| a.stdout("Compile requests 10"));
+    let ok = same(
+        &|fx| {
+            shim(fx);
+            put(
+                fx,
+                &[
+                    ("memory.peak", "3145728000\n"),
+                    ("memory.current", "1048576000\n"),
+                    ("memory.events", "oom 0\noom_kill 0\n"),
+                ],
+            );
+        },
+        &sccache_stats(Some("4501")),
+    );
+    assert!(ok.stdout.contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
+    assert!(!ok.stdout.contains("::error::"), "{ok:?}");
+    let killed = same(
+        &|fx| {
+            shim(fx);
+            put(fx, &[("memory.peak", "2097152\n"), ("memory.events", "oom 1\noom_kill 1\n")]);
+        },
+        &sccache_stats(Some("4501")),
+    );
+    assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
+    assert!(
+        killed
+            .stdout
+            .contains("::error::1 process(es) of this job were killed for lack of memory"),
+        "{killed:?}"
+    );
+    // A folder with nothing readable in it is not measured, never a pass; the off state prints it too.
+    let empty = same(
+        &|fx| {
+            shim(fx);
+            put(fx, &[]);
+        },
+        &sccache_stats(None),
+    );
+    assert!(
+        empty.stdout.contains("not measured: memory.peak, memory.current and memory.events"),
+        "{empty:?}"
+    );
 }
 
 #[test]

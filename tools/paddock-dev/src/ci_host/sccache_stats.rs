@@ -10,7 +10,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
-use paddock_ci_config::settings::{PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
+use paddock_ci_config::settings::{PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -261,8 +261,13 @@ pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
 /// What every job ends with, measured or not: the server's error log, the S3 guard's log and its stop, then the job's own server's stop
 /// (only when `stop_server`: a port in the environment of a job whose server never started is not this job's).
 fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
-    if cfg!(target_os = "linux") {
-        for line in memory_end_lines(Path::new("/sys/fs/cgroup")) {
+    // Where the job's own cgroup (v2) is: a folder that exists only where there is one (Linux); `PADDOCK_CGROUP_DIR` moves it, so the
+    // line is testable on any OS and the shell twin reads the same variable.
+    let cgroup = step
+        .var(PADDOCK_CGROUP_DIR.name)
+        .map_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup"), std::path::PathBuf::from);
+    if cgroup.is_dir() {
+        for line in memory_end_lines(&cgroup) {
             step.say(line);
         }
     }
