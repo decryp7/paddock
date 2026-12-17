@@ -707,6 +707,22 @@ mod tests {
         assert!(!infra(&own, Some(&format!("2026-12-15T14:23:47.9Z Failure - {name}\n"))));
     }
 
+    /// An error annotation of the job's own in the failed step that also holds an artifact-service failure makes the job real (mutation of
+    /// `own_failure`'s `::error::` / `##[error]` test): the service's failure is not the only thing that step printed.
+    #[test]
+    fn an_error_annotation_of_its_own_beside_an_artifact_service_failure_keeps_the_job_real() {
+        let request =
+            "::error::Failed to CreateArtifact: Request timeout: /twirp/github.actions.results.api.v1.ArtifactService/CreateArtifact";
+        let mut j = job(&["Test report (JUnit)"], &["Test report (JUnit)"]);
+        j.failed_spans = vec![report_span()];
+        let only = format!("2026-12-15T14:23:47.5Z {request}\n");
+        assert_eq!(classify(&j, Some(&only)), Fault::Infra(UPLOAD_WHAT));
+        for own in ["::error::lint found 3 problems", "##[error]lint found 3 problems"] {
+            let log = format!("{only}2026-12-15T14:24:00.0Z {own}\n");
+            assert_eq!(classify(&j, Some(&log)), Fault::Real, "{own}");
+        }
+    }
+
     /// A failed step of the job's own that the step list gave no span for (mutations of `own_exit`'s `unspanned`): its exit line cannot be
     /// attributed away from it, even when the one exit line of the log falls inside the upload step's span. A runner step with no span is the
     /// server's and a server step with no span is not a step of the job's own.

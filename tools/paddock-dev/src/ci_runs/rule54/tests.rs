@@ -311,6 +311,24 @@ fn a_cut_log_on_an_online_or_unknown_runner_is_real_never_rerun() {
     }
 }
 
+/// The runners are asked only for a job whose log is cut (mutation of `Classifier::classify`'s guard): a job with a complete log, real or
+/// infra, costs no request to the admin API.
+#[test]
+fn the_runners_are_asked_only_for_a_job_with_a_cut_log() {
+    let runners = "https://gitea.invalid/api/v1/admin/actions/runners?limit=50";
+    for (shape, run) in [("teardown-stall", 9795u64), ("infra-storage-createartifact", 10398)] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs").join(shape);
+        let mut fake = Fake::from_dir(&dir, "example/paddock");
+        read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), run).unwrap();
+        assert!(!fake.requested().iter().any(|u| u == runners), "{shape}: {:?}", fake.requested());
+    }
+    // The control: the cut log of run 10237 does ask.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runs/runner-lost");
+    let mut fake = Fake::from_dir(&dir, "example/paddock");
+    read_run(&mut Client::new(&mut fake, "https://gitea.invalid", "example/paddock", "t"), 10237).unwrap();
+    assert!(fake.requested().iter().any(|u| u == runners), "{:?}", fake.requested());
+}
+
 /// The plan's missing outputs (run 10400) are the one fault rerun as the whole run, its plan job included, once, with a notice; every
 /// other infra fault reruns the failed jobs only (decision 503).
 #[test]
