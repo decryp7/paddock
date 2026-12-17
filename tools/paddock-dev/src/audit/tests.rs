@@ -174,10 +174,14 @@ fn a_cargo_update_to_another_vulnerable_version_is_new_but_an_npm_range_is_not_a
     on_base.version = "0.11.22".into();
     let mut head_f = finding("RUSTSEC-2026-0665", "lettre");
     head_f.version = "0.11.23".into();
-    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![head_f.clone()]), &mut || found(vec![on_base.clone()]));
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![head_f.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
     assert_eq!(v.new.len(), 1, "another version of a cargo dependency is red at once");
     // Positive control: the same version on both sides is main's own, a warning.
-    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![on_base.clone()]), &mut || found(vec![on_base.clone()]));
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![on_base.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
     assert!(v.new.is_empty() && v.existing.len() == 1);
     // An npm finding's version is the affected range: another range text is still the same decision.
     let (mut n_base, mut n_head) = (finding("GHSA-x", "left-pad"), finding("GHSA-x", "left-pad"));

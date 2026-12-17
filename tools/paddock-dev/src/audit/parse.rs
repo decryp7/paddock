@@ -54,7 +54,11 @@ impl Finding {
     /// lockfile the version belongs to it: a change that moves to another vulnerable version has taken a new decision, so it is red at
     /// once (user decision 569; the lettre case). An npm finding carries an affected range, which is no version of the change's own.
     pub fn key(&self) -> (String, String, String, String) {
-        let version = if self.source.starts_with("cargo ") { self.version.clone() } else { String::new() };
+        let version = if self.source.starts_with("cargo ") {
+            self.version.clone()
+        } else {
+            String::new()
+        };
         (self.source.clone(), self.id.clone(), self.package.clone(), version)
     }
 }
