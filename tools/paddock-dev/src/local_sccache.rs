@@ -75,6 +75,7 @@ pub fn listening(env: &HashMap<String, String>) -> bool {
 }
 
 /// The listener of `lsof -Fp` output (`p<pid>` lines): the one pid, or `None` when there is none or there are several (not told apart).
+#[cfg(unix)]
 fn listener_pid(lsof_fp: &str) -> Option<u32> {
     let mut pids = lsof_fp.lines().filter_map(|l| l.strip_prefix('p')?.trim().parse::<u32>().ok());
     let first = pids.next()?;
@@ -82,6 +83,7 @@ fn listener_pid(lsof_fp: &str) -> Option<u32> {
 }
 
 /// `ps -o uid=,ni=,comm=` for one process: its user id, nice value and program (the rest of the line, which may hold spaces).
+#[cfg(unix)]
 fn parse_ps(text: &str) -> Option<(u32, i32, String)> {
     let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
     let (uid, rest) = line.split_once(char::is_whitespace)?;
@@ -1662,12 +1664,7 @@ mod tests {
                 .unwrap()
                 .stdout,
         );
-        if own.is_none_or(|(_, ni, _)| ni != 0) {
-            paddock_testkit::not_measured!(
-                "this test run is itself niced, so a listener cannot start at nice 0",
-                "run this one test without ./dev throttle"
-            );
-        }
+        let own_ni = own.map(|(_, ni, _)| ni);
         // conformance: freed-port — `nc` must bind it; a collision makes the listener never come up, which fails the test loudly
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let mut nc = TestCommand::new("nc")
@@ -1692,12 +1689,18 @@ mod tests {
             .unwrap()
             .1
         };
-        let me = ni_of(nc.id());
-        assert_eq!(me, 0, "control: the listener starts at nice 0");
+        // A listener inherits this process's level: at nice 0 it shows the lowering; in a run that is itself at nice 10 (through
+        // `./dev throttle`) it can only show that a server already at 10 is left alone.
+        let before = ni_of(nc.id());
+        assert_eq!(Some(before), own_ni, "control: the listener starts at the level of this process");
         lower_running_server(&env, Path::new("/somewhere/else/sccache"));
-        assert_eq!(ni_of(nc.id()), 0, "a program that is not our sccache is left alone");
+        assert_eq!(ni_of(nc.id()), before, "a program that is not our sccache is left alone");
         lower_running_server(&env, Path::new("/usr/bin/nc"));
-        assert_eq!(ni_of(nc.id()), 10, "the server of ours is lowered in place");
+        assert_eq!(
+            ni_of(nc.id()),
+            before.max(10),
+            "the server of ours is lowered in place (never raised)"
+        );
         let _ = nc.kill();
         let _ = nc.wait();
     }
