@@ -76,6 +76,10 @@ diagnose_down() {
   echo "job address: $( (hostname -I 2>/dev/null || ip -4 -o addr show 2>/dev/null | awk '{print $2, $4}') | tr '\n' ' ')"
   echo "routes:"
   (ip route 2>/dev/null || route -n 2>/dev/null || netstat -rn 2>/dev/null || echo "(no ip, route or netstat in this job)") | head -n 20
+  # The network's gateway, and its name when the job can see it: a container cannot read its Docker network's name without the socket, so the
+  # name is printed only if an environment variable of the runner carries it (never searched for with extra rights).
+  echo "default gateway: $( (ip route 2>/dev/null | awk '/^default/{print $3; exit}') || true)"
+  echo "container network: ${PADDOCK_JOB_NETWORK:-${GITEA_ACTIONS_RUNNER_NETWORK:-not visible from inside the job}}"
   for target in "ACTIONS_RESULTS_URL:$results" "ACTIONS_CACHE_URL:$cache"; do
     hp="$(host_port "${target#*:}")"
     if [ -z "$hp" ]; then echo "${target%%:*}: not set"; continue; fi
