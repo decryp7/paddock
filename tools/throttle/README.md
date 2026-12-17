@@ -11,7 +11,15 @@ throttle run [--high] [--no-gate] [--light] [--low] [--gate-load N] [--slots N] 
 throttle status
 ```
 
-`run` queues (a FIFO ticket; `--high` goes first), takes the lock, waits for the load gate (1-minute load below the
+**No queue (user decision 584, 2026-12-17; a five-day trial).** By default `run` starts the command at once: no ticket, slot, load gate,
+weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at normal
+priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) with the fixed threads of `gate::fixed_threads`: two build jobs and half the cores as test
+threads (7 on 14 cores). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
+events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
+`QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
+file describes that queue, which stays until it is deleted.
+
+When the queue is on, `run` queues (a FIFO ticket; `--high` goes first), takes the lock, waits for the load gate (1-minute load below the
 threshold, default 30), runs the command with your stdio, releases, and exits with the command's code (127 not found, 126
 not runnable, 128+signal for a signal, 130/143 when `throttle` itself was interrupted/terminated; the command's whole process
 tree is ended then).
@@ -76,6 +84,8 @@ exit code). The caller reads the file through `paddock_throttle::status::read` (
 ER-42): a child that is `queued` is waiting for a slot, never stuck, and the queue seconds are told from the run seconds. A file that cannot be
 written is skipped and the run goes on; a reader that cannot read it says "not measured", never "waiting" (ER-33). A run inside a held slot
 (`THROTTLE_HELD`) queues for nothing and writes nothing.
+
+**End file, `THROTTLE_END_FILE`.** A caller names a file; the run writes its end record there (the same record as the last line of the run log, `capture::read_end_of` reads it): how it ended, `hung` included. The push gate decides "hung" and "run limit" from it, because a run without a queue prints no `timing queued` line. Memory: a step that starts with under 8 GiB available prints one `::warning::` with the figure and the number of steps running, and both are in the `throttle.run` record `admitted at once: no queue` (`AvailableMemoryMb`, `RunningSteps`); it is never refused.
 
 ## The slot locks: kernel file locks held by handle (user decision, 2026-11-26)
 
@@ -259,6 +269,7 @@ the user installs, or a stable path the wrapper finds). `HEAVY_LOCK_DIR` is igno
 | an unreadable ticket removed after | `THROTTLE_UNREADABLE_LIMIT`, `PLOCK_UNREADABLE_LIMIT` | 120 s |
 | load gate threshold / poll | `THROTTLE_GATE_LOAD` (`--gate-load`), `THROTTLE_GATE_POLL` | 30 / 20 s |
 | priority bound (`--high` yields to nobody; others stop yielding after this) | `THROTTLE_PRIORITY_MAX` | 1800 s |
+| queue on or off | `THROTTLE_QUEUE` (`0` or `1`; default `QUEUE_DEFAULT` in `config.rs`, off) | off: every step starts at once |
 | most steps at once | `--slots N`, `THROTTLE_SLOTS` (`auto` or 1..64) | auto: half the cores, at most 5 |
 | the row's key for the run-time history (quick rows go first) | `THROTTLE_ROW` | none: no history is read or kept |
 | the run-time history | `heavy-history.tsv` in the lock folder; the old folder it moved from has its file read until the first record copies it over, once: `THROTTLE_MOVED_FROM`, else `<dev-targets>/throttle` (the folder `./dev` used to hand throttle), else `/private/tmp/claude-501`, the first that is another folder and holds a history | the lock folder |

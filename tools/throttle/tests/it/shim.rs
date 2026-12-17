@@ -338,3 +338,22 @@ fn control_the_slot_probe_sees_a_slot_that_is_held_and_one_that_is_not() {
         paddock_throttle::slotfile::is_held(&lock).unwrap()
     });
 }
+
+/// Without a queue (user decision 584) the shim starts the tool at once with the fixed threads and the held marker; it takes no slot.
+#[test]
+fn without_a_queue_the_shim_starts_the_tool_at_once_with_fixed_threads_and_no_slot() {
+    let r = rig();
+    exe(
+        &r.w.path("real").join("cargo"),
+        "#!/bin/sh\necho \"jobs=$CARGO_BUILD_JOBS nextest=$NEXTEST_TEST_THREADS held=${THROTTLE_HELD:+set}\"\n",
+    );
+    let mut c = r.command(&[], &[("THROTTLE_CPUS", "14"), ("THROTTLE_QUEUE", "0")]);
+    c.env_remove("CARGO_BUILD_JOBS").env_remove("NEXTEST_TEST_THREADS");
+    let out = c.output().expect("run the shim");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("jobs=2 nextest=7 held=set"), "{text}");
+    assert!(
+        !r.slot_lock().exists() || std::fs::metadata(r.slot_lock()).map_or(true, |m| m.len() == 0),
+        "no slot is taken"
+    );
+}

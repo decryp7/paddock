@@ -188,6 +188,8 @@ pub fn base_env(c: &mut TestCommand, w: &World) {
         .env("PLOCK_UNREADABLE_LIMIT", "3")
         // One at a time: the tests of the queue need it whatever the load of the machine they run on (slots.rs covers the rest).
         .env("THROTTLE_SLOTS", "1")
+        // The queue is off by default (user decision 584); the tests of the queue turn it on, no_queue.rs turns it off again.
+        .env("THROTTLE_QUEUE", "1")
         // The world's home and every per-user folder derived from it, set together: testkit's command sandbox names its own (XDG_*,
         // APPDATA, ...), and throttle reads XDG_STATE_HOME and XDG_CONFIG_HOME before HOME on Linux, so a HOME alone left the
         // sandbox's folders in force there (run 9143, places tests on the Linux runner).

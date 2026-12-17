@@ -25,8 +25,9 @@
 //! measured, 130 when stopped by a signal; 0 only when every branch is `ok`.
 //!
 //! **Parallelism and cost (ER-20, ER-48).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one stable checkout and one
-//! `check --pre-push`, whose heavy rows wait for their slot in throttle's queue, which admits by load and memory. So the lanes bound the
-//! checkouts and merges in flight, not the CPU; the rows' own parallelism is throttle's. The refs and the base are read once for all
+//! `check --pre-push`, which runs one heavy row at a time (`PADDOCK_HEAVY_AT_ONCE=1`, [`super::static_rows`]): steps do not queue
+//! (user decision 584), so four lanes of several rows each would start them all at once. The lanes bound the checkouts and merges in
+//! flight; the CPU is bounded by one row per lane, each with its fixed threads. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
 mod branch;
@@ -64,8 +65,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The most branches checked at once. Each lane holds one scratch checkout and one waiting or running `check --pre-push`; throttle
-/// admits the heavy rows by load and memory, so this bounds disk and merges, not CPU (ER-48). A setting of the tool, not a measured limit.
+/// The most branches checked at once. Each lane holds one scratch checkout and one running `check --pre-push` with one heavy row at a
+/// time, so this bounds disk and merges and, with that row, the CPU (ER-48). A setting of the tool, not a measured limit.
 pub const MAX_LANES: usize = 4;
 
 /// What one branch came to.

@@ -203,7 +203,10 @@ pub fn wait_status(log: &str) -> Option<String> {
 /// Whether the output of a gate run through `throttle` shows that it never got the slot: it printed who holds the lock
 /// ("the lock is held by <name> (pid <n>) ...") and never "<name> holds the lock". Returns the phrase for the verdict.
 pub fn slot_wait(log: &str) -> Option<String> {
-    if log.lines().any(|l| l.contains(LOCK_TAKEN)) {
+    if log
+        .lines()
+        .any(|l| l.contains(LOCK_TAKEN) || l.contains(paddock_throttle::runner::STARTED_AT_ONCE))
+    {
         return None;
     }
     let held = log.lines().rev().find_map(|l| l.split("the lock is held by ").nth(1))?;
@@ -277,6 +280,8 @@ mod tests {
         );
         let ran = format!("{waited}throttle: pre-push holds the lock (pid 9) at 10:00:00Z, waited 5s\n");
         assert_eq!(slot_wait(&ran), None);
+        let at_once = format!("{waited}throttle: pre-push starts at once (no queue)\n");
+        assert_eq!(slot_wait(&at_once), None, "a step without a queue never waited for the slot");
         assert_eq!(slot_wait("error: boom\n"), None);
     }
 

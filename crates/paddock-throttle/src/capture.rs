@@ -21,6 +21,9 @@ pub const MAX_AGE: Duration = Duration::from_secs(14 * 86_400);
 pub const MAX_LOG_BYTES: u64 = 128 * 1024 * 1024;
 /// The most entries one eviction looks at (a folder filled by something else cannot keep a run busy).
 const MAX_SCAN: usize = 4096;
+/// The variable that names a file for the run's end record (the caller owns the file): a caller that must know how a run ended
+/// reads it through [`read_end_of`], never a line of the log text (ER-42).
+pub const END_FILE_VAR: &str = "THROTTLE_END_FILE";
 /// The environment variable that names the dev-targets folder (docs/dev-setup.md).
 pub const DEV_TARGETS_ENV: &str = "PADDOCK_DEV_TARGETS";
 
@@ -206,6 +209,12 @@ impl RunEnd {
         })
         .to_string()
     }
+}
+
+/// Writes the end record to the caller's own file `path` (it names that file as its log, so [`read_end_of`] reads it back). Best
+/// effort: a file that cannot be written leaves the caller with "not measured", never a failed run.
+pub fn write_end_file(path: &Path, end: &RunEnd) {
+    let _ = std::fs::write(path, format!("{}\n", end.record(path)));
 }
 
 /// The end of the run whose log is `log`, read from `tail` (the last [`END_TAIL_BYTES`] of its text, or all of it). Only the last

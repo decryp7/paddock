@@ -5,9 +5,17 @@ use crate::places::{self, Host};
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Whether heavy steps queue (user decision 584, 2026-12-17). `false`: every step is admitted at once, at normal priority and with
+/// the fixed thread numbers of [`crate::gate::fixed_threads`]; no ticket, slot, load gate or priority marker is made. `true`: the old
+/// queue. This is the one place to switch back (a five-day trial; `THROTTLE_QUEUE=1` does it for one process); the queue code
+/// stays until it is deleted.
+pub const QUEUE_DEFAULT: bool = false;
+
 /// Everything the lock needs to know.
 #[derive(Debug, Clone)]
 pub struct Config {
+    /// Steps wait for a slot (the old behaviour, [`QUEUE_DEFAULT`]); off, every step starts at once.
+    pub queue: bool,
     /// Folder holding the lock, tickets, markers and logs.
     pub root: PathBuf,
     /// Seconds between attempts.
@@ -58,6 +66,8 @@ pub struct Config {
     /// The queue status file of the caller's row (`THROTTLE_STATUS_FILE`, [`crate::status`]): every run appends its queued, admitted
     /// and done events to it. `None`: nothing is written.
     pub status_file: Option<PathBuf>,
+    /// The file the caller wants the run's end record in (`THROTTLE_END_FILE`, [`crate::capture::END_FILE_VAR`]); `None`: none.
+    pub end_file: Option<PathBuf>,
 }
 
 /// Problems found while reading settings (shown once, then the default is used).
@@ -173,7 +183,20 @@ impl Config {
             },
         };
         let flag = |n: &str| get(n).is_some_and(|v| v == "1");
+        let queue = match first(get, &["THROTTLE_QUEUE"]).as_deref().map(str::trim) {
+            None => QUEUE_DEFAULT,
+            Some("1") => true,
+            Some("0") => false,
+            Some(v) => {
+                w.push(format!(
+                    "THROTTLE_QUEUE={v:?} is not 1 or 0; using {}",
+                    u8::from(QUEUE_DEFAULT)
+                ));
+                QUEUE_DEFAULT
+            }
+        };
         let cfg = Config {
+            queue,
             root: root.clone(),
             poll: Duration::from_secs_f64(poll),
             wait_log: Duration::from_secs_f64(wait_log),
@@ -197,6 +220,7 @@ impl Config {
             ),
             runs: None,
             status_file: first(get, &[crate::status::STATUS_FILE_VAR]).map(PathBuf::from),
+            end_file: first(get, &[crate::capture::END_FILE_VAR]).map(PathBuf::from),
             stall: match first(get, &["THROTTLE_STALL"]) {
                 None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {

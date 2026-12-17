@@ -110,6 +110,8 @@ impl Rig {
         // One at a time unless a test asks for more (slots) on a machine of 16 cores.
         c.slots = 1;
         c.cpus = 16;
+        // The tests of the queue run the queue (it is off by default, user decision 584).
+        c.queue = true;
         c
     }
 
