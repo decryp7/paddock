@@ -211,7 +211,7 @@ fn write_shim(path: &Path, calls: &Path, fail: Fail) {
             .appends_with(&calls.with_file_name("tokens").display().to_string(), "tok={env:PADDOCK_DEV_TOKEN}\n")
             .appends_with(
                 &calls.display().to_string(),
-                "{args} port={env:SCCACHE_SERVER_PORT} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL} conf={env:SCCACHE_CONF}\n",
+                "{args} port={env:SCCACHE_SERVER_PORT} uds={env:SCCACHE_SERVER_UDS} io={env:SCCACHE_IGNORE_SERVER_IO_ERROR} dir={env:SCCACHE_DIR} size={env:SCCACHE_CACHE_SIZE} redis={env:SCCACHE_REDIS_ENDPOINT} db={env:SCCACHE_REDIS_DB} chain={env:SCCACHE_MULTILEVEL_CHAIN} bucket={env:SCCACHE_BUCKET} idle={env:SCCACHE_IDLE_TIMEOUT} meta={env:AWS_EC2_METADATA_DISABLED} key={env:AWS_ACCESS_KEY_ID} secret={env:AWS_SECRET_ACCESS_KEY} errlog={env:SCCACHE_ERROR_LOG} endpoint={env:SCCACHE_ENDPOINT} ssl={env:SCCACHE_S3_USE_SSL} conf={env:SCCACHE_CONF}\n",
             )
     };
     let mut shim = StandIn::new(path.parent().unwrap(), path.file_name().unwrap().to_str().unwrap())
@@ -270,13 +270,17 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         "cargo's build-dir layout is changed on Windows only: {}",
         rs.env
     );
+    // The server listens on a unix socket in the job's own folder, never on a port (user decision 677; run 10728): the same
+    // line from the shell twin and the Rust command, and every sccache call sees it.
+    let socket = format!("{}/temp/paddock-sccache.sock", r.root.display());
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4227\n") && rs.env.contains("/.paddock-ci/sccache-s1\n"),
+        rs.env.contains(&format!("SCCACHE_SERVER_UDS={socket}\n")) && rs.env.contains("/.paddock-ci/sccache-s1\n"),
         "{}",
         rs.env
     );
+    assert!(!rs.env.contains("SCCACHE_SERVER_PORT"), "no fixed or slot port is left: {}", rs.env);
     assert!(rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"), "{}", rs.env);
-    assert!(rs.calls.contains("--start-server port=4227"), "{}", rs.calls);
+    assert!(rs.calls.contains(&format!("--start-server port= uds={socket} ")), "{}", rs.calls);
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -288,7 +292,7 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
         true,
     );
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4228\n") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
+        rs.env.contains("SCCACHE_SERVER_UDS=") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
         "{}",
         rs.env
     );
@@ -625,7 +629,7 @@ fn a_server_that_starts_gets_a_start_timeout_above_the_guards_stall_in_its_conf_
             .unwrap_or_else(|| panic!("SCCACHE_CONF is in the job's env: {}", res.env));
         let text = std::fs::read_to_string(conf).unwrap_or_else(|e| panic!("the conf {conf}: {e}"));
         assert_eq!(text.trim(), "server_startup_timeout_ms = 30000", "{conf}");
-        assert!(res.env.contains("SCCACHE_SERVER_PORT="), "the job's own port: {}", res.env);
+        assert!(res.env.contains("SCCACHE_SERVER_UDS="), "the job's own socket: {}", res.env);
         assert!(!res.env.contains("PADDOCK_SCCACHE_STATE"), "{}", res.env);
     }
     // The server's own start sees the conf too (the client's wait is read there, from the file named by SCCACHE_CONF).
@@ -824,10 +828,11 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
     let rs = r.rust(&LOCAL, &win);
     assert_eq!(rs.code, 0, "{}", rs.out);
     assert!(
-        rs.env.contains("RUSTC_WRAPPER=sccache\n") && rs.env.contains("SCCACHE_SERVER_PORT=4227\n"),
-        "{}",
+        rs.env.contains("RUSTC_WRAPPER=sccache\n") && !rs.env.contains("SCCACHE_SERVER_UDS"),
+        "sccache has no unix sockets on Windows: {}",
         rs.env
     );
+    let port = server_port(&rs.env);
     assert!(
         rs.env.contains("/.paddock-ci/sccache-s1\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
         "{}",
@@ -835,7 +840,7 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
     );
     // sccache 0.19 expands cargo's @argfile and starts rustc with the whole command line (run 8027, os error 206).
     assert!(rs.env.contains("__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1\n"), "{}", rs.env);
-    assert!(rs.calls.contains("--start-server port=4227"), "{}", rs.calls);
+    assert!(rs.calls.contains(&format!("--start-server port={port} ")), "{}", rs.calls);
     assert_eq!(rs.path, "", "a runner with the pinned version keeps it");
     let rs = r.rust(
         &LOCAL,
@@ -846,7 +851,7 @@ fn on_a_windows_host_the_slot_and_the_exe_names_are_used() {
         ],
     );
     assert!(
-        rs.env.contains("SCCACHE_SERVER_PORT=4229\n") && rs.env.contains("sccache-s3\n"),
+        rs.env.contains("SCCACHE_SERVER_PORT=") && rs.env.contains("sccache-s3\n"),
         "{}",
         rs.env
     );
@@ -1158,6 +1163,14 @@ fn a_store_that_fails_its_health_check_leaves_the_job_on_its_local_disk() {
         "{}",
         rs.env
     );
+}
+
+/// The port of the job's own sccache server (Windows), from `$GITHUB_ENV`: a number the operating system chose, never a fixed one.
+fn server_port(env: &str) -> u16 {
+    env.lines()
+        .find_map(|l| l.strip_prefix("SCCACHE_SERVER_PORT="))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or_else(|| panic!("the job env names the server's port:\n{env}"))
 }
 
 /// The port of the timeout guard that setup-rust started, from `$GITHUB_ENV`.

@@ -139,6 +139,7 @@ pub mod repo_root;
 pub mod rfc3339;
 pub mod rules_number;
 pub mod scaffold;
+pub mod sccache_endpoint;
 pub mod setup;
 pub mod slots;
 pub mod stop_signals;

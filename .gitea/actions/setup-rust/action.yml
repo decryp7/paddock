@@ -219,13 +219,16 @@ runs:
           echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"; exit 1
         fi
         # CI's own server: a host runner may run a developer's sccache on the default port 4226 with its own backend, which
-        # would silently ignore the settings below. sccache-stats stops this port's server, never the default one. On a host
-        # each job slot has its own port (job-isolation's ports.txt: 4227 for s1, 4228 for s2, ...), so a concurrent job's start (which
-        # stops the server first) or its sccache-stats (which stops it last) never takes this job's server away.
+        # would silently ignore the settings below. sccache-stats stops this job's own server, never the default one. Each job has
+        # its own address (below), so a concurrent job's start (which stops the server first) or its sccache-stats (which stops it
+        # last) never takes this job's server away.
         iso="${{ github.action_path }}/../../../conformance/ci/job-isolation.sh"
-        PORT=4227
-        if [ "$RUNNER_OS" != Linux ]; then PORT="$(bash "$iso" port sccache)"; fi
-        export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+        # Where the server listens (user decision 677; the Rust twin is tools/paddock-dev/src/sccache_endpoint.rs): a unix socket in the
+        # job's own folder, so two jobs on one network never share a number (run 10728: every Linux job used port 4227). Windows has no
+        # unix sockets in sccache; there, and for a socket path over 100 bytes, the slot's own port.
+        SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
+        if [ "$RUNNER_OS" != Windows ] && [ "${#SOCK}" -le 100 ]; then ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"; else ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"; fi
+        export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
         SETTINGS=()
         if [ "$BACKEND" = redis ] || { [ "$BACKEND" = auto ] && [ -n "$REDIS_ENDPOINT" ]; }; then
           export SCCACHE_REDIS_ENDPOINT="$REDIS_ENDPOINT" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
@@ -364,7 +367,7 @@ runs:
           # sccache hashes every CARGO_* variable into its key: the same two as local_sccache::CI_KEY_ENV (the Rust implementation).
           echo "CARGO_TERM_COLOR=always"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-          echo "SCCACHE_SERVER_PORT=$PORT"
+          echo "$ENDPOINT"
           # Windows: cargo's legacy build-dir layout. Cargo 1.100 passes one -L per indirect dependency and falls back to an @argfile
           # past CreateProcessW's 32,767 characters; sccache 0.19 expands that file and cannot start rustc (os error 206, run 8027,
           # mozilla/sccache#2787). The same line as LEGACY_BUILD_DIR_LAYOUT in tools/paddock-dev/src/ci_setup_rust.rs.

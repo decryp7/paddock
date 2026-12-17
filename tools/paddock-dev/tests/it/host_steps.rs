@@ -654,7 +654,7 @@ fn sccache_stats_prints_the_statistics_and_stops_only_the_jobs_own_server() {
     assert!(
         default_port
             .stdout
-            .contains("not measured: the job's server did not start (setup-rust set no server port)"),
+            .contains("not measured: the job's server did not start (setup-rust set no server address)"),
         "{default_port:?}"
     );
     assert!(!default_port.stdout.contains("Compile requests"), "{default_port:?}");

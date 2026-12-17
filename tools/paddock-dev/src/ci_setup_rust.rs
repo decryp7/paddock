@@ -11,8 +11,8 @@
 //!    `${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/<version>` and add that folder to `$GITHUB_PATH`, unless the `sccache` on
 //!    `PATH` is exactly that version. A failed download is a warning (the job builds without the cache); a checksum mismatch
 //!    fails the step.
-//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), the server port (4227 in a Linux container, else the job
-//!    slot's own port), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
+//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), where the server listens (a unix socket in the job's own folder, a free
+//!    port on Windows: [`crate::sccache_endpoint`], user decision 677), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //! 3. **Tauri libraries** (`--tauri-linux-deps true`, Linux only): `apt-get update` and `apt-get install` of the libraries.
@@ -28,12 +28,13 @@ use crate::ci_isolation::{self, Ctx, Sinks, home};
 use crate::ci_tool::{NETWORK_ENV, Output, TAIL_LINES, ToolCall, tail};
 use crate::local_sccache::server_env;
 use crate::log_text::error_line;
+use crate::sccache_endpoint::{self, Endpoint};
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
 use paddock_ci_config::settings::{
     PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT,
     PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES,
-    PADDOCK_SCCACHE_STATE, PADDOCK_WORKSPACE,
+    PADDOCK_SCCACHE_STATE, PADDOCK_SOCKET_BASE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
@@ -110,8 +111,6 @@ pub fn server_conf_text() -> String {
 /// The `$GITHUB_ENV` variable that says the job's server did not start (`off:<cause>`); `dev ci sccache-stats` reads it.
 pub const STATE_VAR: &str = PADDOCK_SCCACHE_STATE.name;
 
-/// The server port in a Linux container (one job per host there); a host job takes its slot's from ports.txt.
-const CONTAINER_PORT: &str = "4227";
 /// What an sccache child gets from the job's environment besides the base list (paddock_proc::KEPT_ENV): its own settings,
 /// cargo's and rustup's. Never a token.
 const SCCACHE_PASS: [&str; 3] = ["SCCACHE_*", "CARGO_*", "RUSTUP_*"];
@@ -405,11 +404,11 @@ pub fn seen_by_the_job() -> String {
 pub const LEGACY_BUILD_DIR_LAYOUT: &str = "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1";
 
 /// The lines for `$GITHUB_ENV`, in the shell's order: on Windows [`LEGACY_BUILD_DIR_LAYOUT`] follows the wrapper settings.
-pub fn env_lines(port: &str, settings: &[(String, String)], windows: bool) -> Vec<String> {
+pub fn env_lines(endpoint: &Endpoint, settings: &[(String, String)], windows: bool) -> Vec<String> {
     let mut lines = vec![
         "RUSTC_WRAPPER=sccache".to_string(),
         "SCCACHE_IGNORE_SERVER_IO_ERROR=1".to_string(),
-        format!("SCCACHE_SERVER_PORT={port}"),
+        endpoint.env_line(),
     ];
     // After the wrapper: the `CARGO_*` variables sccache hashes into every key, one definition with the agents' shim.
     lines.splice(
@@ -520,6 +519,18 @@ impl Step<'_> {
             .find_map(|k| self.path_var(k))
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"))
+    }
+
+    /// Where this job's sccache server listens ([`crate::sccache_endpoint::choose`]), or why it has no address.
+    fn endpoint(&self) -> Result<Endpoint, String> {
+        let base = self.path_var(PADDOCK_SOCKET_BASE.name).map(PathBuf::from);
+        let temp = self.temp_base();
+        let inputs = sccache_endpoint::Inputs {
+            unix: self.os() != "Windows",
+            socket_base: base.as_deref(),
+            temp: &temp,
+        };
+        sccache_endpoint::choose(&inputs, &sccache_endpoint::LocalPorts)
     }
 
     /// `dev ci isolation <args>`, in this process: its value, or its message and exit code.
@@ -752,12 +763,17 @@ impl Step<'_> {
             Ok(b) => b,
             Err(line) => return Err(self.fail(line)),
         };
-        // CI's own server: a host may run a developer's sccache on the default port 4226 with its own backend. On a host each
-        // job slot has its own port (ports.txt), so a concurrent job's start or stats never takes this job's server away.
-        let port = if self.os() == "Linux" {
-            CONTAINER_PORT.to_string()
-        } else {
-            self.isolation(&["port", "sccache"])?
+        // CI's own server: a host may run a developer's sccache on the default port 4226 with its own backend, so the job's own server
+        // listens where only this job looks (a socket in the job's folder, or a free port): a concurrent job's start or stats never
+        // takes this job's server away, and two jobs on one network never share a number (run 10728).
+        // The cache must slow a build down, never fail it: no address is the same plain uncached job as a server that did not start.
+        let listen = match self.endpoint() {
+            Ok(e) => e,
+            Err(why) => {
+                self.say(format!("::warning::{why}"));
+                self.summary_line("- sccache: OFF (no-address); this job built without the compile cache");
+                return self.append("GITHUB_ENV", &[format!("{STATE_VAR}=off:no-address")]);
+            }
         };
         // `settings` go to $GITHUB_ENV (every later step); `server_settings` only to the server's own start. They differ for S3: the
         // chain, the bucket and the keys belong to the server alone.
@@ -879,7 +895,7 @@ impl Step<'_> {
         let call = |a: &str| {
             let c = ToolCall::new(sccache.to_string_lossy())
                 .args([a])
-                .env("SCCACHE_SERVER_PORT", port.as_str())
+                .env(listen.env().0, listen.env().1)
                 .secret(secret.clone())
                 .secret(password.clone())
                 .pass(SCCACHE_PASS)
@@ -937,7 +953,7 @@ impl Step<'_> {
         // sccache itself is the wrapper, never a script around it (Windows starts a .cmd through cmd.exe, whose 8191-character
         // command line rustc's arguments for a large crate exceed). Cached builds are not incremental.
         let windows = self.os() == "Windows";
-        self.append("GITHUB_ENV", &env_lines(&port, &settings, windows))
+        self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows))
     }
 
     /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
@@ -1444,7 +1460,7 @@ mod tests {
         assert_eq!(get(&server, "SCCACHE_S3_KEY_PREFIX").as_deref(), Some("paddock-ci/Linux-x86_64"));
         // What every later step gets: no chain, no bucket, no key; the survival settings and the error log.
         let build = s3_build_settings("/sccache", "20G", "/tmp/sccache-error.log");
-        let lines = env_lines("4227", &build, false).join("\n");
+        let lines = env_lines(&Endpoint::Port(4227), &build, false).join("\n");
         for gone in [
             "MULTILEVEL",
             "SCCACHE_BUCKET",
@@ -1548,7 +1564,7 @@ mod tests {
     #[test]
     fn the_environment_lines_are_the_wrapper_then_the_settings() {
         let lines = env_lines(
-            "4228",
+            &Endpoint::Socket("/s/pd-1/paddock-sccache.sock".into()),
             &[("SCCACHE_DIR".into(), "/d".into()), ("SCCACHE_CACHE_SIZE".into(), "10G".into())],
             false,
         );
@@ -1559,7 +1575,7 @@ mod tests {
                 "CARGO_INCREMENTAL=0",
                 "CARGO_TERM_COLOR=always",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR=1",
-                "SCCACHE_SERVER_PORT=4228",
+                "SCCACHE_SERVER_UDS=/s/pd-1/paddock-sccache.sock",
                 "SCCACHE_DIR=/d",
                 "SCCACHE_CACHE_SIZE=10G"
             ]
@@ -1570,13 +1586,13 @@ mod tests {
     // 38,000 characters; cargo fell back to an @argfile, sccache 0.19 expanded it and could not start rustc (os error 206).
     #[test]
     fn on_windows_the_wrapper_comes_with_cargos_legacy_build_dir_layout() {
-        let windows = env_lines("4227", &[], true);
+        let windows = env_lines(&Endpoint::Port(4227), &[], true);
         assert!(
             windows.contains(&"__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1".to_string()),
             "{windows:?}"
         );
         assert_eq!(windows[0], "RUSTC_WRAPPER=sccache");
-        let unix = env_lines("4227", &[], false);
+        let unix = env_lines(&Endpoint::Port(4227), &[], false);
         assert!(!unix.iter().any(|l| l.starts_with("__CARGO")), "{unix:?}");
     }
 

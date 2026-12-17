@@ -36,7 +36,7 @@ if command -v sccache >/dev/null 2>&1; then
   cause=""
   case "${PADDOCK_SCCACHE_STATE:-}" in
     off:*) cause="${PADDOCK_SCCACHE_STATE#off:}" ;;
-    *) [ -n "${SCCACHE_SERVER_PORT:-}" ] || cause="setup-rust set no server port" ;;
+    *) [ -n "${SCCACHE_SERVER_UDS:-}${SCCACHE_SERVER_PORT:-}" ] || cause="setup-rust set no server address" ;;
   esac
   if [ -n "$cause" ]; then
     echo "not measured: the job's server did not start ($cause)"
@@ -46,5 +46,5 @@ if command -v sccache >/dev/null 2>&1; then
   sccache --show-stats || echo "::notice::sccache statistics are unavailable (the cache server was not reachable)."
   # Only CI's own server (setup-rust sets its port); a server on the default port is never stopped.
   memory_end
-  if [ -n "$SCCACHE_SERVER_PORT" ]; then sccache --stop-server >/dev/null 2>&1 || true; fi
+  if [ -n "${SCCACHE_SERVER_UDS:-}${SCCACHE_SERVER_PORT:-}" ]; then sccache --stop-server >/dev/null 2>&1 || true; fi
 fi
