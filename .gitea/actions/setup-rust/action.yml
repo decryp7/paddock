@@ -129,7 +129,7 @@ runs:
       shell: bash
       run: |
         if [ -z "${PADDOCK_DEV:-}" ]; then
-          if [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ]; then export PADDOCK_DEV_DOWNLOAD=0; fi
+          if bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" no-download; then export PADDOCK_DEV_DOWNLOAD=0; fi
           bash "${{ github.action_path }}/../../../dev" ci setup-rust --help >/dev/null
         fi
     - name: Compile cache and Tauri libraries

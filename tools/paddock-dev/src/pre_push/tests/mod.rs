@@ -16,6 +16,7 @@ mod bases_and_queue;
 mod execution;
 mod planning;
 mod shape_and_rows;
+mod static_first;
 mod worktrees;
 
 fn plan() -> serde_json::Value {

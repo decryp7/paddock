@@ -226,6 +226,32 @@ fn landing_reached_apps(
         .collect()
 }
 
+/// The phase of rule 54's register in the checkout `root` (decision 431's one switch), for the landing run's switch. A tree without the
+/// register has no phase (382's switch, the side that tests more); a register that does not parse stops the plan (ER-33).
+fn landing_phase(root: &Path) -> Result<Option<crate::ci_runs::rule54::Phase>, String> {
+    let path = root.join(crate::ci_runs::rule54::REGISTER);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{} could not be read: {e}", path.display())),
+    };
+    Ok(crate::ci_runs::rule54::Register::parse(&text)?.phase)
+}
+
+/// The apps a landing run switches on under `phase` (user decision 508): only the phase's apps while one is set, every reached app when
+/// none is (decision 382); and the reached apps it leaves to the nightly, each with why.
+fn phase_landing_apps(reached: Vec<String>, phase: Option<&crate::ci_runs::rule54::Phase>) -> (Vec<String>, Vec<(String, String)>) {
+    let Some(p) = phase else { return (reached, Vec::new()) };
+    let (kept, left): (Vec<String>, Vec<String>) = reached.into_iter().partition(|a| p.apps.contains(a));
+    let why = format!(
+        "phase {} (user decisions {} and 508): a landing run tests only the active apps and {}; this product's legs run in the nightly",
+        p.name,
+        p.decision,
+        p.apps.iter().cloned().collect::<Vec<_>>().join(", ")
+    );
+    (kept, left.into_iter().map(|a| (a, why.clone())).collect())
+}
+
 /// CI: the plan for this event. Without `app`, the ci.yml job outputs and summary; with `app` (an app's own workflow),
 /// `true` or `false` on stdout for whether the change reaches that app.
 fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> Result<Report, CliError> {
@@ -314,6 +340,13 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     } else {
         Vec::new()
     };
+    // While the foundation phase is set (decision 431's one switch, docs/ci-rule54.toml), the landing run switches on only the phase's
+    // apps (the demos): the products are the nightly's (user decision 508, 2026-12-17). Ending the phase brings 382's switch back.
+    let phase = landing_phase(root).map_err(fail)?;
+    let (landing_apps, left_out) = phase_landing_apps(landing_apps, phase.as_ref());
+    for (a, why) in left_out.iter().filter(|(a, _)| !set.active.contains(a)) {
+        log(&format!("::notice::landing run: {a} is not switched on: {why}"));
+    }
     for a in landing_apps.iter().filter(|a| !set.active.contains(*a)) {
         log(&format!(
             "::notice::landing run: {a} is switched on (the train reaches it and docs/ci-active-apps.toml does not name it): its legs run on this commit, so rule 54 builds only its installers (decision 382)"

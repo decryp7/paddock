@@ -101,6 +101,30 @@ uses it, results in
 
 ## Results of shared tooling
 
+### 2026-12-17, static rows decide before any heavy row of a push starts (perf/no-heavy-after-static-red, speed lever 4)
+
+- **Commit:** see the branch tip; base 02b19d11d5
+- **Machine:** Mac mini, shared; the 1-minute load was 30 to 48 while the tests ran (the throttle held them at its load gate)
+- **Build:** debug test build of `tools/paddock-dev`; the numbers below are recorded gate logs, not a new timing run
+- **Command:** `./dev check --pre-push` (its `.git/paddock-pre-push/logs/<run>/phases.log` and `row-timings.tsv`, and `step-history.jsonl`, 3,000 rows)
+- **Runs:** 3 kept pushes with a red static row (the only ones among the 221 kept gate logs), and the red shares of the last 3,000 rows
+- **Numbers:**
+
+  | Measure | Before | After | Source |
+  |---|---|---|---|
+  | push `1827f`: `fmt tools/paddock-dev` red at 8.9 s | `conformance-tests` (heavy) started at once and ran 31.2 s until the user stopped the push | not started: `skipped: fmt tools/paddock-dev is red` | measured, phases.log |
+  | push `182e0`: `fmt tools/paddock-dev` red at 10.0 s | `conformance-tests` ran 35.5 s (concurrent_heavy 1) | not started | measured, row-timings.tsv |
+  | push `15fa2`: `conformance` red at 50.1 s | no heavy row had run | unchanged | measured |
+  | red share of the static rows | conformance 12.2 %, fmt 8.6 %, gates-register 4.7 % | same | measured, step-history |
+  | median run of the static rows | conformance 47.0 s, gates-register 10.7 s, fmt 3.2 s, lockfile 1.2 s | same | measured |
+  | heavy run-seconds a red push no longer starts | a plan with clippy, tests and goldens runs about 25 + 24 + 333 + 17 + 77 + 108 s | 0 | estimate (medians of step-history) |
+  | cost on a green push | none | the heavy rows wait for the slowest static row (`conformance`, 47 s median) | estimate; the heavy rows often queue behind `throttle` for longer than that |
+
+- **Notes:** the three recorded reds are a small sample, and two were stopped by the user, so their heavy seconds are lower
+  bounds (a `conformance-tests` row runs 108 s at the median). No kept log has a red push whose heavy rows ran to the end, so
+  the saving on a whole red push (run-seconds and the queue they hold) is an estimate until the first live pushes after landing
+  (ER-20); record them here then. About one gate in five carries a static red (Q).
+
 ### 2026-12-16, deep model checks (chore/gates-review-deadline-b, user decisions 446 and 471)
 
 - **Commit:** 296d70ebe6 (the measured tests are unchanged by it)

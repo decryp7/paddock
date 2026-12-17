@@ -298,8 +298,8 @@ NEW-finish-before-you-start. **Finish before you start** (user, 2026-12-17; deci
     before the merge; a P1 cancels the train's run and pulls the member, so a review never delays a green train. (2) The next
     train is assembled during the current train's CI: its integrator merges members on top of the running train's head, runs
     all local gates, and re-merges the running train's final head when it lands, so the next CI starts at once. (3) The
-    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` once the counting
-    full `ci.yml` run is green on that exact commit (rule 54 (a3)).
+    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for a demo
+    (beside the counting full `ci.yml` run of that commit) or an app that run has tested; landing needs both green (rule 54 (a3)).
     (4) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the train's change touches the test
     itself or the source it exercises (its feature or module: the files it drives, not any file of the same app package or crate;
     ER-12, user, 2026-11-19; decision 95, user, 2026-11-26: the reader judges it by the Cargo package of the test and the planner's Cargo graph,
@@ -404,14 +404,24 @@ NEW-finish-before-you-start. **Finish before you start** (user, 2026-12-17; deci
     records the plan output in the landing report. The counting full `ci.yml` run always runs. This is also how rule 50's train
     sequence reads. *Why:* each unaffected release gate cost up to 34 minutes of the single Mac runner per train (train 12:
     runs 8164, 8165, 8167, 8169, about 77 minutes in total).
-    (a3) When the counting full `ci.yml` run is green on the exact commit, the affected release gates run with `gates=false`:
-    they build and check the installers, which is what rule 54 needs, and do not rerun the tests `ci.yml` just ran on that sha.
-    If `ci.yml` is not yet green on that sha, `gates=true`. Checked 2026-11-16 in the workflows: in `dyno-`, `pitwall-`,
+    (a3) (user decision 509, 2026-12-17) A demo, while the phase of [docs/ci-rule54.toml](ci-rule54.toml) names it, gets its release
+    gate with `gates=false`, and so does any app the counting full `ci.yml` run of the exact commit has tested (a4): it builds and
+    checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. Only the demos get
+    it before that run has finished; a product keeps `gates=true` until then, an active one too. A demo's gate is dispatched
+    **beside** the counting run, `ci.yml` first and rule 54 second, because they share one runner reservation: the dispatcher counts a train's run at
+    its tip and the runs of that tip's rule 54 throwaway as one reservation (`ci_runs::dispatch::rule54_train_of`), and
+    `./dev ci landing-held` needs **both** on that exact commit (ER-49): the complete green `ci.yml` run, whose declared scope shows
+    the app's legs ran (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or
+    unfinished is not held, and a gates-off record of an app the counting run did not test is not held. Any other app gets
+    `gates=true`. Checked 2026-11-16 in the workflows: in `dyno-`, `pitwall-`,
     `pitcrew-` and `spotter-release.yml` the `installers` job does not need the `gates` job, and calls `app-release.yml`
     with the same inputs either way, so the bundle check, the Windows bundle and installer checks and the macOS verify
     (sidecars started with `--version`) run with `gates=false`. The version and notes checks of `app-release.yml` run only on a
-    tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` have no
-    `gates` input (their `gates` job always runs and `bundle` needs it), so (a3) does not apply to them.
+    tag, so a dispatch never ran them with `gates` on or off. `shell-demo-release.yml` and `workbench-demo-release.yml` take a
+    `gates` input since decision 509 (default `true` for a hand dispatch; a tag always runs them): with `gates=false` their `gates`
+    job is skipped and `bundle` runs at once. *Why:* the demos' `gates` job repeated the `ci.yml` demo legs of the same commit and
+    ran 6 to 11 minutes before the bundles (runs 10445, 10455, 10458); after the counting run it made rule 54 the longest branch
+    of the landing.
     (a4) (user decision 382, 2026-12-11) The train's counting full `ci.yml` run tests the apps the train reaches, an inactive one
     included: the planner switches on, for a landing run (`train/*` ref with `PLAN_LANDING_BASE`), every inactive app the diff
     reaches, as a member's apps-on trial does (decision 306). A rule 54 record of such an app with `gates=false` (installers only)
@@ -424,7 +434,9 @@ NEW-finish-before-you-start. **Finish before you start** (user, 2026-12-17; deci
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
     [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
     apps only (`shell-demo`, `workbench-demo`); the five product apps' release builds and gates run once a night on main, and a red one stops the line
-    (decision 410). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
+    (decision 410). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
+    applies to the demos alone and the products' legs run in the nightly (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
     security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
     it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
     [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
