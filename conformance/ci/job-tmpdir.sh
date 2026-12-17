@@ -125,9 +125,12 @@ cmd_setup() {
 # Stops the sccache server that listens on the socket a job left in its socket folder (user decision 677) before the folder is deleted: a
 # server whose socket is gone keeps running and cannot be reached again. Best effort; the pinned copy of the tool cache first, else PATH.
 stop_sccache_in() {
-  local sock="$1/paddock-sccache.sock" bin="${RUNNER_TOOL_CACHE:-}/sccache/0.20.1/sccache"
+  local sock="$1/paddock-sccache.sock" bin=sccache f
   [ -e "$sock" ] || return 0
-  [ -x "$bin" ] || bin=sccache
+  # The first pinned copy in the tool cache (whatever version it is: this script holds no version of its own), else the one on PATH.
+  for f in "${RUNNER_TOOL_CACHE:-/nonexistent}"/sccache/*/sccache; do
+    if [ -x "$f" ]; then bin="$f"; break; fi
+  done
   SCCACHE_SERVER_UDS="$sock" "$bin" --stop-server >/dev/null 2>&1 || true
 }
 

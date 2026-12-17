@@ -249,15 +249,17 @@ fn stop_sccache_in(ctx: &Ctx, folder: &str) {
     if !socket.exists() {
         return;
     }
-    let pinned = ctx
-        .get("RUNNER_TOOL_CACHE")
-        .map(|t| {
-            Path::new(t)
-                .join("sccache")
-                .join(crate::ci_setup_rust::SCCACHE_VERSION)
-                .join("sccache")
-        })
-        .filter(|p| p.is_file());
+    // The first pinned copy in the tool cache, whatever its version (the shell twin does the same), else the one on `PATH`.
+    let pinned = ctx.get("RUNNER_TOOL_CACHE").and_then(|t| {
+        let mut found: Vec<_> = std::fs::read_dir(Path::new(t).join("sccache"))
+            .ok()?
+            .flatten()
+            .map(|e| e.path().join("sccache"))
+            .filter(|p| p.is_file())
+            .collect();
+        found.sort();
+        found.into_iter().next()
+    });
     let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
     cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
     let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
