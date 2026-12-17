@@ -351,7 +351,7 @@ mod tests {
         let targets = plan(&tracked);
         assert_eq!(targets.len(), 9, "{targets:?}");
         let runner = AllAtOnce(Rendezvous::new(targets.len()));
-        assert!(check_all(&runner, Path::new("/r"), &targets).is_empty());
+        assert!(check_all(&runner, Path::new("repo"), &targets).is_empty());
         assert!(
             runner.0.all_together(),
             "fewer threads than targets: the checks did not run at once"

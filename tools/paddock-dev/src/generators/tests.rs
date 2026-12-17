@@ -95,7 +95,7 @@ fn every_fast_check_runs_at_once() {
             Ran::exit(0, "")
         }
         fn subject(&self, _root: &Path) -> paddock_cli::Subject {
-            Fake::default().subject(Path::new("/r"))
+            Fake::default().subject(Path::new("repo"))
         }
         fn exists(&self, _path: &Path) -> bool {
             true
@@ -111,7 +111,7 @@ fn every_fast_check_runs_at_once() {
     let due: Vec<&crate::generators::registry::Generator> = reg.generators.iter().collect();
     assert_eq!(due.len(), 9);
     let runner = AllAtOnce(Rendezvous::new(9));
-    let done = super::run::execute(Path::new("/r"), &due, &runner, &|_| {});
+    let done = super::run::execute(Path::new("repo"), &due, &runner, &|_| {});
     assert_eq!(done.len(), 9);
     assert!(
         runner.0.all_together(),

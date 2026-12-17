@@ -273,12 +273,12 @@ mod build_env_tests {
 
     #[test]
     fn the_throttle_build_gets_no_job_number_of_ours_and_keeps_the_callers() {
-        let call = build_call(Path::new("/r"), Path::new("/t"), Duration::from_secs(1));
+        let call = build_call(Path::new("repo"), Path::new("target"), Duration::from_secs(1));
         let mut env: HashMap<String, String> = HashMap::from([("PATH".into(), "/usr/bin".into())]);
         let plain = call.child_env(&env);
         assert!(plain.iter().all(|(k, _)| k != "CARGO_BUILD_JOBS"), "{plain:?}");
         env.insert("CARGO_BUILD_JOBS".into(), "3".into());
-        let own = build_call(Path::new("/r"), Path::new("/t"), Duration::from_secs(1)).child_env(&env);
+        let own = build_call(Path::new("repo"), Path::new("target"), Duration::from_secs(1)).child_env(&env);
         assert!(own.contains(&("CARGO_BUILD_JOBS".into(), "3".into())), "{own:?}");
     }
 }

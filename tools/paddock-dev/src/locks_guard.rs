@@ -564,7 +564,7 @@ mod tests {
             .flat_map(|i| [format!("ws{i}/Cargo.toml"), format!("ws{i}/Cargo.lock")])
             .collect();
         let meta = AllAtOnce(Rendezvous::new(9));
-        let _ = measure(&NoRunner, &meta, Path::new("/r"), &tracked, &Ok(Pins::default()));
+        let _ = measure(&NoRunner, &meta, Path::new("repo"), &tracked, &Ok(Pins::default()));
         assert!(meta.0.all_together(), "fewer threads than workspaces: cargo was not asked at once");
     }
 
