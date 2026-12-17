@@ -178,10 +178,11 @@ async fn a_missing_element_times_out_as_failed() {
         .render(&format!("http://127.0.0.1:{port}/"), Some("#absent"), Duration::from_secs(15))
         .await
         .unwrap_err();
-    // On a loaded runner starting the browser can use up the whole budget before the wait begins; either way the
-    // render fails (it is never reported as ready) and says why.
-    let expected = |m: &str| m.contains("did not appear") || m.contains("did not finish in time");
-    assert!(matches!(&e, RenderError::Failed(m) if expected(m)), "{e:?}\n{}", log.tail());
+    // The render ran out of the time it was given, and says so. Which of its three messages (the load, the whole budget, the element)
+    // depends on what the host gave it first: a Windows runner's Chromium once sat 15 s in its disk-cache backend before the page was even
+    // requested (run 10318, FLAKY on Windows), so the test judges the kind of failure through the renderer's own classifier, never by one
+    // of its words (ER-42). The messages themselves are tested apart, in adapter.rs, on every host.
+    assert!(spotter_render::adapter::ran_out_of_time(&e), "{e:?}\n{}", log.tail());
     assert_no_leftovers(&marker);
 }
 

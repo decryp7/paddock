@@ -168,9 +168,34 @@ fn an_advisory_main_has_too_is_a_warning_naming_main() {
 }
 
 #[test]
-fn the_same_advisory_on_another_version_is_still_main_s_and_on_another_dependency_is_new() {
-    let mut on_base = finding("RUSTSEC-2026-0543", "chrono");
-    on_base.version = "0.4.1".into();
+fn a_cargo_update_to_another_vulnerable_version_is_new_but_an_npm_range_is_not_a_version() {
+    // The lettre case (decision 569): main has the advisory on 0.11.22; the change moves to 0.11.23, which has it too.
+    let mut on_base = finding("RUSTSEC-2026-0665", "lettre");
+    on_base.version = "0.11.22".into();
+    let mut head_f = finding("RUSTSEC-2026-0665", "lettre");
+    head_f.version = "0.11.23".into();
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![head_f.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
+    assert_eq!(v.new.len(), 1, "another version of a cargo dependency is red at once");
+    // Positive control: the same version on both sides is main's own, a warning.
+    let v = Verdict::compare("cargo crates/Cargo.lock", &found(vec![on_base.clone()]), &mut || {
+        found(vec![on_base.clone()])
+    });
+    assert!(v.new.is_empty() && v.existing.len() == 1);
+    // An npm finding's version is the affected range: another range text is still the same decision.
+    let (mut n_base, mut n_head) = (finding("GHSA-x", "left-pad"), finding("GHSA-x", "left-pad"));
+    n_base.source = "npm package-lock.json".into();
+    n_head.source = "npm package-lock.json".into();
+    n_base.version = "<1.0.0".into();
+    n_head.version = "<1.0.1".into();
+    let v = Verdict::compare("npm package-lock.json", &found(vec![n_head]), &mut || found(vec![n_base.clone()]));
+    assert!(v.new.is_empty() && v.existing.len() == 1);
+}
+
+#[test]
+fn the_same_advisory_on_another_dependency_is_new() {
+    let on_base = finding("RUSTSEC-2026-0543", "chrono");
     let head = found(vec![
         finding("RUSTSEC-2026-0543", "chrono"),
         finding("RUSTSEC-2026-0543", "chrono-tz"),

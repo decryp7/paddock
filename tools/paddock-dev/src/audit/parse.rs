@@ -50,10 +50,16 @@ pub fn fix_of(entry: &Value) -> Fix {
 }
 
 impl Finding {
-    /// What makes two findings the same advisory on the same dependency of the same lockfile, in this change and on main. The
-    /// version is left out: the same advisory on the same dependency is already decided on main, whichever version it hits.
-    pub fn key(&self) -> (String, String, String) {
-        (self.source.clone(), self.id.clone(), self.package.clone())
+    /// What makes two findings the same advisory on the same dependency of the same lockfile, in this change and on main. For a cargo
+    /// lockfile the version belongs to it: a change that moves to another vulnerable version has taken a new decision, so it is red at
+    /// once (user decision 569; the lettre case). An npm finding carries an affected range, which is no version of the change's own.
+    pub fn key(&self) -> (String, String, String, String) {
+        let version = if self.source.starts_with("cargo ") {
+            self.version.clone()
+        } else {
+            String::new()
+        };
+        (self.source.clone(), self.id.clone(), self.package.clone(), version)
     }
 }
 

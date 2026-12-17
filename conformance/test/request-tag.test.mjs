@@ -31,7 +31,10 @@ test('a throttle-v tag is checked against the version of tools/throttle/Cargo.to
   assert.match(run('release'), /sha256sum throttle-\* > SHA256SUMS/);
   assert.match(run('release'), /conformance\/release\/publish\.mjs .*--dir release\b/);
   assert.doesNotMatch(run('release'), /release\/NOTES\.md/, 'the notes are not an uploaded asset');
-  assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host']);
+  // `deny` is the strict dependency check of a throttle tag (user decision 569): a failed, skipped or cancelled one publishes nothing.
+  assert.deepEqual(wf.jobs.release.needs, ['build-linux', 'build-host', 'deny']);
+  assert.match(run('deny'), /cargo deny check$/m);
+  assert.equal(wf.jobs.release.if, undefined, 'release runs only when every need succeeded');
   assert.equal(wf.jobs.crate, undefined, 'the crate paddock-throttle is published by a v* tag, not by this workflow');
   // Every build job checks the compiler against the pin right before it builds: the step before `cargo build` is `./dev ci rust-pin`.
   for (const id of ['build-linux', 'build-host']) {

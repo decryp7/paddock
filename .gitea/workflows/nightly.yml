@@ -660,7 +660,7 @@ jobs:
   # does not wait for the gate: an advisory appears while main is unchanged (RUSTSEC-2026-0543, GHSA-fc5q-39xc-vjpf), so the night
   # looks even when the gate skips the rest. A finding is one `::error::` with the advisory, the dependency path and the decision
   # step, and fails this job, which is the nightly's failure path. Report-only until the repository variable PADDOCK_AUDIT_ENFORCE is 1
-  # (ER-41); it joins `mark` after its first green run (record run id: not yet).
+  # (ER-41); it is in `mark`'s needs.
   audit:
     name: audit (advisories on main)
     runs-on: ubuntu-latest
@@ -710,11 +710,11 @@ jobs:
         with:
           mode: release
 
-  # `generators` and `audit` join this list after their first green nightly run (docs/ci-schedules.md).
+  # `audit` is in this list so a night that is red only from the audit is not marked green; `generators` joins after its first green nightly run (docs/ci-schedules.md).
   # A night the gate skipped (main unchanged, or a train in CI) measured nothing and is never marked.
   mark:
     name: mark the green nightly
-    needs: [gate, ci, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
+    needs: [gate, ci, audit, dialog-commands, fuzz-ipc, fuzz-plugin-package, fuzz-view, fuzz-archive, fuzz-testplan, setup-windows-tests, ipc-endpoints]
     if: ${{ github.event_name == 'schedule' && success() && needs.gate.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     container:
