@@ -431,7 +431,9 @@ citation and sets the rule field of each check that names it (a check with an un
     (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
     [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
     apps only (`shell-demo`, `workbench-demo`); the five product apps' release builds and gates run once a night on main, and a red one stops the line
-    (decision 410). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
+    (decision 410). While the phase is set, a landing run switches on only the phase's apps among the inactive apps it reaches, so (a4)
+    applies to the demos alone and the products' legs run in the nightly (user decision 508, 2026-12-17; `::notice::landing run: <app> is not
+    switched on`). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
     security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
     it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
     [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.

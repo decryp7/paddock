@@ -601,9 +601,10 @@ fn a_persons_run_is_measured_from_the_nearest_base_like_its_push() {
 #[test]
 fn a_free_worker_runs_light_rows_while_a_heavy_step_is_in_flight() {
     let fake = Queued::new(Duration::from_millis(10));
+    // Not a static row: a static row (`fmt`, `conformance`) is the one light row that heavy rows wait for (speed lever 4).
     let light = Planned::Run(Gate {
         heavy: false,
-        ..match heavy_gate("fmt x", 2) {
+        ..match heavy_gate("job-model", 2) {
             Planned::Run(g) => g,
             _ => unreachable!(),
         }
@@ -627,7 +628,7 @@ fn a_free_worker_runs_light_rows_while_a_heavy_step_is_in_flight() {
     // The first heavy step and the light row overlapped (whichever entered first); held behind the second heavy row, the
     // light row would start only after the first heavy step ended.
     let with = |a: &str, b: &str| beside.iter().any(|(id, w)| id == a && w.iter().any(|x| x == b));
-    assert!(with("fmt x", "clippy a") || with("clippy a", "fmt x"), "{beside:?}");
+    assert!(with("job-model", "clippy a") || with("clippy a", "job-model"), "{beside:?}");
     let heavy_beside: Vec<_> = beside.iter().filter(|(id, _)| id.starts_with("clippy")).collect();
     assert!(
         heavy_beside.iter().all(|(_, with)| !with.iter().any(|w| w.starts_with("clippy"))),

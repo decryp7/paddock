@@ -99,6 +99,8 @@ pub enum NotHere {
     TauriOnly,
     /// The `rule54` row is asked only of a developer's push and of `merge ready-check`.
     Rule54Elsewhere,
+    /// A cheap static row (the named one) is red: no heavy row starts after it (speed lever 4, 2026-12-17).
+    StaticRed(String),
 }
 
 /// Why a row was skipped. Closed: a new cause is a new variant, mapped here once.
@@ -160,6 +162,7 @@ impl SkipReason {
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),
                 NotHere::NoWindowsLint(ws) => gates::windows_skip_reason(ws),
                 NotHere::TauriOnly => "only Tauri crates are left in this workspace: the container cannot lint them and CI's Linux legs do".into(),
+                NotHere::StaticRed(row) => format!("{row} is red: no heavy row starts while a cheap static row has failed (fix {row} first; the heavy rows run on the next push)"),
                 NotHere::Rule54Elsewhere => "only a developer's push and `merge ready-check` ask whether a branch that reaches a release app holds its apps-on trial; the member gate and `merge sync-member` read it for a train member (decision 306), and a landing or scratch push has no branch trial to read".into(),
             },
             SkipReason::Held(what) => what.clone(),
