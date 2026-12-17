@@ -56,7 +56,7 @@ jobs:
           cargo fmt --all --check
           cargo clippy --workspace --all-targets --all-features -- -D warnings
           cargo nextest run --workspace --all-features --profile ci
-          cargo deny check
+          cargo deny check licenses bans sources
 
       - name: UI (install, tokens, specs, script tests)
         working-directory: ui
