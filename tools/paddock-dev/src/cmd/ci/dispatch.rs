@@ -217,11 +217,6 @@ fn execute(a: &Args) -> Result<Report, CliError> {
     if waits && trial.is_none() {
         wait_for_trains()?;
     }
-    // The Linux slot count is declared once (conformance/ci/runner-slots.json); without it a train dispatch waits here.
-    match dispatch::train_waiters(&root) {
-        Ok(n) => req.train_waiters = n,
-        Err(e) => eprintln!("::warning::dispatch: {e}; a train run waits here, not in its first job."),
-    }
     let mut http = CurlHttp;
     let mut clock = dispatch::system_clock();
     // ER-51: one of the two callers of the raw dispatch; the run it starts is then found by its dispatch token (find_run below).

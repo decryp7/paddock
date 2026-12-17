@@ -238,10 +238,24 @@ runs:
           # the job; a container without the mount keeps the cache in the job (with a notice: every job then starts cold).
           # This path never uses the S3 level (see the notice above); the Rust command's S3 local tier is the sibling folder
           # <mount>/sccache-<lane>-s3 (ci_setup_rust::lane_s3_dir), never a folder inside the lane's, so a shell twin would name it the same.
+          # A lane therefore holds up to two folders of up to 20G (docs/kept-folders.toml, "sccache-lane"); idle lanes are not swept yet.
           SIZE=20G
           if [ "$RUNNER_OS" = Linux ]; then
             MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"  # overridable so the step's test does not depend on the runner's real mount
-            LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+            # What this job sees, for the one log line per job (ER-27; the Rust twin is ci_setup_rust::seen_by_the_job). A container inside an LXC
+            # does not see the limit of the runner itself: /proc/meminfo is the OUTER machine's, so it is named so, and only a numeric cgroup
+            # memory.max counts as this job's limit; memory.current is its own use.
+            cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"; case "$v" in '' | *[!0-9]*) ;; *) printf '%d' $((v / 1048576)) ;; esac; }
+            LIMIT="$(cg memory.max)"
+            if [ -n "$LIMIT" ]; then MEM="cgroup memory.max $LIMIT MB"; else
+              OUTER=unknown
+              if [ -r /proc/meminfo ]; then while read -r key value _; do if [ "$key" = "MemAvailable:" ]; then OUTER="$((value / 1024)) MB"; fi; done < /proc/meminfo; fi
+              MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
+            fi
+            USED="$(cg memory.current)"
+            CORES="$(nproc || echo unknown)"
+            SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
+            LANES=64  # a safety bound, not a capacity: the first free lane by lock, else the next (ADR 0111; the Rust twin is ci_setup_rust::LANE_BOUND)
             LANE="${PADDOCK_CI_SLOT:-}"
             if [ -d "$MOUNT" ] && [ -w "$MOUNT" ] && [ -z "$LANE" ] && [ -n "${RUNNER_TEMP:-}" ]; then
               # The lane the Rust command takes: the same slot holder, in the mount's lanes/ folder. Only the tool this job already has
@@ -255,7 +269,7 @@ runs:
               if [ -n "$LANE" ]; then
                 # The slot, and what the end-of-job check (`dev ci slot check`, in sccache-stats) needs: the lanes folder and the lock file's identity.
                 { echo "PADDOCK_CI_SLOT=$LANE"; echo "PADDOCK_CI_LANE_ROOT=$MOUNT/lanes"; echo "PADDOCK_CI_LANE_LOCK=$(stat -c '%d:%i' "$MOUNT/lanes/slots/$LANE.lock" 2>/dev/null || true)"; } >> "$GITHUB_ENV" || { echo "::error::could not record the lane $LANE in GITHUB_ENV"; exit 1; }
-                echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+                echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
               else
                 echo "::warning::no lane of $MOUNT was taken: $(tr '\n' ' ' < "$LANE_ERR"). The compile cache lives and dies with the job."
                 echo "- sccache lane: NOT taken ($(tr '\n' ' ' < "$LANE_ERR")); job-private folder" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -264,13 +278,10 @@ runs:
             fi
             if [ -d "$MOUNT" ] && [ -w "$MOUNT" ] && [ -n "$LANE" ]; then
               DIR="$MOUNT/sccache-$LANE"
-              TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
-              case "$TOTAL" in '' | *[!0-9]*) TOTAL=60 ;; esac
-              PER=$((TOTAL / LANES)); if [ "$PER" -lt 2 ]; then PER=2; fi
-              SIZE="${PER}G"
+              SIZE=10G  # a lane's fixed size (the Rust twin: LANE_SCCACHE_SIZE): the total is the lanes ever used times this, never divided by a count
             elif [ -d "$MOUNT" ] && [ -w "$MOUNT" ]; then
-              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."
-            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."; fi
+              DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no lane of $MOUNT could be taken; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"
+            else DIR="${RUNNER_TEMP:-/tmp}/sccache"; echo "::notice::no /sccache mount in this container; the compile cache lives and dies with the job."; echo "sccache: this job has no lane ($SEEN)"; fi
           else
             # The job slot's own cache: sccache's local storage "only supports a single sccache server at a time" (docs/Local.md),
             # so each slot's server has its own folder, and the host's budget PADDOCK_CI_SCCACHE_GB (default 40) is divided

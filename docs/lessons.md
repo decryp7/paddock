@@ -5565,3 +5565,11 @@ Cause: 55 gate-register entries carried a `review_by`; dates stopped trains on 2
 Fix: every register entry lost its date (`since` stays as history), and an entry that still has one is refused, so dates cannot creep back. The lists only shrink (ER-46). A security exception ends by condition: an npm audit exception turns red as soon as `npm audit` shows a fixed version inside the allowed range, and the nightly turns it red when no lockfile reports the advisory any more; a `fixAvailable` that cannot be read is not measured, never a pass. `./dev gates due`, `./dev gates review-ahead`, the sunset rule, the `Gates-date:` trailer for dates and the land-train date step are deleted (the trailer stays for a ratchet's target).
 
 **Rule:** a register entry names a cause and an owner, never a day; what makes it end is a condition a tool reads, or a list that only shrinks.
+
+## The runner's job count was typed in four files and none of them was the machine's (2026-12-17, user decision on "no typed limits", ER-22, ER-62)
+
+Cause: `conformance/ci/runner-slots.json` said 3, `docs/ci-fleet.toml` 6, setup-rust's shell fallback 6 and the runner itself 8. The cache lanes were counted from a typed number, so a job on an eighth lane was refused with "All 6 slots are busy" while eight jobs ran, and the dispatcher kept a train's waiting runs below a typed count.
+
+Fix: a lane is the first free one by lock, else a new one (a safety bound of 64, not a capacity); a lane has a fixed size and the job logs the lane, its cores and the free memory it saw; the dispatcher no longer counts waiting train runs (the server queues them). `runner-slots.json` and its test are deleted.
+
+**Rule:** a number the machine knows (its capacity, its cores) is read from the machine or not needed at all; a repository never types it, and a log line says what a job saw.

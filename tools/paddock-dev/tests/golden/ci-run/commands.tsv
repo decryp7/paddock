@@ -88,8 +88,9 @@ job	conformance			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --jo
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
+job	conformance			*) printf '%d' $((v / 1048576
+job	conformance			*[!0-9]*
 job	conformance			*[!0-9]*) TOTAL=40
-job	conformance			*[!0-9]*) TOTAL=60
 job	conformance			./dev check test-features
 job	conformance			./dev conformance --app paddock --root . --only $RUST_ONLY
 job	conformance			./dev gates check
@@ -102,6 +103,7 @@ job	conformance			CAUSE=no-answer-after-start
 job	conformance			CAUSE=start-failed-twice
 job	conformance			CONF="$(cygpath -w "$CONF")"
 job	conformance			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+job	conformance			CORES="$(nproc || echo unknown)"
 job	conformance			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	conformance			DEVCMD=("$PADDOCK_DEV"
 job	conformance			DEVCMD=(bash "dev"
@@ -117,19 +119,24 @@ job	conformance			IFS= read -r f
 job	conformance			LANE=""
 job	conformance			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	conformance			LANE="${PADDOCK_CI_SLOT:-}"
-job	conformance			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	conformance			LANES=64
 job	conformance			LANE_ERR="$(mktemp)"
+job	conformance			LIMIT="$(cg memory.max)"
+job	conformance			MEM="cgroup memory.max $LIMIT MB"
+job	conformance			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
 job	conformance			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	conformance			NAME="sccache-v$VERSION-$T"
+job	conformance			OUTER="$((value / 1024)) MB"
+job	conformance			OUTER=unknown
 job	conformance			P="$(cygpath -m "$P")"
 job	conformance			P="${P%/}"
 job	conformance			PATH="$PINNED:$PATH"
-job	conformance			PER=$((TOTAL / LANES
 job	conformance			PER=$((TOTAL / SLOTS
 job	conformance			PER=2
 job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
 job	conformance			PORT="$(bash "$iso" port sccache)"
 job	conformance			PORT=4227
+job	conformance			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	conformance			SEP=":"
 job	conformance			SEP=";"
 job	conformance			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
@@ -138,6 +145,7 @@ job	conformance			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	conformance			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	conformance			SETTINGS=(
 job	conformance			SIZE="${PER}G"
+job	conformance			SIZE=10G
 job	conformance			SIZE=20G
 job	conformance			SLOTS="$(bash "$iso" slots)"
 job	conformance			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -152,9 +160,9 @@ job	conformance			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	conformance			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	conformance			TOOLCHAIN=${TOOLCHAIN:-stable
 job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	conformance			UP=""
 job	conformance			UP=1
+job	conformance			USED="$(cg memory.current)"
 job	conformance			VERSION=0.20.1
 job	conformance			args+=(--nextest "$f"
 job	conformance			args+=(--playwright "$f"
@@ -179,13 +187,16 @@ job	conformance			case "$P" in [A-Za-z]:/*
 job	conformance			case "$RUNNER_OS-$(uname -m)" in
 job	conformance			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	conformance			case "$TOTAL" in ''
+job	conformance			case "$v" in ''
 job	conformance			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	conformance			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	conformance			chmod +x "$DEST/$BIN.part.$$"
 job	conformance			continue
 job	conformance			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	conformance			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	conformance			dl=$(mktemp -d
 job	conformance			do
+job	conformance			done < /proc/meminfo
 job	conformance			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	conformance			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	conformance			echo "$DEST" >> "$GITHUB_PATH"
@@ -232,7 +243,8 @@ job	conformance			echo "sccache: base directories $BASES"
 job	conformance			echo "sccache: local disk $DIR"
 job	conformance			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	conformance			echo "sccache: the server did not start; stopping it and starting it once more."
-job	conformance			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	conformance			echo "sccache: this job has no lane ($SEEN)"
+job	conformance			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	conformance			echo "setup-rust: compile cache through the $kit implementation"
 job	conformance			else
 job	conformance			exit 0
@@ -266,6 +278,7 @@ job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" 
 job	conformance			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	conformance			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	conformance			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
+job	conformance			read -r key value _
 job	conformance			redis
 job	conformance			rm -f "$LANE_ERR"
 job	conformance			rm -rf "$dl"
@@ -291,8 +304,9 @@ job	crates			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-nam
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
+job	crates			*) printf '%d' $((v / 1048576
+job	crates			*[!0-9]*
 job	crates			*[!0-9]*) TOTAL=40
-job	crates			*[!0-9]*) TOTAL=60
 job	crates			./dev locks guard
 job	crates			BACKEND=local
 job	crates			BASES=""
@@ -303,6 +317,7 @@ job	crates			CAUSE=no-answer-after-start
 job	crates			CAUSE=start-failed-twice
 job	crates			CONF="$(cygpath -w "$CONF")"
 job	crates			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+job	crates			CORES="$(nproc || echo unknown)"
 job	crates			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	crates			DEVCMD=("$PADDOCK_DEV"
 job	crates			DEVCMD=(bash "dev"
@@ -318,19 +333,24 @@ job	crates			IFS= read -r f
 job	crates			LANE=""
 job	crates			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	crates			LANE="${PADDOCK_CI_SLOT:-}"
-job	crates			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	crates			LANES=64
 job	crates			LANE_ERR="$(mktemp)"
+job	crates			LIMIT="$(cg memory.max)"
+job	crates			MEM="cgroup memory.max $LIMIT MB"
+job	crates			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
 job	crates			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	crates			NAME="sccache-v$VERSION-$T"
+job	crates			OUTER="$((value / 1024)) MB"
+job	crates			OUTER=unknown
 job	crates			P="$(cygpath -m "$P")"
 job	crates			P="${P%/}"
 job	crates			PATH="$PINNED:$PATH"
-job	crates			PER=$((TOTAL / LANES
 job	crates			PER=$((TOTAL / SLOTS
 job	crates			PER=2
 job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
 job	crates			PORT="$(bash "$iso" port sccache)"
 job	crates			PORT=4227
+job	crates			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	crates			SEP=":"
 job	crates			SEP=";"
 job	crates			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
@@ -339,6 +359,7 @@ job	crates			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	crates			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	crates			SETTINGS=(
 job	crates			SIZE="${PER}G"
+job	crates			SIZE=10G
 job	crates			SIZE=20G
 job	crates			SLOTS="$(bash "$iso" slots)"
 job	crates			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -353,9 +374,9 @@ job	crates			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	crates			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	crates			TOOLCHAIN=${TOOLCHAIN:-stable
 job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	crates			UP=""
 job	crates			UP=1
+job	crates			USED="$(cg memory.current)"
 job	crates			VERSION=0.20.1
 job	crates			args+=(--nextest "$f"
 job	crates			args+=(--playwright "$f"
@@ -379,13 +400,16 @@ job	crates			case "$P" in [A-Za-z]:/*
 job	crates			case "$RUNNER_OS-$(uname -m)" in
 job	crates			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	crates			case "$TOTAL" in ''
+job	crates			case "$v" in ''
 job	crates			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	crates			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	crates			chmod +x "$DEST/$BIN.part.$$"
 job	crates			continue
 job	crates			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	crates			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	crates			dl=$(mktemp -d
 job	crates			do
+job	crates			done < /proc/meminfo
 job	crates			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	crates			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	crates			echo "$DEST" >> "$GITHUB_PATH"
@@ -432,7 +456,8 @@ job	crates			echo "sccache: base directories $BASES"
 job	crates			echo "sccache: local disk $DIR"
 job	crates			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	crates			echo "sccache: the server did not start; stopping it and starting it once more."
-job	crates			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	crates			echo "sccache: this job has no lane ($SEEN)"
+job	crates			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
 job	crates			exit 0
@@ -464,6 +489,7 @@ job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --roo
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	crates			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
+job	crates			read -r key value _
 job	crates			redis
 job	crates			rm -f "$LANE_ERR"
 job	crates			rm -rf "$dl"
@@ -499,8 +525,9 @@ job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --jo
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 2/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			*) continue
 job	e2e			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
+job	e2e			*) printf '%d' $((v / 1048576
+job	e2e			*[!0-9]*
 job	e2e			*[!0-9]*) TOTAL=40
-job	e2e			*[!0-9]*) TOTAL=60
 job	e2e			BACKEND=local
 job	e2e			BASES=""
 job	e2e			BASES="${BASES:+$BASES$SEP}$P"
@@ -510,6 +537,7 @@ job	e2e			CAUSE=no-answer-after-start
 job	e2e			CAUSE=start-failed-twice
 job	e2e			CONF="$(cygpath -w "$CONF")"
 job	e2e			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+job	e2e			CORES="$(nproc || echo unknown)"
 job	e2e			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	e2e			DEVCMD=("$PADDOCK_DEV"
 job	e2e			DEVCMD=(bash "dev"
@@ -525,19 +553,24 @@ job	e2e			IFS= read -r f
 job	e2e			LANE=""
 job	e2e			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	e2e			LANE="${PADDOCK_CI_SLOT:-}"
-job	e2e			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	e2e			LANES=64
 job	e2e			LANE_ERR="$(mktemp)"
+job	e2e			LIMIT="$(cg memory.max)"
+job	e2e			MEM="cgroup memory.max $LIMIT MB"
+job	e2e			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
 job	e2e			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	e2e			NAME="sccache-v$VERSION-$T"
+job	e2e			OUTER="$((value / 1024)) MB"
+job	e2e			OUTER=unknown
 job	e2e			P="$(cygpath -m "$P")"
 job	e2e			P="${P%/}"
 job	e2e			PATH="$PINNED:$PATH"
-job	e2e			PER=$((TOTAL / LANES
 job	e2e			PER=$((TOTAL / SLOTS
 job	e2e			PER=2
 job	e2e			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
 job	e2e			PORT="$(bash "$iso" port sccache)"
 job	e2e			PORT=4227
+job	e2e			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	e2e			SEP=":"
 job	e2e			SEP=";"
 job	e2e			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
@@ -546,6 +579,7 @@ job	e2e			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	e2e			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	e2e			SETTINGS=(
 job	e2e			SIZE="${PER}G"
+job	e2e			SIZE=10G
 job	e2e			SIZE=20G
 job	e2e			SLOTS="$(bash "$iso" slots)"
 job	e2e			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -560,9 +594,9 @@ job	e2e			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	e2e			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	e2e			TOOLCHAIN=${TOOLCHAIN:-stable
 job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	e2e			UP=""
 job	e2e			UP=1
+job	e2e			USED="$(cg memory.current)"
 job	e2e			VERSION=0.20.1
 job	e2e			args+=(--nextest "$f"
 job	e2e			args+=(--playwright "$f"
@@ -590,13 +624,16 @@ job	e2e			case "$P" in [A-Za-z]:/*
 job	e2e			case "$RUNNER_OS-$(uname -m)" in
 job	e2e			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	e2e			case "$TOTAL" in ''
+job	e2e			case "$v" in ''
 job	e2e			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	e2e			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	e2e			chmod +x "$DEST/$BIN.part.$$"
 job	e2e			continue
 job	e2e			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	e2e			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	e2e			dl=$(mktemp -d
 job	e2e			do
+job	e2e			done < /proc/meminfo
 job	e2e			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	e2e			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	e2e			echo "$DEST" >> "$GITHUB_PATH"
@@ -645,7 +682,8 @@ job	e2e			echo "sccache: base directories $BASES"
 job	e2e			echo "sccache: local disk $DIR"
 job	e2e			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	e2e			echo "sccache: the server did not start; stopping it and starting it once more."
-job	e2e			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	e2e			echo "sccache: this job has no lane ($SEEN)"
+job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
@@ -680,6 +718,7 @@ job	e2e			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	e2e			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	e2e			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	e2e			r="conformance/ci/cache-report.sh"
+job	e2e			read -r key value _
 job	e2e			redis
 job	e2e			rm -f "$LANE_ERR"
 job	e2e			rm -rf "$dl"
@@ -709,8 +748,9 @@ job	tools			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
+job	tools			*) printf '%d' $((v / 1048576
+job	tools			*[!0-9]*
 job	tools			*[!0-9]*) TOTAL=40
-job	tools			*[!0-9]*) TOTAL=60
 job	tools			./dev svg-drift
 job	tools			BACKEND=local
 job	tools			BASES=""
@@ -721,6 +761,7 @@ job	tools			CAUSE=no-answer-after-start
 job	tools			CAUSE=start-failed-twice
 job	tools			CONF="$(cygpath -w "$CONF")"
 job	tools			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+job	tools			CORES="$(nproc || echo unknown)"
 job	tools			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	tools			DEVCMD=("$PADDOCK_DEV"
 job	tools			DEVCMD=(bash "dev"
@@ -736,19 +777,24 @@ job	tools			IFS= read -r f
 job	tools			LANE=""
 job	tools			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	tools			LANE="${PADDOCK_CI_SLOT:-}"
-job	tools			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	tools			LANES=64
 job	tools			LANE_ERR="$(mktemp)"
+job	tools			LIMIT="$(cg memory.max)"
+job	tools			MEM="cgroup memory.max $LIMIT MB"
+job	tools			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
 job	tools			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	tools			NAME="sccache-v$VERSION-$T"
+job	tools			OUTER="$((value / 1024)) MB"
+job	tools			OUTER=unknown
 job	tools			P="$(cygpath -m "$P")"
 job	tools			P="${P%/}"
 job	tools			PATH="$PINNED:$PATH"
-job	tools			PER=$((TOTAL / LANES
 job	tools			PER=$((TOTAL / SLOTS
 job	tools			PER=2
 job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
 job	tools			PORT="$(bash "$iso" port sccache)"
 job	tools			PORT=4227
+job	tools			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	tools			SEP=":"
 job	tools			SEP=";"
 job	tools			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
@@ -757,6 +803,7 @@ job	tools			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	tools			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	tools			SETTINGS=(
 job	tools			SIZE="${PER}G"
+job	tools			SIZE=10G
 job	tools			SIZE=20G
 job	tools			SLOTS="$(bash "$iso" slots)"
 job	tools			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -771,9 +818,9 @@ job	tools			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	tools			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	tools			TOOLCHAIN=${TOOLCHAIN:-stable
 job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	tools			UP=""
 job	tools			UP=1
+job	tools			USED="$(cg memory.current)"
 job	tools			VERSION=0.20.1
 job	tools			args+=(--nextest "$f"
 job	tools			args+=(--playwright "$f"
@@ -799,13 +846,16 @@ job	tools			case "$P" in [A-Za-z]:/*
 job	tools			case "$RUNNER_OS-$(uname -m)" in
 job	tools			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	tools			case "$TOTAL" in ''
+job	tools			case "$v" in ''
 job	tools			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	tools			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	tools			chmod +x "$DEST/$BIN.part.$$"
 job	tools			continue
 job	tools			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	tools			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	tools			dl=$(mktemp -d
 job	tools			do
+job	tools			done < /proc/meminfo
 job	tools			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	tools			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
@@ -857,7 +907,8 @@ job	tools			echo "sccache: base directories $BASES"
 job	tools			echo "sccache: local disk $DIR"
 job	tools			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	tools			echo "sccache: the server did not start; stopping it and starting it once more."
-job	tools			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	tools			echo "sccache: this job has no lane ($SEEN)"
+job	tools			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
 job	tools			exit 0
@@ -891,6 +942,7 @@ job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	tools			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	tools			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
+job	tools			read -r key value _
 job	tools			redis
 job	tools			rm -f "$LANE_ERR"
 job	tools			rm -rf "$dl"
@@ -919,8 +971,9 @@ job	ui			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "u
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
+job	ui			*) printf '%d' $((v / 1048576
+job	ui			*[!0-9]*
 job	ui			*[!0-9]*) TOTAL=40
-job	ui			*[!0-9]*) TOTAL=60
 job	ui			BACKEND=local
 job	ui			BASES=""
 job	ui			BASES="${BASES:+$BASES$SEP}$P"
@@ -930,6 +983,7 @@ job	ui			CAUSE=no-answer-after-start
 job	ui			CAUSE=start-failed-twice
 job	ui			CONF="$(cygpath -w "$CONF")"
 job	ui			CONF="${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}/paddock-sccache.toml"
+job	ui			CORES="$(nproc || echo unknown)"
 job	ui			DEST="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/$VERSION"
 job	ui			DEVCMD=("$PADDOCK_DEV"
 job	ui			DEVCMD=(bash "dev"
@@ -945,19 +999,24 @@ job	ui			IFS= read -r f
 job	ui			LANE=""
 job	ui			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	ui			LANE="${PADDOCK_CI_SLOT:-}"
-job	ui			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	ui			LANES=64
 job	ui			LANE_ERR="$(mktemp)"
+job	ui			LIMIT="$(cg memory.max)"
+job	ui			MEM="cgroup memory.max $LIMIT MB"
+job	ui			MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
 job	ui			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	ui			NAME="sccache-v$VERSION-$T"
+job	ui			OUTER="$((value / 1024)) MB"
+job	ui			OUTER=unknown
 job	ui			P="$(cygpath -m "$P")"
 job	ui			P="${P%/}"
 job	ui			PATH="$PINNED:$PATH"
-job	ui			PER=$((TOTAL / LANES
 job	ui			PER=$((TOTAL / SLOTS
 job	ui			PER=2
 job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
 job	ui			PORT="$(bash "$iso" port sccache)"
 job	ui			PORT=4227
+job	ui			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	ui			SEP=":"
 job	ui			SEP=";"
 job	ui			SETTINGS+=("SCCACHE_BASEDIRS=$BASES" "SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH"
@@ -966,6 +1025,7 @@ job	ui			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	ui			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	ui			SETTINGS=(
 job	ui			SIZE="${PER}G"
+job	ui			SIZE=10G
 job	ui			SIZE=20G
 job	ui			SLOTS="$(bash "$iso" slots)"
 job	ui			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -980,9 +1040,9 @@ job	ui			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	ui			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	ui			TOOLCHAIN=${TOOLCHAIN:-stable
 job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	ui			UP=""
 job	ui			UP=1
+job	ui			USED="$(cg memory.current)"
 job	ui			VERSION=0.20.1
 job	ui			args+=(--nextest "$f"
 job	ui			args+=(--playwright "$f"
@@ -1009,13 +1069,16 @@ job	ui			case "$P" in [A-Za-z]:/*
 job	ui			case "$RUNNER_OS-$(uname -m)" in
 job	ui			case "$SEP$BASES$SEP" in *"$SEP$P$SEP"*) continue
 job	ui			case "$TOTAL" in ''
+job	ui			case "$v" in ''
 job	ui			case "${{ github.event.inputs.sccache_backend || 's3' }}" in auto
+job	ui			cg() { v="$(cat "/sys/fs/cgroup/$1" 2>/dev/null || true)"
 job	ui			chmod +x "$DEST/$BIN.part.$$"
 job	ui			continue
 job	ui			cp "$dl/$NAME/$BIN" "$DEST/$BIN.part.$$"
 job	ui			curl -fsSL --retry 3 -o "$dl/$NAME.$EXT" "https://github.com/mozilla/sccache/releases/download/v$VERSION/$NAME.$EXT"
 job	ui			dl=$(mktemp -d
 job	ui			do
+job	ui			done < /proc/meminfo
 job	ui			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	ui			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
@@ -1064,7 +1127,8 @@ job	ui			echo "sccache: base directories $BASES"
 job	ui			echo "sccache: local disk $DIR"
 job	ui			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	ui			echo "sccache: the server did not start; stopping it and starting it once more."
-job	ui			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	ui			echo "sccache: this job has no lane ($SEEN)"
+job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
@@ -1100,6 +1164,7 @@ job	ui			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	ui			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	ui			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	ui			r="conformance/ci/cache-report.sh"
+job	ui			read -r key value _
 job	ui			redis
 job	ui			rm -f "$LANE_ERR"
 job	ui			rm -rf "$dl"
