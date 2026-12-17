@@ -98,7 +98,7 @@ fn the_lane_merge_passes_the_drivers_itself_and_the_two_additions_merge() {
     let (_scratch, root) = repo("lists");
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let b = sha(&root, "b");
-    let out = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(env!("CARGO_BIN_EXE_paddock-dev")), &IDENT, &b).unwrap();
+    let out = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(crate::dev_bin::PATH), &IDENT, &b).unwrap();
     assert!(out.ok, "{}{}", out.stdout, out.stderr);
     let text = std::fs::read_to_string(root.join(CONTRACT)).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -125,7 +125,7 @@ fn an_unknown_driver_in_the_attributes_refuses_and_merges_nothing() {
     ok(&root, &["merge", "-q", "--no-edit", "a"]);
     let before = sha(&root, "HEAD");
     let b = sha(&root, "b");
-    let err = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(env!("CARGO_BIN_EXE_paddock-dev")), &IDENT, &b).unwrap_err();
+    let err = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(crate::dev_bin::PATH), &IDENT, &b).unwrap_err();
     assert!(
         err.starts_with("::error::") && err.contains("merge=mystery") && err.contains("Next step"),
         "{err}"
