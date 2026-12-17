@@ -118,6 +118,8 @@ jobs:
           git -c core.hooksPath=/dev/null -C "$target" fetch -q "$GITHUB_WORKSPACE/trusted" main:refs/remotes/origin/main
           ./dev gates ratchet --root "$target" --release-tag "$TAG"
           ./dev check ipc-endpoints --root "$target" --tag "$TAG"
+          # ci.yml's deny step for tools/throttle only warns on a branch (decision 569), so a throttle tag runs the strict one here.
+          if [[ "$TAG" == throttle-v* ]]; then (cd "$target/tools/throttle" && cargo deny check) || { echo "::error::tag: cargo deny fails for tools/throttle; fix or decide the advisory, then request the tag again"; exit 1; }; fi
 
   # The bot's push: a fresh container, no checkout of any tree, nothing of the repository to run. It fetches the sha with the job's
   # own read token, makes the annotated tag and pushes it with the bot's token. Hooks are off for every git command.

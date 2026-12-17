@@ -61,7 +61,8 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
     for f in all {
         let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
-        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel);
+        // tag.yml's step runs the strict deny on a tag request for tools/throttle, so its bare command is the point of it.
+        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel) || rel == ".gitea/workflows/tag.yml";
         seen += text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"))
@@ -165,4 +166,56 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
     );
     // Positive control: no workspace, no tool (a plain `cargo deny check`: every check, advisories too), and the tool is not asked.
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
+}
+
+const THROTTLE_TAG_STEP: &str = "[[ \"$TAG\" == throttle-v* ]]; then (cd \"$target/tools/throttle\" && cargo deny check)";
+
+/// Whether a workflow that a tag starts reaches a strict `cargo deny`: its own step (the plain command, or the expression, which prints no
+/// flag on a tag ref), `ci.yml` (called by it), or tag.yml's step for the one tag whose workflow has none.
+fn reaches_strict_deny(name: &str, text: &str, tag_yml: &str) -> bool {
+    let own = text
+        .lines()
+        .any(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"));
+    let calls_ci = text.lines().any(|l| l.contains("uses: ./.gitea/workflows/ci.yml"));
+    own || calls_ci || (name == "throttle-release.yml" && tag_yml.contains(THROTTLE_TAG_STEP))
+}
+
+/// Decision 569: an advisory blocks a tag, whichever workflow the tag starts.
+#[test]
+fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
+    use yaml_rust2::YamlLoader;
+    let tag_yml = std::fs::read_to_string(root().join(".gitea/workflows/tag.yml")).unwrap();
+    let mut tag_workflows = 0;
+    for (name, text) in crate::workflow_steps::workflows() {
+        let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
+        if doc["on"]["push"]["tags"].as_vec().is_none_or(|t| t.is_empty()) {
+            continue;
+        }
+        tag_workflows += 1;
+        assert!(
+            reaches_strict_deny(&name, &text, &tag_yml),
+            "{name} is started by a tag and reaches no strict cargo deny: an advisory would not block the tag (decision 569)"
+        );
+    }
+    assert!(
+        tag_workflows >= 8,
+        "the scan found {tag_workflows} tag workflows; it no longer sees them (ER-33)"
+    );
+}
+
+#[test]
+fn positive_control_a_tag_workflow_without_a_deny_is_seen() {
+    assert!(!reaches_strict_deny(
+        "throttle-release.yml",
+        "steps:\n  - run: cargo test",
+        "no gate here"
+    ));
+    assert!(reaches_strict_deny(
+        "throttle-release.yml",
+        "steps:\n  - run: cargo test",
+        THROTTLE_TAG_STEP
+    ));
+    assert!(!reaches_strict_deny("other.yml", "steps:\n  - run: cargo test", THROTTLE_TAG_STEP));
+    assert!(reaches_strict_deny("dyno-release.yml", "    uses: ./.gitea/workflows/ci.yml", ""));
+    assert!(!reaches_strict_deny("x.yml", "# cargo deny check in a comment", ""));
 }

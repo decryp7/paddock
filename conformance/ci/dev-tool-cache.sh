@@ -9,8 +9,7 @@
 #   dev-tool-cache.sh summary <state> <saved> <verified> [<hit> <matched-key>]   the job-summary line (cache key, restore, save result)
 #   dev-tool-cache.sh probe               asks the Actions cache service once per job, with a short timeout, whether it answers (outputs: down);
 #                                         when it does not, PADDOCK_ACTIONS_CACHE_DOWN=1 goes to $GITHUB_ENV and every actions/cache step of the job
-#                                         (this action's and node-caches', and the record and essential uploads of .gitea/actions/upload-artifact) is skipped or
-#                                         failed at once, with one ::warning:: naming why, and the evidence for the server-side fix is printed (job address, routes,
+#                                         (this action's and node-caches') is skipped, with one ::warning:: naming why, and the evidence for the server-side fix is printed (job address, routes,
 #                                         the server's host and port, curl timings; never a path, token or the environment). Never fails the job
 #   dev-tool-cache.sh diagnose            prints the same evidence at once (a job whose artifact upload failed); never fails the job
 #   dev-tool-cache.sh store-restore <hash>   the runner-local store first (user decision 109): copies /sccache/paddock-dev-tools/<hash>/ into the
@@ -89,7 +88,7 @@ diagnose_down() {
     echo "${target%%:*} server: $hp"
     if command -v curl >/dev/null 2>&1; then
       # No path and no credentials are sent: the request is the bare address, so the verbose log holds no token.
-      curl -sv -o /dev/null --connect-timeout "$max" -m "$max" -w 'curl timings: connect %{time_connect}s, total %{time_total}s, http %{http_code}\n' "http://$hp/" 2>&1 | sed -n '1,25p' || true
+      curl -sv --noproxy '*' -o /dev/null --connect-timeout "$max" -m "$max" -w 'curl timings: connect %{time_connect}s, total %{time_total}s, http %{http_code}\n' "http://$hp/" 2>&1 | sed -n '1,25p' || true
     else
       echo "(no curl in this job)"
     fi

@@ -4,8 +4,9 @@
 //! with no change in the code (nine red jobs a night, nightlies 9661, 9901 and 10023). Decision 569: a notice about a dependency already on
 //! main is a **warning** on a branch, a trial, a train and a landing, and the nightly leg warns too, because the nightly `audit` job
 //! (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile; a tag or release run keeps every
-//! check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once on the developer's
-//! push ([`crate::pre_push::deny`], [`PUSH_FLAGS`] keeps the advisories an error there); CI has no such signal yet, so a branch run warns only.
+//! check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once through `audit compare`
+//! in ci.yml's quick job (`./dev audit compare`: the merge base's lockfiles with the same tools, a finding the base lacks, any version of a cargo
+//! dependency included, fails); the push hook's deny row ([`crate::pre_push::deny`], [`PUSH_FLAGS`]) exists only for Pitwall.
 //! The deny.toml files keep `yanked = "deny"` and every advisory lint at its strict level: a run that never asks this module stays strict
 //! (ER-33: nothing here can loosen a run by being skipped).
 //!
@@ -46,8 +47,7 @@ pub fn flags(kind: RunKind) -> Vec<&'static str> {
 /// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
 pub const ADVISORY_LINTS: [&str; 5] = ["vulnerability", "unmaintained", "unsound", "notice", "yanked"];
 
-/// What the push hook's deny row adds when it does run the advisories: a yanked version is a warning on a push (user decision 227); every
-/// other advisory stays an error there, which is the red-at-once of a change that adds or updates a dependency (decision 569).
+/// What the push hook's deny row adds when it does run the advisories (Pitwall only): a yanked version is a warning on a push (user decision 227).
 pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];
 
 /// `dev ci deny-flags`.

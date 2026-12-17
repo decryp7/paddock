@@ -64,6 +64,7 @@ mod cmd_registry;
 mod contracts;
 mod coverage_gate;
 mod deny_flags;
+mod installer_upload_if;
 mod dev_bin;
 mod dev_prebuild_job;
 mod dev_tool_publish;

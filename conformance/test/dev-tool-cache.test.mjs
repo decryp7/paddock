@@ -340,13 +340,13 @@ test('diagnose prints the evidence at once, whatever the probe said, and never f
   const [url, close] = await service(204);
   await close();
   const port = new URL(url).port;
-  const r = await run(root, ['diagnose'], { ACTIONS_RESULTS_URL: `http://user:SECRETPASS@127.0.0.1:${port}/x?sig=QUERYSECRET` });
+  const r = await run(root, ['diagnose'], { ACTIONS_RESULTS_URL: `http://user:SECRETPASS@127.0.0.1:${port}/x?sig=QUERYSECRET`, http_proxy: 'http://proxyuser:PROXYSECRET@127.0.0.1:1', HTTP_PROXY: 'http://proxyuser:PROXYSECRET@127.0.0.1:1', ALL_PROXY: 'http://proxyuser:PROXYSECRET@127.0.0.1:1' });
   assert.equal(r.status, 0);
   assert.match(r.text, /job address:/);
   assert.match(r.text, /default gateway:/);
   assert.match(r.text, /container network: /);
   assert.ok(r.text.includes(`ACTIONS_RESULTS_URL server: 127.0.0.1:${port}`), r.text);
-  for (const secret of ['SECRETPASS', 'QUERYSECRET']) assert.ok(!r.text.includes(secret), `${secret} must not be printed`);
+  for (const secret of ['SECRETPASS', 'QUERYSECRET', 'PROXYSECRET']) assert.ok(!r.text.includes(secret), `${secret} must not be printed`);
 });
 
 test('a service that answers prints no evidence block (positive control for the one above)', async () => {
