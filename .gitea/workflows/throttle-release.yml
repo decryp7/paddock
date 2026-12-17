@@ -171,9 +171,33 @@ jobs:
         with:
           mode: release
 
+  # The strict dependency check (user decision 569): ci.yml's step for tools/throttle only warns on an advisory, so a tag runs the plain
+  # `cargo deny check` here, in the image and with the setup of that step, and `release` needs it (a failed, skipped or cancelled `deny`
+  # stops the release before anything is published; tests/it/deny_flags.rs).
+  deny:
+    name: deny (strict, tools/throttle)
+    runs-on: ubuntu-latest
+    container:
+      image: dev.decryptology.net/decryp7/paddock-ci:v3
+    defaults:
+      run:
+        shell: bash
+    env:
+      PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+      PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: ./.gitea/actions/build-jobs
+      - uses: ./.gitea/actions/setup-rust
+      - name: cargo deny check (every check, advisories included)
+        working-directory: tools/throttle
+        run: cargo deny check
+
   release:
     name: release (assets, SHA256SUMS)
-    needs: [build-linux, build-host]
+    needs: [build-linux, build-host, deny]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

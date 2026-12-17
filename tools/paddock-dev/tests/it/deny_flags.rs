@@ -61,8 +61,8 @@ fn every_branch_capable_deny_step_asks_the_run_kind() {
     for f in all {
         let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let text = std::fs::read_to_string(&f).unwrap().replace("\\\"", "\"");
-        // tag.yml's step runs the strict deny on a tag request for tools/throttle, so its bare command is the point of it.
-        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel) || rel == ".gitea/workflows/tag.yml";
+        // throttle-release.yml's `deny` job is the strict check of a throttle tag: its bare command is the point of it.
+        let release_only = RELEASE_ONLY.iter().any(|(p, _)| *p == rel) || rel == ".gitea/workflows/throttle-release.yml";
         seen += text
             .lines()
             .filter(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"))
@@ -168,23 +168,70 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
     assert_eq!(expand(&[("PADDOCK_DEV", crate::dev_bin::PATH), ("GITHUB_REF", "refs/heads/x")]), "");
 }
 
-const THROTTLE_TAG_STEP: &str = "[[ \"$TAG\" == throttle-v* ]]; then (cd \"$target/tools/throttle\" && cargo deny check)";
-
-/// Whether a workflow that a tag starts reaches a strict `cargo deny`: its own step (the plain command, or the expression, which prints no
-/// flag on a tag ref), `ci.yml` (called by it), or tag.yml's step for the one tag whose workflow has none.
-fn reaches_strict_deny(name: &str, text: &str, tag_yml: &str) -> bool {
+/// Whether a workflow that a tag starts reaches a strict `cargo deny`: a step of its own (the plain command, or the expression, which
+/// prints no flag on a tag ref) or `ci.yml` (called by it).
+fn reaches_strict_deny(text: &str) -> bool {
     let own = text
         .lines()
         .any(|l| !l.trim_start().starts_with('#') && l.contains("cargo deny") && l.contains("check"));
-    let calls_ci = text.lines().any(|l| l.contains("uses: ./.gitea/workflows/ci.yml"));
-    own || calls_ci || (name == "throttle-release.yml" && tag_yml.contains(THROTTLE_TAG_STEP))
+    own || text.lines().any(|l| l.contains("uses: ./.gitea/workflows/ci.yml"))
+}
+
+/// The jobs a job needs, directly and through others.
+fn needs_closure(jobs: &yaml_rust2::yaml::Hash, job: &str) -> std::collections::BTreeSet<String> {
+    use yaml_rust2::Yaml;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut todo = vec![job.to_string()];
+    while let Some(j) = todo.pop() {
+        let n = &jobs[&Yaml::String(j)]["needs"];
+        let list: Vec<String> = match n {
+            Yaml::String(s) => vec![s.clone()],
+            Yaml::Array(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+            _ => vec![],
+        };
+        for d in list {
+            if seen.insert(d.clone()) {
+                todo.push(d);
+            }
+        }
+    }
+    seen
+}
+
+/// Whether the job that publishes (runs `publish.mjs`) needs a job with the strict deny, and takes no `if` that would run it after a
+/// failed, skipped or cancelled need (`always()`, `!cancelled()`, `failure()`).
+fn publisher_waits_for_deny(text: &str) -> bool {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let doc = &YamlLoader::load_from_str(text).unwrap()[0];
+    let Yaml::Hash(jobs) = &doc["jobs"] else { return false };
+    jobs.iter().all(|(id, job)| {
+        let id = id.as_str().unwrap();
+        let publishes = job["steps"]
+            .as_vec()
+            .into_iter()
+            .flatten()
+            .any(|s| s["run"].as_str().is_some_and(|r| r.contains("publish.mjs")));
+        if !publishes {
+            return true;
+        }
+        let cond = job["if"].as_str().unwrap_or("");
+        let waits = !["always()", "cancelled()", "failure()"].iter().any(|w| cond.contains(w));
+        waits
+            && needs_closure(jobs, id).iter().any(|n| {
+                let steps = jobs[&Yaml::String(n.clone())]["steps"].as_vec().cloned().unwrap_or_default();
+                steps.iter().any(|s| {
+                    s["run"]
+                        .as_str()
+                        .is_some_and(|r| r.contains("cargo deny check") && !r.contains("--warn"))
+                })
+            })
+    })
 }
 
 /// Decision 569: an advisory blocks a tag, whichever workflow the tag starts.
 #[test]
 fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
     use yaml_rust2::YamlLoader;
-    let tag_yml = std::fs::read_to_string(root().join(".gitea/workflows/tag.yml")).unwrap();
     let mut tag_workflows = 0;
     for (name, text) in crate::workflow_steps::workflows() {
         let doc = &YamlLoader::load_from_str(&text).unwrap()[0];
@@ -193,7 +240,7 @@ fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
         }
         tag_workflows += 1;
         assert!(
-            reaches_strict_deny(&name, &text, &tag_yml),
+            reaches_strict_deny(&text),
             "{name} is started by a tag and reaches no strict cargo deny: an advisory would not block the tag (decision 569)"
         );
     }
@@ -203,19 +250,33 @@ fn every_workflow_a_tag_starts_reaches_a_strict_deny() {
     );
 }
 
+/// The throttle release publishes only after its strict deny job: it needs it, and a failed, skipped or cancelled `deny` stops it.
 #[test]
-fn positive_control_a_tag_workflow_without_a_deny_is_seen() {
-    assert!(!reaches_strict_deny(
-        "throttle-release.yml",
-        "steps:\n  - run: cargo test",
-        "no gate here"
-    ));
-    assert!(reaches_strict_deny(
-        "throttle-release.yml",
-        "steps:\n  - run: cargo test",
-        THROTTLE_TAG_STEP
-    ));
-    assert!(!reaches_strict_deny("other.yml", "steps:\n  - run: cargo test", THROTTLE_TAG_STEP));
-    assert!(reaches_strict_deny("dyno-release.yml", "    uses: ./.gitea/workflows/ci.yml", ""));
-    assert!(!reaches_strict_deny("x.yml", "# cargo deny check in a comment", ""));
+fn the_throttle_release_publishes_only_after_its_strict_deny() {
+    let text = crate::workflow_steps::workflows()
+        .into_iter()
+        .find(|(n, _)| n == "throttle-release.yml")
+        .unwrap()
+        .1;
+    assert!(publisher_waits_for_deny(&text));
+}
+
+const PUBLISHER: &str = "jobs:\n  deny:\n    steps:\n      - run: cargo deny check\n  other:\n    steps:\n      - run: ls\n  release:\n    needs: [NEEDS]\n    IF\n    steps:\n      - run: node conformance/release/publish.mjs\n";
+
+#[test]
+fn positive_control_a_tag_workflow_without_a_deny_or_a_publisher_that_does_not_wait_is_seen() {
+    assert!(!reaches_strict_deny("steps:\n  - run: cargo test"));
+    assert!(reaches_strict_deny("    uses: ./.gitea/workflows/ci.yml"));
+    assert!(!reaches_strict_deny("# cargo deny check in a comment"));
+    let wf = |needs: &str, cond: &str| PUBLISHER.replace("NEEDS", needs).replace("IF", cond);
+    assert!(publisher_waits_for_deny(&wf("deny", "")));
+    assert!(
+        !publisher_waits_for_deny(&wf("other", "")),
+        "a publisher that does not need the deny job"
+    );
+    assert!(
+        !publisher_waits_for_deny(&wf("deny", "if: ${{ always() }}")),
+        "a publisher that runs after a skipped or failed deny"
+    );
+    assert!(!publisher_waits_for_deny(&wf("deny", "if: ${{ !cancelled() }}")));
 }

@@ -82,6 +82,7 @@ mod host_steps;
 mod host_steps_golden;
 mod hostile;
 mod inputs;
+mod installer_upload_if;
 mod ipc_endpoints;
 mod isolation;
 mod job_model;
