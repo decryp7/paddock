@@ -649,18 +649,24 @@ pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> S
         Backend::Tiered { s3, .. } | Backend::S3(s3) => s3.prefix.as_str(),
         Backend::Local { .. } => "",
     };
-    format!("format={STAMP_FORMAT}\nbases={bases}\nprefix={prefix}\n")
+    format!("bases={bases}\nprefix={prefix}\n")
 }
 
-/// The stamp's format. A stamp with a higher one was written by a newer tool: an older tool never replaces what it set up (user decision
-/// 634). A stamp with none (an older tool's) counts as format 1.
+/// The setup format this tool writes. It lives in its own file ([`format_file`]), never in the stamp: every older `./dev` compares the stamp
+/// text as a whole, so a new line in it would make old and new tools restart the server in turns. A recorded format above this one was
+/// written by a newer tool: an older tool never replaces what it set up (user decision 634). No file: an older tool's, format 1.
 const STAMP_FORMAT: u32 = 2;
 
-/// Whether the recorded stamp is of a newer tool than this one.
-pub(crate) fn newer_setup(recorded: Option<&str>) -> bool {
-    recorded
-        .and_then(|r| r.lines().find_map(|l| l.strip_prefix("format=")))
-        .and_then(|f| f.trim().parse::<u32>().ok())
+/// The file beside the stamp that holds the format of the tool that started the server.
+fn format_file(run: &Path) -> PathBuf {
+    run.join("start-format")
+}
+
+/// Whether the server in `run` was started by a newer tool than this one.
+pub(crate) fn newer_setup(run: &Path) -> bool {
+    std::fs::read_to_string(format_file(run))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
         .is_some_and(|f| f > STAMP_FORMAT)
 }
 
@@ -683,37 +689,66 @@ fn compile_requests(stats: &str) -> Option<u64> {
         .find_map(|l| l.trim_start().strip_prefix("Compile requests ").and_then(|r| r.trim().parse().ok()))
 }
 
-/// Whether the command line of the listener is our binary (a longer name, such as `sccache-other`, is another program).
-fn command_runs_binary(command: &str, bin: &Path) -> bool {
-    let bin = bin.to_string_lossy();
-    command
-        .strip_prefix(bin.as_ref())
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+/// Whether the command line of the listener is a `sccache` binary of this tool's home, in any version folder (`<tools>/<version>/sccache`,
+/// as `ps` shows it: the binary, with or without arguments). A longer name (`sccache-other`) or the shim folder is another program.
+fn is_our_program(command: &str, tools_sccache: &Path) -> bool {
+    let dir = tools_sccache.to_string_lossy();
+    let Some(rest) = command.strip_prefix(dir.as_ref()).and_then(|r| r.strip_prefix('/')) else {
+        return false;
+    };
+    let Some((version, binary)) = rest.split_once('/') else {
+        return false;
+    };
+    !version.is_empty()
+        && binary
+            .strip_prefix("sccache")
+            .is_some_and(|after| after.is_empty() || after.starts_with(' '))
 }
 
-/// The command line of the process that listens on 127.0.0.1:`port`, on Unix (`lsof` then `ps`, both read-only); `None` when it cannot be
-/// told, so nothing is taken as ours (ER-33). Windows has no such look here.
-fn listener_command(port: u16) -> Option<String> {
+/// The process that listens on 127.0.0.1:`port` (`lsof`, read-only), on Unix; `None` when it cannot be told (nothing is then ours, ER-33).
+fn listener_pid(port: u16) -> Option<String> {
+    let out = tool_output("lsof", &["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-t".into()])?;
+    out.lines().next().map(|l| l.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or printed nothing (Windows too).
+fn tool_output(program: &str, args: &[String]) -> Option<String> {
     if cfg!(windows) {
         return None;
     }
-    let run = |program: &str, args: &[String]| {
-        let mut cmd = paddock_proc::command(program);
-        cmd.args(args);
-        paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
-            .ok()
-            .filter(|o| o.success())
-            .map(|o| o.stdout_text())
-    };
-    let pids = run("lsof", &["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-t".into()])?;
-    let pid = pids.lines().next()?.trim().to_string();
-    run("ps", &["-o".into(), "command=".into(), "-p".into(), pid]).map(|c| c.trim().to_string())
+    let mut cmd = paddock_proc::command(program);
+    cmd.args(args);
+    paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout_text())
+}
+
+/// The command line of the process that listens on the port (`ps`).
+fn listener_command(port: u16) -> Option<String> {
+    let pid = listener_pid(port)?;
+    tool_output("ps", &["-o".into(), "command=".into(), "-p".into(), pid]).map(|c| c.trim().to_string())
+}
+
+/// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
+/// taken as busy (a server is never stopped on a guess).
+fn listener_has_children(port: u16) -> bool {
+    let Some(pid) = listener_pid(port) else { return true };
+    // pgrep exits 1 with no output when there is no child: that is "none", not "could not run"; only a real failure to run is busy.
+    let mut cmd = paddock_proc::command("pgrep");
+    cmd.args(["-P", &pid]);
+    match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
+        Ok(o) => !o.stdout_text().trim().is_empty(),
+        Err(_) => true,
+    }
 }
 
 /// What [`prepare_look`] asks of the machine beyond the sccache binary: tests give fakes, [`prepare_in`] the real ones.
 struct Look<'a> {
     /// The command line of the listener on a port.
     program_of: &'a dyn Fn(u16) -> Option<String>,
+    /// Whether the listener on a port has a child process.
+    has_children: &'a dyn Fn(u16) -> bool,
     /// How long the request counter is watched to tell an idle server from a busy one.
     idle_window: Duration,
 }
@@ -1090,13 +1125,15 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
 /// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
 /// so no test reads the machine's real worktree list (ER-14, ER-46).
 fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
-    let real = |port: u16| listener_command(port);
+    let real = listener_command;
+    let kids = listener_has_children;
     prepare_look(
         env,
         install,
         cwd,
         &Look {
             program_of: &real,
+            has_children: &kids,
             idle_window: Duration::from_secs(1),
         },
     )
@@ -1230,6 +1267,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         if started_here {
             // What this server started with, so a later call can tell when the worktree list or the prefix changed.
             let _ = std::fs::write(stamp_file(&run), &stamp);
+            let _ = std::fs::write(format_file(&run), format!("{STAMP_FORMAT}\n"));
         }
         let stats = server.call("--show-adv-stats").run(env, &mut std::io::sink());
         let (start, stats) = match (start, stats) {
@@ -1256,7 +1294,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // A plain-disk server on this tool's own folder, while this run wants the chain: it was started when the store was down (an `auto`
         // run that fell back), so it is replaced once, now that the store answers; left alone, every later build would be uncached
         // for good (the server never exits on its own).
-        let newer = newer_setup(std::fs::read_to_string(stamp_file(&run)).ok().as_deref());
+        let newer = newer_setup(&run);
         if !upgraded
             && !newer
             && let Backend::Tiered { dir, .. } = &backend
@@ -1296,15 +1334,21 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
         // A server that runs our own pinned binary is ours whatever its stats say (an older tool started it with other settings and no
         // stamp: the stats cannot tell that from somebody else's sccache with a local disk). Idle, it is stopped and started with these
         // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
+        let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
+        let port = server_port(env).parse::<u16>().ok();
         let ours_by_program = !backend.matches_stats(&stats.stdout)
             && !keeps_chain
-            && server_port(env)
-                .parse::<u16>()
-                .ok()
-                .and_then(look.program_of)
-                .is_some_and(|c| command_runs_binary(&c, &bin));
+            && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools));
         if ours_by_program {
-            if matches!(install, Install::OnDemand) && !newer && !replaced && idle(&server, env, &stats.stdout, look.idle_window) {
+            // Idle: the request counter did not move AND the listener has no child (a compile running through it). The program is asked once
+            // more right before the stop: the port may have changed hands since the first look.
+            if matches!(install, Install::OnDemand)
+                && !newer
+                && !replaced
+                && port.is_some_and(|p| !(look.has_children)(p))
+                && idle(&server, env, &stats.stdout, look.idle_window)
+                && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools))
+            {
                 replaced = true;
                 eprintln!(
                     "::notice::local-sccache: the server on port {} is ours but runs other settings and nothing compiles through it; stopping it and starting it with the current ones",
@@ -3303,17 +3347,24 @@ mod tests {
         }
     }
 
-    /// What the listener on the port runs: our binary, or somebody else's program.
+    /// What `ps` shows for the listener: the real form of our server is its binary with no arguments.
     #[cfg(unix)]
     fn look_as(program: String) -> impl Fn(u16) -> Option<String> {
-        move |_| Some(format!("{program} --start-server"))
+        move |_| Some(program.clone())
     }
 
     #[cfg(unix)]
     fn go(r: &Running, install: Install, program: &str) -> Outcome {
-        let who = look_as(program.to_string());
+        go_with(r, install, &look_as(program.to_string()), false)
+    }
+
+    /// [`go`] with the program lookup given and whether the listener has child processes (a compile running through it).
+    #[cfg(unix)]
+    fn go_with(r: &Running, install: Install, who: &dyn Fn(u16) -> Option<String>, children: bool) -> Outcome {
+        let kids = move |_: u16| children;
         let look = Look {
-            program_of: &who,
+            program_of: who,
+            has_children: &kids,
             idle_window: Duration::ZERO,
         };
         prepare_look(&r.env, install, None, &look)
@@ -3375,32 +3426,105 @@ mod tests {
         let r = running_on_another_folder(false);
         let run = run_folder(&r.env).unwrap();
         std::fs::create_dir_all(&run).unwrap();
-        std::fs::write(stamp_file(&run), format!("format={}\nbases=/b\nprefix=\n", STAMP_FORMAT + 1)).unwrap();
+        std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
         let bin = r.bin.program().display().to_string();
         assert!(matches!(go(&r, Install::OnDemand, &bin), Outcome::Ready(_)));
-        assert_eq!(calls(&r.bin), Vec::<String>::new(), "a newer stamp is left alone");
-        assert!(newer_setup(Some("format=3\nbases=\n")) && !newer_setup(Some("bases=\n")) && !newer_setup(None));
-        assert!(
-            start_stamp(
-                &Backend::Local {
-                    dir: "/c".into(),
-                    size: "1G".into()
-                },
-                &[]
-            )
-            .starts_with(&format!("format={STAMP_FORMAT}\n"))
-        );
+        assert_eq!(calls(&r.bin), Vec::<String>::new(), "a newer format is left alone");
+        assert!(newer_setup(&run), "the file says a newer tool");
+        let none = tempfile::tempdir().unwrap();
+        assert!(!newer_setup(none.path()), "no format file: an older tool's or none");
+    }
+
+    /// Every older `./dev` compares the stamp text as a whole, so this tool writes it byte for byte as they do (the format lives in its own
+    /// file): a stamp of the old code is what this tool wants, and so gives no restart.
+    #[test]
+    fn the_stamp_is_the_old_codes_text_and_a_stamp_of_the_old_code_gives_no_restart() {
+        let local = Backend::Local {
+            dir: "/c".into(),
+            size: "1G".into(),
+        };
+        let bases = [("SCCACHE_BASEDIRS".to_string(), "/w/a:/w/b".to_string())];
+        assert_eq!(start_stamp(&local, &bases), "bases=/w/a:/w/b\nprefix=\n");
+        let old_code_wrote = "bases=/w/a:/w/b\nprefix=\n";
+        assert!(!must_restart(true, Some(old_code_wrote), &start_stamp(&local, &bases)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_is_asked_again_right_before_the_stop_and_a_listener_with_children_is_busy() {
+        let r = running_on_another_folder(false);
+        let bin = r.bin.program().display().to_string();
+        // Ours when first asked, somebody else's when asked again (the port changed hands): never stopped.
+        let asked = std::cell::Cell::new(0u32);
+        let who = |_: u16| {
+            asked.set(asked.get() + 1);
+            Some(if asked.get() == 1 {
+                bin.clone()
+            } else {
+                "/usr/local/bin/other".to_string()
+            })
+        };
+        assert!(matches!(
+            go_with(&r, Install::OnDemand, &who, false),
+            Outcome::Ready(_) | Outcome::Off { .. }
+        ));
+        assert_eq!(calls(&r.bin), Vec::<String>::new(), "asked {} times", asked.get());
+        assert!(asked.get() >= 2, "the second question happens");
+        // A compile running through it (a child process of the listener) is busy whatever the counter says.
+        let r = running_on_another_folder(false);
+        let bin = r.bin.program().display().to_string();
+        assert!(matches!(go_with(&r, Install::OnDemand, &look_as(bin), true), Outcome::Ready(_)));
+        assert_eq!(calls(&r.bin), Vec::<String>::new(), "a listener with children is not stopped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port() {
+        // A real listener of this machine on a port the test holds: `nc -l` (no sccache, no real server, no cache).
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        drop(held);
+        let Ok(mut child) = std::process::Command::new("nc")
+            .args(["-l", "127.0.0.1", &port.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        else {
+            return;
+        };
+        let started = std::time::Instant::now();
+        // Not `listening()`: `nc -l` takes one connection and ends, and a probe by connect would be it.
+        while listener_pid(port).is_none() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::yield_now();
+        }
+        let command = listener_command(port);
+        let kids = listener_has_children(port);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(command.is_some_and(|c| c.contains("nc") && c.contains(&port.to_string())));
+        assert!(!kids, "nc has no child process");
     }
 
     #[test]
-    fn the_listener_is_ours_when_it_runs_our_binary_and_its_stats_are_read_for_the_request_count() {
-        let bin = Path::new("h/tools/sccache/0.20.1/sccache");
-        assert!(command_runs_binary("h/tools/sccache/0.20.1/sccache --start-server", bin));
-        assert!(
-            !command_runs_binary("h/tools/sccache/0.20.1/sccache-other", bin),
-            "a longer name is another program"
-        );
-        assert!(!command_runs_binary("usr/local/bin/sccache", bin));
+    fn the_listener_is_ours_when_it_runs_a_sccache_binary_of_the_tool_home_in_any_version_and_stats_give_the_request_count() {
+        let tools = Path::new("h/tools/sccache");
+        for ours in [
+            "h/tools/sccache/0.20.1/sccache",
+            "h/tools/sccache/0.19.0/sccache",
+            "h/tools/sccache/0.20.1/sccache --start-server",
+        ] {
+            assert!(is_our_program(ours, tools), "{ours}");
+        }
+        for other in [
+            "h/tools/sccache/0.20.1/sccache-other",
+            "h/tools/sccache/0.20.1/shim/sccache",
+            "h/tools/sccache-x/0.20.1/sccache",
+            "usr/local/bin/sccache",
+            "",
+        ] {
+            assert!(!is_our_program(other, tools), "{other}");
+        }
         assert_eq!(
             compile_requests("Compile requests                      12\nCache hits 3\n"),
             Some(12)

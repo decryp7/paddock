@@ -57,6 +57,8 @@ pub struct JobRecord {
     pub steps: Vec<StepResult>,
     /// When the record was written, RFC 3339 UTC.
     pub ended: String,
+    /// The numbers the job kept (`sccache-stats`: memory peak, `oom_kill`, cache hits), when it kept any.
+    pub metrics: Option<Value>,
 }
 
 /// What the record says about the job.
@@ -93,7 +95,7 @@ pub enum Lost {
 impl JobRecord {
     /// The record as JSON.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "version": VERSION,
             "job": self.job,
             "run": self.run,
@@ -101,7 +103,11 @@ impl JobRecord {
             "status": self.status,
             "steps": self.steps.iter().map(|s| json!({"name": s.name, "outcome": s.outcome})).collect::<Vec<_>>(),
             "ended": self.ended,
-        })
+        });
+        if let Some(m) = &self.metrics {
+            v["metrics"] = m.clone();
+        }
+        v
     }
 
     /// A record from its text; anything short of the whole shape is an error.
@@ -143,6 +149,7 @@ impl JobRecord {
             status: string("status")?,
             steps,
             ended: string("ended")?,
+            metrics: v.get("metrics").filter(|m| m.is_object()).cloned(),
         })
     }
 
@@ -428,6 +435,11 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             a.run, a.attempt
         )));
     }
+    // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
+    let metrics = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
     let record = JobRecord {
         job: a.job_name.clone(),
         run: a.run,
@@ -437,18 +449,10 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         ended: jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
             .to_string(),
+        metrics,
     };
     let file = a.dir.join(RECORD_FILE);
-    let mut json_record = record.to_json();
-    // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
-    if let Some(m) = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()))
-    {
-        json_record["metrics"] = m;
-    }
-    let text = serde_json::to_string(&json_record).map_err(|e| fail(e.to_string()))?;
+    let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
     std::fs::create_dir_all(&a.dir)
         .and_then(|()| std::fs::write(&file, text))
         .map_err(|e| fail(format!("{}: {e}", file.display())))?;
@@ -499,6 +503,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            metrics: None,
         }
     }
 
