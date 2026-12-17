@@ -145,7 +145,7 @@ fn no_doctest_row_is_planned_and_the_doctests_row_says_they_are_off() {
             })
             .unwrap_or_else(|| panic!("no doctests row: {planned:?}"));
         assert_eq!(reason, super::super::gates::DOCTESTS_OFF);
-        let rows = run_all(&planned, &Fake::default(), 2);
+        let rows = run_all(&planned, &Fake::default());
         let report = render("h", &rows);
         let row = report.data["gates"]
             .as_array()
@@ -868,7 +868,6 @@ fn a_failing_member_audit_fails_the_gate_and_a_missing_nextest_is_not_measured()
             fail: vec!["member-audits".into()],
             ..Fake::default()
         },
-        2,
     );
     let report = render("h", &rows);
     assert_eq!(report.exit, Exit::Findings, "{}", report.text);
@@ -890,12 +889,11 @@ fn a_failing_member_audit_fails_the_gate_and_a_missing_nextest_is_not_measured()
             no_tools: vec!["cargo-nextest".into()],
             ..Fake::default()
         },
-        2,
     );
     assert!(nm(&verdicts(&rows)["member-audits"]).is_some(), "not measured, never passed");
     assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
     // The positive control: with every gate green the row passes, so the two verdicts above come from the audit and not from the harness.
-    let rows = run_all(&planned, &Fake::default(), 2);
+    let rows = run_all(&planned, &Fake::default());
     assert!(passed(&verdicts(&rows)["member-audits"]));
 }
 
@@ -909,6 +907,6 @@ fn a_unreadable_conformance_line_makes_the_check_broken_not_passed() {
             .iter()
             .any(|p| matches!(p, Planned::Broken { id, .. } if id == "conformance"))
     );
-    let rows = run_all(&planned, &Fake::default(), 2);
+    let rows = run_all(&planned, &Fake::default());
     assert_eq!(render("h", &rows).exit, Exit::CheckBroken);
 }

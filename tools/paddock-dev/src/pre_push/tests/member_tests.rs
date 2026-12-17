@@ -321,7 +321,6 @@ fn a_failing_test_fails_the_gate_and_a_missing_nextest_is_not_measured() {
             fail: vec!["tests crates".into()],
             ..Fake::default()
         },
-        2,
     );
     let report = render("h", &rows);
     assert_eq!(report.exit, Exit::Findings, "{}", report.text);
@@ -332,11 +331,10 @@ fn a_failing_test_fails_the_gate_and_a_missing_nextest_is_not_measured() {
             no_tools: vec!["cargo-nextest".into()],
             ..Fake::default()
         },
-        2,
     );
     assert!(nm(&verdicts(&rows)["tests crates"]).is_some());
     // The positive control: with every row green it passes, so the verdicts above come from the row.
-    let rows = run_all(&planned, &Fake::default(), 2);
+    let rows = run_all(&planned, &Fake::default());
     assert!(passed(&verdicts(&rows)["tests crates"]));
 }
 

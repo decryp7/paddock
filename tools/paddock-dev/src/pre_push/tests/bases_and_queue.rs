@@ -349,7 +349,7 @@ fn a_row_over_its_own_cap_is_still_not_measured() {
         cut_short: vec!["clippy a".into()],
         ..Fake::default()
     };
-    let rows = run_all(&planned, &fake, 1);
+    let rows = run_all(&planned, &fake);
     let v = verdicts(&rows);
     let Some((reason, _)) = nm(&v["clippy a"]) else {
         panic!("{:?}", v["clippy a"])
@@ -367,7 +367,6 @@ fn an_environment_not_ready_ends_the_run_with_exit_6_not_7() {
     let rows = run_all(
         &planned.into_iter().filter(|p| !matches!(p, Planned::Run(_))).collect::<Vec<_>>(),
         &Fake::default(),
-        1,
     );
     let report = render("h", &rows);
     assert_eq!(report.exit, Exit::NotMeasured, "{}", report.text);

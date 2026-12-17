@@ -154,7 +154,6 @@ fn an_inactive_apps_windows_clippy_runs_when_the_push_reaches_the_app() {
             fail: vec!["clippy-windows apps/dyno".into()],
             ..Fake::default()
         },
-        2,
     );
     assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
     // The row is part of the fast set the train runs first, and of the sync-member rows.
@@ -191,7 +190,6 @@ fn an_inactive_apps_host_clippy_runs_when_the_push_reaches_the_app() {
             fail: vec!["clippy apps/dyno".into()],
             ..Fake::default()
         },
-        2,
     );
     assert_eq!(rows.iter().filter(|(_, r)| r.kind() == Kind::Failed).count(), 1, "{rows:?}");
     // Positive control: a push that reaches no inactive app plans no host Clippy for it.
@@ -239,7 +237,7 @@ fn an_inactive_app_the_push_does_not_reach_skips_the_windows_row_and_an_unplanne
 #[test]
 fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
     let planned = plan_gates(&plan(), &change(FILES), &off(&["dyno", "pitwall", "debrief"]));
-    let rows = run_all(&planned, &Fake::default(), 2);
+    let rows = run_all(&planned, &Fake::default());
     let n = rows.iter().filter(|(_, r)| r.reason().starts_with(&inactive_label())).count();
     // fmt of apps/dyno and apps/pitwall (their host and Windows Clippy run, decisions 229 and 218), Pitwall's scripts and deny, and the
     // member gate's host tests of both.
@@ -264,6 +262,6 @@ fn the_summary_counts_inactive_rows_apart_and_never_as_passed() {
     let (_, run) = super::super::outcome::fold(&only, &test_subject());
     assert!(!super::super::outcome::leaves_record(&run), "{run:?}");
     // Positive control: with every app active nothing is counted inactive.
-    let all = run_all(&plan_gates(&plan(), &change(FILES), &facts()), &Fake::default(), 2);
+    let all = run_all(&plan_gates(&plan(), &change(FILES), &facts()), &Fake::default());
     assert_eq!(render("h", &all).data["inactive"], json!(0));
 }

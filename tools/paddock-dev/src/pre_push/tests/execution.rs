@@ -11,7 +11,6 @@ fn a_failed_row_names_its_cause_and_its_log_in_the_json() {
             fail: vec!["fmt crates".into()],
             ..Fake::default()
         },
-        2,
     );
     let report = render("h", &rows);
     let gates = report.data["gates"].as_array().expect("gates");
@@ -34,7 +33,6 @@ fn a_failure_is_one_line_with_the_cause_the_next_step_and_the_rerun_command() {
             fail: vec!["fmt crates".into()],
             ..Fake::default()
         },
-        2,
     );
     let report = render("h", &rows);
     assert_eq!(report.exit, Exit::Findings);
@@ -57,7 +55,6 @@ fn a_failure_is_one_line_with_the_cause_the_next_step_and_the_rerun_command() {
             fail: vec!["fmt crates".into()],
             ..Fake::default()
         },
-        2,
     );
     assert_eq!(render("h", &rows).exit, Exit::Findings);
 }
@@ -66,7 +63,7 @@ fn a_failure_is_one_line_with_the_cause_the_next_step_and_the_rerun_command() {
 fn everything_green_exits_zero_and_cheap_gates_start_first() {
     let planned = plan_gates(&plan(), &change(&["crates/a.rs"]), &facts());
     let fake = Fake::default();
-    let rows = run_all(&planned, &fake, 1);
+    let rows = run_all(&planned, &fake);
     assert_eq!(render("h", &rows).exit, Exit::Ok);
     let ran = fake.ran.lock().unwrap().clone();
     let first_clippy = ran.iter().position(|r| r.starts_with("clippy")).unwrap();
@@ -145,7 +142,6 @@ fn a_gate_that_cannot_start_is_not_measured_never_passed() {
             unstartable: vec!["fmt crates".into()],
             ..Fake::default()
         },
-        2,
     );
     assert!(matches!(nm(&verdicts(&rows)["fmt crates"]), Some((reason, _)) if reason.contains("not installed")));
     assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
@@ -157,7 +153,7 @@ fn a_crashed_runner_and_a_row_that_never_ran_are_not_measured() {
         panics: vec!["fmt crates".into()],
         ..Fake::default()
     };
-    let rows = run_all(&crates_gates(), &fake, 2);
+    let rows = run_all(&crates_gates(), &fake);
     let v = verdicts(&rows);
     assert!(matches!(nm(&v["fmt crates"]), Some((reason, _)) if reason.contains("crashed")));
     assert!(passed(&v["lockfile apps/dyno"]), "the other gates still ran");
@@ -185,7 +181,6 @@ fn a_timeout_is_not_measured_and_does_not_tell_you_to_fix_lints() {
             cut_short: vec!["clippy crates".into()],
             ..Fake::default()
         },
-        2,
     );
     let Some((reason, next)) = nm(&verdicts(&rows)["clippy crates"]) else {
         panic!("{rows:?}")
@@ -244,7 +239,6 @@ fn pitwalls_deny_needs_cargo_deny_and_an_empty_script_list_is_a_broken_check() {
             no_tools: vec!["cargo-deny".into()],
             ..Fake::default()
         },
-        2,
     );
     assert!(matches!(nm(&verdicts(&rows)["pitwall-deny (licences, bans, sources)"]), Some((reason, _)) if reason.contains("cargo-deny")));
     let mut f = facts();
@@ -260,7 +254,7 @@ fn pitwalls_deny_needs_cargo_deny_and_an_empty_script_list_is_a_broken_check() {
 
 #[test]
 fn the_table_names_what_ci_runs_that_this_gate_does_not() {
-    let report = render("h", &run_all(&crates_gates(), &Fake::default(), 2));
+    let report = render("h", &run_all(&crates_gates(), &Fake::default()));
     for what in [
         "hakari",
         "machete",
@@ -287,7 +281,6 @@ fn a_named_not_measured_gate_may_pass_and_the_use_is_logged() {
             no_tools: vec!["cargo-xwin".into()],
             ..Fake::default()
         },
-        2,
     );
     assert_eq!(render("h", &rows).exit, Exit::NotMeasured);
     // A name that is not the gate's accepts nothing.

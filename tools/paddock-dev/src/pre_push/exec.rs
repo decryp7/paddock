@@ -2740,8 +2740,6 @@ exit $rc
             }
         }
 
-        /// The build folder travels as cargo configuration: a `CARGO_TARGET_DIR` in the caller's environment never reaches the
-        /// gate (sccache would hash it), and the wrapper's variables reach a compiling gate only when the wrapper is on.
         /// A heavy row gets no job, thread or worker number from us (user decisions 605 to 607, 652): its tools use their own defaults. A
         /// variable the caller set passes through as it is.
         #[test]
@@ -2774,6 +2772,8 @@ exit $rc
             );
         }
 
+        /// The build folder travels as cargo configuration: a `CARGO_TARGET_DIR` in the caller's environment never reaches the
+        /// gate (sccache would hash it), and the wrapper's variables reach a compiling gate only when the wrapper is on.
         #[test]
         fn a_cargo_gate_never_gets_the_build_folder_as_a_variable_and_compiles_through_the_wrapper_when_there_is_one() {
             let d = tempfile::tempdir().unwrap();

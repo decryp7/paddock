@@ -53,7 +53,7 @@ fn a_red_static_row_leaves_every_heavy_row_unstarted() {
             fail: vec![red.into()],
             ..Fake::default()
         };
-        let rows = verdicts(&run_all(&planned, &fake, 3));
+        let rows = verdicts(&run_all(&planned, &fake));
         assert_eq!(rows[red].kind(), Kind::Failed, "{red}");
         let ran = fake.ran.lock().unwrap().clone();
         for h in heavy_ids(&planned) {
@@ -73,7 +73,7 @@ fn a_red_static_row_leaves_every_heavy_row_unstarted() {
 fn with_every_static_row_green_the_heavy_rows_run() {
     let planned = crates_gates();
     let fake = Fake::default();
-    let rows = verdicts(&run_all(&planned, &fake, 3));
+    let rows = verdicts(&run_all(&planned, &fake));
     let ran = fake.ran.lock().unwrap().clone();
     let heavy = heavy_ids(&planned);
     assert!(!heavy.is_empty());
@@ -91,7 +91,7 @@ fn a_static_row_that_could_not_look_does_not_hold_the_heavy_rows_back() {
         unstartable: vec!["conformance".into()],
         ..Fake::default()
     };
-    let rows = verdicts(&run_all(&planned, &fake, 3));
+    let rows = verdicts(&run_all(&planned, &fake));
     assert_eq!(rows["conformance"].kind(), Kind::NotMeasured);
     let ran = fake.ran.lock().unwrap().clone();
     assert!(ran.iter().any(|r| r.starts_with("clippy ")), "{ran:?}");
@@ -153,7 +153,7 @@ fn no_heavy_row_starts_before_the_last_static_row_has_ended() {
         changed: Condvar::new(),
         violations: Mutex::new(Vec::new()),
     };
-    let rows = verdicts(&run_all(&planned, &b, 6));
+    let rows = verdicts(&run_all(&planned, &b));
     assert_eq!(*b.violations.lock().unwrap(), Vec::<String>::new());
     assert!(
         heavy_ids(&planned).iter().all(|h| passed(&rows[h])),
@@ -166,7 +166,7 @@ fn no_heavy_row_starts_before_the_last_static_row_has_ended() {
 fn one_worker_runs_the_static_rows_and_then_the_heavy_rows() {
     let planned = crates_gates();
     let fake = Fake::default();
-    let rows = verdicts(&run_all(&planned, &fake, 1));
+    let rows = verdicts(&run_all(&planned, &fake));
     let ran = fake.ran.lock().unwrap().clone();
     let last_static = ran.iter().rposition(|r| crate::gate_rows::is_static_first(r)).unwrap();
     let first_heavy = ran.iter().position(|r| heavy_ids(&planned).contains(r)).unwrap();
