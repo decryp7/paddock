@@ -53,6 +53,7 @@ fn facts() -> Facts {
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),
     }
 }
 
