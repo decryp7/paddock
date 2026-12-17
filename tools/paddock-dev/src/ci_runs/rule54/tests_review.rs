@@ -374,8 +374,20 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
         judge(&read_with("success", &["bundle (macos-latest)"]), &t, false, &register(), TODAY),
         Verdict::Green
     );
-    // An app with no `gates` input always runs them, so they are always asked.
-    let demo = real_target("shell-demo");
+    // Since decision 509 the demos take `gates`: gates off asks only the installers.
+    assert_eq!(
+        judge(
+            &read_with("success", &["bundle (macos-latest)"]),
+            &real_target("shell-demo"),
+            false,
+            &register(),
+            TODAY
+        ),
+        Verdict::Green
+    );
+    // An app with no `gates` input always runs them, so they are always asked (the demo's proof on a workflow without the input).
+    let mut demo = real_target("shell-demo");
+    demo.takes_gates = false;
     assert!(matches!(
         judge(&read_with("success", &["bundle (macos-latest)"]), &demo, false, &register(), TODAY),
         Verdict::NotMeasured(_)
