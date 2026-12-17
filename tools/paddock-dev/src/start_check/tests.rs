@@ -365,9 +365,7 @@ fn worktree_ready_never_runs_a_start_entry() {
 // ---- the real machine's looks, against stand-ins on 127.0.0.1 and invented environments ----
 
 mod real {
-    use super::super::world::{
-        Real, actions_cache_seen, ci_server_seen, own_network_seen, results_service_seen, store_answers, store_round_trip,
-    };
+    use super::super::world::{Real, actions_cache_seen, ci_server_seen, own_network_seen, results_service_seen, store_answers};
     use super::*;
     use crate::health::{Reach, Reacher};
     use std::collections::HashMap;
