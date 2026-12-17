@@ -80,6 +80,7 @@ pub mod curl_config;
 pub mod deny_policy;
 pub mod disk;
 pub mod escape_ci;
+pub mod fan_out;
 pub mod full_tree;
 pub mod gate_rows;
 pub mod gates;
@@ -169,7 +170,6 @@ pub mod safe_remove;
 // Private: its parts are `pub(crate)`, and `run` is re-exported below.
 mod cli;
 // Unix only: it starts the helper through a POSIX shell, and every test that uses it is `#[cfg(unix)]`.
-pub mod fan_out;
 #[cfg(all(test, unix))]
 mod test_sleeper;
 

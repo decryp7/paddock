@@ -25,10 +25,10 @@ os-watch = { max-threads = 1 }
 # test build cost class" (a fresh build folder, no sccache, Mac mini of 14 cores at a 1-minute load of 7 to 20): the plugin fixture's
 # `cargo build -p paddock-plugin-test` 40.7 s, every test that needs it waiting 39.6 to 41.0 s on that one build (CI run 9371: stopped at 60.0 s
 # on try 1, 37 to 46 s on try 2 over the first try's work, so a cold CI build is about 100 s); the other builds in the class (a one-file
-# crate, the CLI's tiny project) 0.4 to 1.2 s. 300 s is 7x the local cold time and 3x the CI one.
+# crate, the CLI's tiny project) 0.4 to 1.2 s. 600 s is 15x the local cold time and 6x the CI one, and over the ci profile's 300 s (a build class has room above the profile).
 [[profile.default.overrides]]
 filter = 'test(/(^|::)build_[^:]*$/)'
-slow-timeout = { period = "60s", terminate-after = 5 }
+slow-timeout = { period = "60s", terminate-after = 10 }
 
 # waiver: a real browser's start is judged on its run state and may wait up to 120 s of CPU (see the ci profile's waiver below); two
 # minutes in total would stop it first, so the default profile gives it 180 s.
