@@ -788,14 +788,22 @@ mod tests {
         let shim = f.root.join(SHIM_PATH);
         std::fs::write(&shim, SHIM).unwrap();
         let edit = "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/x.rs\"}}\n";
-        assert_eq!(shim_with_args(&f, &shim, &f.root, None, edit, &["post-edit-rustfmt"]), "", "not installed: no deny, exit 0");
+        assert_eq!(
+            shim_with_args(&f, &shim, &f.root, None, edit, &["post-edit-rustfmt"]),
+            "",
+            "not installed: no deny, exit 0"
+        );
         install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
         builtin_binary(&common_hooks(&f)).install().unwrap();
         assert_eq!(
             shim_with_args(&f, &shim, &f.root, None, "INPUT\n", &["post-edit-rustfmt"]),
             "args: hook post-edit-rustfmt <INPUT>\n"
         );
-        assert_eq!(shim_without_path(&f, &shim, &f.root, None, "INPUT\n"), "args: hook pre-tool-use <INPUT>\n", "no argument: the guard");
+        assert_eq!(
+            shim_without_path(&f, &shim, &f.root, None, "INPUT\n"),
+            "args: hook pre-tool-use <INPUT>\n",
+            "no argument: the guard"
+        );
     }
 
     #[cfg(unix)]
@@ -961,8 +969,14 @@ mod tests {
         let hook = &entries[0]["hooks"][0];
         assert_eq!(hook["type"], "command");
         let command = hook["command"].as_str().unwrap();
-        assert!(command.contains("$CLAUDE_PROJECT_DIR") && command.ends_with(&format!("{SHIM_PATH} post-edit-rustfmt")), "{command}");
-        assert!(hook["timeout"].as_u64().is_some_and(|t| t > 0), "a hang detector, so a stuck rustfmt never holds the edit");
+        assert!(
+            command.contains("$CLAUDE_PROJECT_DIR") && command.ends_with(&format!("{SHIM_PATH} post-edit-rustfmt")),
+            "{command}"
+        );
+        assert!(
+            hook["timeout"].as_u64().is_some_and(|t| t > 0),
+            "a hang detector, so a stuck rustfmt never holds the edit"
+        );
     }
 
     #[test]
