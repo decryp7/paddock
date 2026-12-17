@@ -3495,6 +3495,7 @@ mod tests {
     fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children() {
         // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache. It needs `lsof` and `ps`, which
         // the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
+        // conformance: real-scan — the test asks `lsof` about its own held port on a private port; no worktree scan, nothing of the machine's
         if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
             paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
         }
