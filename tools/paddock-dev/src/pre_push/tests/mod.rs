@@ -595,6 +595,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         children_queue: false,
         reads_not_measured: false,
         flaky: None,
+        remote: None,
     })
 }
 

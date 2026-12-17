@@ -9,9 +9,39 @@ use super::budget::Timing;
 use super::exec::{Row, RunDetail};
 use std::collections::BTreeMap;
 
+/// Where a row ran (user decision 481a): on this machine, or as a row of a remote gate job (the run id).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Place {
+    /// On this machine, through the throttle.
+    #[default]
+    Local,
+    /// In the gate job of this run on an idle CI runner.
+    Remote(u64),
+}
+
+impl Place {
+    /// The `where` column.
+    pub fn word(&self) -> &'static str {
+        match self {
+            Place::Local => "local",
+            Place::Remote(_) => "remote",
+        }
+    }
+
+    /// The `run` column: the run id of a remote row, `-` for a local one.
+    pub fn run(&self) -> String {
+        match self {
+            Place::Local => "-".to_string(),
+            Place::Remote(r) => r.to_string(),
+        }
+    }
+}
+
 /// One line of the table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Line {
+    /// Where it ran.
+    pub place: Place,
     /// The row id.
     pub id: String,
     /// Seconds queued for the heavy slot; `None` for a row that did not go through `heavy`.
@@ -34,6 +64,7 @@ pub fn lines_of(rows: &[(String, Row)], timings: &BTreeMap<String, Timing>, conc
             let concurrent = *concurrency.get(id)?;
             let t = timings.get(id);
             Some(Line {
+                place: Place::Local,
                 id: id.clone(),
                 queued: t.map(|t| t.queued),
                 ran: t.map_or(row.secs, |t| t.ran),
@@ -50,22 +81,36 @@ pub fn table(lines: &[Line], limit: usize) -> Option<String> {
     }
     let width = lines.iter().map(|l| l.id.len()).max().unwrap_or(0).max(3);
     let mut out = format!(
-        "Row timings (seconds; queued = waiting for a heavy slot beside other agents' gates, never run time; concurrent = heavy steps of this push in flight when the row started, at most {limit})\n{:<width$}  {:>8}  {:>8}  {:>10}\n",
-        "row", "queued", "run", "concurrent"
+        "Row timings (seconds; queued = waiting for a heavy slot beside other agents' gates, never run time; concurrent = heavy steps of this push in flight when the row started, at most {limit})\n{:<width$}  {:>8}  {:>8}  {:>10}  {:<6}  {}\n",
+        "row", "queued", "run", "concurrent", "where", "run id"
     );
     for l in lines {
         let queued = l.queued.map_or("-".to_string(), |q| format!("{q:.1}"));
-        out.push_str(&format!("{:<width$}  {queued:>8}  {:>8.1}  {:>10}\n", l.id, l.ran, l.concurrent));
+        out.push_str(&format!(
+            "{:<width$}  {queued:>8}  {:>8.1}  {:>10}  {:<6}  {}\n",
+            l.id,
+            l.ran,
+            l.concurrent,
+            l.place.word(),
+            l.place.run()
+        ));
     }
     Some(out)
 }
 
 /// The tab-separated record written to `row-timings.tsv` in the run's log folder (a header line, then one line per row).
 pub fn tsv(lines: &[Line]) -> String {
-    let mut out = String::from("row\tqueued_s\trun_s\tconcurrent_heavy\n");
+    let mut out = String::from("row\tqueued_s\trun_s\tconcurrent_heavy\twhere\trun\n");
     for l in lines {
         let queued = l.queued.map_or("-".to_string(), |q| format!("{q:.1}"));
-        out.push_str(&format!("{}\t{queued}\t{:.1}\t{}\n", l.id.replace('\t', " "), l.ran, l.concurrent));
+        out.push_str(&format!(
+            "{}\t{queued}\t{:.1}\t{}\t{}\t{}\n",
+            l.id.replace('\t', " "),
+            l.ran,
+            l.concurrent,
+            l.place.word(),
+            l.place.run()
+        ));
     }
     out
 }
@@ -77,12 +122,14 @@ mod tests {
     fn sample() -> Vec<Line> {
         vec![
             Line {
+                place: Place::Local,
                 id: "fmt crates".into(),
                 queued: None,
                 ran: 2.2,
                 concurrent: 0,
             },
             Line {
+                place: Place::Remote(9876),
                 id: "tests tools/paddock-dev".into(),
                 queued: Some(297.7),
                 ran: 340.4,
@@ -109,8 +156,8 @@ mod tests {
     fn the_tsv_has_a_header_and_one_line_per_row() {
         let t = tsv(&sample());
         let rows: Vec<&str> = t.lines().collect();
-        assert_eq!(rows[0], "row\tqueued_s\trun_s\tconcurrent_heavy");
-        assert_eq!(rows[1], "fmt crates\t-\t2.2\t0");
-        assert_eq!(rows[2], "tests tools/paddock-dev\t297.7\t340.4\t1");
+        assert_eq!(rows[0], "row\tqueued_s\trun_s\tconcurrent_heavy\twhere\trun");
+        assert_eq!(rows[1], "fmt crates\t-\t2.2\t0\tlocal\t-");
+        assert_eq!(rows[2], "tests tools/paddock-dev\t297.7\t340.4\t1\tremote\t9876");
     }
 }

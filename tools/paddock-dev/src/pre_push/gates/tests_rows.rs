@@ -12,11 +12,19 @@ use std::collections::BTreeSet;
 /// `docs/test-cache.toml` has recorded two clean shadow runs; until then every package runs and the passes are recorded (shadow). The build
 /// folder goes in as cargo configuration (`--build-dir`), never as `CARGO_TARGET_DIR` (sccache hashes it).
 pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<String> {
+    let dir = (facts.target_dir.is_some() || facts.kept_targets.is_some()).then(|| build_dir(facts, ws, None));
+    test_cache_command(ws, dir.as_deref(), facts.nextest_config.get(ws).map(String::as_str), filter)
+}
+
+/// The one builder of the `ci test-cache run` arguments of a host-test row, from plain values: the local rows reach it through
+/// [`test_cache_args`] and the remote gate job (`ci gate-run`) calls it with the CI runner's own values (no build folder; the app's
+/// `nextestConfig`, repository-relative), so a remote row runs the command a local one does (ER-22, ER-49).
+pub fn test_cache_command(ws: &str, build_dir: Option<&str>, nextest_config: Option<&str>, filter: &str) -> Vec<String> {
     let mut args = strs(&["ci", "test-cache", "run", "--workspace", ws]);
-    if facts.target_dir.is_some() || facts.kept_targets.is_some() {
-        args.extend(["--build-dir".to_string(), build_dir(facts, ws, None)]);
+    if let Some(dir) = build_dir {
+        args.extend(["--build-dir".to_string(), dir.to_string()]);
     }
-    if let Some(cfg) = facts.nextest_config.get(ws) {
+    if let Some(cfg) = nextest_config {
         let up = "../".repeat(ws.split('/').filter(|p| !p.is_empty()).count());
         args.extend(["--nextest-config".to_string(), format!("{up}{cfg}")]);
     }
@@ -24,6 +32,23 @@ pub(super) fn test_cache_args(ws: &str, facts: &Facts, filter: &str) -> Vec<Stri
         args.extend(["--filter".to_string(), filter.to_string()]);
     }
     args
+}
+
+/// `args` (a [`test_cache_args`] list) with its `--filter` set to `filter` (added when there is none, removed when `filter` is empty).
+pub fn with_filter(args: &[String], filter: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--filter" {
+            it.next();
+        } else {
+            out.push(a.clone());
+        }
+    }
+    if !filter.trim().is_empty() {
+        out.extend(["--filter".to_string(), filter.to_string()]);
+    }
+    out
 }
 
 /// The tests of `ws` its host run selects: the plan's reached packages as CI's member run narrows them ([`Facts::test_filters`]).
@@ -45,6 +70,10 @@ pub(super) fn tests_gate(id: String, ws: &str, facts: &Facts, filter: &str, next
     g.build_dir = Some(build_dir(facts, ws, None));
     // The row's tests may record that they could not look (`paddock_testkit::not_measured`); the executor reads the file after the run.
     g.reads_not_measured = true;
+    g.remote = Some(Box::new(super::RemoteInfo {
+        workspace: ws.to_string(),
+        filter: filter.to_string(),
+    }));
     g.flaky = Some(Box::new(super::super::flaky::Grading {
         workspace: ws.to_string(),
         reach: facts.flaky_reach.clone(),
