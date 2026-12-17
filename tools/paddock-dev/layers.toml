@@ -111,6 +111,7 @@ modules = [
     "known_copies",
     "lessons_driver",
     "lists_driver",
+    "merge_drivers",
     "os_placement",
     "plan",
     "plan_ci",

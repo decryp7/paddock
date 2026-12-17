@@ -55,6 +55,7 @@ impl From<GitError> for String {
 }
 
 /// What a git run produced, whatever its status.
+#[derive(Debug)]
 pub struct Out {
     /// Exit status 0.
     pub ok: bool,
@@ -85,15 +86,7 @@ pub const LISTS_DRIVER_KEY: &str = "merge.lists.driver";
 pub fn merge_tree_args(exe: Option<&str>, a: &str, b: &str, flags: &[&str]) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if let Some(exe) = exe {
-        let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
-        args.extend([
-            "-c".to_string(),
-            format!("{LESSONS_DRIVER_KEY}={quoted} merge lessons-driver %O %A %B"),
-            "-c".to_string(),
-            format!("{APPEND_DRIVER_KEY}={quoted} merge append-driver %O %A %B %P"),
-            "-c".to_string(),
-            format!("{LISTS_DRIVER_KEY}={quoted} merge lists-driver %O %A %B %P"),
-        ]);
+        args.extend(crate::merge_drivers::config_args(exe));
     }
     args.extend(["--attr-source", a, "merge-tree"].map(String::from));
     args.extend(flags.iter().map(|f| f.to_string()));

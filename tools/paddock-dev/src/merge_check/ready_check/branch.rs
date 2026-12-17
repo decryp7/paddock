@@ -130,8 +130,7 @@ pub(super) fn rule54_of(cx: &Cx, name: &str, sha: &str, verdict: Verdict) -> (Ve
 
 /// The merge and the rows, in the lane at `root` that `git` reads.
 pub(super) fn merged_and_checked(cx: &Cx, root: &Path, git: &Git, sha: &str) -> Verdict {
-    let args: Vec<&str> = IDENT.iter().copied().chain(["merge", "--no-commit", "--no-ff", sha]).collect();
-    let merged = match git.output(&args) {
+    let merged = match crate::merge_drivers::merge_no_commit(git, root, crate::git::driver_exe().as_deref(), &IDENT, sha) {
         Ok(m) => m,
         Err(e) => return not_measured(format!("git merge did not run: {e}")),
     };

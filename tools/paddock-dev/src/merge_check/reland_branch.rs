@@ -157,7 +157,12 @@ pub fn command(root: Option<&Path>, member: &str, base: &str) -> Result<Report, 
         known: Vec::new(),
         extra: Vec::new(),
     };
+    let drivers = crate::merge_drivers::merge_prefix(&root, crate::git::driver_exe().as_deref()).map_err(|e| {
+        undo("merge");
+        step(e, "nothing was merged; add the driver to merge_drivers::DRIVERS")
+    })?;
     let mut maker = MergeMaker {
+        drivers,
         git: |args: &[&str]| run(args),
         member_sha: tip.clone(),
         how: MessageArg::Inline,

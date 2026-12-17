@@ -4712,3 +4712,24 @@ between both halves; the Linux idle share across a day.
 
 - **Notes:** the member gate keeps the classes (unchanged). Raw logs are in the builder's scratchpad, not the repository. The classes
   come back in a push that touches a planner, graph or manifest input (`reaches_whole_tree`).
+
+### 2026-12-17, merges with the one driver function (fix/one-merge-path, user decision 513)
+
+- **Commit:** this branch on base 397be9cfa9; `tools/paddock-dev/src/merge_drivers.rs` is the one definition of the drivers.
+- **Machine:** Mac mini, macOS 27.2 (this host); counts, not times, so load does not matter.
+- **Method:** the 1,045 merges on origin/main since 2026-12-01 of the bottleneck study (scripts `an*.py`, `replay2.sh`, `replay*.tsv` in its scratch folder) were
+  replayed with `git merge-tree --write-tree` in a scratch bare repository, attributes of `02b19d11d5` (train bt), the drivers passed as `-c merge.<name>.driver`
+  by the `-c` pairs of `merge_drivers::config_args` (identical text to what `replay2.sh` passes; the binary is this branch's build).
+  Ready-check conflicts: the `conflict:` lines of the ready-check logs of trains bn to bt (39 branch verdicts).
+
+  | Measure | Count |
+  |---|---|
+  | Merges that conflicted with no driver | 150 of 1,045 |
+  | Merges that conflict with the one function (today's attributes) | 78 (72 removed, 48% of the 150) |
+  | Of the 78: removed by the one function beyond the study's "drivers live" figure | 0 (the study's 78 already assumed every driver configured) |
+  | Ready-check verdicts of bn to bt naming a driver-covered file in `conflict:` | 6 of 39 (`conformance/paddock.ci.json` 12 mentions in 39 verdicts counted per path, `README.md` 7, `tooling-files.json` 6, `index.mjs` 6) |
+  | Those verdicts with no other conflicted file | 0 of 39 |
+
+- **Notes:** the gain of the change is that ready-check, `merge member` and the queue now merge as the replay does, instead of as a clone that never ran
+  `./dev hooks install`; the 78 left are real code and registration lists (B3 to B5 of the study). Not measured: ready-check itself over the 39 branches
+  (the branches are gone or moved); the claim that the missing driver caused `append_merge` red in trains bt and bu (see the commit body).
