@@ -43,24 +43,11 @@ pub fn run_waited_cancellable(
 /// `None` when the start time could not be read), taken before the child can be reaped. A watcher of the run (a hang detector)
 /// reads the tree's CPU time through it and ends the tree through [`crate::kill_tree`], never by a bare pid (rule 53).
 pub fn run_waited_noting(
-    cmd: Command,
-    timeout: Duration,
-    sink: Sink,
-    cancel: &AtomicBool,
-    note: &dyn Fn(Option<ProcessId>),
-) -> Result<(Outcome, bool), RunError> {
-    run_waited_noting_lowered(cmd, timeout, sink, cancel, note, false)
-}
-
-/// [`run_waited_noting`], with `lowered`: the child's priority is lowered right after its start ([`crate::lower_spawned`]; Windows
-/// needs [`crate::lower_priority`] on the command), and what it starts inherits it.
-pub fn run_waited_noting_lowered(
     mut cmd: Command,
     timeout: Duration,
     sink: Sink,
     cancel: &AtomicBool,
     note: &dyn Fn(Option<ProcessId>),
-    lowered: bool,
 ) -> Result<(Outcome, bool), RunError> {
     let name = program_name(&cmd);
     cmd.stdin(Stdio::null());
@@ -77,9 +64,6 @@ pub fn run_waited_noting_lowered(
         std::io::ErrorKind::PermissionDenied => RunError::PermissionDenied(name.clone()),
         _ => RunError::Spawn(name.clone(), e),
     })?;
-    if lowered {
-        crate::sys::lower_child(&child);
-    }
     // Taken before the waiter can reap the child, so a timeout ends this tree and never a successor of its pid.
     let root = ProcessId::of(child.id());
     note(root);

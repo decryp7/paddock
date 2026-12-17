@@ -143,29 +143,25 @@ mod unix {
     /// between its start and this call; for work that lasts at least milliseconds that is harmless. True when the child
     /// is at that level or lower afterwards.
     pub fn lower_child(child: &std::process::Child) -> bool {
-        lower_pid(child.id(), LOWERED_NICE)
-    }
-
-    /// [`lower_child`] to the level `nice`, for a pid the caller has just confirmed by identity (see [`crate::lower_process`]).
-    pub fn lower_pid(pid: u32, nice: i32) -> bool {
+        let pid = child.id();
         // SAFETY: getpriority takes two integers and has no memory effects.
-        if unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) } >= nice {
+        if unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) } >= LOWERED_NICE {
             return true;
         }
-        // SAFETY: setpriority takes plain integers and has no memory effects; it only changes the priority of the process named.
-        let main = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, nice) == 0 };
+        // SAFETY: setpriority takes plain integers and has no memory effects; it only changes our own child's priority.
+        let main = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid, LOWERED_NICE) == 0 };
         // Linux nice values are per thread: the threads the child already started are lowered too (the ones it starts
         // later inherit from the thread that starts them).
         #[cfg(target_os = "linux")]
         if main {
-            lower_other_threads(pid, nice);
+            lower_other_threads(pid);
         }
         main
     }
 
     /// Lowers every thread of `pid` but the main one (Linux).
     #[cfg(target_os = "linux")]
-    pub fn lower_other_threads(pid: u32, nice: i32) {
+    pub fn lower_other_threads(pid: u32) {
         let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
             return;
         };
@@ -175,12 +171,12 @@ mod unix {
             .filter(|tid| *tid != pid)
         {
             // SAFETY: as above; a thread that ended meanwhile makes it fail with ESRCH.
-            unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) };
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, LOWERED_NICE) };
         }
     }
 
     /// The niceness of a lowered child.
-    pub const LOWERED_NICE: i32 = crate::command::LOWERED_NICE;
+    pub const LOWERED_NICE: i32 = 10;
 
     /// The niceness of this process (tests).
     #[cfg(test)]
@@ -829,12 +825,6 @@ pub fn lower_child(_child: &std::process::Child) -> bool {
     true
 }
 
-/// Windows has no nice value to set after the start.
-#[cfg(not(unix))]
-pub fn lower_pid(_pid: u32, _nice: i32) -> bool {
-    false
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -853,7 +843,7 @@ mod tests {
             let _ = done_rx.recv();
         });
         let tid = tid_rx.recv().unwrap();
-        lower_other_threads(std::process::id(), LOWERED_NICE);
+        lower_other_threads(std::process::id());
         // SAFETY: getpriority takes two integers and has no memory effects.
         let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t) };
         done_tx.send(()).unwrap();

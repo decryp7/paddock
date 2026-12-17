@@ -27,7 +27,7 @@
 //! **Parallelism and cost (ER-20, ER-48).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one stable checkout and one
 //! `check --pre-push`, which runs one heavy row at a time (`PADDOCK_HEAVY_AT_ONCE=1`, [`super::static_rows`]): steps do not queue
 //! (user decision 584), so four lanes of several rows each would start them all at once. The lanes bound the checkouts and merges in
-//! flight; the CPU is bounded by one row per lane, each at nice 10 with its fixed threads. The refs and the base are read once for all
+//! flight; the CPU is bounded by one row per lane, each with its fixed threads. The refs and the base are read once for all
 //! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
 mod branch;

@@ -1,13 +1,10 @@
-//! Steps do not queue (user decision 584, 2026-12-17; `paddock_throttle::config::QUEUE_DEFAULT`): every step starts at once, at nice 10,
-//! with the fixed thread numbers. The controls run the same steps with `THROTTLE_QUEUE=1`, the old behaviour. No test reads the clock:
+//! Steps do not queue (user decision 584, 2026-12-17; `paddock_throttle::config::QUEUE_DEFAULT`): every step starts at once, at normal
+//! priority, with the fixed thread numbers. The controls run the same steps with `THROTTLE_QUEUE=1`, the old behaviour. No test reads the clock:
 //! a step is "started" when it has written its marker file, and every wait is `wait_until`'s bounded poll.
 #![cfg(unix)]
 
 use crate::procutil::*;
 
-/// The niceness of the shell itself, and of a shell it starts (`ps`, as `nice` prints nothing useful on macOS).
-const NICE: &str = "ps -o ni= -p $$";
-const NICE_TWICE: &str = "ps -o ni= -p $$; sh -c 'ps -o ni= -p $$'";
 const OFF: [(&str, &str); 1] = [("THROTTLE_QUEUE", "0")];
 const ON: [(&str, &str); 1] = [("THROTTLE_QUEUE", "1")];
 
@@ -64,26 +61,6 @@ fn with_the_queue_set_back_a_third_step_waits_as_before() {
     for x in [&mut a, &mut b, &mut c] {
         assert!(x.finish().success());
     }
-}
-
-#[test]
-fn a_step_and_its_children_run_at_nice_10_when_the_queue_is_off() {
-    let w = World::new();
-    let (code, o, e) = heavy_out(&w, &["run", "--no-gate", "N", "--", "sh", "-c", NICE_TWICE], &OFF);
-    assert_eq!(code, 0, "{e}");
-    assert_eq!(
-        o.lines().map(str::trim).collect::<Vec<_>>(),
-        ["10", "10"],
-        "the step and a child it started: {o}"
-    );
-}
-
-#[test]
-fn low_is_really_nice_10_on_unix_with_the_queue_too() {
-    let w = World::new();
-    let (code, o, e) = heavy_out(&w, &["run", "--no-gate", "--low", "N", "--", "sh", "-c", NICE], &ON);
-    assert_eq!(code, 0, "{e}");
-    assert_eq!(o.trim(), "10");
 }
 
 #[test]

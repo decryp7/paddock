@@ -12,8 +12,8 @@ throttle status
 ```
 
 **No queue (user decision 584, 2026-12-17; a five-day trial).** By default `run` starts the command at once: no ticket, slot, load gate,
-weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at nice 10
-(below normal on Windows; its children inherit it) with the fixed threads of `gate::fixed_threads`: two build jobs and half the cores as test
+weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at normal
+priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) with the fixed threads of `gate::fixed_threads`: two build jobs and half the cores as test
 threads (7 on 14 cores). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
 events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
 `QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
