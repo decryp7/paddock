@@ -34,7 +34,6 @@ report() {
   echo "Environment:"
   if [ -n "${SCCACHE_DIR:-}" ]; then echo "  ok       SCCACHE_DIR=$SCCACHE_DIR"; else echo "  not set  SCCACHE_DIR (the cache then lands on the system disk)"; fi
   if [ "$(basename "${RUSTC_WRAPPER:-}")" = "sccache" ] && [ "$(basename "$(dirname "$RUSTC_WRAPPER")")" != "shim" ]; then echo "  wrong    RUSTC_WRAPPER=$RUSTC_WRAPPER (cc-rs wraps clang-cl in it and sccache cannot probe it: unset it; \`eval \"\$(./dev sccache env)\"\` sets the shim)"; fi
-  if [ -n "${CARGO_BUILD_JOBS:-}" ]; then echo "  ok       CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"; else echo "  not set  CARGO_BUILD_JOBS"; fi
 }
 
 report
@@ -58,12 +57,11 @@ fi
 echo
 echo "Machine configuration (site settings, S3 keys, worktree root, git hooks): ./dev setup --check, then ./dev setup (docs/dev-setup.md)."
 
-if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
+if [ -z "${SCCACHE_DIR:-}" ]; then
   cat <<'EOF'
 
 Add to your shell profile (~/.zshenv on macOS), between builds:
   export SCCACHE_DIR=<dev-targets>/sccache   # the folder next to the worktrees; docs/dev-setup.md, "Where things live"
   export SCCACHE_CACHE_SIZE=60G
-  export CARGO_BUILD_JOBS=2
 EOF
 fi

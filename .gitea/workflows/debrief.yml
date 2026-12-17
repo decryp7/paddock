@@ -423,7 +423,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -665,8 +665,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # VITEST_MAX_WORKERS: this job's share of the host's cores (ER-48). Without it Vitest starts cores - 1 workers, 29 on d-gtr9
-      # beside five other lanes, and the slowest specs ran past the 20 s test timeout (run 8753).
+      # Vitest uses its own default number of workers (user decision 652; run 8753 had 29 beside five other lanes and its slowest specs ran past
+      # the 20 s test timeout: the old share is gone, see docs/lessons.md).
       - uses: ./.gitea/actions/build-jobs
 
       # The job's own temp and socket folders (ER-14; on the host runners job-isolation's acquire makes the same): the tests
@@ -774,7 +774,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # PADDOCK_E2E_WORKERS: this shard's share of the host's cores (ER-48); e2eWorkers takes the smaller of it and the config's 2.
+      # Playwright's workers are the config's own count (2 in Debrief's config); no share of the host is computed.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: ./.gitea/actions/node-caches
@@ -866,7 +866,7 @@ jobs:
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -1142,7 +1142,7 @@ jobs:
           echo npm_config_audit=false>>"%GITHUB_ENV%"
           echo npm_config_fund=false>>"%GITHUB_ENV%"
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows), before every kept folder.
@@ -1426,7 +1426,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (`./dev ci build-jobs` through conformance/ci/kit.sh; each runner class's layout is in docs/ci-fleet.toml).
+      # build-jobs logs the host's load (`./dev ci build-jobs` through conformance/ci/kit.sh); no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - uses: ChristopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7 # v4

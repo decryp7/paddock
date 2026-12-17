@@ -1,8 +1,9 @@
 # Scheduled CI runs
 
 Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the Linux
-runner. Matrix jobs are capped with `strategy.max-parallel` so Linux slots stay free for release and branch runs
-(rule 50; trigger: Debrief's fuzz run at 10:23 local held every slot of the then three for about 30 minutes).
+runner. The fuzz and mutation matrices set no `strategy.max-parallel` (user decision 652: no limit on how many shards run at once); the
+runner's own capacity is the only number of jobs, and the stagger keeps the windows apart (trigger of the old cap: Debrief's fuzz run at 10:23
+local held every slot of the then three for about 30 minutes).
 
 **A train in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
 `schedule-skip` action, or the `plan` action's step): while a train's `workflow_dispatch` run on `train/*` is queued or in
@@ -81,17 +82,16 @@ The Linux runner runs as many jobs at once as its own configuration says (`capac
 | debrief-mutants | `3 12 * * 6` | Saturday 20:03 | Linux | not measured (never ran on schedule) | 1 |
 | debrief-bench | `3 14 * * *` | 22:03 | Linux | 5-13 min | 1 |
 | debrief-corpus | `43 14 * * *` | 22:43 | Linux | 0-21 min | 1 |
-| debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once; about 3 h at 2 at a time | 2 (`max-parallel: 2`), alone in its window |
+| debrief-fuzz | `13 15 * * *` | 23:13 | Linux | 77-90 min with 6 shards at once (measured before the cap of 2 was removed) | the runner's capacity, alone in its window |
 | nightly | `30 21 * * *` | 05:30 | Linux, Windows, macOS | 25-123 min; its `generators` job (`./dev gen check --all`, every registry command, ER-40) measured once in the paddock-ci:v2 container on a Mac (amd64 emulated, 4 CPUs, 12 GB): 92 min, 32 checks current, exit 0, 2026-11-12; added to `mark` after the first green run (record run id: not yet) | uncapped for the rest (reusable ci.yml and many jobs); its five fuzz calls are chained in two chains, so at most 2 at once |
-| mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards two at a time, yields to trains) | 2 (`max-parallel: 2`) |
+| mutants | `33 22 * * *` | 06:33 | Linux | not measured (user decision 432, 2026-12-16: nightly instead of after each landing; shards as the runners' capacity allows, yields to trains) | the runner's capacity |
 | debrief | `3 0 * * *` | 08:03 (nightly again since user decision 431, 2026-12-16; Sunday only before) | Linux, Windows, macOS | 37-147 min (about 1.7 h for a full run); weekly since 2026-11-30 (user decision 193), after the nightly's longest run (05:30 + 123 min = 07:33; the nightly moved from 05:03 to 05:30 by user decision 360, 2026-12-10) and clear of 00:00-04:00; `tag-rehearsal` (09:03, disabled) would overlap it if enabled | uncapped (parallel jobs, 4 e2e shards) |
 | dev-tool | `3 22 * * *` | 06:03 | Linux, Windows, macOS | not measured | 1 (Linux leg) |
 | tag-rehearsal | `3 1 * * *` | 09:03 | Linux, Windows, macOS | not measured (never ran; first green run id: not yet) | 1 (Linux), the four apps chained |
 
 The Linux-only block (22:03-23:13) is serial so that fuzz, which takes two slots, runs after the small jobs have ended.
-nightly and debrief cannot be capped by `max-parallel` (many unrelated jobs); only the stagger and the runner's capacity
-limit them. Gitea counts runner slots per caller, so `max-parallel` inside the reusable `app-fuzz.yml` does not cap
-five separate callers: nightly chains them with `needs:` instead.
+nightly and debrief hold many unrelated jobs; only the stagger and the runner's capacity limit them. nightly chains the five
+`app-fuzz.yml` callers with `needs:` instead.
 
 ## Active apps
 

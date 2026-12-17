@@ -115,7 +115,7 @@ pub fn action(v: Option<&Verdict>, local_why: &str, has_mac: bool) -> Action {
     }
 }
 
-/// Runs the given gates on this machine and returns their rows (the real one is `run_all_limited`).
+/// Runs the given gates on this machine and returns their rows (the real one is `run_all_detailed`).
 pub type Rerun<'a> = dyn FnMut(&[Planned]) -> Vec<(String, Row)> + 'a;
 
 /// What settling the driver's answer produced.
@@ -132,7 +132,7 @@ pub struct Settled {
 }
 
 /// Folds the driver's `outcome` (its own `secs`, dispatch to the end of the wait) into the local `rows`. `rerun` runs the given gates on this machine and
-/// returns their rows (the real one is `run_all_limited`). A failed row is never rerun; every row the runner did not measure is.
+/// returns their rows (the real one is `run_all_detailed`). A failed row is never rerun; every row the runner did not measure is.
 pub fn settle(
     mut rows: Vec<(String, Row)>,
     pending: &[Pending],

@@ -167,7 +167,6 @@ fn a_crashed_runner_and_a_row_that_never_ran_are_not_measured() {
         &crates_gates(),
         &fake,
         &RunOpts {
-            workers: 1,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(true),
             subject: &test_subject(),

@@ -35,6 +35,7 @@ pub mod progress;
 pub mod stacks;
 pub mod stall;
 pub mod watchdog;
+pub mod xwin_env;
 
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
@@ -61,7 +62,7 @@ use crate::git::{git_text, state_dir};
 use crate::plan::{Request, planned_with_graph};
 use crate::throttle::ROW_CAP;
 use clap::Args;
-use exec::{Kind, RealExec, Row, RunOpts, heavy_limit, run_all_limited, workers};
+use exec::{Kind, RealExec, Row, RunOpts, run_all_detailed};
 use gates::{Change, Facts};
 use paddock_ci_config::settings::{PADDOCK_ACCEPT_NOT_MEASURED, PADDOCK_GATE_WATCHDOG, PADDOCK_PREPUSH_WORKTREES, PADDOCK_WORKTREE_ROOT};
 use paddock_cli::{CliError, Exit, Report};
@@ -702,7 +703,8 @@ fn command_in(
         }
     }
     let load = ex.load();
-    let n = workers(load, std::thread::available_parallelism().map_or(1, |n| n.get()));
+    // Every row starts at once (user decisions 606, 652): the operating system shares the machine, the load is logged.
+    let n = crate::fan_out::one_per_item(planned.len());
     let mut overridden = String::new();
     if crate::throttle::throttle_override(&env).map(|v| v.trim()) == Some("off") && !env.contains_key(crate::throttle::TEST_THROTTLE_OFF) {
         overridden =
@@ -711,7 +713,7 @@ fn command_in(
         notes.push("no heavy on PATH: the compiles (clippy, xwin) run through the heavy built from tools/throttle (cached under ~/.paddock-dev/bin); if that build fails they are not measured (ER-24)".into());
     }
     let head = format!(
-        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s) at a time (1-minute load {}); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for the heavy slot is queue time, reported apart and never run time; it goes on while the queue moves and ends after {} min without progress; {}); logs in {}\n{}",
+        "{overridden}pre-push: base {} ({}), {} commit(s) beyond it; {} changed file(s); {} gate(s), all started at once (1-minute load {} at the start); no total budget: each row has a cap of {} min on its own run time, counted from when it starts running, stacks logged before a step is ended; watchdog: {} (waiting for the heavy slot is queue time, reported apart and never run time; it goes on while the queue moves and ends after {} min without progress; {}); logs in {}\n{}",
         base,
         base_why,
         commit_count(&root, &base, pushed.first().map_or("HEAD", String::as_str)),
@@ -750,9 +752,7 @@ fn command_in(
             "::warning::pre-push: the slow-row record of {sha} was not started: {e}. The record is for a person's use only (a landing does not read it, decision 550)."
         );
     }
-    let limit = heavy_limit(&env, n);
     let opts = RunOpts {
-        workers: n,
         queue_stall,
         stop: &stop,
         subject: &subject,
@@ -784,7 +784,7 @@ fn command_in(
             let specs: Vec<_> = pending.iter().map(|p| p.spec.clone()).collect();
             s.spawn(move || job.drive(&specs, stop_flag))
         });
-        let detail = run_all_limited(&to_run, ex, &opts, limit);
+        let detail = run_all_detailed(&to_run, ex, &opts);
         (detail, driven.map(|h| h.join()))
     });
     let mut row_lines = row_timings::lines(&detail);
@@ -800,7 +800,7 @@ fn command_in(
         });
         let sha = slow_sha.clone().unwrap_or_default();
         let settled = remote_phase::settle(rows, &pending, &outcome, &subject, &sha, &mut |gates| {
-            run_all_limited(gates, ex, &opts, limit).rows
+            run_all_detailed(gates, ex, &opts).rows
         });
         for n in &settled.notes {
             eprintln!("{n}");
@@ -809,7 +809,7 @@ fn command_in(
         remote_job.as_ref().inspect(|j| j.log(&state, &settled.log));
         rows = settled.rows;
     }
-    if let Some(table) = row_timings::table(&row_lines, limit) {
+    if let Some(table) = row_timings::table(&row_lines) {
         eprint!("pre-push: {table}");
         // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
         let _ = std::fs::write(real.logs.join("row-timings.tsv"), row_timings::tsv(&row_lines));
@@ -1017,13 +1017,14 @@ impl RemoteJob {
     }
 }
 
-/// The host placement of workspace `ws` for the Mac (`None`: not scoped, or unreadable: the row then stays whole on the Mac).
+/// The host placement of workspace `ws` for this machine's own OS (`None`: not scoped, a Linux host, or unreadable: the row then stays whole).
 fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option<crate::host_tests::HostScope> {
+    let os = crate::host_tests::own_os()?;
     let contract = format!("{ws}/paddock.ci.json");
     crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws))
         .ok()
         .flatten()
-        .map(|h| h.scope("macos-latest"))
+        .map(|h| h.scope(os))
 }
 
 /// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`

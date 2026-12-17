@@ -6,7 +6,6 @@
 [profile.default]
 # Bounded: a test still running after two minutes (four periods) is stopped and fails (ER-21, conformance C114); a test
 # that needs longer is in a cost class below, or a named override with a `# waiver:` line, not a longer default.
-test-threads = -1
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # ---- Test cost classes (ADR 0121): the one place for the concurrency and the time budget of whole-repository tests ----
@@ -16,13 +15,10 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # group or threads (src/test_cost.rs checks the table with the TOML parser). The graph class is checked at run time (`test_cost::charge`
 # at every place that starts `cargo metadata`), the tree class by its cost (`./dev ci test-cost` over nextest's output).
 #
-# Concurrency (ER-48): each class test takes two of the run's test threads and each class group holds at most two of them, so at most
-# four class tests run at once in a run, on at most 8 of its threads. A CI job's test threads are its core share (build-jobs: Linux
-# 30 cores / 6 lanes = 5, Windows 16 / 3 = 5) or, on the shared Mac, the measured 8 for tests that mostly wait (3 lanes x 8 on 12 usable
-# cores, the ER-48 exception in build-jobs). The class tests are the ones that do not mostly wait (one core each, busy: syn, node, cargo),
-# so they are held to at most four per job, the Mac lane's core share of 4, and to two at a time where a lane has 5 threads (2 x 2 = 4
-# <= 5). Before this, every whole-tree test of a job could run at once beside the heavy jobs on the host: run 8830 macOS (job 47411)
-# ran every whole-tree test 5 to 15 times slower than locally.
+# Concurrency: each class group holds at most four of the run's tests at once (the groups below). They are the tests that do not mostly
+# wait (one core each, busy: syn, node, cargo). Before the groups, every whole-tree test of a job could run at once beside the heavy jobs on
+# the host: run 8830 macOS (job 47411) ran every whole-tree test 5 to 15 times slower than locally. The number of test threads of a run is
+# nextest's own default (every core): nothing of ours sets it (user decision 652). The groups are a later change's to loosen.
 # Time tiers (ADR 0121; the user, 2026-11-24: "Test should run no matter the load"). A wall-clock stop is a hang backstop, not a
 # performance limit, in Bazel's tiers: moderate 300 s, long 900 s, eternal 3600 s. A tier is at least a test's measured time times the
 # worst measured contention, 15: in jobs 47411 (run 8830 macOS, two heavy jobs on the host) and 47644 the whole-tree tests ran 5 to 15
@@ -86,9 +82,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# Every core, where a CI job has its host to itself. On a shared host (three macOS runners on one Mac) build-jobs.sh
-# sets NEXTEST_TEST_THREADS to the job's core share, which overrides this (conformance/ci/build-jobs.sh).
-test-threads = "num-cpus"
 # The moderate tier (the time tiers above): reported SLOW every 60 s and stopped, failing the run, after 300 s, the backstop for a test
 # that hangs. A hang is found sooner by `./dev test-guard` (no CPU time and no output); a test that needs longer is in a cost class
 # (the class table above, which this profile inherits) or a named override with a `# waiver:` line saying why.

@@ -9,10 +9,10 @@
 //! A pass needs both always-present rows (`conformance`, `gates-register`) to say `passed`: a run that printed no rows, left one out
 //! or could not look is NOT MEASURED, never a pass (ER-33). The escape is `--no-static "<reason>"`, logged like `--old-base-anyway`.
 
-use super::gates::{GateRun, run_pre_push_with_env};
+use super::gates::{GateRun, run_pre_push_with};
 use crate::gate_rows as rows;
 use crate::priority::Priority;
-use paddock_ci_config::settings::{PADDOCK_HEAVY_AT_ONCE, PADDOCK_MERGE_CHECK_GATES};
+use paddock_ci_config::settings::PADDOCK_MERGE_CHECK_GATES;
 use paddock_cli::Exit;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -71,19 +71,7 @@ impl StaticGates for RealIn {
             .map_err(|why| format!("the member's fork point from main is unknown ({why}), so the overlap with main cannot be told"))?;
         let program = program_for_tip(root, std::env::var_os(PADDOCK_MERGE_CHECK_GATES.name));
         let extra = extra_args(since, self.0);
-        let env = lane_env(self.0, std::env::var_os(PADDOCK_HEAVY_AT_ONCE.name).is_some());
-        run_pre_push_with_env(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>(), &env)
-    }
-}
-
-/// The variables of a lane's `check --pre-push`: heavy steps do not queue (user decision 584), so `merge ready-check`'s lanes (the
-/// normal lane) run one heavy row each, or four lanes would start four times the rows at once. The train's own run is one push and
-/// keeps its workers. A value the caller set wins.
-fn lane_env(priority: Priority, caller_set: bool) -> Vec<(&'static str, &'static str)> {
-    if priority == Priority::Normal && !caller_set {
-        vec![(PADDOCK_HEAVY_AT_ONCE.name, "1")]
-    } else {
-        Vec::new()
+        run_pre_push_with(&program, root, base, &extra.iter().map(String::as_str).collect::<Vec<_>>())
     }
 }
 
@@ -255,18 +243,6 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A ready-check lane runs one heavy row at a time, whatever the push's workers; the train's lane and a caller's own value are left alone.
-    #[test]
-    fn a_ready_check_lane_runs_one_heavy_row_and_nobody_else_is_changed() {
-        let env: std::collections::HashMap<String, String> = lane_env(Priority::Normal, false)
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect();
-        assert_eq!(crate::pre_push::exec::heavy_limit(&env, 4), 1, "four workers, one heavy row");
-        assert!(lane_env(Priority::Train, false).is_empty(), "the train's run keeps its workers");
-        assert!(lane_env(Priority::Normal, true).is_empty(), "the caller's own value wins");
-    }
 
     fn run(code: Option<i32>, rows: &[(&str, &str)]) -> Result<GateRun, String> {
         let gates: Vec<_> = rows.iter().map(|(id, v)| json!({"id": id, "verdict": v})).collect();

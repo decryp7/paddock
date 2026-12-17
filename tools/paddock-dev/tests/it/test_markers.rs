@@ -1,5 +1,5 @@
-//! The test-run guard reads only what a test run carries (ER-14, ER-33). Throttle and the shim give every command they run its share of
-//! the cores (`paddock_throttle::gate::step_env`, ER-48), `RUST_TEST_THREADS` included; a `./dev merge ready-check` run under them was
+//! The test-run guard reads only what a test run carries (ER-14, ER-33). Throttle and the shim once gave every command they run its share of
+//! the cores, `RUST_TEST_THREADS` included (they set none now, but a caller may); a `./dev merge ready-check` run under them was
 //! then taken for a test and refused the real CI server ("a test reached the real CI server", 8 branches not measured after train bl).
 //! The guard is read here from an integration test, where the library is not a `cfg(test)` build, so the environment alone decides.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -7,27 +7,36 @@ use paddock_dev::ci_server::{REAL, TEST_RUN_VAR, check_with, under_test};
 use paddock_dev::heavy_install::releases_base;
 use std::collections::HashMap;
 
-/// The variables throttle gives a command admitted alone and as one of four, with nothing set by the caller.
+/// The thread variables a caller (a person's shell, a runner's settings) may set for a command, as two different sets of values.
 fn throttle_envs() -> Vec<HashMap<String, String>> {
-    [1, 4]
+    [("14", "2"), ("3", "1")]
         .into_iter()
-        .map(|share| paddock_throttle::gate::step_env(14, share, &|_| None).into_iter().collect())
+        .map(|(threads, jobs)| {
+            HashMap::from([
+                ("CARGO_BUILD_JOBS".to_string(), jobs.to_string()),
+                ("NEXTEST_TEST_THREADS".to_string(), threads.to_string()),
+                ("RUST_TEST_THREADS".to_string(), threads.to_string()),
+            ])
+        })
         .collect()
 }
 
 #[test]
-fn the_threads_throttle_gives_a_command_do_not_mark_a_test_run() {
+fn the_thread_variables_a_caller_sets_do_not_mark_a_test_run() {
     for env in throttle_envs() {
-        assert!(!env.is_empty(), "throttle gave no variables: the control sees nothing");
+        assert!(!env.is_empty(), "the control sees nothing");
         let get = |k: &str| env.get(k).cloned();
-        assert!(!under_test(&get), "a command run under throttle ({env:?}) is taken for a test run");
+        assert!(
+            !under_test(&get),
+            "a command run with thread variables ({env:?}) is taken for a test run"
+        );
         assert!(
             check_with(REAL, &get).is_ok(),
-            "a command run under throttle ({env:?}) is refused the real CI server"
+            "a command run with thread variables ({env:?}) is refused the real CI server"
         );
         assert!(
             releases_base(&get).is_ok(),
-            "a command run under throttle ({env:?}) is refused the real releases server"
+            "a command run with thread variables ({env:?}) is refused the real releases server"
         );
     }
 }

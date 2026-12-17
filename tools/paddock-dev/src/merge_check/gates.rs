@@ -84,13 +84,7 @@ pub fn run_pre_push(root: &Path, base: &str, extra: &[&str]) -> Result<GateRun, 
 
 /// [`run_pre_push`] with the program given (`merge sync-member` runs the sync tip's own `./dev`).
 pub fn run_pre_push_with(program: &Path, root: &Path, base: &str, extra: &[&str]) -> Result<GateRun, String> {
-    run_pre_push_with_env(program, root, base, extra, &[])
-}
-
-/// [`run_pre_push_with`] with variables set for that one child.
-pub fn run_pre_push_with_env(program: &Path, root: &Path, base: &str, extra: &[&str], env: &[(&str, &str)]) -> Result<GateRun, String> {
     let mut cmd = command(program);
-    cmd.envs(env.iter().copied());
     cmd.args(["--json", "check", "--pre-push"])
         .args(extra)
         .args(["--base", base, "--root"])

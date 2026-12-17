@@ -1,5 +1,5 @@
 name: setup-rust
-description: "The Rust toolchain with components and targets (here, before ./dev), CARGO_BUILD_JOBS for the runner (`./dev ci build-jobs`) when no earlier step set it, then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared Redis backend, and the Tauri Linux libraries on request. A release, rule 54 or tag run keeps the shell steps until the release-path lane (docs/plans/ci-in-rust.md)."
+description: "The Rust toolchain with components and targets (here, before ./dev), the job's host load logged (`./dev ci build-jobs`; no job or thread number is set), then `./dev ci setup-rust`: sccache (installed, checksum-verified, when the runner has none) on the local disk or the shared Redis backend, and the Tauri Linux libraries on request. A release, rule 54 or tag run keeps the shell steps until the release-path lane (docs/plans/ci-in-rust.md)."
 inputs:
   toolchain:
     description: "Toolchain channel or version. Empty (the default) means the `channel` of the root rust-toolchain.toml, the family's one Rust version (stable when the checkout has no such file)."
@@ -101,12 +101,12 @@ runs:
     # jobs rebuilt it). Needs the toolchain, so after it.
     - name: ./dev tool cache
       uses: ./.gitea/actions/dev-tool-cache
-    # Every Rust job gets its runner's share of the host's cores, also when no build-jobs step ran before this one. It comes after
-    # the toolchain: `./dev ci build-jobs` needs rustc (the shell script on the release path does not).
+    # Every Rust job logs the host's load at its start, also when no build-jobs step ran before this one (no job or thread number is
+    # set). It comes after the toolchain: `./dev ci build-jobs` needs rustc (the shell script on the release path does not).
     - name: Build jobs for this runner
       shell: bash
       run: |
-        if [ -z "${CARGO_BUILD_JOBS:-}" ]; then bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs; else echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier in the job)"; fi
+        bash "${{ github.action_path }}/../../../conformance/ci/kit.sh" build-jobs
     # Everything after the toolchain is `./dev ci setup-rust` (tools/paddock-dev/src/ci_setup_rust.rs). The steps above stay
     # here: ./dev needs rustc to hash and build itself, and the job's later ./dev calls must see the same compiler.
     # Until the release-path lane (docs/plans/ci-in-rust.md, step 5), a run that never downloads ./dev (a release

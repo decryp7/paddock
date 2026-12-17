@@ -2168,7 +2168,7 @@ installs them on a PATH by itself: put `<dir>` first on PATH to use them, or tak
 - `shim::run`: plain pass-through (`exec` on Unix) when `PADDOCK_SHIM=off`, when a `.paddock-shim-off` file is in the project folder
   or above it up to the `.git` root, or when `THROTTLE_HELD` names a live holder (nested: no second slot, ER-43); otherwise it takes
   a slot through `paddock_throttle::runner::admit` (normal priority, the train lane when `THROTTLE_PRIORITY=train`), runs the real
-  tool with inherited stdin, stdout and stderr and its exit code, and hands it `THROTTLE_HELD` and the thread share of its slot.
+  tool with inherited stdin, stdout and stderr and its exit code, and hands it `THROTTLE_HELD`; it sets no thread or job number (user decision 652).
   Where no slot can be taken (an unwritable lock folder) the tool still runs and the cause is logged.
 - `event`: the stream (`Started`, `Stalled`, `Ended`) and the `Sink` trait. Built now: `sinks::RunLogSink` (one line per run in
   `<dev-targets>/runs/shim/<day>.log`: tool, project, start, duration, exit code, never the command line, ER-27; mirrored into

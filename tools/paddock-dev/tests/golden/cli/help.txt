@@ -83,7 +83,7 @@ Usage: dev ci [OPTIONS] <COMMAND>
 Commands:
   slot                 Job-isolation slots held by kernel file locks
   isolation            The CI kit's job isolation on a host runner: slots, kept folders, ports, process patterns, temp folders (the port of `conformance/ci/job-isolation.sh`). Values go to standard output, messages to standard error
-  setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps CARGO_BUILD_JOBS and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+  setup-rust           The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
   s3-guard             The localhost proxy in front of CI's S3 compile cache that cuts a request the store does not answer (user decision 2026-11-20): `ci setup-rust` starts it, `ci sccache-stats` stops it
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
@@ -93,8 +93,7 @@ Commands:
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   playwright-exit      What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0, no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7
-  build-jobs           CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error
-  fleet                The runner class's declared layout from docs/ci-fleet.toml (user decision 175): `key=value` lines (jobs_per_host, reserved_cores, reserved_ram_mb, rustc_mb, cores, test_threads; `-` where the class sets none). What conformance/ci/build-jobs.sh reads; one `::error::` line and exit 1 when the file cannot be read
+  build-jobs           The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
   deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, nothing on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
   build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
@@ -236,7 +235,7 @@ Options:
   -h, --help             Print help
 
 === ci setup-rust
-The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps CARGO_BUILD_JOBS and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
+The compile cache (sccache: installed, configured, a fresh server) and the Tauri Linux libraries of a CI job: the port of the setup-rust action's shell steps. The action keeps the host-load line and the toolchain install in YAML (./dev needs rustc first). Messages and `::warning::` lines on standard output, one `::error::` line on failure
 
 Usage: dev ci setup-rust [OPTIONS]
 
@@ -430,24 +429,12 @@ Options:
           Print help
 
 === ci build-jobs
-CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error
+The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
 
 Usage: dev ci build-jobs [OPTIONS] [SPLIT]
 
 Arguments:
-  [SPLIT]  How many builds this job runs at once; each gets 1/<split> of the share [default: 1]
-
-Options:
-      --json  Write exactly one JSON object to standard output (errors included)
-  -h, --help  Print help
-
-=== ci fleet
-The runner class's declared layout from docs/ci-fleet.toml (user decision 175): `key=value` lines (jobs_per_host, reserved_cores, reserved_ram_mb, rustc_mb, cores, test_threads; `-` where the class sets none). What conformance/ci/build-jobs.sh reads; one `::error::` line and exit 1 when the file cannot be read
-
-Usage: dev ci fleet [OPTIONS] [CLASS]
-
-Arguments:
-  [CLASS]  The runner class (`RUNNER_OS`: Linux, Windows, macOS); empty or unknown takes the default layout [default: ""]
+  [SPLIT]  Accepted for the action's input; no share is computed from it [default: 1]
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)

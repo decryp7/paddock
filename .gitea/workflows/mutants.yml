@@ -12,7 +12,7 @@
 #           mutants the diff has; at most MAX_PER_LANDING (60) of them are chosen, round-robin over the changed functions (user decision
 #           2026-11-28), the rest NOT MEASURED; the chosen are split in slices (one more for each SHARD_TARGET mutants up to MAX_SHARDS, then as
 #           many as keep each within MAX_PER_SHARD). Every shard makes the same choice from its own listing of the same diff.
-#   shards  one leg per started slice, TWO AT A TIME (`max-parallel: 2`, user decision 2026-11-28), each `./dev mutants gate --shard k/n`; each prints one
+#   shards  one leg per started slice, as the runners' capacity allows (no `max-parallel`, user decision 652), each `./dev mutants gate --shard k/n`; each prints one
 #           `mutants shard result:` line. A mutant's tests stop at the first failure and its build is incremental (mutants_gate.rs,
 #           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
 #   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
@@ -22,11 +22,10 @@
 #      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
 #      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
 #      the record line: dispatch this workflow again with `base` set to it.
-#   2. At most two shards run at once (Gitea Actions has no "parallel only when idle": each shard's own check above is what makes the
-#      second one yield, since it runs that check when it starts), so this workflow holds at most two slots: a train queued
-#      meanwhile starts on another at once, the shards still waiting end at their check, and a train job that needs a second slot waits
-#      for at most one shard (SHARD_TARGET mutants, about 35 minutes expected, `timeout-minutes` below). No job of this workflow waits on a
-#      slot (ER-43).
+#   2. The shards are not capped (user decision 652): every shard starts as soon as the runners have capacity, and each one asks the check
+#      above when it starts, so a shard that starts after a train was queued ends at once and measures nothing. A shard that is already
+#      running is not stopped: a train job that needs its slot waits for it, at most one shard (SHARD_TARGET mutants, about 35 minutes
+#      expected, `timeout-minutes` below). No job of this workflow waits on a slot (ER-43).
 #   3. A newer landing queues behind a running run (`concurrency`, no cancel: cancelling would lose the older diff).
 # A run that cannot read the Actions runs proceeds (fail open, with a warning), as the scheduled runs do.
 
@@ -149,12 +148,11 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    # Two shards at once (user decision 2026-11-28): at most two Linux slots, so a train finds another, and each shard
+    # Every shard starts when the runners have capacity (user decision 652: no number of shards at once); each shard
     # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:

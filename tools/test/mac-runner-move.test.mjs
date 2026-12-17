@@ -22,8 +22,6 @@ const agent = (home, name, extraEnv = '') => `<?xml version="1.0" encoding="UTF-
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>HOME</key><string>${home}</string>
-		<key>PADDOCK_CI_JOBS_PER_HOST</key><string>3</string>
-		<key>PADDOCK_CI_RESERVED_CORES</key><string>2</string>
 		<key>PATH</key><string>${home}/.cargo/bin:/usr/bin:/bin</string>${extraEnv}
 	</dict>
 	<key>KeepAlive</key><true/>
@@ -201,8 +199,7 @@ test('install: the daemon lane runs in the system domain as the user, the retire
   assert.equal(d.SessionCreate, true);
   assert.equal(d.WorkingDirectory, join(m.home, 'runners/lane-a'));
   assert.deepEqual(d.ProgramArguments, [join(m.home, 'runners/lane-a/gitea-runner'), 'daemon', '--config', join(m.home, 'runners/lane-a/config.yaml')]);
-  assert.equal(d.EnvironmentVariables.PADDOCK_CI_JOBS_PER_HOST, '4');
-  assert.equal(d.EnvironmentVariables.PADDOCK_CI_RESERVED_CORES, '2');
+  assert.equal(d.EnvironmentVariables.PADDOCK_CI_JOBS_PER_HOST, undefined, 'no machine number is written into the runner');
   assert.equal(d.EnvironmentVariables.HOME, m.home);
   assert.equal(d.EnvironmentVariables.USER, USER);
   assert.equal(d.StandardErrorPath, join(m.sys, 'Library/Logs/gitea-runner/lane-a.log'));

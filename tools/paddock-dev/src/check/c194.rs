@@ -220,8 +220,8 @@ impl Check for C194 {
     }
 
     fn control(&self) -> Control {
-        let flagged = "#!/usr/bin/env bash\nbash ./dev ci fleet X 2>/dev/null\nout=$(\"$PADDOCK_DEV\" ci fleet 2>/dev/null) || out=\n\"${dev[@]}\" --wrapper-hash 2>/dev/null | sed -n 1p\ndev_tool --print-binary &>/dev/null\n{ ./dev ci x; } 2>&-\n";
-        let allowed = "#!/usr/bin/env bash\n./dev ci fleet >/dev/null\n./dev ci fleet 2>\"$log\"\n./dev ci fleet 2>&1\nrm -f x 2>/dev/null\ndf -P / 2>/dev/null\nPADDOCK_DEV_DOWNLOAD=0 ./dev ci fleet\ngrep -q x y 2>/dev/null\n";
+        let flagged = "#!/usr/bin/env bash\nbash ./dev ci host-tools X 2>/dev/null\nout=$(\"$PADDOCK_DEV\" ci host-tools 2>/dev/null) || out=\n\"${dev[@]}\" --wrapper-hash 2>/dev/null | sed -n 1p\ndev_tool --print-binary &>/dev/null\n{ ./dev ci x; } 2>&-\n";
+        let allowed = "#!/usr/bin/env bash\n./dev ci host-tools >/dev/null\n./dev ci host-tools 2>\"$log\"\n./dev ci host-tools 2>&1\nrm -f x 2>/dev/null\ndf -P / 2>/dev/null\nPADDOCK_DEV_DOWNLOAD=0 ./dev ci host-tools\ngrep -q x y 2>/dev/null\n";
         let workflow = "name: x\njobs:\n  a:\n    steps:\n      - name: s\n        run: |\n          echo ok\n          ./dev gen check 2>/dev/null\n          echo ${{ github.sha }}\n          ./dev ci run\n";
         Control {
             files: vec![
@@ -293,11 +293,15 @@ mod tests {
 
     #[test]
     fn a_discard_on_a_call_of_the_tool_is_a_site_in_every_spelling() {
-        assert_eq!(sites("./dev ci fleet 2>/dev/null\n"), vec![1], "./dev");
-        assert_eq!(sites("bash ./dev ci fleet 2>/dev/null\n"), vec![1], "bash ./dev");
-        assert_eq!(sites("bash \"$root/dev\" ci fleet 2>/dev/null\n"), vec![1], "a path ending in /dev");
-        assert_eq!(sites("\"$PADDOCK_DEV\" ci fleet 2>/dev/null\n"), vec![1], "the pinned tool");
-        assert_eq!(sites("${PADDOCK_DEV} ci fleet 2>/dev/null\n"), vec![1], "the braced variable");
+        assert_eq!(sites("./dev ci host-tools 2>/dev/null\n"), vec![1], "./dev");
+        assert_eq!(sites("bash ./dev ci host-tools 2>/dev/null\n"), vec![1], "bash ./dev");
+        assert_eq!(
+            sites("bash \"$root/dev\" ci host-tools 2>/dev/null\n"),
+            vec![1],
+            "a path ending in /dev"
+        );
+        assert_eq!(sites("\"$PADDOCK_DEV\" ci host-tools 2>/dev/null\n"), vec![1], "the pinned tool");
+        assert_eq!(sites("${PADDOCK_DEV} ci host-tools 2>/dev/null\n"), vec![1], "the braced variable");
         assert_eq!(
             sites("\"${dev[@]}\" --wrapper-hash 2>/dev/null\n"),
             vec![1],

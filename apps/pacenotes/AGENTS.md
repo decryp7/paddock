@@ -29,7 +29,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
    A FLAKY test (fails, then passes on its one retry) blocks a landing only when the change touches the test itself or the
    source it exercises (its feature or module); see rule 50 (k) (ER-12, user, 2026-11-19).
    A reviewer of a bug fix runs a mutation check on it (user, 2026-10-30), in their own worktree: for Rust,
-   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` with `CARGO_BUILD_JOBS=2` (install once with
+   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` (install once with
    `cargo install cargo-mutants --locked`); for TypeScript, revert the fix and run the new test. The review reports whether
    the new test fails without the fix; a test that still passes proves nothing and is sent back. (A `cargo mutants
    --in-diff` CI job on the shared crates comes after the releases; see
@@ -135,7 +135,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
 ### Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
     machine busy but not overloaded: start more agents when load stays low, hold or stop starting them when it stays
-    high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
+    high (log the load, free memory and disk; the operating system shares the machine, and no job or thread number is set by our tools, user decisions 624 and 651),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
     Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
     job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
@@ -250,8 +250,7 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected tests on the dev OS, the same tests in the
-    `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Cap local builds
-    (`CARGO_BUILD_JOBS=2`) while CI runners share the machine. If a local check fails, cancel that run at once through the Gitea
+    `train3-linux-dev:1` container (CI limits, `ulimit -n 1024`) and timing-sensitive tests under load. Set no job or thread numbers: tools use their own defaults (user decision 652). If a local check fails, cancel that run at once through the Gitea
     API (`POST /api/v1/repos/{owner}/{repo}/actions/runs/{id}/cancel`), fix every failure and push once; this cancel needs no
     further approval. (a) and (b) still hold.
     (i) After a CI run fails, each fix round reruns only what failed in the last run: the failed jobs, and inside them only

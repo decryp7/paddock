@@ -83,6 +83,42 @@ impl Runner for Fake {
     }
 }
 
+/// Every fast check starts at once, with no thread limit of ours (user decision 652): each one returns only when all of them are in the
+/// call together, which a limit of fewer threads than checks cannot give.
+#[test]
+fn every_fast_check_runs_at_once() {
+    use crate::fan_out::rendezvous::Rendezvous;
+    struct AllAtOnce(Rendezvous);
+    impl Runner for AllAtOnce {
+        fn run(&self, _dir: &Path, _argv: &[String], _limit: std::time::Duration, _spec: &super::run::Spec) -> Ran {
+            self.0.arrive();
+            Ran::exit(0, "")
+        }
+        fn subject(&self, _root: &Path) -> paddock_cli::Subject {
+            Fake::default().subject(Path::new("repo"))
+        }
+        fn exists(&self, _path: &Path) -> bool {
+            true
+        }
+    }
+    let entry = |i: usize| {
+        format!(
+            "[[generator]]\nid = \"g{i}\"\nwhat = \"w\"\ncheck = [\"echo\", \"c{i}\"]\nregenerate = \"echo r\"\npaths = [\"p{i}/**\"]\ncost = \"fast\"\n"
+        )
+    };
+    let toml: String = std::iter::once("version = 1\n".to_string()).chain((0..9).map(entry)).collect();
+    let reg = Registry::parse(&toml).unwrap();
+    let due: Vec<&crate::generators::registry::Generator> = reg.generators.iter().collect();
+    assert_eq!(due.len(), 9);
+    let runner = AllAtOnce(Rendezvous::new(9));
+    let done = super::run::execute(Path::new("repo"), &due, &runner, &|_| {});
+    assert_eq!(done.len(), 9);
+    assert!(
+        runner.0.all_together(),
+        "fewer threads than checks: the fast checks did not run at once"
+    );
+}
+
 fn run(fake: &Fake, changed: &[&str], all: bool, only: &[&str]) -> Report {
     let reg = Registry::parse(REG).unwrap();
     let changed: Vec<String> = changed.iter().map(|s| s.to_string()).collect();
@@ -384,7 +420,7 @@ mod real {
     }
 
     #[test]
-    fn a_heavy_entry_takes_the_slot_and_builds_in_its_workspaces_kept_folder_with_two_jobs() {
+    fn a_heavy_entry_takes_the_slot_and_builds_in_its_workspaces_kept_folder_with_no_job_number_of_ours() {
         let f = fixture(pass_through());
         let real = Real::with(&f.repo, env(&f), Vec::new());
         let ran = real.run(
@@ -404,7 +440,7 @@ mod real {
             want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
             "{want:?}"
         );
-        assert!(c.contains("jobs=2"), "{c}");
+        assert!(c.contains("jobs= env_target"), "no job number is set for cargo: {c}");
         // The folder goes in as cargo configuration after the subcommand, and never as the variable sccache would hash.
         assert!(
             c.contains(&format!("args=metadata --config build.target-dir='{}'", want.display())),

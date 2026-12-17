@@ -25,7 +25,7 @@ docs/diagrams/           draw.io sources (.drawio) and exported SVGs; see design
   `npx lefthook install`).
 
 Use a private build folder when several checkouts or agents build at once, e.g.
-`CARGO_TARGET_DIR=~/.pitcrew-target CARGO_BUILD_JOBS=4`.
+`CARGO_TARGET_DIR=~/.pitcrew-target`.
 
 ## Develop
 

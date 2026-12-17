@@ -4,7 +4,7 @@
 use crate::helpers::*;
 use paddock_throttle::gate::{
     LOAD5_BRAKE_SHARE, MAX_AUTO_SLOTS, MEMORY_PER_SLOT_MB, MEMORY_RESERVE_MB, Pressure,
-    StepThreads, allowed_slots, step_env, step_threads,
+    allowed_slots,
 };
 use paddock_throttle::lock::{Acquirer, Poll};
 use std::time::Duration;
@@ -225,74 +225,7 @@ fn memory_still_limits_and_an_unknown_reading_opens_nothing_and_evicts_nothing()
 }
 
 #[test]
-fn each_step_gets_its_share_of_the_cores() {
-    assert_eq!(
-        step_threads(14, 1),
-        StepThreads {
-            build_jobs: 2,
-            test_threads: 14
-        }
-    );
-    assert_eq!(
-        step_threads(14, 2),
-        StepThreads {
-            build_jobs: 2,
-            test_threads: 7
-        }
-    );
-    assert_eq!(
-        step_threads(14, 3),
-        StepThreads {
-            build_jobs: 2,
-            test_threads: 4
-        }
-    );
-    for cpus in [1u32, 2, 4, 8, 14, 16, 64] {
-        for share in 1..=8u32 {
-            let t = step_threads(cpus, share);
-            assert!(
-                t.build_jobs >= 1 && t.test_threads >= 1,
-                "{cpus}/{share}: {t:?}"
-            );
-            assert!(
-                share * t.test_threads <= cpus.max(share),
-                "{share} steps x {t:?} on {cpus} cores"
-            );
-            assert!(
-                share * t.build_jobs <= cpus.max(share),
-                "{share} steps x {t:?} on {cpus} cores"
-            );
-        }
-    }
-}
-
-#[test]
-fn the_step_environment_sets_the_share_and_keeps_the_callers_values() {
-    let none = |_: &str| None::<String>;
-    assert_eq!(
-        step_env(14, 2, &none),
-        vec![
-            ("CARGO_BUILD_JOBS".to_string(), "2".to_string()),
-            ("NEXTEST_TEST_THREADS".to_string(), "7".to_string()),
-            ("RUST_TEST_THREADS".to_string(), "7".to_string()),
-        ]
-    );
-    // The caller's own value wins (ER-47): it is not set again.
-    let caller = |k: &str| (k == "NEXTEST_TEST_THREADS").then(|| "3".to_string());
-    let env = step_env(14, 2, &caller);
-    assert!(
-        env.iter().all(|(k, _)| k != "NEXTEST_TEST_THREADS"),
-        "{env:?}"
-    );
-    assert!(
-        env.iter()
-            .any(|(k, v)| k == "RUST_TEST_THREADS" && v == "7"),
-        "{env:?}"
-    );
-}
-
-#[test]
-fn a_low_load_admits_two_with_half_the_threads_and_a_high_load_one_with_all() {
+fn a_low_load_admits_two_and_a_high_load_one() {
     let cpus = 14;
     // Idle enough for two: both steps run, each with half the test threads.
     let (rig, cfg) = rig_at(cpus, MAX_AUTO_SLOTS, load_for(cpus, 2));
@@ -308,7 +241,6 @@ fn a_low_load_admits_two_with_half_the_threads_and_a_high_load_one_with_all() {
     assert_eq!(hb.poll(), Poll::Held, "two together when idle enough");
     assert_eq!(hc.poll(), Poll::Waiting, "not three at this load");
     assert_eq!((ha.share(), hb.share()), (2, 2));
-    assert_eq!(step_threads(cpus, hb.share()).test_threads, 7);
     // Busy: one at a time, and the one gets all the threads.
     let (rig, cfg) = rig_at(cpus, MAX_AUTO_SLOTS, load_for(cpus, 1));
     let (a, b) = (rig.agent_with(21, cfg.clone()), rig.agent_with(22, cfg));
@@ -317,7 +249,6 @@ fn a_low_load_admits_two_with_half_the_threads_and_a_high_load_one_with_all() {
     assert_eq!(ha.poll(), Poll::Held, "the first always runs");
     assert_eq!(hb.poll(), Poll::Waiting, "one at a time when busy");
     assert_eq!(ha.share(), 1);
-    assert_eq!(step_threads(cpus, ha.share()).test_threads, cpus);
 }
 
 #[test]
@@ -395,19 +326,6 @@ fn when_one_of_two_ends_its_slot_goes_to_the_next_and_the_other_keeps_its_own() 
     );
     hc.release();
     assert_eq!(hd.poll(), Poll::Held);
-}
-
-/// Steps that do not queue (user decision 584) get the share of two steps, one function of the cores: no typed number.
-#[test]
-fn the_fixed_threads_are_the_share_of_two_steps_on_4_14_and_64_cores() {
-    use paddock_throttle::gate::fixed_threads;
-    let t = |cpus| {
-        let f = fixed_threads(cpus);
-        (f.build_jobs, f.test_threads)
-    };
-    assert_eq!((t(4), t(14), t(64)), ((2, 2), (2, 7), (2, 32)));
-    assert_eq!(t(1), (1, 1), "one core is one thread");
-    assert_eq!(fixed_threads(14), step_threads(14, MAX_AUTO_SLOTS));
 }
 
 #[test]

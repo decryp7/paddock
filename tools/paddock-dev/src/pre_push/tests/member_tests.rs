@@ -413,7 +413,7 @@ fn a_touched_workspace_gets_its_ci_tests_on_the_host_with_heavys_thread_share() 
     assert!(host.env.contains(&("RUSTUP_AUTO_INSTALL".to_string(), "0".to_string())), "ER-45");
     assert!(
         host.env.iter().all(|(k, _)| k != "NEXTEST_TEST_THREADS"),
-        "the thread count is heavy's share of the machine (step_env), never a fixed number here; the caller's env wins (ER-24, ER-47, ER-48)"
+        "no thread count of ours is set (user decision 652); the caller's env wins (ER-47)"
     );
     assert!(
         host.env.iter().all(|(k, _)| !k.starts_with("CARGO_")),

@@ -109,6 +109,11 @@ fn norm(text: &str, fx: &Fx) -> String {
     // The Rust phase says how many programs of an abandoned phase it ended and how long that took (ER-27); the shell's `bounded` ends
     // the function's tree and says nothing.
     let ended_line = regex::Regex::new(r": ended \d+ program\(s\) of the abandoned phase in \d+ ms$").unwrap();
+    // The host's load at the job's end is a reading of the moment: the two runs cannot see the same one (ER-27).
+    // The Rust command reads every OS; the shell twin reads /proc and sysctl only: the figures and the words of a reading that one of them
+    // could not take are masked, the line itself stays.
+    let reading = regex::Regex::new(r"(host at the (?:start|end) of the job): [^\n]*").unwrap();
+    let text = reading.replace_all(text, "$1: READING").into_owned();
     text.replace(&root, "<ROOT>")
         .lines()
         // The wrapper contract's lines, and the one line per pattern the Rust clean-up adds (ER-27).
@@ -242,7 +247,7 @@ fn fill(s: &str, fx: &Fx) -> String {
 
 fn base_env(fx: &Fx) -> Vec<(String, String)> {
     vec![
-        ("PATH".into(), format!("{}:/usr/bin:/bin", fx.p("bin").display())),
+        ("PATH".into(), format!("{}:/usr/bin:/bin:/usr/sbin", fx.p("bin").display())),
         ("HOME".into(), fx.p("home").display().to_string()),
         ("PADDOCK_CI_TABLES".into(), repo().join("conformance/ci").display().to_string()),
         // A secret of the job that no step has any use for: the Rust command never passes it on.
@@ -600,6 +605,11 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(Some("4501")),
     );
     assert!(ok.stdout.contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
+    assert!(!ok.stdout.contains("lowest free"), "no invented free-memory figure: {ok:?}");
+    assert!(
+        ok.stdout.contains("host at the end of the job: READING"),
+        "the host reading is logged at the end: {ok:?}"
+    );
     assert!(!ok.stdout.contains("::error::"), "{ok:?}");
     let killed = same(
         &|fx| {

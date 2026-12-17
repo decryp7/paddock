@@ -13,7 +13,6 @@ use crate::pathfind::on_path;
 use crate::throttle::{
     CAP_GRACE, LOCK_TAKEN, QUEUE_STALL, ROW_CAP, WAIT_BACKSTOP, slot_wait, stall_line_holder, wait_status, with_agent_name,
 };
-use paddock_ci_config::settings::PADDOCK_HEAVY_AT_ONCE;
 use paddock_cli::{CheckId, Finding, Outcome, Reason, Subject, ToolVersion, UnixSeconds, measure};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -685,8 +684,6 @@ const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is abo
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
-    /// Gates at a time.
-    pub workers: usize,
     /// How long a step's wait for the heavy slot may go without progress ([`QUEUE_STALL`]). No total is shared by the rows.
     pub queue_stall: Duration,
     /// Set by SIGINT or SIGTERM: nothing more starts.
@@ -697,14 +694,13 @@ pub struct RunOpts<'a> {
     pub reuse: Option<&'a super::reuse::Reuse>,
 }
 
-/// Every planned row decided, `workers` at a time, lowest rank first; the result keeps the planned order. The default stall limit,
+/// Every planned row decided, all at once (one worker per row: [`crate::fan_out::one_per_item`]), lowest rank first; the result keeps the planned order. The default stall limit,
 /// never stopped.
-pub fn run_all(planned: &[Planned], exec: &dyn Exec, workers: usize, subject: &Subject) -> Vec<(String, Row)> {
+pub fn run_all(planned: &[Planned], exec: &dyn Exec, subject: &Subject) -> Vec<(String, Row)> {
     run_all_with(
         planned,
         exec,
         &RunOpts {
-            workers,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject,
@@ -726,18 +722,6 @@ pub fn run_all_with(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> Vec
     run_all_timed(planned, exec, opts).0
 }
 
-/// How many heavy steps of one push may run at once: as many as the gate has workers (ADR 0102, amendment 2026-11-26, at the user's
-/// request of that day; it was one since 2026-11-15). Without a queue (user decision 584) every step starts at once, so this limit is
-/// the only bound on a push's own heavy steps; each runs with the fixed threads of `gate::fixed_threads`. With the queue on,
-/// `heavy`'s slots still decide whether a step runs and its wait is reported apart as the row's "queued" seconds. [`workers`] is one at machine load 20 or more, so a loaded machine
-/// runs one at a time. `PADDOCK_HEAVY_AT_ONCE` (a number from 1) overrides it, for a measurement (1 is the earlier behaviour).
-pub fn heavy_limit(env: &std::collections::HashMap<String, String>, workers: usize) -> usize {
-    env.get(PADDOCK_HEAVY_AT_ONCE.name)
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .filter(|n| *n >= 1)
-        .unwrap_or(workers.max(1))
-}
-
 /// Whether a row may start, from [`Turns::next`].
 enum Start {
     /// It may run; `concurrent` is the number of heavy steps of this push in flight with it, itself included when it is heavy.
@@ -747,7 +731,7 @@ enum Start {
     StaticRed(String),
 }
 
-/// The rows left and the heavy steps of the push in flight, at most `limit` ([`heavy_limit`]). Earlier, one heavy step at a time: heavy's slots follow the machine's
+/// The rows left and the heavy steps of the push in flight; no number of them is limited (user decisions 606, 652). Earlier, one heavy step at a time: heavy's slots followed the machine's
 /// load (several when it is low), so a second heavy step of the same push would queue behind the first at high load, and that
 /// wait could not be told from waiting for other agents (ADR 0102). With one in flight, every second a heavy step queues is time
 /// spent waiting for others, and the next heavy step is decided only after the one before has ended. While a heavy step is in
@@ -755,8 +739,6 @@ enum Start {
 struct Turns {
     state: Mutex<TurnState>,
     changed: std::sync::Condvar,
-    /// How many heavy steps may be in flight at once.
-    limit: usize,
 }
 
 /// What [`Turns`] guards.
@@ -784,7 +766,7 @@ fn is_static_first(p: &Planned) -> bool {
 }
 
 impl Turns {
-    fn new(order: VecDeque<usize>, limit: usize, planned: &[Planned]) -> Turns {
+    fn new(order: VecDeque<usize>, planned: &[Planned]) -> Turns {
         // A static row that is also heavy would wait for itself: it never decides first (ER-43).
         let static_pending = planned.iter().filter(|p| is_static_first(p) && !is_heavy_work(p)).count();
         Turns {
@@ -796,7 +778,6 @@ impl Turns {
                 static_red: None,
             }),
             changed: std::sync::Condvar::new(),
-            limit,
         }
     }
 
@@ -813,14 +794,13 @@ impl Turns {
                 let i = st.queue.pop_front()?;
                 return Some((i, matches!(planned[i], Planned::Run(_)).then_some(Start::Interrupted)));
             }
-            let busy = st.in_flight >= self.limit;
             // A heavy row of the push is held back until every cheap static row has ended, and not started at all once one is red.
             let held = st.static_red.is_none() && st.static_pending > 0;
             let eligible = |i: usize| {
                 if !is_heavy_work(&planned[i]) {
                     return true;
                 }
-                st.static_red.is_some() || !(held || (busy && heavy(i)))
+                st.static_red.is_some() || !held
             };
             if let Some(pos) = st.queue.iter().position(|&i| eligible(i)) {
                 let i = st.queue.remove(pos)?;
@@ -839,7 +819,7 @@ impl Turns {
                 let start = Start::Go(Limits { stall: opts.queue_stall }, st.in_flight);
                 return Some((i, Some(start)));
             }
-            // Only heavy rows are left and one is in flight: woken when it ends; the timeout only re-reads the stop flag.
+            // Only heavy rows are left and the static rows have not ended: woken when one does; the timeout only re-reads the stop flag.
             st = match self.changed.wait_timeout(st, Duration::from_millis(500)) {
                 Ok((g, _)) => g,
                 Err(_) => return None,
@@ -905,22 +885,17 @@ pub struct RunDetail {
 
 /// [`run_all_timed`] with the concurrency of every row.
 pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> RunDetail {
-    run_all_limited(planned, exec, opts, opts.workers.max(1))
-}
-
-/// [`run_all_detailed`] with at most `heavy_at_once` heavy steps in flight ([`heavy_limit`]); `run_all_detailed` takes the worker count.
-pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, heavy_at_once: usize) -> RunDetail {
     let mut order: Vec<usize> = (0..planned.len()).collect();
     order.sort_by_key(|&i| match &planned[i] {
         Planned::Run(g) => g.rank,
         _ => 0,
     });
-    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), heavy_at_once.max(1), planned);
+    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), planned);
     let timings = Mutex::new(BTreeMap::<String, Timing>::new());
     let concurrency = Mutex::new(BTreeMap::<String, usize>::new());
     let results: Vec<Mutex<Option<Row>>> = planned.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
-        for _ in 0..opts.workers.max(1) {
+        for _ in 0..crate::fan_out::one_per_item(planned.len()) {
             s.spawn(|| {
                 while let Some((i, start)) = turns.next(planned, opts) {
                     let v = match &planned[i] {
@@ -1000,16 +975,6 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
         timings: timings.into_inner().unwrap_or_default(),
         concurrency: concurrency.into_inner().unwrap_or_default(),
         peak_heavy: turns.peak(),
-    }
-}
-
-/// How many gates run at once: one while the machine is loaded (ER-24: 20 or more on the 1-minute average), else three or one per 4
-/// cores (throttle's `auto_max_slots`: the steps it can admit), at most eight. Each may hold a heavy step ([`heavy_limit`]); the extra
-/// workers run the cheap gates meanwhile.
-pub fn workers(load: Option<f64>, cores: usize) -> usize {
-    match load {
-        Some(l) if l >= 20.0 => 1,
-        _ => (cores / 4).clamp(3, 8).min(cores.max(1)),
     }
 }
 
@@ -1158,6 +1123,37 @@ impl RealExec {
         self.logs.join(format!("{}.end", log_name(&gate.id)))
     }
 
+    /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]).
+    /// `Ok(None)` for any other row; `Err` (the row is not measured, with this cause) when the preparation failed: no fallback into the
+    /// race the preparation exists to avoid.
+    fn xwin_prepared(&self, gate: &Gate, limits: Limits) -> Result<Option<Vec<(String, String)>>, String> {
+        if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
+            return Ok(None);
+        }
+        // In the checkout's own state folder (every worktree of the repository shares it, as the build-folder locks of this gate do).
+        let lock = self.state.join("xwin-cache.lock");
+        let prepared = super::xwin_env::environment(&lock, limits.stall, &self.stop, &|l| eprintln!("{l}"), || {
+            let call = ToolCall::new("cargo")
+                .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
+                .pass(crate::child_env::PASS.iter().copied())
+                .cwd(self.root.clone())
+                .timeout(Duration::from_secs(30 * 60))
+                .cancel_on(Arc::clone(&self.stop));
+            let ran = call.run(&self.env, &mut std::io::sink())?;
+            if ran.success {
+                Ok(ran.stdout)
+            } else {
+                Err(format!("cargo xwin env failed ({})", ran.how))
+            }
+        });
+        match prepared {
+            Ok(v) => Ok(Some(v.clone())),
+            Err(why) => Err(format!(
+                "the Windows environment could not be prepared ({why}). Next step: run `cargo xwin env --target x86_64-pc-windows-msvc` by hand, then push again"
+            )),
+        }
+    }
+
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
         // A heavy step: its run time is limited by heavy itself (`--run-max`), its wait for a slot separately (`--queue-stall`: no
@@ -1185,6 +1181,13 @@ impl RealExec {
         } else {
             gate.args.clone()
         };
+        // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
+        // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
+        let xwin = self.xwin_prepared(gate, limits).ok().flatten();
+        let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
+            Some(plain) => plain,
+            None => gate_args,
+        };
         let (program, args): (String, Vec<String>) = match heavy.split_first() {
             Some((first, rest)) => (
                 first.clone(),
@@ -1210,8 +1213,8 @@ impl RealExec {
             .cwd(self.root.join(&gate.cwd))
             .timeout(timeout)
             .cancel_on(Arc::clone(&self.stop));
-        if gate.heavy && !self.env.contains_key("CARGO_BUILD_JOBS") {
-            call = call.env("CARGO_BUILD_JOBS", "2");
+        if let Some(prepared) = &xwin {
+            call = super::xwin_env::apply(call, prepared, self.env.get("PATH").map_or("", String::as_str));
         }
         // The row's own name (its id: the step and its workspace), so heavy keeps how long it takes and lets a row that takes seconds
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
@@ -1399,6 +1402,8 @@ impl Exec for RealExec {
             return Err(why);
         }
         crate::test_cost::charge_argv("pre_push::exec (gate row)", &gate.program, &gate.args)?;
+        // A Windows Clippy row whose environment could not be prepared is not measured, with the cause.
+        self.xwin_prepared(gate, limits)?;
         let _ = std::fs::create_dir_all(&self.logs);
         let log = self.logs.join(format!("{}.log", log_name(&gate.id)));
         // Best-effort: the .id file only helps a reader; a failed write never stops the gate.
@@ -2117,16 +2122,6 @@ mod tests {
         assert_eq!(parse_load("no numbers"), None);
     }
 
-    #[test]
-    fn a_loaded_machine_runs_one_gate_at_a_time() {
-        assert_eq!(workers(Some(35.0), 14), 1);
-        assert_eq!(workers(Some(5.0), 14), 3);
-        assert_eq!(workers(None, 2), 2);
-        assert_eq!(workers(Some(1.0), 0), 1);
-        assert_eq!(workers(Some(5.0), 16), 4, "one per 4 cores, the steps heavy admits");
-        assert_eq!(workers(Some(5.0), 64), 8, "at most eight");
-    }
-
     /// A stand-in for `throttle`: a directory is the lock (`mkdir`), a waiter prints who holds it as heavy does, the holder runs
     /// its command with the lock held. Fake commands only (ER-14): no real build runs.
     #[cfg(unix)]
@@ -2747,6 +2742,38 @@ exit $rc
 
         /// The build folder travels as cargo configuration: a `CARGO_TARGET_DIR` in the caller's environment never reaches the
         /// gate (sccache would hash it), and the wrapper's variables reach a compiling gate only when the wrapper is on.
+        /// A heavy row gets no job, thread or worker number from us (user decisions 605 to 607, 652): its tools use their own defaults. A
+        /// variable the caller set passes through as it is.
+        #[test]
+        fn a_heavy_row_gets_no_job_or_thread_number_and_the_callers_own_passes() {
+            const SIZING: [&str; 4] = [
+                "CARGO_BUILD_JOBS",
+                "NEXTEST_TEST_THREADS",
+                "RUST_TEST_THREADS",
+                "VITEST_MAX_WORKERS",
+            ];
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut g = gate("clippy a", "");
+            g.program = "cargo".into();
+            g.heavy = true;
+            let limits = Limits {
+                stall: Duration::from_secs(60),
+            };
+            let log = d.path().join("g.log");
+            let plain = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                plain.iter().all(|(k, _)| !SIZING.contains(&k.as_str())),
+                "a number of ours reached the row: {plain:?}"
+            );
+            ex.env.insert("CARGO_BUILD_JOBS".into(), "7".into());
+            let own = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                own.contains(&("CARGO_BUILD_JOBS".into(), "7".into())),
+                "the caller's own value passes: {own:?}"
+            );
+        }
+
         #[test]
         fn a_cargo_gate_never_gets_the_build_folder_as_a_variable_and_compiles_through_the_wrapper_when_there_is_one() {
             let d = tempfile::tempdir().unwrap();

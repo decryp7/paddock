@@ -3,7 +3,11 @@
 # (`kit.sh host sccache-stats`); deleted with the release-path lane (WP-11).
 # The job's own memory at its end, from its cgroup (v2): the Rust twin is `memory_end_lines` of ci_host/sccache_stats.rs, which reads the
 # same folder (PADDOCK_CGROUP_DIR, default /sys/fs/cgroup) and says the same words. No folder, no line.
+# The host's load and memory available at the job's end: the one reading of `build-jobs.sh --reading`, as build-jobs.sh logs it at the start.
+here_stats=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+load_end() { echo "sccache-stats: host at the end of the job: $(bash "$here_stats/../build-jobs.sh" --reading)"; }
 memory_end() {
+  load_end
   local d="${PADDOCK_CGROUP_DIR:-/sys/fs/cgroup}" peak=unknown current=unknown oom=unknown v key n _rest
   [ -d "$d" ] || return 0
   for f in memory.peak memory.current; do

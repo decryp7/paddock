@@ -24,11 +24,10 @@
 //! is); `--json` (the tool's global flag) gives the same as one object. Exit 5 when a branch conflicts or is red, 6 when one could not be
 //! measured, 130 when stopped by a signal; 0 only when every branch is `ok`.
 //!
-//! **Parallelism and cost (ER-20, ER-48).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one stable checkout and one
-//! `check --pre-push`, which runs one heavy row at a time (`PADDOCK_HEAVY_AT_ONCE=1`, [`super::static_rows`]): steps do not queue
-//! (user decision 584), so four lanes of several rows each would start them all at once. The lanes bound the checkouts and merges in
-//! flight; the CPU is bounded by one row per lane, each with its fixed threads. The refs and the base are read once for all
-//! branches ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
+//! **Parallelism and cost (ER-20).** Branches run in at most [`MAX_LANES`] lanes (threads); a lane is one stable checkout and one
+//! `check --pre-push`, whose rows all start at once (steps do not queue and no thread number is set: user decisions 584, 606, 652). The
+//! lanes bound the checkouts and merges in flight, which is disk, not CPU. The refs and the base are read once for all branches
+//! ([`Spawns`]); each branch costs a fixed number of git starts of its own, plus the worktree tool's.
 
 mod branch;
 mod claim;
@@ -65,8 +64,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The most branches checked at once. Each lane holds one scratch checkout and one running `check --pre-push` with one heavy row at a
-/// time, so this bounds disk and merges and, with that row, the CPU (ER-48). A setting of the tool, not a measured limit.
+/// The most branches checked at once. Each lane holds one scratch checkout and one running `check --pre-push`, so this bounds disk
+/// and merges, not the CPU. A setting of the tool, not a measured limit (a later change removes it with the lane wait).
 pub const MAX_LANES: usize = 4;
 
 /// What one branch came to.

@@ -39,9 +39,8 @@
 # The job's compiler wrapper is unset before every ./dev call: ./dev builds the tool when its binary is missing, and at release the
 # job's sccache server is stopped and its temp folder removed (runs 7773 to 7775).
 #
-# build-jobs: the tool's own first build needs a core limit before CARGO_BUILD_JOBS exists; it gets the default of 4 (the share of
-# a runner on the shared Mac; on Linux measured in docs/benchmarks.md, "Kit shim default"), and `./dev ci build-jobs` then writes
-# the job's real value. The shell script reads the layout from the file (build-jobs.sh, fleet_read), so it needs none of it.
+# build-jobs: sets no job, thread or worker number (user decisions 605 to 607, 652); the tool's own first build uses cargo's default too,
+# and a CARGO_BUILD_JOBS the caller set reaches it as it is. The step only logs the load at the start of the job.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -99,7 +98,7 @@ release_reason() {
 }
 
 # tool_missing: prints why `./dev` cannot run in this checkout and succeeds, or prints nothing and fails when it can. The kit choice below
-# is the only asker now (the shell build-jobs route reads the layout from the file and starts no tool).
+# is the only asker now (the shell build-jobs route starts no tool).
 tool_missing() {
   # ./dev runs the tool of the checkout it is started in (as setup-rust does): another repository using these actions, or a
   # sparse checkout without tools/, has none.
@@ -207,15 +206,9 @@ dev_isolation() {
 job_setup() {
   "$@" && exit 0
   rc=$?
-  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot, temp folders and core share that step sets up. Read the error above it, fix that, and rerun the job." >&2
+  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot and temp folders that step sets up. Read the error above it, fix that, and rerun the job." >&2
   if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true; fi
   exit "$rc"
-}
-
-# first_build_jobs: the core limit for the tool's own first build (see the header: build-jobs).
-first_build_jobs() {
-  CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-  export CARGO_BUILD_JOBS
 }
 
 # dev_run <args>: `./dev ci <args>`: the pinned tool when the job has one, else the wrapper (which builds it in the shared tools folder).
@@ -223,7 +216,6 @@ dev_run() {
   dev_env
   if [ -n "${PADDOCK_DEV:-}" ]; then exec "$PADDOCK_DEV" ci "$@"; fi
   tools_home
-  first_build_jobs
   exec bash "$root/dev" ci "$@"
 }
 
@@ -299,11 +291,9 @@ case "${1:-}" in
     if [ "$kit" = dev ]; then
       dev_env
       tools_home
-      first_build_jobs
       job_setup bash "$root/dev" ci build-jobs "$@"
     fi
-    # The script reads docs/ci-fleet.toml itself (build-jobs.sh, fleet_read) and starts no tool: the Mac and Windows release legs have none built,
-    # and asking `./dev ci fleet` built it from source in this step (run 10233: +60 s, +160 s).
+    # The script starts no tool: the Mac and Windows release legs have none built, and a ./dev call here would build it from source in this step.
     job_setup bash "$here/build-jobs.sh" "$@"
     ;;
   build-env)

@@ -13,8 +13,8 @@ throttle status
 
 **No queue (user decision 584, 2026-12-17; a five-day trial).** By default `run` starts the command at once: no ticket, slot, load gate,
 weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at normal
-priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) with the fixed threads of `gate::fixed_threads`: two build jobs and half the cores as test
-threads (7 on 14 cores). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
+priority (only `--low` lowers a step: nice 10, below normal on Windows, children inherit it) and sets no job or thread number (user decisions 605 to 607, 613, 652: every tool uses its
+own default, the operating system shares the machine, and a variable the caller set reaches the command as it is, in both modes). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
 events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
 `QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
 file describes that queue, which stays until it is deleted.
@@ -140,7 +140,7 @@ until then the 5-minute load decided, and it held a second slot closed on a half
 the 5-minute load"):
 
 - the **free cores now**: the steps running always keep their slots, and one more opens for each `cpus / 2` cores idle (7 of 14: the
-  share a step gets when two run, ER-48), at most 2 in all (`MAX_AUTO_SLOTS`). `cpus x idle` is read from the CPU idle share, as the lower
+  share of the cores a second step is counted to take), at most 2 in all (`MAX_AUTO_SLOTS`). `cpus x idle` is read from the CPU idle share, as the lower
   of this poll's reading and the previous poll's: **two quiet samples a poll apart** open a second slot, one does not, and a first poll with
   no earlier reading opens nothing (`Pressure::idle_prev`; the first slot has no such wait);
 - the **reservation**: a step admitted less than `RAMP_SECS` (20 s) ago has not filled its cores yet, so its `cpus / 2` are taken off the
@@ -158,10 +158,8 @@ waits are in docs/benchmarks.md, "Free-core admission: replay of 2026-12-14".
 Common practice: Bazel's `--local_resources` / `--jobs` and the cargo and make jobservers admit work by a resource budget (cores, RAM), not by one
 step at a time; `make -l` and `ninja -l` add a load brake. This rule is the same shape with the free cores, a reservation, a load brake and a memory budget.
 
-**Each step's threads (ER-48).** A step admitted while `n` steps may run gets `1/n` of the cores (`gate::step_threads`):
-`NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS` = `cores / n` (all of them for a step alone), `CARGO_BUILD_JOBS` = that, at most 2 (the
-family's cap). The caller's own values win (ER-47). So 2 steps at once on 14 cores run 7 test threads each, not 14. Logged once
-(`throttle.run`, "threads set for the step", `Share`).
+**No thread numbers (user decisions 605 to 607, 613, 652).** throttle sets no `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS` or `RUST_TEST_THREADS`, with
+the queue on or off. The caller's own values reach the command as they are (ER-47).
 
 ## Quick rows go first (the history)
 

@@ -266,6 +266,11 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     let cgroup = step
         .var(PADDOCK_CGROUP_DIR.name)
         .map_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup"), std::path::PathBuf::from);
+    // What the host looked like at the end (the start's twin is `ci build-jobs`): logged, never a limit.
+    step.say(format!(
+        "sccache-stats: host at the end of the job: {}",
+        crate::ci_build_jobs::host_reading()
+    ));
     if cgroup.is_dir() {
         for line in memory_end_lines(&cgroup) {
             step.say(line);

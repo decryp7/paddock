@@ -186,7 +186,6 @@ fn queue_time_and_run_time_are_reported_apart_and_the_pass_counts_only_the_run()
         &planned,
         &fake,
         &RunOpts {
-            workers: 2,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -226,7 +225,6 @@ fn a_step_that_never_got_a_slot_is_not_measured_with_its_queue_time_never_passed
         &planned,
         &fake,
         &RunOpts {
-            workers: 2,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -260,7 +258,6 @@ fn a_long_queue_wait_followed_by_a_short_run_passes() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -288,7 +285,6 @@ fn rows_that_together_run_far_longer_than_the_old_total_all_pass() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -319,7 +315,6 @@ fn a_queue_with_no_progress_is_not_measured_and_names_the_holder() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 1,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -388,9 +383,9 @@ fn an_environment_not_ready_ends_the_run_with_exit_6_not_7() {
 /// `peak_heavy` and each row's concurrency must agree, and reach the worker count (a positive control: a measure that never saw a step
 /// would also read "never above the limit", ER-33). The queued seconds of a row stay apart from its run time (the row-timings table).
 #[test]
-fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
+fn a_push_runs_every_heavy_step_at_once_and_measures_it() {
     use crate::pre_push::exec::run_all_detailed;
-    let fake = Queued::new(Duration::from_millis(30)).with_batch(3);
+    let fake = Queued::new(Duration::from_millis(30)).with_batch(4);
     let planned = vec![
         heavy_gate("clippy a", 1),
         heavy_gate("clippy b", 1),
@@ -401,7 +396,6 @@ fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: Duration::from_secs(60),
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -410,55 +404,45 @@ fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
     );
     assert!(detail.rows.iter().all(|(_, v)| v.kind() == Kind::Passed), "{:?}", detail.rows);
     let seen = fake.most.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(seen, 3, "three workers, three heavy steps in flight at once");
+    assert_eq!(seen, 4, "four rows, four heavy steps in flight at once: no limit of ours");
     assert_eq!(detail.peak_heavy, seen, "the run's measure agrees with what really ran");
     assert_eq!(detail.concurrency.len(), 4, "every row that ran has its concurrency");
     assert!(
-        detail.concurrency.values().all(|&c| (1..=3).contains(&c)),
+        detail.concurrency.values().all(|&c| (1..=4).contains(&c)),
         "{:?}",
         detail.concurrency
     );
     assert_eq!(
         detail.concurrency.values().copied().max(),
-        Some(3),
-        "a row started beside two other heavy ones"
+        Some(4),
+        "the last row started beside the three others"
     );
     let lines = crate::pre_push::row_timings::lines(&detail);
     assert_eq!(lines.len(), 4);
-    assert!(crate::pre_push::row_timings::table(&lines, 3).is_some_and(|t| t.contains("clippy d") && t.contains("at most 3")));
+    assert!(crate::pre_push::row_timings::table(&lines).is_some_and(|t| t.contains("clippy d") && t.contains("none is limited")));
 }
 
-/// The limit is the worker count unless `PADDOCK_HEAVY_AT_ONCE` (1 or more) says otherwise, for a measurement; the run honours the limit
-/// it is given, at 1 (the behaviour before 2026-11-26) and 2.
+/// Every planned row is in flight at once, with no limit of ours (user decisions 606 and 652): the count of workers the push gate takes
+/// is `fan_out::one_per_item` of its rows, and each heavy step returns only when all of them have entered together, which a limit of
+/// fewer than the rows cannot give.
 #[test]
-fn the_heavy_limit_is_the_worker_count_unless_a_measurement_sets_it_and_is_honoured() {
-    use crate::pre_push::exec::{heavy_limit, run_all_limited};
-    let env = |v: &str| std::collections::HashMap::from([("PADDOCK_HEAVY_AT_ONCE".to_string(), v.to_string())]);
-    assert_eq!(heavy_limit(&std::collections::HashMap::new(), 3), 3);
-    assert_eq!(heavy_limit(&env("1"), 3), 1);
-    assert_eq!(heavy_limit(&env("5"), 3), 5);
-    for bad in ["0", "two", "", "-1"] {
-        assert_eq!(heavy_limit(&env(bad), 3), 3, "{bad:?}");
-    }
-    assert_eq!(heavy_limit(&std::collections::HashMap::new(), 0), 1, "never below one");
-    for limit in [1, 2] {
-        let fake = Queued::new(Duration::from_millis(30)).with_batch(limit);
-        let planned: Vec<Planned> = (0..5).map(|i| heavy_gate(&format!("clippy {i}"), 1)).collect();
-        let detail = run_all_limited(
-            &planned,
-            &fake,
-            &RunOpts {
-                workers: 5,
-                queue_stall: Duration::from_secs(60),
-                stop: &AtomicBool::new(false),
-                subject: &test_subject(),
-                reuse: None,
-            },
-            limit,
-        );
-        assert_eq!(fake.most.load(std::sync::atomic::Ordering::SeqCst), limit);
-        assert_eq!(detail.peak_heavy, limit);
-    }
+fn every_planned_row_is_in_flight_together() {
+    use crate::pre_push::exec::run_all_detailed;
+    let rows = 7;
+    let fake = Queued::new(Duration::from_millis(1)).with_batch(rows);
+    let planned: Vec<Planned> = (0..rows).map(|i| heavy_gate(&format!("clippy {i}"), 1)).collect();
+    let detail = run_all_detailed(
+        &planned,
+        &fake,
+        &RunOpts {
+            queue_stall: Duration::from_secs(60),
+            stop: &AtomicBool::new(false),
+            subject: &test_subject(),
+            reuse: None,
+        },
+    );
+    assert_eq!(detail.peak_heavy, rows, "fewer rows were in flight than were planned");
+    assert_eq!(fake.most.load(std::sync::atomic::Ordering::SeqCst), rows);
 }
 
 /// The 2026-11-14/15 shape: train 10 is being built locally (partly pushed or not at all), a fix branch is stacked on it. The push
@@ -594,46 +578,6 @@ fn a_persons_run_is_measured_from_the_nearest_base_like_its_push() {
     let f1 = r.git(&["rev-parse", "HEAD"]).trim().to_string();
     r.remote("fix", &f1);
     assert_eq!(super::super::person_base(&r.root, None, "origin/main", &r.live()).0, f1);
-}
-
-/// While a heavy step is in flight, a free worker runs the next light row instead of waiting on a heavy one (review P2-4); at a limit of
-/// one heavy step (`PADDOCK_HEAVY_AT_ONCE=1`, the behaviour before the 2026-11-26 amendment) never two heavy steps at once.
-#[test]
-fn a_free_worker_runs_light_rows_while_a_heavy_step_is_in_flight() {
-    let fake = Queued::new(Duration::from_millis(10));
-    // Not a static row: a static row (`fmt`, `conformance`) is the one light row that heavy rows wait for (speed lever 4).
-    let light = Planned::Run(Gate {
-        heavy: false,
-        ..match heavy_gate("job-model", 2) {
-            Planned::Run(g) => g,
-            _ => unreachable!(),
-        }
-    });
-    let planned = vec![heavy_gate("clippy a", 1), heavy_gate("clippy b", 1), light];
-    let rows = crate::pre_push::exec::run_all_limited(
-        &planned,
-        &fake,
-        &RunOpts {
-            workers: 2,
-            queue_stall: Duration::from_secs(60),
-            stop: &AtomicBool::new(false),
-            subject: &test_subject(),
-            reuse: None,
-        },
-        1,
-    )
-    .rows;
-    assert!(rows.iter().all(|(_, v)| v.kind() == Kind::Passed), "{rows:?}");
-    let beside = fake.beside.lock().unwrap().clone();
-    // The first heavy step and the light row overlapped (whichever entered first); held behind the second heavy row, the
-    // light row would start only after the first heavy step ended.
-    let with = |a: &str, b: &str| beside.iter().any(|(id, w)| id == a && w.iter().any(|x| x == b));
-    assert!(with("job-model", "clippy a") || with("clippy a", "job-model"), "{beside:?}");
-    let heavy_beside: Vec<_> = beside.iter().filter(|(id, _)| id.starts_with("clippy")).collect();
-    assert!(
-        heavy_beside.iter().all(|(_, with)| !with.iter().any(|w| w.starts_with("clippy"))),
-        "never two heavy steps at once: {beside:?}"
-    );
 }
 
 #[test]

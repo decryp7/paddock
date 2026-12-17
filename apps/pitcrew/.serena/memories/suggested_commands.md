@@ -1,6 +1,6 @@
 # Commands
 
-Use a private target dir: `CARGO_TARGET_DIR=~/.pitcrew-target CARGO_BUILD_JOBS=4`.
+Use a private target dir: `CARGO_TARGET_DIR=~/.pitcrew-target`.
 
 ```sh
 cargo test -p pitcrew-core                      # pure rules

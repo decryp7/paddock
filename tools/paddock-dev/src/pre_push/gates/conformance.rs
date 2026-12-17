@@ -1,7 +1,6 @@
 // Extracted from gates.rs (user decision 417): one file per gate row, so a row changes in one place.
 use super::super::skip::{SkipReason, Untouched};
 use super::{Facts, Gate, Planned, dev_run, gate, strs};
-use paddock_ci_config::settings::PADDOCK_TEST_CONCURRENCY;
 use serde_json::Value;
 
 /// Conformance's npm install is not usable: the row did not look (exit 6), which is not a finding in the change.
@@ -56,12 +55,6 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// Blocking since its first green run on the real tree (ER-41): `./dev check --pre-push --refs-from-stdin --remote origin` on
 /// ci/conformance-every-change, 2026-11-14 (6002697d3: 71.1 s; the hook's run on the push of c84694951: 70.6 s), recorded in
 /// docs/benchmarks.md, "Conformance tests in the push gate". A local gate has no CI run id; the benchmark section is its record.
-///
-/// [`CONFORMANCE_TEST_CONCURRENCY`] caps the test processes (conformance/test/run-tests.mjs reads it; CI leaves it unset).
-/// The conformance tests' share of the machine in the push gate (ER-24): uncapped, `node --test` starts one process per core
-/// (about 13 on the 14-core Mac mini) beside the Clippy rows; the gate runs at most three rows at a time.
-pub(super) const CONFORMANCE_TEST_CONCURRENCY: &str = "4";
-
 pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     let id = "conformance-tests";
     if !facts.member_gate && !crate::plan::reaches_conformance(plan) {
@@ -72,7 +65,7 @@ pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     }
     // The phase also compiles paddock-dev's contracts tests: the executor puts this build folder on that line as cargo configuration
     // (never a CARGO_* variable) and the gate runs through heavy (ER-24), compiling through the local sccache.
-    let mut env: Vec<(String, String)> = vec![(PADDOCK_TEST_CONCURRENCY.name.into(), CONFORMANCE_TEST_CONCURRENCY.into())];
+    let mut env: Vec<(String, String)> = Vec::new();
     match (&facts.target_dir, &facts.kept_targets) {
         (Some(d), _) => env.push((crate::ci_run::GATE_TARGET_DIR.into(), d.trim_end_matches('/').to_string())),
         (None, Some(k)) => env.push((

@@ -580,11 +580,8 @@ fn conformance_and_its_tests_run_on_every_push_whatever_changed() {
         assert_eq!(tests.rank, 0, "a cheap gate: it starts before any Clippy");
         assert_eq!(
             tests.env,
-            [
-                ("PADDOCK_TEST_CONCURRENCY".to_string(), "4".to_string()),
-                ("PADDOCK_GATE_TARGET_DIR".to_string(), "/t".to_string())
-            ],
-            "a share of the machine beside the Clippy rows (ER-24), not one test process per core"
+            [("PADDOCK_GATE_TARGET_DIR".to_string(), "/t".to_string())],
+            "no test-process cap is set (user decision 652): node's own default applies"
         );
     }
 }

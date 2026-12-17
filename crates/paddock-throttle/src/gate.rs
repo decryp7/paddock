@@ -203,7 +203,7 @@ pub const CHEAP_SECS: f64 = 10.0;
 /// seconds, so the 15-minute load is no reason to hold it, but a CPU with no idle left is.
 pub const CHEAP_MIN_IDLE_PERCENT: f64 = 15.0;
 
-/// The cores one more step is counted to take: the share it gets when two run (ER-48, [`step_threads`]), so a second step opens only
+/// The cores one more step is counted to take: half of the cores (the queue's rule, off by default), so a second step opens only
 /// when half the machine is free for it.
 pub fn extra_step_cores(cpus: u32) -> f64 {
     f64::from(cpus) / f64::from(MAX_AUTO_SLOTS)
@@ -284,53 +284,6 @@ pub fn cheap_admitted(cpus: u32, p: &Pressure, container: bool) -> bool {
 /// The default maximum of the "Auto" setting: a step per 4 cores, at most [`MAX_AUTO_SLOTS`] (ER-24).
 pub fn auto_max_slots(cpus: u32) -> u32 {
     (cpus / 4).clamp(1, MAX_AUTO_SLOTS)
-}
-
-/// The threads one step may use (ER-48).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StepThreads {
-    /// `CARGO_BUILD_JOBS`.
-    pub build_jobs: u32,
-    /// `NEXTEST_TEST_THREADS` and `RUST_TEST_THREADS`.
-    pub test_threads: u32,
-}
-
-/// The threads of a step admitted while `share` steps may run at once: `cores / share` test threads (all of them for a step alone, as
-/// before), and that many build jobs up to the family's cap of `CORES_PER_SLOT`. Steps at once times threads stay within the cores.
-pub fn step_threads(cpus: u32, share: u32) -> StepThreads {
-    let per = (cpus / share.max(1)).max(1);
-    StepThreads {
-        build_jobs: per.min(CORES_PER_SLOT as u32),
-        test_threads: per,
-    }
-}
-
-/// The threads of every step while steps do not queue (user decision 584): the share of two steps ([`MAX_AUTO_SLOTS`]), whatever runs
-/// beside it. On 14 cores that is 7 test threads and 2 build jobs; one function of the cores, so no number is typed (ER-24, ER-62).
-pub fn fixed_threads(cpus: u32) -> StepThreads {
-    step_threads(cpus, MAX_AUTO_SLOTS)
-}
-
-/// The variables throttle gives the command for its share of the cores, leaving out any the caller set itself (its value wins, ER-47).
-pub fn step_env(
-    cpus: u32,
-    share: u32,
-    get: &dyn Fn(&str) -> Option<String>,
-) -> Vec<(String, String)> {
-    env_for(step_threads(cpus, share), get)
-}
-
-/// [`step_env`] for threads already decided (the fixed ones of [`fixed_threads`] when steps do not queue).
-pub fn env_for(t: StepThreads, get: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
-    [
-        ("CARGO_BUILD_JOBS", t.build_jobs),
-        ("NEXTEST_TEST_THREADS", t.test_threads),
-        ("RUST_TEST_THREADS", t.test_threads),
-    ]
-    .into_iter()
-    .filter(|(k, _)| get(k).is_none())
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect()
 }
 
 /// Whether a command line is a container run (`docker`, `podman`, `nerdctl`, or the family's `linux-container.sh`): it counts as a

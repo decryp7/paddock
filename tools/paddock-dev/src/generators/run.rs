@@ -31,8 +31,6 @@ const BUILD_LIMIT: Duration = Duration::from_secs(BUILD_LIMIT_SECS);
 const BUILD_LIMIT_SECS: u64 = 3600;
 /// Where the build bound's measurement is recorded (rule 48).
 pub const BUILD_LIMIT_SOURCE: &str = "docs/benchmarks.md, \"gen check: cold build of a generator's test binary\"";
-/// Fast checks that run at once: scripts over files, not builds.
-const PARALLEL: usize = 4;
 
 /// What a started command did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,11 +98,11 @@ fn resolve(program: &str) -> String {
 
 /// The command a generator's program runs as: the whole environment as the runner has it (the process's, in production; the
 /// program is looked up on its PATH), cleared through the one clearing function, which keeps the restricting variables as the map has
-/// them (ER-47), then set, with `CARGO_BUILD_JOBS`.
-fn base_command(program: impl AsRef<std::ffi::OsStr>, env: &HashMap<String, String>, dir: &Path, jobs: String) -> std::process::Command {
+/// them (ER-47), then set. No job number is added: the caller's own `CARGO_BUILD_JOBS` is in the map, and cargo's default applies otherwise.
+fn base_command(program: impl AsRef<std::ffi::OsStr>, env: &HashMap<String, String>, dir: &Path) -> std::process::Command {
     let mut cmd = command(program);
     paddock_env::clear_env_from(&mut cmd, &[], |k| env.get(k).map(std::ffi::OsString::from));
-    cmd.envs(env).current_dir(dir).env("CARGO_BUILD_JOBS", jobs);
+    cmd.envs(env).current_dir(dir);
     // The prompt policy last (ER-47, named: paddock_env::command::no_prompts): no standard input, no toolchain auto-install.
     paddock_env::command::no_prompts(&mut cmd);
     cmd
@@ -120,22 +118,18 @@ mod command_tests {
         env.insert("PATH".into(), "/bin".into());
         env.insert("PADDOCK_DEV_DOWNLOAD".into(), "0".into());
         env.insert("RUSTUP_AUTO_INSTALL".into(), "0".into());
-        let cmd = base_command("x", &env, Path::new("."), "2".into());
+        let cmd = base_command("x", &env, Path::new("."));
         let got: Vec<(String, String)> = cmd
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        for (k, v) in [
-            ("PADDOCK_DEV_DOWNLOAD", "0"),
-            ("RUSTUP_AUTO_INSTALL", "0"),
-            ("CARGO_BUILD_JOBS", "2"),
-        ] {
+        for (k, v) in [("PADDOCK_DEV_DOWNLOAD", "0"), ("RUSTUP_AUTO_INSTALL", "0")] {
             assert!(got.contains(&(k.to_string(), v.to_string())), "{k}: {got:?}");
         }
         // The prompt policy: standard input closed, the install ban pinned even where the map says otherwise.
         let mut loose = env.clone();
         loose.insert("RUSTUP_AUTO_INSTALL".into(), "1".into());
-        let cmd = base_command("x", &loose, Path::new("."), "2".into());
+        let cmd = base_command("x", &loose, Path::new("."));
         assert!(
             cmd.get_envs()
                 .any(|(k, v)| k == "RUSTUP_AUTO_INSTALL" && v == Some(std::ffi::OsStr::new("0"))),
@@ -146,7 +140,7 @@ mod command_tests {
     }
 }
 
-/// The real runner: bounded and started through `paddock-proc`. Every check runs with `CARGO_BUILD_JOBS` (the caller's, else 2)
+/// The real runner: bounded and started through `paddock-proc`. Every check runs with no job number of ours (the caller's own `CARGO_BUILD_JOBS` passes through)
 /// and its workspace's kept `CARGO_TARGET_DIR` under the build-folder root; a heavy one is queued through `throttle`.
 pub struct Real {
     root: PathBuf,
@@ -338,13 +332,7 @@ impl Runner for Real {
         let Some((program, args)) = full.split_first() else {
             return Ran::Unavailable("the entry names no command".into());
         };
-        let jobs = self
-            .env
-            .get("CARGO_BUILD_JOBS")
-            .filter(|j| !j.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "2".into());
-        let mut cmd = base_command(resolve(program), &self.env, dir, jobs);
+        let mut cmd = base_command(resolve(program), &self.env, dir);
         // A cargo call got its build folder as configuration above (sccache hashes `CARGO_TARGET_DIR`: crate::cargo_target) and
         // compiles through the local sccache; a program that starts cargo itself (a script, `npm`) keeps the variable, as there is no
         // argument to put it in.
@@ -429,7 +417,7 @@ pub struct Checked {
     pub needs: Vec<String>,
 }
 
-/// Runs the checks of `due` in `root`: the fast ones up to [`PARALLEL`] at a time, then the heavy ones one by one. Results are
+/// Runs the checks of `due` in `root`: every fast one at once, then the heavy ones one by one. Results are
 /// in the order of `due`. `log` gets one line when a check starts and one when it ends.
 pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn Fn(&str) + Sync)) -> Vec<Checked> {
     let subject = runner.subject(root);
@@ -437,7 +425,7 @@ pub fn execute(root: &Path, due: &[&Generator], runner: &dyn Runner, log: &(dyn 
     let fast: Vec<usize> = (0..due.len()).filter(|&i| due[i].cost == Cost::Fast).collect();
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(fast.len()) {
+        for _ in 0..crate::fan_out::one_per_item(fast.len()) {
             s.spawn(|| {
                 loop {
                     let k = next.fetch_add(1, Ordering::SeqCst);

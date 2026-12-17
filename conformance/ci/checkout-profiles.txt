@@ -18,8 +18,8 @@ bootstrap conformance
 bootstrap scripts
 bootstrap tools
 bootstrap crates
-# Cone mode also brings the files directly in docs/, which holds docs/ci-fleet.toml: the build-jobs step reads it in this checkout,
-# before the kept clone exists (runs 9530 to 9533). docs/benchmarks is the one smallest folder below docs/ (1 file); the files of docs/ are 1.6 MiB.
+# docs/benchmarks once held a layout file for the build-jobs step (runs 9530 to 9533). That file is gone; the folder stays only because workflows
+# owned by other branches list it in their sparse set (conformance/test/kept-clone.test.mjs holds the two equal): drop it with them.
 bootstrap docs/benchmarks
 
 exclude lean ui/docs/review review contact sheets (103 MiB), written by ui/e2e specs on Linux

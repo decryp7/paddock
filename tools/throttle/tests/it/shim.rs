@@ -339,19 +339,21 @@ fn control_the_slot_probe_sees_a_slot_that_is_held_and_one_that_is_not() {
     });
 }
 
-/// Without a queue (user decision 584) the shim starts the tool at once with the fixed threads and the held marker; it takes no slot.
+/// Without a queue (user decision 584) the shim starts the tool at once, sets no thread number and gives the held marker; it takes no slot.
 #[test]
-fn without_a_queue_the_shim_starts_the_tool_at_once_with_fixed_threads_and_no_slot() {
+fn without_a_queue_the_shim_starts_the_tool_at_once_with_no_thread_number_and_no_slot() {
     let r = rig();
     exe(
         &r.w.path("real").join("cargo"),
-        "#!/bin/sh\necho \"jobs=$CARGO_BUILD_JOBS nextest=$NEXTEST_TEST_THREADS held=${THROTTLE_HELD:+set}\"\n",
+        "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${THROTTLE_HELD:+set}\"\n",
     );
     let mut c = r.command(&[], &[("THROTTLE_CPUS", "14"), ("THROTTLE_QUEUE", "0")]);
-    c.env_remove("CARGO_BUILD_JOBS").env_remove("NEXTEST_TEST_THREADS");
+    c.env_remove("CARGO_BUILD_JOBS")
+        .env_remove("NEXTEST_TEST_THREADS")
+        .env_remove("RUST_TEST_THREADS");
     let out = c.output().expect("run the shim");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(text.contains("jobs=2 nextest=7 held=set"), "{text}");
+    assert!(text.contains("jobs=unset nextest=unset rust=unset held=set"), "{text}");
     assert!(
         !r.slot_lock().exists() || std::fs::metadata(r.slot_lock()).map_or(true, |m| m.len() == 0),
         "no slot is taken"

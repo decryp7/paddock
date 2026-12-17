@@ -113,15 +113,14 @@ test('another repository using the actions (its checkout has no tools/paddock-de
   }
 });
 
-test('build-jobs: Rust with a core limit for the tool\'s own first build, the script on the release path', () => {
+test('build-jobs: Rust with no core limit for the tool\'s own first build, the script on the release path', () => {
   const c = checkout();
   try {
     let r = c.run(['build-jobs', '3'], { GITHUB_TOKEN: 't' });
-    assert.match(r.log, /^dev ci build-jobs 3 .* jobs=4 /m, r.log);
+    assert.match(r.log, /^dev ci build-jobs 3 .* jobs= /m, r.log);
     r = c.run(['build-jobs'], { CARGO_BUILD_JOBS: '7', GITHUB_TOKEN: 't' });
-    assert.match(r.log, /jobs=7 /, 'a value set earlier in the job is kept for the tool\'s build');
-    // The script reads docs/ci-fleet.toml itself and starts no tool, so the shell route sets none up: no tool home, no core limit for a
-    // first build (the tool's build in that step cost +60 s on the Mac and +160 s on Windows, run 10233).
+    assert.match(r.log, /jobs=7 /, 'a variable the caller set reaches the tool\'s build as it is');
+    // The script starts no tool, so the shell route sets none up: no tool home, no core limit.
     r = c.run(['build-jobs', '2'], { PADDOCK_DEV_DOWNLOAD: '0' });
     assert.match(r.log, /^build-jobs\.sh 2 home= target= dl=0 jobs= /m, r.log);
     r = c.run(['build-jobs'], { GITHUB_REF: 'refs/tags/x-v1' });

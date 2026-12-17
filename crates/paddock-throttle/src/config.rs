@@ -5,8 +5,8 @@ use crate::places::{self, Host};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// Whether heavy steps queue (user decision 584, 2026-12-17). `false`: every step is admitted at once, at normal priority and with
-/// the fixed thread numbers of [`crate::gate::fixed_threads`]; no ticket, slot, load gate or priority marker is made. `true`: the old
+/// Whether heavy steps queue (user decision 584, 2026-12-17). `false`: every step is admitted at once, at normal priority;
+/// no ticket, slot, load gate or priority marker is made. `true`: the old
 /// queue. This is the one place to switch back (a five-day trial; `THROTTLE_QUEUE=1` does it for one process); the queue code
 /// stays until it is deleted.
 pub const QUEUE_DEFAULT: bool = false;

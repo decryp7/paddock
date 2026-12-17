@@ -32,7 +32,7 @@ fn tree_of(files: &[(&str, &str)]) -> tempfile::TempDir {
 /// A discarded stderr on a `./dev` call in a CI script or a workflow step is an error at its line, and blocks.
 #[test]
 fn c194_fails_a_dev_call_that_discards_stderr_in_a_script_and_in_a_workflow() {
-    let script = "#!/usr/bin/env bash\nset -e\nfleet=$(bash ./dev ci fleet macOS 2>/dev/null) || fleet=\n";
+    let script = "#!/usr/bin/env bash\nset -e\nfleet=$(bash ./dev ci host-tools macOS 2>/dev/null) || fleet=\n";
     let workflow = "jobs:\n  a:\n    steps:\n      - run: |\n          ./dev ci x 2>/dev/null\n";
     let tree = tree_of(&[("conformance/ci/b.sh", script), (".gitea/workflows/w.yml", workflow)]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
