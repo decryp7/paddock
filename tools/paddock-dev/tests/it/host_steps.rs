@@ -604,8 +604,15 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(Some("4501")),
     );
     assert!(ok.stdout.contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
-    assert!(ok.stdout.contains("lowest free memory of this job: 1000 MB (memory.max 4000 MB less peak 3000 MB)"), "{ok:?}");
-    assert!(ok.stdout.contains("host at the end of the job: load "), "the load line is logged: {ok:?}");
+    assert!(
+        ok.stdout
+            .contains("lowest free memory of this job: 1000 MB (memory.max 4000 MB less peak 3000 MB)"),
+        "{ok:?}"
+    );
+    assert!(
+        ok.stdout.contains("host at the end of the job: load "),
+        "the load line is logged: {ok:?}"
+    );
     assert!(!ok.stdout.contains("::error::"), "{ok:?}");
     let killed = same(
         &|fx| {
@@ -615,7 +622,12 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(Some("4501")),
     );
     assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
-    assert!(killed.stdout.contains("lowest free memory of this job: not measured (the cgroup has no memory limit"), "no memory.max: {killed:?}");
+    assert!(
+        killed
+            .stdout
+            .contains("lowest free memory of this job: not measured (the cgroup has no memory limit"),
+        "no memory.max: {killed:?}"
+    );
     assert!(
         killed
             .stdout

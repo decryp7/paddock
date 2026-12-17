@@ -60,7 +60,9 @@ fn seen(dir: &Path, out: std::process::Output) -> Seen {
 #[allow(clippy::disallowed_methods)]
 fn shell(dir: &Path, split: Option<&str>, vars: &[(&str, &str)]) -> Seen {
     let mut cmd = TestCommand::new("bash");
-    cmd.args(["-e", "-o", "pipefail"]).arg(repo().join("conformance/ci/build-jobs.sh")).args(split);
+    cmd.args(["-e", "-o", "pipefail"])
+        .arg(repo().join("conformance/ci/build-jobs.sh"))
+        .args(split);
     seen(dir, cmd.envs(base_env(dir, vars)).output().unwrap())
 }
 
@@ -77,7 +79,14 @@ const CASES: &[(&str, &[(&str, &str)])] = &[
     ("1", &[("RUNNER_OS", "macOS")]),
     ("1", &[("RUNNER_OS", "Windows")]),
     ("2", &[("RUNNER_OS", "Linux"), ("CARGO_BUILD_JOBS", "3")]),
-    ("1", &[("PADDOCK_CI_BUILD_JOBS", "9"), ("PADDOCK_CI_TEST_THREADS", "9"), ("PADDOCK_CI_TEST_WORKERS", "9")]),
+    (
+        "1",
+        &[
+            ("PADDOCK_CI_BUILD_JOBS", "9"),
+            ("PADDOCK_CI_TEST_THREADS", "9"),
+            ("PADDOCK_CI_TEST_WORKERS", "9"),
+        ],
+    ),
 ];
 
 #[test]
@@ -106,9 +115,27 @@ fn the_check_sees_a_variable_written_for_a_later_step() {
     };
     assert_eq!(broken(&ok), None);
     for (what, r) in [
-        ("env file", Seen { env_file: "CARGO_BUILD_JOBS=4\n".into(), ..ok_copy(&ok) }),
-        ("stdout", Seen { stdout: "NEXTEST_TEST_THREADS=4\n".into(), ..ok_copy(&ok) }),
-        ("no line", Seen { stderr: String::new(), ..ok_copy(&ok) }),
+        (
+            "env file",
+            Seen {
+                env_file: "CARGO_BUILD_JOBS=4\n".into(),
+                ..ok_copy(&ok)
+            },
+        ),
+        (
+            "stdout",
+            Seen {
+                stdout: "NEXTEST_TEST_THREADS=4\n".into(),
+                ..ok_copy(&ok)
+            },
+        ),
+        (
+            "no line",
+            Seen {
+                stderr: String::new(),
+                ..ok_copy(&ok)
+            },
+        ),
         ("exit", Seen { code: 1, ..ok_copy(&ok) }),
     ] {
         assert!(broken(&r).is_some(), "{what}");
@@ -116,5 +143,10 @@ fn the_check_sees_a_variable_written_for_a_later_step() {
 }
 
 fn ok_copy(r: &Seen) -> Seen {
-    Seen { code: r.code, env_file: r.env_file.clone(), stdout: r.stdout.clone(), stderr: r.stderr.clone() }
+    Seen {
+        code: r.code,
+        env_file: r.env_file.clone(),
+        stdout: r.stdout.clone(),
+        stderr: r.stderr.clone(),
+    }
 }

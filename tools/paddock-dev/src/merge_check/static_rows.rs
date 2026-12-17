@@ -244,7 +244,6 @@ pub fn interpret(answer: Result<GateRun, String>, base: &str) -> Step {
 mod tests {
     use super::*;
 
-
     fn run(code: Option<i32>, rows: &[(&str, &str)]) -> Result<GateRun, String> {
         let gates: Vec<_> = rows.iter().map(|(id, v)| json!({"id": id, "verdict": v})).collect();
         Ok(GateRun {

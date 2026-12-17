@@ -488,7 +488,11 @@ mod tests {
 
     #[test]
     fn the_hosts_own_os_is_read_never_assumed_and_a_listed_host_is_one_the_legs_know() {
-        assert_eq!(own_os().is_some(), cfg!(any(target_os = "macos", target_os = "windows")), "Linux is never scoped");
+        assert_eq!(
+            own_os().is_some(),
+            cfg!(any(target_os = "macos", target_os = "windows")),
+            "Linux is never scoped"
+        );
         assert!(own_os().is_none_or(|os| HOST_OSES.contains(&os)), "{:?}", own_os());
     }
     use serde_json::json;

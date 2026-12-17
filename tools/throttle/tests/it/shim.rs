@@ -348,7 +348,9 @@ fn without_a_queue_the_shim_starts_the_tool_at_once_with_no_thread_number_and_no
         "#!/bin/sh\necho \"jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset} held=${THROTTLE_HELD:+set}\"\n",
     );
     let mut c = r.command(&[], &[("THROTTLE_CPUS", "14"), ("THROTTLE_QUEUE", "0")]);
-    c.env_remove("CARGO_BUILD_JOBS").env_remove("NEXTEST_TEST_THREADS").env_remove("RUST_TEST_THREADS");
+    c.env_remove("CARGO_BUILD_JOBS")
+        .env_remove("NEXTEST_TEST_THREADS")
+        .env_remove("RUST_TEST_THREADS");
     let out = c.output().expect("run the shim");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("jobs=unset nextest=unset rust=unset held=set"), "{text}");

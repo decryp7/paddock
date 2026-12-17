@@ -26,7 +26,10 @@ fn the_thread_variables_a_caller_sets_do_not_mark_a_test_run() {
     for env in throttle_envs() {
         assert!(!env.is_empty(), "the control sees nothing");
         let get = |k: &str| env.get(k).cloned();
-        assert!(!under_test(&get), "a command run with thread variables ({env:?}) is taken for a test run");
+        assert!(
+            !under_test(&get),
+            "a command run with thread variables ({env:?}) is taken for a test run"
+        );
         assert!(
             check_with(REAL, &get).is_ok(),
             "a command run with thread variables ({env:?}) is refused the real CI server"

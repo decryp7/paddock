@@ -26,7 +26,9 @@ pub struct BuildJobsArgs {
 
 /// The first two numbers of `0.52 0.58 0.59 1/467 12345` (Linux) or `{ 22.26 24.70 23.47 }` (macOS): the 1- and 5-minute load.
 fn parse_loadavg(text: &str) -> Option<(f64, f64)> {
-    let mut numbers = text.split(|c: char| c.is_whitespace() || c == '{' || c == '}').filter(|t| !t.is_empty());
+    let mut numbers = text
+        .split(|c: char| c.is_whitespace() || c == '{' || c == '}')
+        .filter(|t| !t.is_empty());
     let one: f64 = numbers.next()?.parse().ok()?;
     let five: f64 = numbers.next()?.parse().ok()?;
     (one.is_finite() && five.is_finite()).then_some((one, five))

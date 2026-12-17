@@ -295,7 +295,11 @@ mod tests {
     fn a_discard_on_a_call_of_the_tool_is_a_site_in_every_spelling() {
         assert_eq!(sites("./dev ci host-tools 2>/dev/null\n"), vec![1], "./dev");
         assert_eq!(sites("bash ./dev ci host-tools 2>/dev/null\n"), vec![1], "bash ./dev");
-        assert_eq!(sites("bash \"$root/dev\" ci host-tools 2>/dev/null\n"), vec![1], "a path ending in /dev");
+        assert_eq!(
+            sites("bash \"$root/dev\" ci host-tools 2>/dev/null\n"),
+            vec![1],
+            "a path ending in /dev"
+        );
         assert_eq!(sites("\"$PADDOCK_DEV\" ci host-tools 2>/dev/null\n"), vec![1], "the pinned tool");
         assert_eq!(sites("${PADDOCK_DEV} ci host-tools 2>/dev/null\n"), vec![1], "the braced variable");
         assert_eq!(

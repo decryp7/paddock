@@ -123,10 +123,7 @@ mod command_tests {
             .get_envs()
             .filter_map(|(k, v)| v.map(|v| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned())))
             .collect();
-        for (k, v) in [
-            ("PADDOCK_DEV_DOWNLOAD", "0"),
-            ("RUSTUP_AUTO_INSTALL", "0"),
-        ] {
+        for (k, v) in [("PADDOCK_DEV_DOWNLOAD", "0"), ("RUSTUP_AUTO_INSTALL", "0")] {
             assert!(got.contains(&(k.to_string(), v.to_string())), "{k}: {got:?}");
         }
         // The prompt policy: standard input closed, the install ban pinned even where the map says otherwise.

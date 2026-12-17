@@ -141,7 +141,10 @@ mod tests {
     #[test]
     fn the_table_names_queue_and_run_apart_and_states_that_none_is_limited() {
         let t = table(&sample()).expect("a table");
-        assert!(t.contains("queued = waiting for a heavy slot") && t.contains("none is limited"), "{t}");
+        assert!(
+            t.contains("queued = waiting for a heavy slot") && t.contains("none is limited"),
+            "{t}"
+        );
         let heavy = t.lines().find(|l| l.starts_with("tests tools/paddock-dev")).expect("the heavy row");
         assert!(heavy.contains("297.7") && heavy.contains("340.4"), "{heavy}");
         let light = t.lines().find(|l| l.starts_with("fmt crates")).expect("the light row");
