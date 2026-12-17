@@ -51,6 +51,7 @@ pub mod open_records;
 pub mod outcome;
 pub mod overlap;
 pub mod push_shape;
+pub mod remote_phase;
 pub mod reuse;
 pub mod row_timings;
 pub mod skip;
@@ -395,6 +396,12 @@ fn command_in(
     } else {
         push_shape::Shape::Branch
     };
+    // A gate ref is accepted without a gate only while a slow run is under way for the very commit it carries (`slow_record::started`):
+    // anything else that looks like one is the full gate, so the namespace is no way past the hook (fail closed, ER-33).
+    let shape = match shape {
+        push_shape::Shape::Gate if !gate_push_started(&state_dir(root), stdin) => push_shape::Shape::Branch,
+        other => other,
+    };
     let rule = shape.rule();
     // A push to main lands only a landing-held fast-forward (a delete of it is refused): before any gate, known commit or checkout (ER-49, ER-33).
     if rule.main_guard
@@ -403,17 +410,7 @@ fn command_in(
         return Ok(Report::new(json!({"gates": [], "changed": 0, "main_guard": "refused"}), line).with_exit(exit));
     }
     if !rule.gate {
-        return Ok(match &shape {
-            push_shape::Shape::DeleteOnly(refs) => Report::new(
-                json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
-                format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
-            ),
-            _ => Report::new(
-                json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
-                "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ or refs/paddock/ports/ that hold a blob (reservations, no commit); nothing to check."
-                    .to_string(),
-            ),
-        });
+        return Ok(nothing_to_check(&shape));
     }
     let look = &OnceLookups {
         inner: look,
@@ -742,20 +739,64 @@ fn command_in(
         eprintln!("::warning::pre-push: the slow-row record of {sha} was not started: {e}. A landing reads it as not held.");
     }
     let limit = heavy_limit(&env, n);
-    let detail = run_all_limited(
-        &planned,
-        ex,
-        &RunOpts {
-            workers: n,
-            queue_stall,
-            stop: &stop,
-            subject: &subject,
-            reuse: reuse.as_ref(),
-        },
-        limit,
-    );
-    let row_lines = row_timings::lines(&detail);
-    let exec::RunDetail { mut rows, timings, .. } = detail;
+    let opts = RunOpts {
+        workers: n,
+        queue_stall,
+        stop: &stop,
+        subject: &subject,
+        reuse: reuse.as_ref(),
+    };
+    // User decision 481a: the host-test rows of the detached slow run go to an idle CI runner when `docs/gate-rows.toml` says so; the
+    // Mac keeps the OS-specific half and every row the runner did not measure. Off in a test's executor and in the member gate.
+    let remote_job = remote_job_of(args, given.is_none(), &work, pushes.first(), slow_sha.as_deref(), &facts, &graph);
+    // Decide where the rows run BEFORE any row is split: an unusable runner leaves every row whole on this machine (no Mac half, no rerun).
+    let remote_plan = remote_job.as_ref().map(RemoteJob::plan);
+    if let Some(crate::ci_runs::remote_rows::Plan::Local { why }) = &remote_plan {
+        eprintln!("::notice::remote gate rows unavailable: {why}; running the rows locally");
+    }
+    let (to_run, pending) = match (&remote_job, &remote_plan) {
+        (Some(_), Some(plan)) => {
+            let prepared = remote_phase::prepare(
+                planned.clone(),
+                plan,
+                &|ws| facts.reached.get(ws).map(|n| n.iter().cloned().collect::<Vec<_>>()),
+                &|ws| remote_scope(&work, &graph, ws),
+            );
+            (prepared.local, prepared.pending)
+        }
+        _ => (planned.clone(), Vec::new()),
+    };
+    let stop_flag: &AtomicBool = &stop;
+    let (detail, driven) = std::thread::scope(|s| {
+        let driven = remote_job.as_ref().filter(|_| !pending.is_empty()).map(|job| {
+            let specs: Vec<_> = pending.iter().map(|p| p.spec.clone()).collect();
+            s.spawn(move || job.drive(&specs, stop_flag))
+        });
+        let detail = run_all_limited(&to_run, ex, &opts, limit);
+        (detail, driven.map(|h| h.join()))
+    });
+    let mut row_lines = row_timings::lines(&detail);
+    let exec::RunDetail {
+        rows: detail_rows,
+        timings,
+        ..
+    } = detail;
+    let mut rows = detail_rows;
+    if let Some(joined) = driven {
+        let outcome = joined.unwrap_or_else(|_| crate::ci_runs::remote_driver::Outcome::Local {
+            why: "the remote driver panicked".into(),
+        });
+        let sha = slow_sha.clone().unwrap_or_default();
+        let settled = remote_phase::settle(rows, &pending, &outcome, &subject, &sha, &mut |gates| {
+            run_all_limited(gates, ex, &opts, limit).rows
+        });
+        for n in &settled.notes {
+            eprintln!("{n}");
+        }
+        row_lines.extend(settled.remote_lines);
+        remote_job.as_ref().inspect(|j| j.log(&state, &settled.log));
+        rows = settled.rows;
+    }
     if let Some(table) = row_timings::table(&row_lines, limit) {
         eprint!("pre-push: {table}");
         // The record beside the gate logs (ER-27): best effort, a failed write never changes a verdict.
@@ -825,6 +866,156 @@ fn command_in(
         }
     }
     Ok(report)
+}
+
+/// The report of a push whose shape runs no gate: a delete, the push of a gate ref of a slow run under way, or a reservation. Each says
+/// what it is (never another shape's words) and none is a pass.
+fn nothing_to_check(shape: &push_shape::Shape) -> Report {
+    match shape {
+        push_shape::Shape::DeleteOnly(refs) => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::delete_only_push().json()}),
+            format!("pre-push: deleting {}, nothing to check.", refs.join(", ")),
+        ),
+        push_shape::Shape::Gate => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::gate_push().json()}),
+            "pre-push: the push only sends a gate ref (gate/...) of a slow run already under way for that commit; nothing to check.".to_string(),
+        ),
+        _ => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
+            "pre-push: the push only creates or deletes refs under refs/paddock/check-ids/ or refs/paddock/ports/ that hold a blob (reservations, no commit); nothing to check."
+                .to_string(),
+        ),
+    }
+}
+
+/// Whether every commit a `gate/*` push sends has a slow run under way in this repository's state folder ([`crate::ci_runs::slow_record::started`]).
+fn gate_push_started(state: &Path, stdin: &str) -> bool {
+    match parse_push(stdin) {
+        Ok(pushed) => !pushed.is_empty() && pushed.iter().all(|p| crate::ci_runs::slow_record::started(state, &p.sha)),
+        Err(_) => false,
+    }
+}
+
+/// The remote job of this run, when the switch is on and the run is a developer's detached slow run of a pushed branch (user decision 481a).
+fn remote_job_of(
+    args: &PrePushArgs,
+    real: bool,
+    work: &Path,
+    push: Option<&Pushed>,
+    sha: Option<&str>,
+    facts: &gates::Facts,
+    _graph: &crate::plan::RepoGraph,
+) -> Option<RemoteJob> {
+    let _ = facts;
+    if !real || args.set != train_split::RowSet::Slow || args.member_gate || args.dry_run {
+        return None;
+    }
+    let cfg = crate::ci_runs::gate_config::GateConfig::read(work).ok().filter(|c| c.remote)?;
+    let branch = push?.remote_ref.strip_prefix("refs/heads/")?.to_string();
+    let sha = sha?.to_string();
+    let token = std::env::var("GITEA_TOKEN").ok().filter(|t| !t.is_empty());
+    Some(RemoteJob {
+        root: work.to_path_buf(),
+        branch,
+        sha,
+        token,
+        _cfg: cfg,
+    })
+}
+
+/// The longest the driver waits for the gate job (and for a busy runner), 60 minutes: the workflow's `timeout-minutes` (40) plus the longest
+/// queue measured before a gate job started on the Linux runner (about 17 minutes while a train and rule 54 runs held it, run 10453,
+/// docs/benchmarks.md, "Remote gate rows, phase 1") plus 3 minutes for the log read. A hang detector, never a speed limit (ER-12); a job
+/// that is cut by it is cancelled by its own run id and its rows are `not measured`, then run on the Mac.
+const REMOTE_MAX: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// What the driver needs of one run; the real ports are made inside [`RemoteJob::drive`].
+struct RemoteJob {
+    root: PathBuf,
+    branch: String,
+    sha: String,
+    token: Option<String>,
+    _cfg: crate::ci_runs::gate_config::GateConfig,
+}
+
+impl RemoteJob {
+    /// The real ports of this checkout, or why there are none (no token: the runners cannot be read).
+    fn ports(&self) -> Result<crate::ci_runs::remote_driver_real::RealPorts, String> {
+        let token = self
+            .token
+            .clone()
+            .ok_or_else(|| "GITEA_TOKEN is not set, so the runners cannot be read".to_string())?;
+        Ok(crate::ci_runs::remote_driver_real::RealPorts {
+            root: self.root.clone(),
+            server: crate::ci_runs::SERVER.to_string(),
+            repo: crate::ci_server::REPO.to_string(),
+            token,
+            max: REMOTE_MAX,
+        })
+    }
+
+    /// Where the rows run, decided before any row is split ([`remote_phase::prepare`]): the driver's own first decision, with the push
+    /// assumed to work.
+    fn plan(&self) -> crate::ci_runs::remote_rows::Plan {
+        use crate::ci_runs::remote_driver::Ports;
+        use crate::ci_runs::remote_rows::{Plan, decide};
+        match self.ports() {
+            Err(why) => Plan::Local { why },
+            Ok(mut ports) => {
+                let mut facts = ports.facts();
+                facts.ref_pushed = true;
+                decide(&facts)
+            }
+        }
+    }
+
+    fn drive(&self, specs: &[crate::ci_runs::gate_job::RowSpec], stop: &AtomicBool) -> crate::ci_runs::remote_driver::Outcome {
+        use crate::ci_runs::remote_driver::{Outcome, drive};
+        let mut ports = match self.ports() {
+            Ok(p) => p,
+            Err(why) => return Outcome::Local { why },
+        };
+        let out = drive(&mut ports, &self.branch, &self.sha, specs, stop);
+        // Decision 484: nothing is deleted here; the stale refs are only listed for the user's script.
+        if let Ok(refs) = crate::ci_runs::remote_driver_real::gate_refs(&self.root) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+            let max_age = self._cfg.gate_ref_max_age_days;
+            for l in crate::ci_runs::remote_driver::stale_refs(&refs, now, max_age) {
+                eprintln!("pre-push: stale gate ref for your prune script: {l}");
+            }
+        }
+        out
+    }
+
+    /// Appends the verdicts to the first-week log beside the state folder's other records; a failed write is a warning, never a verdict.
+    fn log(&self, state: &Path, entries: &[crate::ci_runs::remote_log::Entry]) {
+        use std::io::Write;
+        let path = state.join("remote-rows.tsv");
+        let new = !path.exists();
+        let wrote = std::fs::create_dir_all(state).and_then(|()| {
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&path)?;
+            if new {
+                writeln!(f, "{}", crate::ci_runs::remote_log::HEADER)?;
+            }
+            entries
+                .iter()
+                .try_for_each(|e| writeln!(f, "{}", crate::ci_runs::remote_log::line(e)))
+        });
+        if let Err(e) = wrote {
+            eprintln!("::warning::pre-push: the first-week log {} was not written: {e}", path.display());
+        }
+    }
+}
+
+/// The host placement of workspace `ws` for the Mac (`None`: not scoped, or unreadable: the row then stays whole on the Mac).
+fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option<crate::host_tests::HostScope> {
+    let contract = format!("{ws}/paddock.ci.json");
+    crate::plan_cmd::read_host_tests(work, &contract, &graph.derived(ws))
+        .ok()
+        .flatten()
+        .map(|h| h.scope("macos-latest"))
 }
 
 /// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
@@ -1853,6 +2044,20 @@ fn plan_request(root: &Path, base: &str, files: &[String], pushed: &[String], ch
     }
 }
 
+/// An app's CI contract (`apps/<app>/paddock.ci.json`), `None` when it is missing or not JSON.
+fn app_contract(root: &Path, app: &str) -> Option<Value> {
+    std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+}
+
+/// The nextest configuration file (`nextestConfig`, repository-relative) the contract of the app that owns workspace `ws` names: the one
+/// reader of it, for the push gate's facts and the remote gate job alike (ER-22).
+pub fn nextest_config_of(root: &Path, ws: &str) -> Option<String> {
+    let app = ws.strip_prefix("apps/").and_then(|r| r.split('/').next())?;
+    app_contract(root, app)?["nextestConfig"].as_str().map(str::to_string)
+}
+
 /// What the repository says that the plan does not: the conformance contract's check list, the apps that lint Windows, the CI image.
 fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn exec::Exec) -> Facts {
     let ci = crate::ci_run::contract::conformance_args_at(root);
@@ -1862,9 +2067,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         let Some(app) = ws.strip_prefix("apps/").and_then(|r| r.split('/').next()) else {
             continue;
         };
-        let contract = std::fs::read_to_string(root.join(format!("apps/{app}/paddock.ci.json")))
-            .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let contract = app_contract(root, app);
         if let Some(cfg) = contract.as_ref().and_then(|c| c["nextestConfig"].as_str()) {
             nextest_config.insert(ws.clone(), cfg.to_string());
         }
@@ -1900,6 +2103,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        repo_inputs: crate::repo_inputs::load(root),
     }
 }
 

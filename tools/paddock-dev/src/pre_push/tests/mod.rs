@@ -54,6 +54,7 @@ fn facts() -> Facts {
         overlap: Default::default(),
         priority: Default::default(),
         rule54: Default::default(),
+        repo_inputs: crate::repo_inputs::load(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").as_path()),
     }
 }
 
@@ -595,6 +596,7 @@ fn heavy_gate(id: &str, rank: u8) -> Planned {
         children_queue: false,
         reads_not_measured: false,
         flaky: None,
+        remote: None,
     })
 }
 

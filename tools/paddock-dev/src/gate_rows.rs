@@ -39,6 +39,16 @@ pub enum Inactive {
     Skipped,
 }
 
+/// Where a row may run (user decision 481a, 2026-12-16; docs/plans/remote-gate-rows.md): the Mac, or also an idle CI runner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Remote {
+    /// Local only: a fast static row, or one that needs the Mac.
+    No,
+    /// Split (ER-52): the Linux job runs every reached package, the Mac only the packages the derived OS placement marks for macOS. The
+    /// row passes only when both halves are measured and pass.
+    Split,
+}
+
 /// One kind of gate row.
 #[derive(Debug, Clone, Copy)]
 pub struct RowKind {
@@ -70,6 +80,8 @@ pub struct RowKind {
     /// tests beside them. Only a row that takes no `throttle` slot and runs in seconds belongs here (a row that waits for a slot cannot
     /// decide first, ER-43).
     pub static_first: bool,
+    /// Where the row may run besides the Mac ([`Remote`]); read through [`remote_of`].
+    pub remote: Remote,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -85,6 +97,7 @@ const fn fixed(name: &'static str) -> RowKind {
         inactive: Inactive::Runs,
         advisory_at_push: false,
         static_first: false,
+        remote: Remote::No,
     }
 }
 
@@ -138,6 +151,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         sync: Sync::Present,
+        remote: Remote::Split,
         ..per_workspace("overlap-tests")
     },
     RowKind {
@@ -147,6 +161,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         slow: true,
+        remote: Remote::Split,
         ..per_workspace("tests")
     },
     RowKind {
@@ -167,6 +182,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         inactive: Inactive::Runs,
         slow: true,
+        remote: Remote::Split,
         ..per_workspace("text-audits")
     },
     RowKind {
@@ -245,6 +261,11 @@ pub fn advisory_at_push(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.advisory_at_push)
 }
 
+/// Where the row `id` may run besides the Mac ([`Remote::No`] for an unknown row: fail closed to local).
+pub fn remote_of(id: &str) -> Remote {
+    kind_of(id).map_or(Remote::No, |k| k.remote)
+}
+
 /// What the reuse key of the repository-wide row named `first` (an id's first word) reads.
 pub fn reads_of(first: &str) -> Reads {
     kind_named(first).filter(|k| !k.per_workspace).map_or(Reads::Nothing, |k| k.reads)
@@ -310,6 +331,25 @@ mod tests {
             "nothing",
         ] {
             assert!(kind_of(id).is_none(), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_host_test_rows_may_run_remotely_and_an_unknown_row_never_does() {
+        for id in ["tests crates", "overlap-tests apps/dyno", "text-audits apps/pitwall"] {
+            assert_eq!(remote_of(id), Remote::Split, "{id}");
+        }
+        for id in [
+            "fmt crates",
+            "clippy crates",
+            "clippy-windows crates",
+            "conformance",
+            "member-audits",
+            "rule54",
+            "nothing",
+            "",
+        ] {
+            assert_eq!(remote_of(id), Remote::No, "{id}");
         }
     }
 

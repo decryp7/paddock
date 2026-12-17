@@ -4671,3 +4671,68 @@ per admitted run, rows waiting with idle >= 50% and load1 < 8, longest wait; rec
 Tests (`tests/it/share.rs`, pure; `tests/it/slots.rs` through `Acquirer` with the fake clock): the brake, the hysteresis (two quiet
 samples), a reservation that blocks two big starts, memory and unknown readings. Red against the old rule: they do not compile against
 it, which has no `running` or `idle_prev` input (ER-11: the old rule's behaviour is the replay's "recorded" column).
+
+## Remote gate rows, phase 1: first live runs (2026-12-16, feat/remote-gate-rows, decision 481a)
+
+What was measured: the host tests of one small package (`tests crates`, filter `package(=paddock-env)`) on the exact tree `cb294d984c`, once
+on this Mac through `./dev throttle -- ./dev ci test-cache run`, once as `gate-rows.yml` on the Linux runner (dispatched by `./dev ci dispatch`
+on `gate/feat/remote-gate-rows/cb294d984c59`, read by `./dev wait --ci-run`). One run each, so the figures are a first sample, not a
+distribution (ER-28: the first-week log `<state>/remote-rows.tsv` is the measurement).
+
+| where | run | queued | ran | verdict |
+|---|---|---|---|---|
+| Mac, quiet moment | throttle log 17:21Z | 89 s | 216 s | passed |
+| Linux, no run goes first | 10462 | 0 s (no unfinished run on the runner) | 95 s whole job: checkout 28 s, setup-rust 9 s, yield check 1 s, rows 48 s | passed |
+| Linux, train 10452 and rule 54 runs busy | 10453 | about 17 min in the Linux queue, then | 3 s (gate-yield saw 10455 and ended the row) | not measured: yielded |
+| Linux, rule 54 run 10458 started mid-job | 10457 | about 8 min | 62 s, the in-job watcher stopped the row | not measured: yielded to 10458 |
+
+The two verdicts match for the tree that could be compared (both passed). The Mac figure was taken at a quiet moment; the same session's
+other Mac runs (same throttle, same day) queued 1,352 s to 1,831 s for a nextest step of this branch and 1,243 s for `conformance-tests`
+of a push, which is the "10 to 15 minutes lost per gate run" this change targets. So the first sample says the job costs about 1.5 minutes
+of runner time against 3.5 to 30 minutes on the Mac, and that a train or rule 54 run in CI makes the gate job wait or yield, as designed (it
+never holds a slot a train needs). Not measured: many rows at once, a large workspace (`tests crates` whole, `tests tools/paddock-dev`),
+the Linux idle share across a day. A yield is not a pass: the driver then runs the row on the Mac.
+
+Recorded: run 10457 as the replay shape `gate-rows-yielded` (`ci_runs/replay.rs`); a passing gate job leaves no log in a recording (the
+recorder keeps failed jobs' logs), so the pass line is a unit test. Positive controls: an empty runner list, a run that never appears and a
+log with no line for a row are each not measured (`remote_driver` tests); the yield was seen live twice.
+
+## Remote gate rows, live proof through the shipped path (2026-12-17, feat/remote-gate-rows, review round)
+
+What was measured: a real `git push` of the branch `proof/rgr-live` (a copy of this branch with `remote = true`, and for the last run one comment line in
+`crates/paddock-names`), so the hook, the detached slow run, `RealPorts::push_ref` (the nested push of `gate/proof/rgr-live/<sha12>` through the hook as a
+started-run gate push), `dispatch_held` with its inputs, the wait, the job-log read and `settle` ran as shipped. Local figures: the same package through
+`./dev ci test-cache run --workspace crates --filter 'package(=paddock-names)'` on this Mac (3.0 s in nextest, queue time apart).
+
+| run | rows | where | verdict | time |
+|---|---|---|---|---|
+| 10464 | `tests tools/paddock-dev` | Linux | failed: 2 golden tests (stale for `--dispatch-id`, failed on the Mac too) and 2 tests that read `tools/throttle` offline (the job lacked CI's `cargo fetch --locked` step) | 140 s run |
+| 10465 | `tests tools/paddock-dev` | Linux | not measured: 11 tests record "not measured" (they make an unreadable file, which root cannot be denied); the Mac ran the row whole and a FLAKY `lsof` test of the Mac failed it | 594 s |
+| 10466 | `tests crates` (`package(=paddock-names)`) | Linux | passed; the Mac's own run of the package passed | 94 s whole row |
+
+Two faults were the job's, not the change's, and are fixed (the fetch step; the goldens). The third is not: **a gate job that runs as root cannot measure the 11
+"unreadable" tests of paddock-dev**, so `tests tools/paddock-dev` is never a remote pass and costs the runner about 10 minutes before the Mac runs the row. That
+needs a decision (run the job as a non-root user, or leave the workspace off the remote list); it is open. Not measured: a workspace with OS-specific packages split
+between both halves; the Linux idle share across a day.
+
+### 2026-12-17, whole-tree test classes left out of a developer's push (perf/gate-cut-450, user decision 450)
+
+- **Commit:** 5bb0b039fe (base 117f81032b); the narrowing is `pre_push/gates/whole_tree.rs`.
+- **Machine:** Mac mini, macOS 27.2 (this host); other agents' gates ran beside it (1-minute load about 15), so wall time is noisy: the CPU
+  columns carry the claim (ER-28).
+- **Command:** `./dev throttle -- cargo nextest run --profile ci --manifest-path tools/paddock-dev/Cargo.toml --locked --no-fail-fast -E <filter>`;
+  A is `package(=paddock-dev)`, B adds `& not (test(/(^|::)graph_[^:]*$/) | test(/(^|::)tree_[^:]*$/))` (`test_cost::Class::filter`, the one definition).
+- **Runs:** 2 pairs, interleaved A B A B. The real push row (`tests tools/paddock-dev` in `./dev check --pre-push`) ran once on the
+  narrowed change: 138.2 s then 117.0 s run.
+
+  | Measure | A, every test (run 1 / 2) | B, classes left out (run 1 / 2) | Change |
+  |---|---|---|---|
+  | Tests run | 4238 | 4138 | -100 |
+  | Run time (nextest summary) | 394.5 s / 330.8 s | 179.1 s / 209.6 s | -55% / -37% |
+  | Queued (throttle) | 63.6 s / 16.0 s | 10.5 s / 47.8 s | host load, not the change |
+  | Wall (`time`) | 459.6 s / 348.3 s | 190.9 s / 258.7 s | -58% / -26% |
+  | CPU, user | 1794.8 s / 1767.0 s | 318.4 s / 330.9 s | -82% |
+  | CPU, sys | 492.1 s / 490.6 s | 365.0 s / 380.8 s | -25% |
+
+- **Notes:** the member gate keeps the classes (unchanged). Raw logs are in the builder's scratchpad, not the repository. The classes
+  come back in a push that touches a planner, graph or manifest input (`reaches_whole_tree`).

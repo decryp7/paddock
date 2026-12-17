@@ -1,0 +1,6 @@
+2026-12-16T17:24:23.7793027Z Job: rows
+2026-12-16T17:25:57.1285189Z gate-row-verdict	tests crates	not measured	yielded to run 10458 (shell-demo-release.yml, workflow_dispatch)
+2026-12-16T17:25:57.2041885Z ##[error]Process completed with exit code 6.
+2026-12-16T17:25:57.7055288Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-16T17:25:57.7056708Z Cleaning up container for job rows
+2026-12-16T17:25:59.3389830Z Job failed

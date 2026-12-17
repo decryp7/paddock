@@ -142,9 +142,15 @@ choice=$(kit_choice)
 kit=${choice%% *}
 echo "kit: $kit (${choice#* })" >&2
 
-# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3).
+# Without the read credential ./dev builds itself from source and never takes a binary from the store (ADR 0022 section 3.3). Whether
+# this job has it is the job's answer, made once by dev-tool-cache.sh no-download (the one lookup): a step of its own without the token
+# (an action step) must not decide again, or the wrapper looks in bin-source/ and builds the tool the job restored into bin/ (runs 10412
+# to 10452, 172 to 225 s).
 dev_env() {
-  if [ -z "${PADDOCK_DEV_TOKEN-}${GITHUB_TOKEN-}" ]; then PADDOCK_DEV_DOWNLOAD=0; export PADDOCK_DEV_DOWNLOAD; fi
+  # 1 is "may download"; 0 and anything else (the script missing or broken) build from source: fail closed.
+  rc=0
+  bash "$here/dev-tool-cache.sh" no-download || rc=$?
+  if [ "$rc" -ne 1 ]; then PADDOCK_DEV_DOWNLOAD=0; export PADDOCK_DEV_DOWNLOAD; fi
   unset RUSTC_WRAPPER RUSTC_WORKSPACE_WRAPPER CARGO_BUILD_RUSTC_WRAPPER CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER
 }
 
