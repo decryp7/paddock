@@ -717,11 +717,18 @@ mod tests {
     /// Runs the shim with an empty PATH, so any program it starts fails: only shell builtins and the final `exec` work.
     #[cfg(unix)]
     fn shim_without_path(f: &Fixture, shim: &Path, cwd: &Path, project_dir: Option<&str>, input: &str) -> String {
+        shim_with_args(f, shim, cwd, project_dir, input, &[])
+    }
+
+    /// [`shim_without_path`] with arguments for the shim (`post-edit-rustfmt`).
+    #[cfg(unix)]
+    fn shim_with_args(f: &Fixture, shim: &Path, cwd: &Path, project_dir: Option<&str>, input: &str, shim_args: &[&str]) -> String {
         let mut args = vec!["PATH=/nonexistent".to_string()];
         if let Some(d) = project_dir {
             args.push(format!("CLAUDE_PROJECT_DIR={d}"));
         }
         args.extend(["/bin/sh".to_string(), shim.to_string_lossy().into_owned()]);
+        args.extend(shim_args.iter().map(|a| a.to_string()));
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         f.exec.run("env", &args, cwd, Some(input.as_bytes())).unwrap()
     }
@@ -770,6 +777,25 @@ mod tests {
             "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/x\"}}\n",
         );
         assert!(edit.contains("deny"), "an edit is denied too");
+    }
+
+    /// The PostToolUse formatter goes through the same shim with an argument; without the binary it only warns, exits 0 and prints no
+    /// deny (speed lever 5: a hook that formats never fails the edit).
+    #[cfg(unix)]
+    #[test]
+    fn the_shim_passes_its_argument_on_and_never_blocks_a_post_edit_hook_without_the_binary() {
+        let f = fixture();
+        let shim = f.root.join(SHIM_PATH);
+        std::fs::write(&shim, SHIM).unwrap();
+        let edit = "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"/x.rs\"}}\n";
+        assert_eq!(shim_with_args(&f, &shim, &f.root, None, edit, &["post-edit-rustfmt"]), "", "not installed: no deny, exit 0");
+        install(&f.exec, &f.root, &f.exe, &Origin::Local).unwrap();
+        builtin_binary(&common_hooks(&f)).install().unwrap();
+        assert_eq!(
+            shim_with_args(&f, &shim, &f.root, None, "INPUT\n", &["post-edit-rustfmt"]),
+            "args: hook post-edit-rustfmt <INPUT>\n"
+        );
+        assert_eq!(shim_without_path(&f, &shim, &f.root, None, "INPUT\n"), "args: hook pre-tool-use <INPUT>\n", "no argument: the guard");
     }
 
     #[cfg(unix)]
@@ -915,7 +941,28 @@ mod tests {
         assert_eq!(hook["type"], "command");
         assert!(hook["command"].as_str().unwrap().ends_with(SHIM_PATH));
         assert!(hook["command"].as_str().unwrap().contains("$CLAUDE_PROJECT_DIR"));
-        assert_eq!(v["hooks"].as_object().unwrap().len(), 1, "only PreToolUse");
+        assert_eq!(v["hooks"].as_object().unwrap().len(), 2, "PreToolUse and PostToolUse");
+    }
+
+    /// Speed lever 5 (2026-12-17): the proposal formats a `.rs` file an agent just wrote, through the same shim.
+    #[test]
+    fn the_settings_proposal_formats_rust_files_after_an_edit_through_the_shim() {
+        let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../githooks/claude-settings.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let entries = v["hooks"]["PostToolUse"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let matcher = regex::Regex::new(&format!("^(?:{})$", entries[0]["matcher"].as_str().unwrap())).unwrap();
+        for tool in ["Edit", "Write", "MultiEdit"] {
+            assert!(matcher.is_match(tool), "{tool}");
+        }
+        for tool in ["Bash", "Read", "NotebookEdit", "mcp__serena__serena_repl", "Agent"] {
+            assert!(!matcher.is_match(tool), "{tool}");
+        }
+        let hook = &entries[0]["hooks"][0];
+        assert_eq!(hook["type"], "command");
+        let command = hook["command"].as_str().unwrap();
+        assert!(command.contains("$CLAUDE_PROJECT_DIR") && command.ends_with(&format!("{SHIM_PATH} post-edit-rustfmt")), "{command}");
+        assert!(hook["timeout"].as_u64().is_some_and(|t| t > 0), "a hang detector, so a stuck rustfmt never holds the edit");
     }
 
     #[test]

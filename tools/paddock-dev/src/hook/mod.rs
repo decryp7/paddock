@@ -37,6 +37,7 @@ pub mod input;
 pub mod install;
 pub mod lex;
 pub mod loops;
+pub mod post_edit;
 pub mod rules;
 
 #[cfg(test)]
