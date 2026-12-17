@@ -1,34 +1,72 @@
-//! What `cargo deny` checks in CI and how a yanked crate is judged on a push (user decisions 227 and 361; ER-22, ER-62).
+//! What `cargo deny` says about an advisory or a yanked version, by the kind of run (user decisions 227, 361 and 569; ER-22, ER-62).
 //!
-//! An advisory or a yanked version is published by someone else: it turned `cargo deny` red on every branch, trial, train and release
-//! with no change in the code, in every workspace's leg at once (nine red jobs a night, nightlies 9661, 9901 and 10023). Decision 361 gives
-//! advisories one place: the nightly `audit` job (`./dev audit nightly`), which names each advisory, crate and lockfile. Every other
-//! `cargo deny` step, the nightly's workspace legs and the release gates included, runs [`LEG_CHECKS`] only: licences, bans, sources.
-//! A yanked version is the advisories check's finding, so it is the audit's too; the deny.toml files keep `yanked = "deny"` there.
+//! An advisory or a yanked version is published by someone else: it turned `cargo deny` red on every branch, trial, train and nightly leg
+//! with no change in the code (nine red jobs a night, nightlies 9661, 9901 and 10023). Decision 569: a notice about a dependency already on
+//! main is a **warning** on a branch, a trial, a train and a landing, and the nightly leg warns too, because the nightly `audit` job
+//! (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile; a tag or release run keeps every
+//! check strict, so an advisory blocks a tag. A change that adds or updates a dependency with an advisory is red at once on the developer's
+//! push ([`crate::pre_push::deny`], [`PUSH_FLAGS`] keeps the advisories an error there); CI has no such signal yet, so a branch run warns only.
+//! The deny.toml files keep `yanked = "deny"` and every advisory lint at its strict level: a run that never asks this module stays strict
+//! (ER-33: nothing here can loosen a run by being skipped).
 //!
-//! `dev ci deny-flags` prints [`LEG_CHECKS`] for the CI steps (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`:
-//! with no tool the step runs every check, advisories included, which can only be stricter, ER-33). The push hook's deny row keeps its own
-//! scope ([`crate::pre_push::deny`]: advisories when the push changes what a workspace depends on) and takes [`PUSH_FLAGS`].
+//! The kind comes from the run's event and ref, never from a machine fact (ER-62): the planner's `PLAN_RELEASE` or a tag ref is strict,
+//! everything else (the nightly included) warns. `dev ci deny-flags` prints the flags for the CI steps
+//! (`cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}`: with no tool the step stays strict).
 
 use clap::Args;
 use std::io::Write;
 
-/// The checks of every CI `cargo deny` step but the nightly audit's.
-pub const LEG_CHECKS: [&str; 3] = ["licenses", "bans", "sources"];
+/// What kind of run is judging the dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunKind {
+    /// A branch, a trial, a train, a push to main or the nightly: an advisory or a yanked version is a warning (the nightly audit is red).
+    Warn,
+    /// A tag or a release run: every advisory is an error.
+    Strict,
+}
 
-/// What the push hook's deny row adds when it does run the advisories: a yanked version is a warning on a push (user decision 227).
+/// The run's kind from its environment (`GITHUB_REF`, the planner's `PLAN_RELEASE`).
+pub fn run_kind(env: &dyn Fn(&str) -> Option<String>) -> RunKind {
+    let release = env("PLAN_RELEASE").is_some_and(|v| v == "true" || v == "1");
+    if release || env("GITHUB_REF").is_some_and(|r| r.starts_with("refs/tags/")) {
+        RunKind::Strict
+    } else {
+        RunKind::Warn
+    }
+}
+
+/// The `cargo deny check` options of this kind: cargo-deny's `--warn <lint>` for each advisory lint (a yanked version is `yanked`).
+pub fn flags(kind: RunKind) -> Vec<&'static str> {
+    match kind {
+        RunKind::Warn => ADVISORY_LINTS.iter().flat_map(|l| ["--warn", *l]).collect(),
+        RunKind::Strict => Vec::new(),
+    }
+}
+
+/// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
+pub const ADVISORY_LINTS: [&str; 5] = ["vulnerability", "unmaintained", "unsound", "notice", "yanked"];
+
+/// What the push hook's deny row adds when it does run the advisories: a yanked version is a warning on a push (user decision 227); every
+/// other advisory stays an error there, which is the red-at-once of a change that adds or updates a dependency (decision 569).
 pub const PUSH_FLAGS: [&str; 2] = ["--warn", "yanked"];
 
 /// `dev ci deny-flags`.
 #[derive(Args, Debug)]
 pub struct DenyFlagsArgs {}
 
-/// Prints [`LEG_CHECKS`] on one line and a `::notice::`-free note on standard error; always exit 0.
+/// Prints the flags of this run's kind on one line (nothing for a strict run) and a note naming the kind; always exit 0.
 pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let _ = writeln!(out, "{}", LEG_CHECKS.join(" "));
+    let env = |k: &str| std::env::var(k).ok();
+    let kind = run_kind(&env);
+    let _ = writeln!(out, "{}", flags(kind).join(" "));
     let _ = writeln!(
         err,
-        "deny-flags: licences, bans and sources only; advisories and yanked crates are the nightly audit's (`./dev audit nightly`, user decision 361)"
+        "deny-flags: {}",
+        if kind == RunKind::Strict {
+            "strict run (tag or release): an advisory is an error"
+        } else {
+            "an advisory is a warning here; the nightly `audit` job is the one that turns red (user decision 569)"
+        }
     );
     0
 }
@@ -37,22 +75,46 @@ pub fn run(out: &mut dyn Write, err: &mut dyn Write) -> i32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_legs_run_licences_bans_and_sources_and_never_the_advisories() {
-        assert_eq!(LEG_CHECKS, ["licenses", "bans", "sources"]);
-        assert!(!LEG_CHECKS.contains(&"advisories"));
+    fn kind(vars: &[(&str, &str)]) -> RunKind {
+        run_kind(&|k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
     }
 
     #[test]
-    fn the_command_prints_the_checks_whatever_the_environment() {
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        assert_eq!(run(&mut out, &mut err), 0);
-        assert_eq!(String::from_utf8(out).unwrap(), "licenses bans sources\n");
-        assert!(String::from_utf8(err).unwrap().contains("nightly audit"));
+    fn a_branch_a_trial_a_train_main_and_the_nightly_warn() {
+        for vars in [
+            vec![("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/heads/feat/x")],
+            vec![("GITHUB_REF", "refs/heads/train/2026-12-02-au")],
+            vec![("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")],
+            vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_FULL_OS", "true")],
+            vec![],
+        ] {
+            assert_eq!(kind(&vars), RunKind::Warn, "{vars:?}");
+        }
     }
 
     #[test]
-    fn the_push_row_warns_on_a_yanked_crate() {
+    fn a_tag_and_a_release_run_stay_strict() {
+        for vars in [
+            vec![("GITHUB_EVENT_NAME", "push"), ("GITHUB_REF", "refs/tags/dyno-v1.2.0")],
+            vec![("GITHUB_EVENT_NAME", "workflow_dispatch"), ("PLAN_RELEASE", "1")],
+        ] {
+            assert_eq!(kind(&vars), RunKind::Strict, "{vars:?}");
+        }
+        // Positive control: a strict run adds no option that could loosen it.
+        assert!(flags(RunKind::Strict).is_empty());
+    }
+
+    #[test]
+    fn the_warning_kind_warns_every_advisory_lint() {
+        let f = flags(RunKind::Warn);
+        assert_eq!(f.len(), 2 * ADVISORY_LINTS.len());
+        for lint in ADVISORY_LINTS {
+            assert!(f.windows(2).any(|w| w == ["--warn", lint]), "{lint}");
+        }
+    }
+
+    #[test]
+    fn the_push_row_warns_only_on_a_yanked_crate() {
         assert_eq!(PUSH_FLAGS, ["--warn", "yanked"]);
     }
 }

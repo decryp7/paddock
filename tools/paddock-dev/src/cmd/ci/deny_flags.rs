@@ -4,8 +4,8 @@ use crate::deny_policy;
 #[allow(dead_code)]
 pub const ORDER: u32 = 150;
 
-/// The extra `cargo deny check` options of this run's kind (user decision 227, 2026-12-03): `--warn yanked` on a branch, trial, train or push
-/// to main, nothing on the nightly, a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0.
+/// The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): every advisory lint as a warning on a branch, trial,
+/// train, push to main or the nightly leg, nothing on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(flatten)]
