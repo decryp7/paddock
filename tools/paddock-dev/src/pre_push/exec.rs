@@ -728,7 +728,7 @@ pub fn run_all_with(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> Vec
 
 /// How many heavy steps of one push may run at once: as many as the gate has workers (ADR 0102, amendment 2026-11-26, at the user's
 /// request of that day; it was one since 2026-11-15). Without a queue (user decision 584) every step starts at once, so this limit is
-/// the only bound on a push's own heavy steps; each runs at nice 10 with the fixed threads of `gate::fixed_threads`. With the queue on,
+/// the only bound on a push's own heavy steps; each runs with the fixed threads of `gate::fixed_threads`. With the queue on,
 /// `heavy`'s slots still decide whether a step runs and its wait is reported apart as the row's "queued" seconds. [`workers`] is one at machine load 20 or more, so a loaded machine
 /// runs one at a time. `PADDOCK_HEAVY_AT_ONCE` (a number from 1) overrides it, for a measurement (1 is the earlier behaviour).
 pub fn heavy_limit(env: &std::collections::HashMap<String, String>, workers: usize) -> usize {

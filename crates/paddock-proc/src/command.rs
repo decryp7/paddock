@@ -72,16 +72,6 @@ pub fn lower_spawned(child: &std::process::Child) -> bool {
     crate::sys::lower_child(child)
 }
 
-/// The nice value of a lowered process (below normal priority on Windows).
-pub const LOWERED_NICE: i32 = 10;
-
-/// Lowers the priority of a running process this program did not start to the nice value `nice` ([`LOWERED_NICE`] in production;
-/// Unix, never raising a lower one; Windows: not done, false). Acts only when `id` is **confirmed running** (the pid still belongs to
-/// that start, rule 53); false when it is not, or the OS refused (another user's process).
-pub fn lower_process(id: crate::ProcessId, nice: i32) -> bool {
-    id.confirmed_running() && crate::sys::lower_pid(id.pid(), nice)
-}
-
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or
 /// ended a moment ago and something (a child another thread forked in the middle of the write, a dying process's address
 /// space) still holds it. Every start of this crate goes through here, so a plugin or helper installed a moment ago is not
@@ -98,6 +88,24 @@ pub(crate) fn spawn_retrying(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lower_spawned` (what `throttle run --low` does after the start) lowers a child that was just started, read back from the OS; a
+    /// parent already below the target keeps its level. `sleep` is on every runner.
+    #[cfg(unix)]
+    #[test]
+    fn lower_spawned_lowers_a_started_child_to_nice_10_and_reads_back() {
+        let mut c = command("sleep");
+        c.arg("30");
+        let mut child = spawn_retrying(&mut c).unwrap();
+        // SAFETY: getpriority takes two integers; the child is unreaped, so the pid is its own.
+        let nice = |pid: u32| unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as libc::id_t) };
+        let own = crate::sys::own_niceness();
+        assert_eq!(nice(child.id()), own, "starts at the parent's priority");
+        assert!(lower_spawned(&child));
+        assert_eq!(nice(child.id()), own.max(crate::sys::LOWERED_NICE));
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 
     #[test]
     fn the_environment_is_cleared_to_the_allow_list() {

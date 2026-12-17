@@ -976,9 +976,8 @@ fn exec(
     if h.cfg.stdin_inherit {
         cmd.stdin(Stdio::inherit());
     }
-    // Nice 10 (below normal on Windows) for every step that does not queue (rule 52: not starvable), and for `--low` ones: the children
-    // inherit it. A nested run's command is already inside a step that was lowered.
-    let low = opts.low || (!nested && !h.cfg.queue);
+    // `--low`: nice 10 (below normal on Windows), children inherit it. Nothing else lowers a step (user decision 584: normal priority).
+    let low = opts.low;
     if low {
         lower_priority(&mut cmd);
     }

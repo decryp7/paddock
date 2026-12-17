@@ -74,68 +74,6 @@ pub fn listening(env: &HashMap<String, String>) -> bool {
     std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(300)).is_ok()
 }
 
-/// The listener of `lsof -Fp` output (`p<pid>` lines): the one pid, or `None` when there is none or there are several (not told apart).
-#[cfg(unix)]
-fn listener_pid(lsof_fp: &str) -> Option<u32> {
-    let mut pids = lsof_fp.lines().filter_map(|l| l.strip_prefix('p')?.trim().parse::<u32>().ok());
-    let first = pids.next()?;
-    pids.all(|p| p == first).then_some(first)
-}
-
-/// `ps -o uid=,ni=,comm=` for one process: its user id, nice value and program (the rest of the line, which may hold spaces).
-#[cfg(unix)]
-fn parse_ps(text: &str) -> Option<(u32, i32, String)> {
-    let line = text.lines().find(|l| !l.trim().is_empty())?.trim();
-    let (uid, rest) = line.split_once(char::is_whitespace)?;
-    let (ni, comm) = rest.trim_start().split_once(char::is_whitespace)?;
-    Some((uid.parse().ok()?, ni.parse().ok()?, comm.trim().to_string()))
-}
-
-/// Lowers a running sccache server of ours to `level` (production: nice 10, user decision 584): it does the compiling for every step, so at nice 0 it would
-/// take the CPU back from a CI job on this machine. The owner of the port is read from the OS (`lsof`), taken by identity (pid plus
-/// start time, rule 53) and touched only when it is this user's and runs our sccache program. One `::warning::` when it cannot be
-/// lowered; nothing when it already runs at 10 or lower, or when there is no listener. Unix only (Windows servers start below normal).
-#[cfg(unix)]
-fn lower_running_server(env: &HashMap<String, String>, bin: &Path, level: i32) {
-    let ask = |program: &str, args: Vec<String>| {
-        let ran = ToolCall::new(program)
-            .args(args)
-            .timeout(Duration::from_secs(10))
-            .run(env, &mut std::io::sink())
-            .ok()?;
-        ran.success.then_some(ran.stdout)
-    };
-    let port = server_port(env);
-    let Some(pid) = ask(
-        "lsof",
-        vec!["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-Fp".into()],
-    )
-    .as_deref()
-    .and_then(listener_pid) else {
-        return;
-    };
-    let Some(id) = paddock_proc::ProcessId::of(pid) else { return };
-    let ps = |p: u32| {
-        ask("ps", vec!["-o".into(), "uid=,ni=,comm=".into(), "-p".into(), p.to_string()])
-            .as_deref()
-            .and_then(parse_ps)
-    };
-    let (Some((uid, ni, comm)), Some((me, _, _))) = (ps(pid), ps(std::process::id())) else {
-        return;
-    };
-    if uid != me || Path::new(&comm).file_name() != bin.file_name() || ni >= level {
-        return;
-    }
-    if !paddock_proc::lower_process(id, level) {
-        eprintln!(
-            "::warning::local-sccache: the sccache server on port {port} (pid {pid}) runs at nice {ni} and could not be lowered to {level}, so its compiles compete with CI jobs. Next: restart it with `sccache --stop-server` (the next build starts it lowered)"
-        );
-    }
-}
-
-#[cfg(not(unix))]
-fn lower_running_server(_env: &HashMap<String, String>, _bin: &Path, _level: i32) {}
-
 /// Whether [`prepare`] may download the pinned release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Install {
@@ -633,13 +571,6 @@ struct Server<'a> {
 }
 
 impl Server<'_> {
-    /// The call that starts the server. It runs at a lowered priority (nice 10, below normal on Windows, user decision 584): the server
-    /// does the compiling for every step, and the daemon it forks inherits the level, so local builds never take the CPU from a
-    /// CI job on this machine.
-    fn start_call(&self) -> ToolCall {
-        self.call("--start-server").lowered()
-    }
-
     fn call(&self, arg: &str) -> ToolCall {
         let run = self.run.to_string_lossy();
         let c = ToolCall::new(self.bin.to_string_lossy())
@@ -1204,7 +1135,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             })
         } else {
             server
-                .start_call()
+                .call("--start-server")
                 .output(Output::File(start_log.clone()))
                 .run(env, &mut std::io::sink())
                 .map(|mut s| {
@@ -1240,11 +1171,6 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             }
         };
         let _ = start;
-        // A server that was already running (started before this change, or by another worktree's tool) does the compiling at the
-        // priority it was started with: lower it in place, never restart it (a restart is the stamp's business, not this one's).
-        if !started_here {
-            lower_running_server(env, &bin, paddock_proc::LOWERED_NICE);
-        }
         // A plain-disk server on this tool's own folder, while this run wants the chain: it was started when the store was down (an `auto`
         // run that fell back), so it is replaced once, now that the store answers; left alone, every later build would be uncached
         // for good (the server never exits on its own).
@@ -1610,103 +1536,6 @@ mod tests {
             run_folder(&home).unwrap().as_os_str().len() < SHORT_RUN_PATH,
             "short, for macOS's 104-byte socket paths"
         );
-    }
-
-    #[test]
-    fn the_server_is_started_at_a_lowered_priority_and_the_other_calls_are_not() {
-        let local = Backend::Local {
-            dir: "/c".into(),
-            size: "1G".into(),
-        };
-        let (bin_path, run_path) = (
-            paddock_testkit::path::abs(["h", "tools", "sccache", "0.20.1", "sccache"]),
-            paddock_testkit::path::abs(["h", "sccache-run"]),
-        );
-        let server = Server {
-            bin: &bin_path,
-            run: &run_path,
-            backend: &local,
-            creds: None,
-            log_level: "warn".into(),
-            basedirs: Vec::new(),
-        };
-        assert!(server.start_call().is_lowered());
-        assert!(!server.call("--show-adv-stats").is_lowered());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn the_listener_and_the_process_line_are_read_and_a_doubtful_one_is_not() {
-        assert_eq!(listener_pid("p123\nf5\n"), Some(123));
-        assert_eq!(listener_pid("p123\nf5\np123\nf6\n"), Some(123), "one process with two sockets");
-        assert_eq!(listener_pid("p123\np456\n"), None, "two processes: not told apart");
-        assert_eq!(listener_pid(""), None);
-        assert_eq!(
-            parse_ps("  501   0 /opt/tools/sccache dir/x\n"),
-            Some((501, 0, "/opt/tools/sccache dir/x".to_string()))
-        );
-        assert_eq!(parse_ps("501 nope sccache"), None);
-    }
-
-    /// The real thing: a listener (`nc -l`, standing in for the daemon) is found by its port, taken by identity and
-    /// lowered in place to the level asked for (this process's own plus 5, so it holds at any caller level); one that is not our program
-    /// is left alone. Unix with `nc` and `lsof` only.
-    #[cfg(unix)]
-    #[test]
-    fn a_running_server_is_lowered_in_place_to_the_level_asked_for_and_a_foreign_program_is_not() {
-        use paddock_testkit::TestCommand;
-        // conformance: test-env — only a `PATH` for `ToolCall`, which clears the rest; the programs are ps and lsof
-        let path = std::env::var("PATH").unwrap_or_default();
-        let plain = HashMap::from([("PATH".to_string(), path.clone())]);
-        let own = parse_ps(
-            &ToolCall::new("ps")
-                .args(["-o", "uid=,ni=,comm=", "-p", &std::process::id().to_string()])
-                .run(&plain, &mut std::io::sink())
-                .unwrap()
-                .stdout,
-        );
-        let own_ni = own.map(|(_, ni, _)| ni);
-        // conformance: freed-port — `nc` must bind it; a collision makes the listener never come up, which fails the test loudly
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
-        let mut nc = TestCommand::new("nc")
-            .args(["-k", "-l", "127.0.0.1", &port.to_string()])
-            .spawn()
-            .unwrap();
-        let env = HashMap::from([("PATH".to_string(), path), ("SCCACHE_SERVER_PORT".to_string(), port.to_string())]);
-        let up = std::time::Instant::now();
-        while !listening(&env) {
-            assert!(up.elapsed() < Duration::from_secs(30), "the listener never came up");
-            // conformance: hang-guard — a poll of a listener's start, bounded by 30 s
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let ni_of = |pid: u32| {
-            parse_ps(
-                &ToolCall::new("ps")
-                    .args(["-o", "uid=,ni=,comm=", "-p", &pid.to_string()])
-                    .run(&env, &mut std::io::sink())
-                    .unwrap()
-                    .stdout,
-            )
-            .unwrap()
-            .1
-        };
-        // The listener inherits this process's level, whatever it is (a gate's own steps run at nice 10): the level asked for is that
-        // plus 5, which lowering always allows, so the check never depends on the caller's level.
-        let before = ni_of(nc.id());
-        assert_eq!(Some(before), own_ni, "control: the listener starts at the level of this process");
-        let level = before + 5;
-        lower_running_server(&env, Path::new("/somewhere/else/sccache"), level);
-        assert_eq!(ni_of(nc.id()), before, "a program that is not our sccache is left alone");
-        lower_running_server(&env, Path::new("/usr/bin/nc"), before);
-        assert_eq!(ni_of(nc.id()), before, "a server already at the level is left alone");
-        lower_running_server(&env, Path::new("/usr/bin/nc"), level);
-        assert_eq!(
-            ni_of(nc.id()),
-            level,
-            "the server of ours is lowered in place to the level asked for"
-        );
-        let _ = nc.kill();
-        let _ = nc.wait();
     }
 
     /// ER-27: the server always logs its errors to a file in its own folder, whatever the caller's environment says, and never
