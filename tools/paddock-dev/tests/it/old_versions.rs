@@ -201,6 +201,24 @@ fn on_main_itself_the_files_of_the_parent_arrive_because_the_growth_checks_compa
 }
 
 #[test]
+fn the_audit_reads_the_merge_base_without_fetching_the_files_it_does_not_read() {
+    use paddock_dev::audit::{Base, GitBase};
+    let (_d, clone) = copy_of("clone");
+    assert!(run(&clone, &["--base", "origin/main"]).status.success());
+    // The base is asked of the remote once and remembered; then the server goes away: any further fetch fails.
+    paddock_dev::base_ref::resolve(&clone, "origin/main").unwrap();
+    server_gone(&clone);
+    let work = GitBase::new(clone.clone(), "origin/main".into())
+        .prepare()
+        .expect("the audit's files are all here");
+    assert_eq!(std::fs::read_to_string(work.join("docs/gates.toml")).unwrap(), "v2\n");
+    assert!(
+        !work.join("pics/a.png").exists() && !work.join("big.txt").exists(),
+        "only the files the audit reads are taken"
+    );
+}
+
+#[test]
 fn every_older_register_version_arrives() {
     let (_d, clone) = clone_of_template();
     assert!(run(&clone, &["--base", "origin/main"]).status.success());
