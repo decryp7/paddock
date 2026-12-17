@@ -5,7 +5,7 @@
 use super::budget::{Slot, Timing, hang_limit, parse_throttle_timing, with_throttle_flags};
 use super::gates::{Gate, Need, Planned};
 use super::progress::{Counter, Progress, with_cargo_json, without_json};
-use super::skip::SkipReason;
+use super::skip::{NotHere, SkipReason};
 use super::stacks;
 use super::watchdog::{Observation, StepInfo, StepWatch, Stuck, WATCH_POLL, Watchdog, phase_line, stuck_how};
 use crate::ci_tool::{Output, ToolCall, tail};
@@ -720,6 +720,8 @@ enum Start {
     /// It may run; `concurrent` is the number of heavy steps of this push in flight with it, itself included when it is heavy.
     Go(Limits, usize),
     Interrupted,
+    /// A heavy row, and the cheap static row (its id) that is red: it does not start (speed lever 4).
+    StaticRed(String),
 }
 
 /// The rows left and the heavy steps of the push in flight, at most `limit` ([`heavy_limit`]). Earlier, one heavy step at a time: heavy's slots follow the machine's
@@ -728,17 +730,48 @@ enum Start {
 /// spent waiting for others, and the next heavy step is decided only after the one before has ended. While a heavy step is in
 /// flight, a free worker takes the next light row instead of waiting.
 struct Turns {
-    /// The rows left, the heavy steps in flight, and the most heavy steps seen in flight at once.
-    state: Mutex<(VecDeque<usize>, usize, usize)>,
+    state: Mutex<TurnState>,
     changed: std::sync::Condvar,
     /// How many heavy steps may be in flight at once.
     limit: usize,
 }
 
+/// What [`Turns`] guards.
+struct TurnState {
+    /// The rows left.
+    queue: VecDeque<usize>,
+    /// The heavy steps in flight.
+    in_flight: usize,
+    /// The most heavy steps seen in flight at once.
+    peak: usize,
+    /// The cheap static rows ([`crate::gate_rows::RowKind::static_first`]) that have not ended yet.
+    static_pending: usize,
+    /// The first static row that ended red: no heavy row starts after it.
+    static_red: Option<String>,
+}
+
+/// Whether a planned row takes a `throttle` slot, or starts a child that does: the rows a red static row keeps from starting.
+fn is_heavy_work(p: &Planned) -> bool {
+    matches!(p, Planned::Run(g) if g.heavy || g.children_queue)
+}
+
+/// Whether a planned row is a cheap static row that decides before any heavy row starts.
+fn is_static_first(p: &Planned) -> bool {
+    matches!(p, Planned::Run(g) if crate::gate_rows::is_static_first(&g.id))
+}
+
 impl Turns {
-    fn new(order: VecDeque<usize>, limit: usize) -> Turns {
+    fn new(order: VecDeque<usize>, limit: usize, planned: &[Planned]) -> Turns {
+        // A static row that is also heavy would wait for itself: it never decides first (ER-43).
+        let static_pending = planned.iter().filter(|p| is_static_first(p) && !is_heavy_work(p)).count();
         Turns {
-            state: Mutex::new((order, 0, 0)),
+            state: Mutex::new(TurnState {
+                queue: order,
+                in_flight: 0,
+                peak: 0,
+                static_pending,
+                static_red: None,
+            }),
             changed: std::sync::Condvar::new(),
             limit,
         }
@@ -750,24 +783,37 @@ impl Turns {
         let heavy = |i: usize| matches!(&planned[i], Planned::Run(g) if g.heavy);
         let mut st = self.state.lock().ok()?;
         loop {
-            if st.0.is_empty() {
+            if st.queue.is_empty() {
                 return None;
             }
             if opts.stop.load(Ordering::SeqCst) {
-                let i = st.0.pop_front()?;
+                let i = st.queue.pop_front()?;
                 return Some((i, matches!(planned[i], Planned::Run(_)).then_some(Start::Interrupted)));
             }
-            let busy = st.1 >= self.limit;
-            if let Some(pos) = st.0.iter().position(|&i| !(busy && heavy(i))) {
-                let i = st.0.remove(pos)?;
+            let busy = st.in_flight >= self.limit;
+            // A heavy row of the push is held back until every cheap static row has ended, and not started at all once one is red.
+            let held = st.static_red.is_none() && st.static_pending > 0;
+            let eligible = |i: usize| {
+                if !is_heavy_work(&planned[i]) {
+                    return true;
+                }
+                st.static_red.is_some() || !(held || (busy && heavy(i)))
+            };
+            if let Some(pos) = st.queue.iter().position(|&i| eligible(i)) {
+                let i = st.queue.remove(pos)?;
                 if !matches!(planned[i], Planned::Run(_)) {
                     return Some((i, None));
                 }
-                if heavy(i) {
-                    st.1 += 1;
-                    st.2 = st.2.max(st.1);
+                if is_heavy_work(&planned[i])
+                    && let Some(red) = st.static_red.clone()
+                {
+                    return Some((i, Some(Start::StaticRed(red))));
                 }
-                let start = Start::Go(Limits { stall: opts.queue_stall }, st.1);
+                if heavy(i) {
+                    st.in_flight += 1;
+                    st.peak = st.peak.max(st.in_flight);
+                }
+                let start = Start::Go(Limits { stall: opts.queue_stall }, st.in_flight);
                 return Some((i, Some(start)));
             }
             // Only heavy rows are left and one is in flight: woken when it ends; the timeout only re-reads the stop flag.
@@ -784,14 +830,28 @@ impl Turns {
             return;
         }
         if let Ok(mut st) = self.state.lock() {
-            st.1 = st.1.saturating_sub(1);
+            st.in_flight = st.in_flight.saturating_sub(1);
+        }
+        self.changed.notify_all();
+    }
+
+    /// A row has its verdict: a cheap static row that ended lets the heavy rows go (or, red, stops them).
+    fn settled(&self, planned: &Planned, row: &Row) {
+        if !is_static_first(planned) || is_heavy_work(planned) {
+            return;
+        }
+        if let Ok(mut st) = self.state.lock() {
+            st.static_pending = st.static_pending.saturating_sub(1);
+            if matches!(row.kind(), Kind::Failed | Kind::Broken) && st.static_red.is_none() {
+                st.static_red = Some(row_id(planned).to_string());
+            }
         }
         self.changed.notify_all();
     }
 
     /// The most heavy steps that were in flight at once.
     fn peak(&self) -> usize {
-        self.state.lock().map_or(0, |st| st.2)
+        self.state.lock().map_or(0, |st| st.peak)
     }
 }
 
@@ -832,7 +892,7 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
         Planned::Run(g) => g.rank,
         _ => 0,
     });
-    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), heavy_at_once.max(1));
+    let turns = Turns::new(order.into_iter().collect::<VecDeque<_>>(), heavy_at_once.max(1), planned);
     let timings = Mutex::new(BTreeMap::<String, Timing>::new());
     let concurrency = Mutex::new(BTreeMap::<String, usize>::new());
     let results: Vec<Mutex<Option<Row>>> = planned.iter().map(|_| Mutex::new(None)).collect();
@@ -846,6 +906,7 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                                 "the push was interrupted before it started",
                                 format!("re-run `./dev check --pre-push --only {}`", first_word(&g.id)),
                             ),
+                            Start::StaticRed(red) => Row::skipped(SkipReason::NotHere(NotHere::StaticRed(red))),
                             Start::Go(limits, in_flight) => {
                                 if let Ok(mut m) = concurrency.lock() {
                                     m.insert(g.id.clone(), in_flight);
@@ -853,8 +914,10 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                                 let key = match opts.reuse.map(|r| r.lookup(g)) {
                                     Some(super::reuse::Lookup::Hit(green)) => {
                                         turns.end(g.heavy);
+                                        let row = Row::reused(&g.id, opts.subject, green);
+                                        turns.settled(&planned[i], &row);
                                         if let Ok(mut slot) = results[i].lock() {
-                                            *slot = Some(Row::reused(&g.id, opts.subject, green));
+                                            *slot = Some(row);
                                         }
                                         continue;
                                     }
@@ -888,6 +951,7 @@ pub fn run_all_limited(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts, hea
                         Planned::NotMeasured { reason, next, .. } => Row::not_measured(reason.clone(), next.clone()),
                         Planned::Broken { cause, next, .. } => Row::broken(cause.clone(), next.clone()),
                     };
+                    turns.settled(&planned[i], &v);
                     if let Ok(mut slot) = results[i].lock() {
                         *slot = Some(v);
                     }
