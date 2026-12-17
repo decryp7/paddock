@@ -29,8 +29,8 @@ Each was fixed where it showed. The next one is the same class, so the rule is g
 1. **The rule (draft, to be numbered):** *No writable folder is shared between concurrent CI lanes. State that must outlive a job goes
    through a keyed cache or an artifact; state that only speeds a job up lives in the job's own folder or in the lane's own slot folder.*
 2. **Compile cache.** A Linux job takes a lane with the slot holder the host runners use (`dev ci slot`, root `<mount>/lanes`) and gets
-   `<mount>/sccache-<lane>` with its share of the budget (`PADDOCK_CI_SCCACHE_GB`, default 60 GB over the host's lanes). Never the mount
-   itself. A container without the mount, or a lane that cannot be taken, keeps the cache in the job (with a notice).
+   `<mount>/sccache-<lane>` with a fixed size of 10 GB (amended 2026-12-17: no budget divided by a count of lanes; the first free lane by lock, else
+   a new one, bound 64). Never the mount itself. A container without the mount, or a lane that cannot be taken, keeps the cache in the job (with a notice).
 3. **`./dev`.** On a CI runner the tool and its build folder live in the job's own home (`~/.paddock-dev`, which dies with a Linux
    container). The binary is kept between jobs by `actions/cache`, keyed by the launcher's input hash, the OS, the architecture and a
    cache-version salt, with no restore-keys; a restored binary runs only when it answers `self hash` with the wrapper's hash (a flipped byte or a

@@ -219,7 +219,7 @@ test('the sccache step uses the local disk: the runner home on a host, /sccache 
   const escaped = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   assert.match(mounted, new RegExp(`^SCCACHE_DIR=${escaped}/sccache-s1$`, 'm'), 'a writable mount gives the job its lane folder (ADR 0111)');
   assert.doesNotMatch(mounted, new RegExp(`^SCCACHE_DIR=${escaped}$`, 'm'), 'never the mount itself: sccache evicts any file below its folder');
-  assert.match(mounted, /^SCCACHE_CACHE_SIZE=10G$/m, 'the 60 GB budget divided between the 6 lanes');
+  assert.match(mounted, /^SCCACHE_CACHE_SIZE=10G$/m, 'a lane has a fixed size, no budget divided by a count');
   const redis = runSccacheStep({ BACKEND: 'auto', REDIS_ENDPOINT: 'redis://h:6379', REDIS_DB: '' });
   assert.match(redis, /^SCCACHE_REDIS_ENDPOINT=redis:\/\/h:6379$/m);
   assert.match(redis, /^SCCACHE_REDIS_DB=5$/m);

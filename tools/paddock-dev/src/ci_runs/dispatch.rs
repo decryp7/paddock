@@ -377,9 +377,6 @@ pub struct Request {
     pub max: Duration,
     /// How often to look.
     pub interval: Duration,
-    /// At most this many train runs may wait for their runner at once (the Linux slots less one, [`train_waiters`]); 0 when
-    /// unknown, and then a train dispatch waits here like any other.
-    pub train_waiters: usize,
     /// `Some(minutes)`: right before the POST (after any wait for a runner, which can last hours) the nightly's quiet window is asked
     /// for a run that takes that long ([`crate::ci_runs::rule54::window::Quiet`]); inside it, or with it about to open, nothing
     /// is sent. Only `ci rule54` sets it.
@@ -415,7 +412,6 @@ pub fn parse_request(workflow: &str, git_ref: &str, inputs: &[String], max: &str
         inputs,
         max,
         interval,
-        train_waiters: 0,
         quiet: None,
     })
 }
@@ -509,32 +505,9 @@ pub fn run(
             req.workflow
         );
     } else {
-        if req.train_waiters > 0 && is_train(&req.git_ref) && waits_itself(&req.workflow, read) {
-            // Staggered: each queued train run holds a Linux slot in its runner-wait job, so at most `train_waiters` wait at
-            // once and a Linux slot stays free for the older runs' own Linux jobs.
-            let mut client = Client::new(http, server, repo, token);
-            let mut probe = WaitersProbe {
-                client: &mut client,
-                read,
-                cap: req.train_waiters,
-            };
-            let waited = match wait_held(&mut probe, health.as_deref_mut(), clock, req.max, req.interval, log) {
-                Outcome::Done { elapsed, .. } => elapsed,
-                Outcome::TimedOut { .. } if health.as_deref().is_some_and(|h| !h.down_now().is_empty()) => {
-                    return Ok(service_down(&req.workflow, health.as_deref(), req.max, log));
-                }
-                Outcome::TimedOut { last, max } => {
-                    let _ = writeln!(
-                        log,
-                        "::error::dispatch: not dispatching {}: {last} after {} (--max). The Mac or Windows runner may be offline (those runs wait for it): check the runners in Gitea's Actions settings. Next: wait for one of those train runs to leave its runner-wait job, then dispatch again.",
-                        req.workflow,
-                        fmt_duration(max)
-                    );
-                    return Ok(Dispatched::StillBusy { last });
-                }
-                Outcome::Broken { error, .. } => return Err(format!("the run list could not be read: {error}")),
-                Outcome::Failed { detail, .. } => return Err(detail),
-            };
+        if is_train(&req.git_ref) && waits_itself(&req.workflow, read) {
+            // The run waits for its runner in its own first job and the CI server queues it: nothing here counts or limits the
+            // runs already waiting (no capacity is typed in the repository; a waiting job's slot is the server's to give).
             let _ = writeln!(
                 log,
                 "dispatch: {} on {} waits for its {} runner in its own first job (runner-wait); dispatching at once so scheduled runs see the train",
@@ -689,86 +662,9 @@ fn send(http: &mut dyn Http, target: &Target<'_>, req: &Request, waited: Duratio
     Ok(Dispatched::Yes { waited })
 }
 
-/// The file that declares how many jobs each runner class runs at once (`{"linux": 3}`), relative to the repository root.
-pub const RUNNER_SLOTS: &str = "conformance/ci/runner-slots.json";
-
-/// How many train runs may wait in their runner-wait job at once: the Linux slots of [`RUNNER_SLOTS`] less one, so one slot
-/// stays free for the older runs' own Linux jobs (a Mac job that needs them would otherwise never start, and every waiter would
-/// stall to its limit). `Err` when the file cannot be read or holds no `linux` count of at least 2.
-pub fn train_waiters(root: &std::path::Path) -> Result<usize, String> {
-    let path = root.join(RUNNER_SLOTS);
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
-    match v["linux"].as_u64() {
-        Some(n) if n >= 2 => Ok(n as usize - 1),
-        _ => Err(format!("{} has no `linux` slot count of at least 2", path.display())),
-    }
-}
-
-/// The display name of a workflow's runner-wait job (the first job whose steps use [`RUNNER_WAIT_ACTION`]): its `name`, else its id.
-fn waiter_job_name(workflow: &str, read: ReadWorkflow<'_>) -> Option<String> {
-    let jobs = runner_jobs(&read(workflow)?).ok()?;
-    jobs.into_iter().find(is_waiter).map(|j| j.name)
-}
-
 /// A first job (no `needs`) with a step that uses [`RUNNER_WAIT_ACTION`].
 fn is_waiter(job: &RunnerJob) -> bool {
     job.needs.is_empty() && job.step_uses.iter().any(|u| u == RUNNER_WAIT_ACTION)
-}
-
-/// Waits while `cap` or more train runs (unfinished `workflow_dispatch` runs on `train/*` of a workflow that waits itself) are
-/// still in their runner-wait step: that job is not finished and its runner-wait step has not ended. A run past it holds no
-/// Linux slot for the wait.
-struct WaitersProbe<'a, 'b> {
-    client: &'a mut Client<'b>,
-    read: ReadWorkflow<'a>,
-    cap: usize,
-}
-
-impl WaitersProbe<'_, '_> {
-    fn waiting(&mut self) -> Result<Vec<u64>, String> {
-        let page = self.client.runs_page_where(1, "event=workflow_dispatch")?;
-        let mut ids = Vec::new();
-        for r in page.runs.iter().filter(|r| !r.finished() && is_train(r.git_ref())) {
-            let Some(name) = waiter_job_name(r.workflow(), self.read) else {
-                continue;
-            };
-            let jobs = self.client.timed_jobs(r.id)?.unwrap_or_default();
-            // No job list yet, or the waiter job not listed yet: the run is about to wait.
-            let still = match jobs.iter().find(|j| j.name == name) {
-                None => true,
-                Some(j) => {
-                    let step_done = j.steps.iter().any(|(s, secs)| s.contains("actions/runner-wait") && secs.is_some());
-                    j.status != "completed" && !step_done
-                }
-            };
-            if still {
-                ids.push(r.id);
-            }
-        }
-        Ok(ids)
-    }
-}
-
-impl Probe for WaitersProbe<'_, '_> {
-    fn describe(&self) -> String {
-        format!(
-            "fewer than {} train runs waiting for their runner ({} Linux slots, {RUNNER_SLOTS})",
-            self.cap,
-            self.cap + 1
-        )
-    }
-    fn poll(&mut self) -> Result<Poll, String> {
-        let w = self.waiting()?;
-        Ok(if w.len() < self.cap {
-            Poll::Done(format!("{} train run(s) waiting", w.len()))
-        } else {
-            Poll::Pending(format!("train runs {w:?} are waiting for their runner"))
-        })
-    }
-    fn next_step(&self) -> String {
-        "wait for one of those train runs to leave its runner-wait job (or check that the Mac and Windows runners are online), then dispatch again".into()
-    }
 }
 
 /// The composite action a workflow's first job runs to wait for its single-machine runner inside the run.
@@ -821,7 +717,7 @@ pub fn train_and_its_rule54(a: &(String, String), b: &(String, String)) -> bool 
 }
 
 /// Whether a ref's runs share one reservation of the runners: a train's (`train/...`) or a rule-54 throwaway's. Only this sharing is
-/// widened; everything else that asks [`is_train`] (yielding to trains, the waiter cap, the train guards) is unchanged.
+/// widened; everything else that asks [`is_train`] (yielding to trains, the train guards) is unchanged.
 pub fn shares_reservation(git_ref: &str) -> bool {
     is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
@@ -1512,8 +1408,7 @@ mod tests {
 
     fn go_ref(http: &mut Script, wf: &str, git_ref: &str) -> (Result<Dispatched, String>, String) {
         let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let mut req = parse_request(wf, git_ref, &[], "10m", Some("15s")).unwrap();
-        req.train_waiters = train_waiters(&repo_root()).unwrap();
+        let req = parse_request(wf, git_ref, &[], "10m", Some("15s")).unwrap();
         #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
         let r = run(
             http,
@@ -1615,8 +1510,8 @@ mod tests {
         let (r, log) = go_ref(&mut http, "waits.yml", "train/2026-11-15-12");
         assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO });
         assert_eq!(
-            http.gets, 1,
-            "one look at the train runs already waiting, no wait for the Mac: the run waits in its own first job"
+            http.gets, 0,
+            "no look at the runs already waiting and no wait for the Mac: the run waits in its own first job"
         );
         assert_eq!(http.posts.len(), 1);
         assert!(log.contains("waits for its macOS runner in its own first job"), "{log}");
@@ -1624,116 +1519,15 @@ mod tests {
     }
 
     #[test]
-    fn at_most_two_train_runs_wait_for_their_runner_at_once_so_a_linux_slot_stays_free() {
-        // Review round 3: each queued train run holds one of the 3 Linux slots in its runner-wait job.
+    fn a_train_is_dispatched_at_once_however_many_train_runs_already_wait_for_their_runner() {
+        // No count of runner slots is typed anywhere: the server queues, the dispatcher does not look at the waiters.
         let train = |id: u64| json!({"id": id, "path": "waits.yml@refs/heads/train/2026-11-15-12", "status": "in_progress", "event": "workflow_dispatch"});
-        let two = json!({"workflow_runs": [train(8131), train(8130)]});
-        let mut http = Script::new(vec![two]);
-        // The waiter job of waits.yml is `plan`; its runner-wait step has no end time while it waits.
-        let plan = |status: &str, wait_done: bool| {
-            let step = if wait_done {
-                json!({"name": "Run ./.gitea/actions/runner-wait", "started_at": "2026-11-15T10:00:00Z", "completed_at": "2026-11-15T10:20:00Z"})
-            } else {
-                json!({"name": "Run ./.gitea/actions/runner-wait", "started_at": "2026-11-15T10:00:00Z"})
-            };
-            json!({"jobs": [
-                {"id": 1, "name": "plan", "labels": ["ubuntu-latest"], "status": status, "steps": [step]},
-                {"id": 2, "name": "t", "labels": ["macos-latest"], "status": "waiting"}
-            ]})
-        };
-        http.jobs = vec![
-            // 8130 leaves its runner-wait step while its plan job still runs: it no longer counts.
-            (8130, VecDeque::from(vec![plan("in_progress", false), plan("in_progress", true)])),
-            (8131, VecDeque::from(vec![plan("in_progress", false)])),
-        ];
+        let many: Vec<_> = (8100..8130).map(train).collect();
+        let mut http = Script::new(vec![json!({"workflow_runs": many})]);
         let (r, log) = go_ref(&mut http, "waits.yml", "train/2026-11-15-12");
-        assert_eq!(
-            r.unwrap(),
-            Dispatched::Yes {
-                waited: Duration::from_secs(15)
-            },
-            "{log}"
-        );
-        assert!(
-            log.contains("train runs [8131, 8130] are waiting for their runner") || log.contains("fewer than 2 train runs"),
-            "{log}"
-        );
-        assert_eq!(http.posts.len(), 1);
-        assert_eq!(
-            train_waiters(&repo_root()),
-            Ok(2),
-            "conformance/ci/runner-slots.json declares 3 Linux slots"
-        );
-    }
-
-    #[test]
-    fn the_slot_count_is_read_from_its_file_and_a_train_without_it_waits_here() {
-        let d = tempfile::tempdir().unwrap();
-        assert!(train_waiters(d.path()).unwrap_err().contains("cannot be read"));
-        std::fs::create_dir_all(d.path().join("conformance/ci")).unwrap();
-        std::fs::write(d.path().join(RUNNER_SLOTS), r#"{"linux": 1}"#).unwrap();
-        assert!(train_waiters(d.path()).unwrap_err().contains("at least 2"));
-        std::fs::write(d.path().join(RUNNER_SLOTS), r#"{"linux": 5}"#).unwrap();
-        assert_eq!(train_waiters(d.path()), Ok(4));
-        // Unknown (0): the train dispatch waits in the dispatcher, as before runner-wait.
-        let mut http = Script::new(vec![
-            runs(&[(8112, "mac.yml", "in_progress")]),
-            runs(&[(8112, "mac.yml", "completed")]),
-        ]);
-        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let req = parse_request("waits.yml", "train/t", &[], "1h", Some("15s")).unwrap();
-        assert_eq!(req.train_waiters, 0);
-        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
-        let r = run(
-            &mut http,
-            &Target {
-                server: SERVER,
-                repo: REPO,
-                token: "t",
-            },
-            &req,
-            &files,
-            &mut clock,
-            &mut log,
-            None,
-        );
-        let log = String::from_utf8(log).unwrap();
-        assert_eq!(
-            r.unwrap(),
-            Dispatched::Yes {
-                waited: Duration::from_secs(15)
-            },
-            "{log}"
-        );
-        assert!(!log.contains("dispatching at once"), "{log}");
-    }
-
-    #[test]
-    fn a_stagger_that_never_frees_names_the_runner_as_maybe_offline() {
-        let train =
-            |id: u64| json!({"id": id, "path": "waits.yml@refs/heads/train/t", "status": "in_progress", "event": "workflow_dispatch"});
-        let mut http = Script::new(vec![json!({"workflow_runs": [train(8131), train(8130)]})]);
-        let (mut clock, mut log) = (FakeClock(Duration::ZERO), Vec::new());
-        let mut req = parse_request("waits.yml", "train/t", &[], "1m", Some("15s")).unwrap();
-        req.train_waiters = 2;
-        #[expect(clippy::disallowed_methods, reason = "the tests of the raw dispatch itself")]
-        let r = run(
-            &mut http,
-            &Target {
-                server: SERVER,
-                repo: REPO,
-                token: "t",
-            },
-            &req,
-            &files,
-            &mut clock,
-            &mut log,
-            None,
-        );
-        assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }));
-        let log = String::from_utf8(log).unwrap();
-        assert!(log.contains("The Mac or Windows runner may be offline"), "{log}");
-        assert!(http.posts.is_empty());
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        assert_eq!(http.posts.len(), 1, "{log}");
+        assert!(!log.contains("are waiting for their runner"), "{log}");
     }
 
     #[test]
@@ -1910,25 +1704,6 @@ mod tests {
         http.jobs = vec![(8372, vec![jobs(&[("rust (macos)", "macos-latest", "in_progress")])].into())];
         let (r, log, _) = go(&mut http, "mac.yml", "1m");
         assert!(matches!(r, Ok(Dispatched::StillBusy { .. })), "{log}");
-        assert!(http.posts.is_empty());
-    }
-
-    #[test]
-    fn a_foreign_holder_keeps_the_waiter_cap_at_slots_less_one_whatever_the_trains_of_the_waiters() {
-        // 3 Linux slots, cap 2. Waiters of one train must not fill the slots while a foreign run holds the Mac (the deadlock
-        // the cap prevents, ER-43): each waiting run counts, siblings included.
-        let wait_step = || json!({"name": "Run ./.gitea/actions/runner-wait", "started_at": "2026-11-15T10:00:00Z"});
-        let plan = vec![
-            json!({"jobs": [{"id": 1, "name": "plan", "labels": ["ubuntu-latest"], "status": "in_progress", "steps": [wait_step()]}]}),
-        ];
-        let mut http = Script::new(vec![runs_full(&[
-            (8131, "waits.yml", "refs/heads/train/t", "workflow_dispatch", "aaa"),
-            (8130, "waits.yml", "refs/heads/train/t", "workflow_dispatch", "aaa"),
-        ])]);
-        http.jobs = [8131u64, 8130].iter().map(|id| (*id, plan.clone().into())).collect();
-        let (r, log) = go_ref(&mut http, "waits.yml", "train/t");
-        assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{log}");
-        assert!(log.contains("train runs [8131, 8130] are waiting"), "{log}");
         assert!(http.posts.is_empty());
     }
 
