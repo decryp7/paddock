@@ -335,6 +335,18 @@ test('a down service prints the evidence for the server-side fix: addresses, rou
   for (const secret of ['SECRETPASS', 'TOKENPATH123', 'QUERYSECRET', 'RUNTIMETOKEN456']) assert.ok(!r.text.includes(secret), `${secret} must not be printed`);
 });
 
+test('diagnose prints the evidence at once, whatever the probe said, and never fails (a failed artifact upload)', async () => {
+  const root = fixture();
+  const [url, close] = await service(204);
+  await close();
+  const port = new URL(url).port;
+  const r = await run(root, ['diagnose'], { ACTIONS_RESULTS_URL: `http://user:SECRETPASS@127.0.0.1:${port}/x?sig=QUERYSECRET` });
+  assert.equal(r.status, 0);
+  assert.match(r.text, /job address:/);
+  assert.ok(r.text.includes(`ACTIONS_RESULTS_URL server: 127.0.0.1:${port}`), r.text);
+  for (const secret of ['SECRETPASS', 'QUERYSECRET']) assert.ok(!r.text.includes(secret), `${secret} must not be printed`);
+});
+
 test('a service that answers prints no evidence block (positive control for the one above)', async () => {
   const root = fixture();
   const [url, close] = await service(204);

@@ -12,6 +12,7 @@
 #                                         (this action's and node-caches', and the record and essential uploads of .gitea/actions/upload-artifact) is skipped or
 #                                         failed at once, with one ::warning:: naming why, and the evidence for the server-side fix is printed (job address, routes,
 #                                         the server's host and port, curl timings; never a path, token or the environment). Never fails the job
+#   dev-tool-cache.sh diagnose            prints the same evidence at once (a job whose artifact upload failed); never fails the job
 #   dev-tool-cache.sh store-restore <hash>   the runner-local store first (user decision 109): copies /sccache/paddock-dev-tools/<hash>/ into the
 #                                         job's own tool folder (output: hit); `verify` still checks the copy for its hash. The store is written
 #                                         by `./dev ci dev-tool-store publish` (the plan job only; tools/paddock-dev/src/ci_dev_tool_store.rs)
@@ -246,6 +247,7 @@ case "${1:-}" in
   verify) shift; cmd_verify "$@" ;;
   summary) shift; cmd_summary "$@" ;;
   probe) cmd_probe ;;
+  diagnose) diagnose_down ;;
   store-restore) shift; cmd_store_restore "$@" ;;
-  *) echo "usage: dev-tool-cache.sh probe | store-restore <hash> | key | verify <hit> <matched-key> | summary <state> <saved> <verified> [<hit> <matched-key>]" >&2; exit 2 ;;
+  *) echo "usage: dev-tool-cache.sh probe | diagnose | store-restore <hash> | key | verify <hit> <matched-key> | summary <state> <saved> <verified> [<hit> <matched-key>]" >&2; exit 2 ;;
 esac

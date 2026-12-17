@@ -245,7 +245,10 @@ jobs:
           if-no-files-found: warn
       - name: Say that the selection record was not uploaded
         if: ${{ !cancelled() && steps.save-plan-record.outcome == 'failure' }}
-        run: echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); the nightly counts this commit as not measured, never clean."
+        run: |
+          echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); the nightly counts this commit as not measured, never clean."
+          # The evidence for the server-side fix (nightly cause 1): this job's address, routes and whether it reaches the results server.
+          bash conformance/ci/dev-tool-cache.sh diagnose || true
 
       # ADR 0123 §7: the one check at the source of the job layout (the model builds, every job keeps the conventions, `render` is
       # injective over the legs the planner emits). Every run, whatever the change (ER-41); the member gate runs it too (`job-model`
