@@ -321,8 +321,8 @@ impl Exec for Fake {
     }
 }
 
-/// Every row at once, as the gate runs them; the count some tests still pass is the old worker count and is ignored.
-fn run_all(planned: &[Planned], exec: &dyn Exec, _old_workers: usize) -> Vec<(String, Row)> {
+/// Every row at once, as the gate runs them.
+fn run_all(planned: &[Planned], exec: &dyn Exec) -> Vec<(String, Row)> {
     super::exec::run_all(planned, exec, &test_subject())
 }
 
@@ -348,7 +348,6 @@ fn a_missing_xwin_is_not_measured_with_the_install_line() {
             no_tools: vec!["cargo-xwin".into()],
             ..Fake::default()
         },
-        2,
     );
     assert!(matches!(nm(&verdicts(&rows)["clippy-windows crates"]), Some((_, next)) if next.contains("cargo install cargo-xwin")));
 }
@@ -731,6 +730,10 @@ const NONE: Shape = Shape { train: 0, pushed: 0, sibling: false, undone: false, 
 /// that switch an advisory and a licence finding on; a run with no category named checks all four.
 #[cfg(unix)]
 mod deny_row;
+
+/// The Windows Clippy row's environment (`xwin_env`) through the real executor and a stand-in `cargo`.
+#[cfg(unix)]
+mod xwin_row;
 
 mod only_selection;
 

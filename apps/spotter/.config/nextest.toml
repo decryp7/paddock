@@ -9,10 +9,11 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # waiver: the real-browser tests wait up to the 120 s START_GUARD of tests/real_browser.rs, then the page (the ci profile's waiver
-# below says why); two minutes in total would stop them first.
+# below says why); two minutes in total would stop them first, so the default profile gives them 300 s (a default override also applies under `--profile ci` and
+# wins over the ci limit, so it is never shorter than that: conformance `shortCiOverrides`).
 [[profile.default.overrides]]
 filter = "package(spotter-render) & binary(real_browser)"
-slow-timeout = { period = "30s", terminate-after = 8 }
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 
 # CI: every failure reported, one retry that still fails the run (ER-12: flaky-result = "fail"), a JUnit report.

@@ -16,7 +16,6 @@ fn the_override_names_full_row_ids_and_is_announced() {
             no_tools: vec!["cargo-xwin".into()],
             ..Fake::default()
         },
-        2,
     );
     // A first word (`clippy-windows`) or another row's id accepts nothing: only the exact row.
     accept_not_measured(

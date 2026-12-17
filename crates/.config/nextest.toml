@@ -31,11 +31,12 @@ filter = 'test(/(^|::)build_[^:]*$/)'
 slow-timeout = { period = "60s", terminate-after = 10 }
 
 # waiver: a real browser's start is judged on its run state and may wait up to 120 s of CPU (see the ci profile's waiver below); two
-# minutes in total would stop it first, so the default profile gives it 180 s.
+# minutes in total would stop it first, so the default profile gives it 300 s: a default override also applies under `--profile ci` and
+# wins over the ci limit, so it is never shorter than that (conformance `shortCiOverrides`).
 [[profile.default.overrides]]
 filter = 'package(paddock-chromium) & binary(it) & test(/^real_browser::/)'
 test-group = 'real-browser'
-slow-timeout = { period = "30s", terminate-after = 6 }
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 # The class `os_watch_`: one at a time (the group above). No `slow-timeout` of its own: the hang guard of the tests is 30 s per test
 # (`GUARD` in the test), under the profile's stop, so nothing is raised (ER-12).

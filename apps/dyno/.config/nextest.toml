@@ -9,10 +9,11 @@
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # waiver: the real agent's start tests wait for the process (see the ci profile's waiver below: up to the 120 s READY_GUARD); two
-# minutes in total would stop them first.
+# minutes in total would stop them first, so the default profile gives them 300 s (a default override also applies under `--profile ci` and
+# wins over the ci limit, so it is never shorter than that: conformance `shortCiOverrides`).
 [[profile.default.overrides]]
 filter = "package(dyno-agent) & binary(term) & (test(/^term_stops_/) | test(/^the_agents_start/) | test(/^a_refused_second/) | test(/^an_agent_on_a_data/))"
-slow-timeout = { period = "30s", terminate-after = 6 }
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 # CI: every failure reported, one retry that still fails the run (ER-12: flaky-result = "fail"), a JUnit report.
 [profile.ci]

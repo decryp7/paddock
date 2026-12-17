@@ -74,16 +74,17 @@ filter = 'package(debrief-app) & kind(lib)'
 test-group = 'app-plugin-processes'
 
 # waiver: the same tests as the ci profile's waivers below (a real browser's start; the DuckDB store's whole-workspace suites; the
-# catalogue's bound test): they outlast two minutes on a loaded host, so the default profile gives them the same 180 s.
+# catalogue's bound test): they outlast two minutes on a loaded host, so the default profile gives them 300 s (a default override also applies
+# under `--profile ci` and wins over the ci limit, so it is never shorter than that: conformance `shortCiOverrides`).
 [[profile.default.overrides]]
 filter = "package(chromium-driver) & binary(it) & test(/^real_browser::/)"
-slow-timeout = { period = "30s", terminate-after = 6 }
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 # waiver: the DuckDB store's whole-workspace suites and the catalogue's bound test, as the ci profile's waiver below (47-81 s in CI 6381, longer
-# under load); 180 s.
+# under load); 300 s, as above.
 [[profile.default.overrides]]
 filter = "package(debrief-store-duck) & binary(it) & (test(/^differential::answers_like_the_workspace_/) | test(/^analysis::analyses_match_the_workspace_/) | test(/^regress_1_2::building_the_catalogue_keeps_its_unsaved_rows_bounded$/))"
-slow-timeout = { period = "30s", terminate-after = 6 }
+slow-timeout = { period = "30s", terminate-after = 10 }
 
 # CI (.gitea/workflows/debrief.yml (repo root)): every failure reported, one retry that still fails the run (ER-12), a JUnit report.
 [profile.ci]

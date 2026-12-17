@@ -2119,7 +2119,10 @@ const budgetSeconds = (line) => {
   const m = /^slow-timeout\s*=\s*\{\s*period\s*=\s*"(\d+)s"\s*,\s*terminate-after\s*=\s*(\d+)\s*\}/.exec(line.trim());
   return m ? Number(m[1]) * Number(m[2]) : undefined;
 };
-/** The overrides of the `ci` profile in `text` whose slow-timeout is shorter than the profile's own, as `line: seconds < seconds`. */
+/**
+ * The overrides in `text` whose slow-timeout is shorter than the `ci` profile's own, as `line: seconds < seconds`. Both the `ci` and the
+ * `default` overrides count: nextest applies `[[profile.default.overrides]]` under `--profile ci` too, and they win over the ci limit.
+ */
 export function shortCiOverrides(text) {
   const lines = text.split('\n');
   let profile;
@@ -2130,7 +2133,7 @@ export function shortCiOverrides(text) {
     const seconds = budgetSeconds(line);
     if (seconds === undefined) return;
     if (block === '[profile.ci]') profile = seconds;
-    else if (block === '[[profile.ci.overrides]]') found.push([i + 1, seconds]);
+    else if (block === '[[profile.ci.overrides]]' || block === '[[profile.default.overrides]]') found.push([i + 1, seconds]);
   });
   return profile === undefined ? [] : found.filter(([, s]) => s < profile).map(([n, s]) => `${n}: ${s} s < ${profile} s`);
 }
@@ -2139,10 +2142,10 @@ test('no ci override of any nextest config gives a test less time than the ci pr
   const profileOnly = '[profile.ci]\nslow-timeout = { period = "60s", terminate-after = 5 }\n';
   assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.ci.overrides]]\nfilter = "x"\nslow-timeout = { period = "30s", terminate-after = 4 }\n`), ['6: 120 s < 300 s']);
   assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.ci.overrides]]\nfilter = "x"\nslow-timeout = { period = "30s", terminate-after = 12 }\n`), []);
-  assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.default.overrides]]\nslow-timeout = { period = "30s", terminate-after = 2 }\n`), [], 'only ci overrides count');
+  assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.default.overrides]]\nslow-timeout = { period = "30s", terminate-after = 2 }\n`), ['5: 60 s < 300 s'], 'a default override applies under the ci profile too');
   const configs = spawnSync('git', ['ls-files', '--', '*/.config/nextest*.toml', '.config/nextest*.toml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
   assert.ok(configs.length >= 9, configs.join(', '));
-  for (const f of configs) assert.deepEqual(shortCiOverrides(read(join(PADDOCK, f))), [], `${f}: an override shorter than the ci profile's limit`);
+  for (const f of configs) assert.deepEqual(shortCiOverrides(read(join(PADDOCK, f))), [], `${f}: an override (ci or default) shorter than the ci profile's limit`);
 });
 
 const workflowFiles = () => readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x));
