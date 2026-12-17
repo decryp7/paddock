@@ -571,6 +571,13 @@ struct Server<'a> {
 }
 
 impl Server<'_> {
+    /// The call that starts the server. It runs at a lowered priority (nice 10, below normal on Windows, user decision 584): the server
+    /// does the compiling for every step, and the daemon it forks inherits the level, so local builds never take the CPU from a
+    /// CI job on this machine.
+    fn start_call(&self) -> ToolCall {
+        self.call("--start-server").lowered()
+    }
+
     fn call(&self, arg: &str) -> ToolCall {
         let run = self.run.to_string_lossy();
         let c = ToolCall::new(self.bin.to_string_lossy())
@@ -1135,7 +1142,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             })
         } else {
             server
-                .call("--start-server")
+                .start_call()
                 .output(Output::File(start_log.clone()))
                 .run(env, &mut std::io::sink())
                 .map(|mut s| {
@@ -1536,6 +1543,24 @@ mod tests {
             run_folder(&home).unwrap().as_os_str().len() < SHORT_RUN_PATH,
             "short, for macOS's 104-byte socket paths"
         );
+    }
+
+    #[test]
+    fn the_server_is_started_at_a_lowered_priority_and_the_other_calls_are_not() {
+        let local = Backend::Local {
+            dir: "/c".into(),
+            size: "1G".into(),
+        };
+        let server = Server {
+            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
+            run: Path::new("/h/sccache-run"),
+            backend: &local,
+            creds: None,
+            log_level: "warn".into(),
+            basedirs: Vec::new(),
+        };
+        assert!(server.start_call().is_lowered());
+        assert!(!server.call("--show-adv-stats").is_lowered());
     }
 
     /// ER-27: the server always logs its errors to a file in its own folder, whatever the caller's environment says, and never

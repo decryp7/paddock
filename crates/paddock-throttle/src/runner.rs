@@ -87,7 +87,7 @@ pub fn run_nested(
     );
     let t = Instant::now();
     let run_log = open_run_log(h, name, args);
-    let Ended { code, desc, .. } = exec(h, args, opts, stop, None, run_log);
+    let Ended { code, desc, .. } = exec(h, args, opts, stop, None, true, run_log);
     (h.say)(&format!(
         "{name} done rc={code} inside {outer}, ran {:.1} s",
         t.elapsed().as_secs_f64()
@@ -173,10 +173,14 @@ fn ms(a: Instant) -> u64 {
     u64::try_from(a.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What follows the step's name in the line a step prints when it starts without a queue (`<name> starts at once (no queue)`): the
+/// push gate reads it, as it reads "holds the lock" for a queued step, to know the step left the queue.
+pub const STARTED_AT_ONCE: &str = " starts at once (no queue)";
+
 /// A slot taken: the holder's handle and what the wait cost.
 pub struct Admitted<'a> {
-    /// The slot, held until released or dropped.
-    pub acq: Acquirer<'a>,
+    /// The slot, held until released or dropped; `None` when steps do not queue ([`crate::config::Config::queue`] off).
+    pub acq: Option<Acquirer<'a>>,
     /// Seconds from the first ticket to the slot (queue and load gate).
     pub queued: f64,
     /// Whole seconds waited, as the lines say it.
@@ -204,7 +208,12 @@ pub fn admit<'a>(
             at_ms: now_ms(h),
         },
     );
-    match admit_queue(h, req, opts, stop) {
+    let admitted = if h.cfg.queue {
+        admit_queue(h, req, opts, stop)
+    } else {
+        Ok(admit_at_once(h, req))
+    };
+    match admitted {
         Ok(a) => {
             status_event(
                 h,
@@ -244,6 +253,28 @@ fn now_ms(h: &Throttle) -> u64 {
 fn status_event(h: &Throttle, event: Event) {
     if let Some(path) = &h.cfg.status_file {
         crate::status::append(path, &event);
+    }
+}
+
+/// The admission of a step when steps do not queue (user decision 584): at once, with no ticket, slot, load gate, weight or priority
+/// marker made, and no wait to report. The line says so (never "waited 0 s").
+fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
+    let t = h.now();
+    (h.say)(&format!("{}{STARTED_AT_ONCE}", req.name));
+    h.alog(&format!(
+        "{} started at once, no queue: {} (cwd {})",
+        req.name, req.cmdline, req.cwd
+    ));
+    h.log.info(
+        "throttle.run",
+        "admitted at once: no queue",
+        &[("Agent", json!(req.name)), ("Queue", json!(false))],
+    );
+    Admitted {
+        acq: None,
+        queued: 0.0,
+        waited: 0,
+        held_from: t,
     }
 }
 
@@ -506,7 +537,7 @@ fn admit_queue<'a>(
     }
     let queued = queued_secs();
     Ok(Admitted {
-        acq,
+        acq: Some(acq),
         queued,
         waited,
         held_from: t1,
@@ -550,7 +581,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         tail,
         hung,
         quiet_max,
-    } = exec(h, args, opts, stop, Some(&mut acq), run_log.clone());
+    } = exec(h, args, opts, stop, acq.as_mut(), false, run_log.clone());
     let ran = h.now().saturating_sub(t2);
     status_event(
         h,
@@ -561,7 +592,9 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
             at_ms: now_ms(h),
         },
     );
-    timing(queued, t_run.elapsed().as_secs_f64());
+    if h.cfg.queue {
+        timing(queued, t_run.elapsed().as_secs_f64());
+    }
     let summary = format!(
         "{name} summary: exit {code}, {:.1} s, {}{}",
         t_run.elapsed().as_secs_f64(),
@@ -607,7 +640,9 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         ],
     );
     let t_rel = Instant::now();
-    acq.release();
+    if let Some(a) = acq.as_mut() {
+        a.release();
+    }
     h.log.info(
         "throttle.phase",
         "released",
@@ -616,16 +651,27 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
             ("DurationMs", json!(ms(t_rel))),
         ],
     );
-    (h.say)(&format!(
-        "{name} done rc={code} at {}, ran {ran}s (held {}s, waited {waited}s), releasing",
-        clock_text(t3),
-        t3.saturating_sub(t1)
-    ));
-    h.alog(&format!(
-        "{name} done rc={code}, ran {ran}s (held {}s, waited {waited}s): {}",
-        t3.saturating_sub(t1),
-        req.cmdline
-    ));
+    if h.cfg.queue {
+        (h.say)(&format!(
+            "{name} done rc={code} at {}, ran {ran}s (held {}s, waited {waited}s), releasing",
+            clock_text(t3),
+            t3.saturating_sub(t1)
+        ));
+        h.alog(&format!(
+            "{name} done rc={code}, ran {ran}s (held {}s, waited {waited}s): {}",
+            t3.saturating_sub(t1),
+            req.cmdline
+        ));
+    } else {
+        (h.say)(&format!(
+            "{name} done rc={code} at {}, ran {ran}s (no queue)",
+            clock_text(t3)
+        ));
+        h.alog(&format!(
+            "{name} done rc={code}, ran {ran}s (no queue): {}",
+            req.cmdline
+        ));
+    }
     if code == 0 {
         h.log.info(
             "throttle.run",
@@ -780,6 +826,7 @@ fn exec(
     opts: RunOpts,
     stop: Stop<'_>,
     acq: Option<&mut Acquirer<'_>>,
+    nested: bool,
     run_log: Option<Arc<RunLog>>,
 ) -> Ended {
     // Set once the wait loop has ended; every later way out of this function carries it.
@@ -796,7 +843,7 @@ fn exec(
     // The correlation id travels to the command, so its own logs can be matched to this run.
     cmd.env("DEVKIT_RUN_ID", h.log.run_id());
     // A heavy step of this command runs inside this slot (run_nested); a nested run passes on the marker it was given.
-    if acq.is_some() {
+    if !nested {
         let held = format!("{}:{}", h.log.run_id(), h.pid);
         cmd.env(HELD_VAR, &held);
         // A binary of the earlier name (`heavy`) inside this command still finds its parent's slot.
@@ -806,7 +853,12 @@ fn exec(
     // once times threads stay within the cores. The caller's own values win (ER-47: children inherit the environment; a caller that set
     // one chose it).
     // A nested run (no slot of its own) inherits its holder's share: the variables its parent set stay as they are.
-    let share = acq.as_ref().map_or(1, |a| a.share());
+    // Without a queue every step gets the fixed share of two (`gate::fixed_threads`).
+    let share = match acq.as_ref() {
+        Some(a) => a.share(),
+        None if nested => 1,
+        None => crate::gate::NO_QUEUE_SHARE,
+    };
     let env = crate::gate::step_env(h.cfg.cpus, share, &|k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
@@ -829,7 +881,10 @@ fn exec(
     if h.cfg.stdin_inherit {
         cmd.stdin(Stdio::inherit());
     }
-    if opts.low {
+    // Nice 10 (below normal on Windows) for every step that does not queue (rule 52: not starvable), and for `--low` ones: the children
+    // inherit it. A nested run's command is already inside a step that was lowered.
+    let low = opts.low || (!nested && !h.cfg.queue);
+    if low {
         lower_priority(&mut cmd);
     }
     #[cfg(unix)]
@@ -856,6 +911,10 @@ fn exec(
             return ended(code, msg, None);
         }
     };
+    if low {
+        // Unix: through the held child, right after the start (no fork window); Windows lowered it with the creation flags.
+        paddock_proc::lower_spawned(&child);
+    }
     let tail = Arc::new(Mutex::new(Vec::<u8>::new()));
     let bytes = Arc::new(AtomicU64::new(0));
     let open = Arc::new(AtomicUsize::new(0));

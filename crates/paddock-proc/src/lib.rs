@@ -113,6 +113,7 @@ mod uid_tests {
 
 pub use command::{
     CREATE_NO_WINDOW, KEPT_ENV, RESTRICTING, attached_command, clean_env, command, lower_priority,
+    lower_spawned,
 };
 pub use detach::{
     DetachError, close_inherited, keep_handles_from_children, note_inherited, spawn_detached,
@@ -151,7 +152,9 @@ pub use usage::{
     snapshot, table_from, table_of_listing, table_reads, tree_cpu_time, tree_cpu_time_from,
     tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of, tree_memory_with,
 };
-pub use waited::{Sink, run_waited, run_waited_cancellable, run_waited_noting};
+pub use waited::{
+    Sink, run_waited, run_waited_cancellable, run_waited_noting, run_waited_noting_lowered,
+};
 pub use warm::warm_up;
 pub use watch::{
     MemoryEvent, MemoryListener, MemoryUse, MemoryWatch, REARM_PERCENT, Verdict, WARN_PERCENT,

@@ -64,6 +64,14 @@ pub fn lower_priority(cmd: &mut Command) {
     let _: &mut Command = cmd;
 }
 
+/// Lowers the priority of a child that was just started (Unix: nice 10, never raising a lower one; children it starts later inherit
+/// it; Windows lowered it with [`lower_priority`] on the command, so this does nothing there). For a caller that spawns with
+/// `std::process::Command` and keeps the child unreaped, as [`Supervised::lower_priority`] does for the held child. True when the
+/// child is at that level or lower afterwards.
+pub fn lower_spawned(child: &std::process::Child) -> bool {
+    crate::sys::lower_child(child)
+}
+
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or
 /// ended a moment ago and something (a child another thread forked in the middle of the write, a dying process's address
 /// space) still holds it. Every start of this crate goes through here, so a plugin or helper installed a moment ago is not

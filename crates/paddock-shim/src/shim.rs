@@ -205,8 +205,18 @@ fn supervised(
         Arc::clone(&h.log),
     )));
 
-    let share = admitted.as_ref().map_or(1, |a| a.acq.share());
+    // Without a queue (user decision 584) the tool starts at once at a lowered priority with the fixed threads; a run that got no slot
+    // keeps the old share of one.
+    let no_queue = admitted.as_ref().is_some_and(|a| a.acq.is_none());
+    let share = admitted.as_ref().map_or(1, |a| {
+        a.acq
+            .as_ref()
+            .map_or(paddock_throttle::gate::NO_QUEUE_SHARE, |q| q.share())
+    });
     let mut cmd = command(real);
+    if no_queue {
+        paddock_proc::lower_priority(&mut cmd);
+    }
     cmd.args(args);
     cmd.env("DEVKIT_RUN_ID", &run_id);
     if admitted.is_some() {
@@ -245,6 +255,9 @@ fn supervised(
             };
         }
     };
+    if no_queue {
+        paddock_proc::lower_spawned(&child);
+    }
     sinks.emit(&RunEvent::Started {
         tool,
         project: &project.name,

@@ -343,18 +343,24 @@ fn lock_line(name: &str) -> String {
     format!("{name}{LOCK_TAKEN}")
 }
 
+/// What heavy prints when the step named `name` starts without a queue: the same meaning as [`lock_line`].
+fn started_line(name: &str) -> String {
+    format!("{name}{}", paddock_throttle::runner::STARTED_AT_ONCE)
+}
+
 /// A step's log read from where it stopped: only the new bytes each time (a log can hold megabytes of compiler output), with the
 /// last bytes of the previous read carried over so a line cut between two reads is still found.
 struct LockSeen {
-    needle: String,
+    /// The step's line for "the slot is taken" and its line for "started without a queue": either one ends the wait.
+    needles: [String; 2],
     pos: u64,
     carry: String,
 }
 
 impl LockSeen {
-    fn new(needle: String) -> LockSeen {
+    fn new(name: &str) -> LockSeen {
         LockSeen {
-            needle,
+            needles: [lock_line(name), started_line(name)],
             pos: 0,
             carry: String::new(),
         }
@@ -379,10 +385,10 @@ impl LockSeen {
         };
         self.pos += n as u64;
         self.carry.push_str(&String::from_utf8_lossy(&buf));
-        if self.carry.contains(&self.needle) {
+        if self.needles.iter().any(|n| self.carry.contains(n.as_str())) {
             return true;
         }
-        let keep = self.needle.len().saturating_sub(1);
+        let keep = self.needles.iter().map(String::len).max().unwrap_or(0).saturating_sub(1);
         if self.carry.len() > keep {
             let mut cut = self.carry.len() - keep;
             while !self.carry.is_char_boundary(cut) {
@@ -1459,7 +1465,7 @@ impl Exec for RealExec {
         let ran = std::thread::scope(|s| {
             if ours {
                 s.spawn(|| {
-                    let mut seen = LockSeen::new(lock_line(&name));
+                    let mut seen = LockSeen::new(&name);
                     let mut said = began + WAITING_SAY;
                     while !done.load(Ordering::SeqCst) {
                         if seen.seen(&log) {
@@ -2899,7 +2905,7 @@ exit $rc
                     .write_all(t.as_bytes())
                     .unwrap();
             };
-            let mut seen = LockSeen::new(lock_line("pre-push-7-3"));
+            let mut seen = LockSeen::new("pre-push-7-3");
             assert!(!seen.seen(&f), "no file yet");
             append("pre-push holds the lock (pid 1)\npre-push-7-30 holds the lock (pid 2)\n");
             assert!(
@@ -2911,8 +2917,12 @@ exit $rc
             assert!(!seen.seen(&f));
             append("ds the lock (pid 4) at x\n");
             assert!(seen.seen(&f));
+            // A step that started without a queue (user decision 584) has left the queue too; another step's line has not.
+            append("pre-push-8-1 starts at once (no queue)\n");
+            assert!(LockSeen::new("pre-push-8-1").seen(&f));
+            assert!(!LockSeen::new("pre-push-8-2").seen(&f), "control: another step's name");
             // Only new bytes are read: a megabyte of output is read once, not at every poll.
-            let mut seen = LockSeen::new(lock_line("pre-push-7-9"));
+            let mut seen = LockSeen::new("pre-push-7-9");
             append(&"x".repeat(200 * 1024));
             while seen.pos < std::fs::metadata(&f).unwrap().len() {
                 let before = seen.pos;
