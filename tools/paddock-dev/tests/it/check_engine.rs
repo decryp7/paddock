@@ -414,10 +414,7 @@ fn a_new_check_gets_inline_waivers_from_the_engine_without_any_waiver_code() {
     assert_eq!(lines, [1, 4], "the waived TODO is not a finding");
     assert_eq!(r.waived.len(), 1);
     let w = &r.waived[0];
-    assert_eq!(
-        (w.inline, w.reason.as_str(), w.finding.line),
-        (true, "tracked in the backlog", 3)
-    );
+    assert_eq!((w.inline, w.reason.as_str(), w.finding.line), (true, "tracked in the backlog", 3));
     assert!(check::report::format_text(&r).contains("waived CX1 a.txt:3  a TODO (tracked in the backlog)"));
 }
 
