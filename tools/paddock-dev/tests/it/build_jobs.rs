@@ -1,10 +1,10 @@
 //! `dev ci build-jobs` and its shell twin `conformance/ci/build-jobs.sh` set no job, thread or worker number (user decisions 605 to 607,
 //! 612, 613, 652): whatever the environment says (a runner class, a split, the caller's own `CARGO_BUILD_JOBS`), nothing is appended
 //! to `$GITHUB_ENV`, nothing goes to standard output, and one line on standard error says what the host looked like. Both run on the
-//! same inputs, as the runner runs the script (`bash -e -o pipefail`). Unix only: the Windows runner runs the real thing on every run.
-#![cfg(unix)]
+//! same inputs, as the runner runs the script (`bash -e -o pipefail`; the shell side is Unix only, the Rust command runs everywhere).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
 use paddock_testkit::TestCommand;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +39,7 @@ fn broken(r: &Seen) -> Option<String> {
 
 fn base_env(dir: &Path, vars: &[(&str, &str)]) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = vec![
-        ("PATH".into(), "/usr/bin:/bin".into()),
+        ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
         ("HOME".into(), dir.display().to_string()),
         ("GITHUB_ENV".into(), dir.join("github-env").display().to_string()),
     ];
@@ -56,6 +56,7 @@ fn seen(dir: &Path, out: std::process::Output) -> Seen {
     }
 }
 
+#[cfg(unix)]
 #[allow(clippy::disallowed_methods)]
 fn shell(dir: &Path, split: Option<&str>, vars: &[(&str, &str)]) -> Seen {
     let mut cmd = TestCommand::new("bash");
@@ -82,7 +83,11 @@ const CASES: &[(&str, &[(&str, &str)])] = &[
 #[test]
 fn no_job_thread_or_worker_number_is_set_in_any_environment() {
     for (split, vars) in CASES {
-        for (name, run) in [("shell", shell as fn(&Path, Option<&str>, &[(&str, &str)]) -> Seen), ("rust", rust)] {
+        #[cfg(unix)]
+        let runs = [("shell", shell as fn(&Path, Option<&str>, &[(&str, &str)]) -> Seen), ("rust", rust)];
+        #[cfg(not(unix))]
+        let runs = [("rust", rust as fn(&Path, Option<&str>, &[(&str, &str)]) -> Seen)];
+        for (name, run) in runs {
             let dir = tempfile::tempdir().unwrap();
             let r = run(dir.path(), Some(split), vars);
             assert_eq!(broken(&r), None, "{name}, split {split}, vars {vars:?}: {r:?}");
