@@ -58,7 +58,10 @@ pub fn template(name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
 /// closure that captures a value does not compile: outside content reaches the builder only as `inputs` (its third argument). Not
 /// covered: a builder that reads a file by itself at run time, or calls a function that does.
 ///
-/// ```compile_fail
+/// Doctests are off in this repository, so the refusal is shown as text; the compiler is the control (a capturing closure fails with
+/// "expected fn pointer, found closure"):
+///
+/// ```text
 /// let text = String::from("outside");
 /// paddock_testkit::git_fixture::template_with("x", "r", &[], |dir, _, _| {
 ///     std::fs::write(dir.join("f"), &text).unwrap(); // captures `text`
