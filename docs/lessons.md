@@ -5573,3 +5573,14 @@ Cause: `conformance/ci/runner-slots.json` said 3, `docs/ci-fleet.toml` 6, setup-
 Fix: a lane is the first free one by lock, else a new one (a safety bound of 64, not a capacity); a lane has a fixed size and the job logs the lane, its cores and the free memory it saw; the dispatcher no longer counts waiting train runs (the server queues them). `runner-slots.json` and its test are deleted.
 
 **Rule:** a number the machine knows (its capacity, its cores) is read from the machine or not needed at all; a repository never types it, and a log line says what a job saw.
+
+- **From the full ci.yml run 10762 (637b2fef9), in crates and apps the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-dev release_isolation::tests::a_ci_toml_as_build_folder_writes_it_passes_and_a_foreign_remap_or_flag_fails` (job 75683, paddock-dev (windows-latest); log https://dev.decryptology.net/decryp7/paddock/actions/runs/10762/jobs/75683).
+  Measured cause (branch fix/nightly-10759-windows-paddock-dev, not removed there): `npm config get globalconfig` of the probe did not
+  finish within its 10 s limit (`src/release_isolation/config.rs`, `npm_get`). The Windows job ran with no NEXTEST_TEST_THREADS since
+  ab8e341af (user decisions 605-607: nextest's default, 16 threads on the 16-core runner, against 5 before), and the release_isolation
+  tests went from 1.1 to 4.8 s (run 10407) to 21 to 53 s (run 10762); even the pure `path_door` test went from 0.05 s to 0.38 s. The
+  same load stopped `golden::recorded_command_line_cases_match_the_planners_answers_on_the_fixture_repository` at its 300 s limit in
+  nightly 10759 (174 s in run 10407). The fix (a hang-detector limit for the probe, or test concurrency for the Windows job) is the
+  user's decision, not taken here.
+  Next: a failing reproduction for each first.
