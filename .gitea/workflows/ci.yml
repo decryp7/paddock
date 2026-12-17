@@ -256,7 +256,7 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
       - name: Say that the selection record was not uploaded
-        if: ${{ !cancelled() && steps.save-plan-record.outcome == 'failure' }}
+        if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && steps.save-plan-record.outcome == 'failure' }}
         run: |
           echo "::warning::selection record not uploaded (the artifact service failed or timed out, see the step above); if this job's log is lost too, the run's scope cannot be read and is not measured."
           # The evidence for the server-side fix (nightly cause 1): this job's address, routes and whether it reaches the results server.
