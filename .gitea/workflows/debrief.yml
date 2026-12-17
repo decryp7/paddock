@@ -1372,7 +1372,10 @@ jobs:
           if [ -n "$stale" ]; then echo "::error::Installers from another version: $stale"; exit 1; fi
 
       # Gitea 28 lists only v4 artifacts: the Gitea fork of the v4 actions (docs/research/2026-11-ci-artifacts-v4.md).
+      # Not in a scheduled run, except the tag rehearsal: only the tag's release job and the rehearsal download the installers
+      # (docs/ci-schedules.md, "Installers in scheduled runs").
       - uses: ChristopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7 # v4
+        if: github.event_name != 'schedule' || inputs.rehearsal == true
         with:
           name: debrief-${{ runner.os }}
           path: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/apps/debrief/dist/*
