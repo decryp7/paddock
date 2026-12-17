@@ -608,7 +608,7 @@ const SHAPES: &[Shape] = &[
 ];
 
 /// A recorded artifact reader shape: what the real server answered for a run's artifacts (the list, the redirect of the download, the
-/// zip), replayed through the escape monitor's store (`ci_runs::artifact::ArtifactStore`, ADR 0117 amendment D13).
+/// zip), replayed through the plan record's store (`ci_runs::artifact::ArtifactStore`, ADR 0117 amendment D13).
 struct ArtifactShape {
     /// The folder below `tests/fixtures/runs`.
     name: &'static str,

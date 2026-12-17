@@ -583,7 +583,7 @@ pub fn app_workflow_outputs(plan: &Value, app: &str, graph: &RepoGraph, dir: &st
     Some(out)
 }
 
-/// What the escape monitor records as selected (ADR 0117 WP-9): what CI runs after the wiring, project by project, with the OS legs
+/// What the plan record keeps as selected (ADR 0117 D13): what CI runs after the wiring, project by project, with the OS legs
 /// that run it and the label of the graph's selection (`all`, `rust`, `ui`, `smoke`, `tests`, `phases`) and, for affected tests,
 /// the exact targets.
 pub fn escape_selected(plan: &Value, legs: &[Value], os_legs: &[String]) -> BTreeMap<String, crate::escape::Sel> {

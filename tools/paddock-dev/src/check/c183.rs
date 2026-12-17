@@ -51,15 +51,14 @@ pub enum Match {
 }
 
 /// The path registers, declared once. A register is a file a tool or a person keeps by hand with repo-relative paths in it.
-pub const REGISTERS: [Match; 15] = [
+pub const REGISTERS: [Match; 14] = [
     // Ownership and plan inputs.
     Match::Exact("CODEOWNERS"),
     Match::Exact("docs/repo-graph.toml"),
     Match::Exact("docs/generators.toml"),
-    // Registers of copies, gates, escapes, endpoints and features.
+    // Registers of copies, gates, endpoints and features.
     Match::Exact("docs/known-copies.toml"),
     Match::Exact("docs/gates.toml"),
-    Match::Exact("docs/escape-register.toml"),
     Match::Exact("docs/ipc-endpoints.toml"),
     Match::Exact("docs/shared-crate-features.toml"),
     // Waivers and the conformance contract.

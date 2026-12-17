@@ -126,9 +126,6 @@ jobs:
     secrets:
       BUILD_INPUTS_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
-  # The escape monitor (ADR 0117 WP-9, D12) is no job of this workflow since user decision 427: a job of the night cannot judge the night, it
-  # sees its own unfinished job (nightly 10364). escape-monitor.yml judges the newest finished nightly after the night's usual end.
-
   # ADR 0026 §3 (D4): every command a dialog contract declares was sent by some run, or is listed as unexercised with a
   # reason, and every dialog opened. It needs the union of the runs, so it runs here only, never in affected-only CI.
   dialog-commands:
