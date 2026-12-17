@@ -251,22 +251,13 @@ pub fn check_test_stub(id: &str) -> String {
     )
 }
 
-/// The `[[report_only]]` entry of a new check: ER-41 says a new check starts report-only with a review date inside the sunset window.
+/// The `[[report_only]]` entry of a new check: ER-41 says a new check starts report-only; the entry has no deadline (user decision 526).
 /// `approved` is left out on purpose: an agent never writes an approval (ER-39); the coordinator or the user adds it.
-pub fn gates_entry(id: &str, owner: &str, since: &str, review_by: &str) -> String {
+pub fn gates_entry(id: &str, owner: &str, since: &str) -> String {
     format!(
-        "\n[[report_only]]\nid = \"{id}\"\nreason = \"ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/{}.rs, then flip the mode to Gate.\"\nowner = \"{owner}\"\nsince = {since}\nreview_by = {review_by}\n",
+        "\n[[report_only]]\nid = \"{id}\"\nreason = \"ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/{}.rs, then flip the mode to Gate.\"\nowner = \"{owner}\"\nsince = {since}\n",
         id.to_lowercase()
     )
-}
-
-/// `since` plus `days`, as `YYYY-MM-DD`.
-pub fn plus_days(since: &str, days: i64) -> Result<String, CliError> {
-    let d: jiff::civil::Date = since.parse().map_err(|e| bad(format!("today `{since}` is not a date: {e}")))?;
-    let later = d
-        .checked_add(jiff::Span::new().days(days))
-        .map_err(|e| bad(format!("{since} plus {days} days: {e}")))?;
-    Ok(later.to_string())
 }
 
 /// `./dev new check <title> --owner <why> [--branch <b>]`: reserves the id on origin (`check new-id --reserve`), writes the check and its
@@ -301,7 +292,7 @@ pub fn new_check(root: Option<PathBuf>, title: &str, owner: &str, branch: Option
     if gates.contains(&format!("id = \"{id}\"")) {
         return Err(bad(format!("docs/gates.toml already has an entry for {id}")));
     }
-    let entry = gates_entry(&id, owner, &today, &plus_days(&today, 14)?);
+    let entry = gates_entry(&id, owner, &today);
     write(&root, &src, &check_stub(&id, title))?;
     write(&root, &test, &check_test_stub(&id))?;
     write(
@@ -397,21 +388,16 @@ mod tests {
     }
 
     #[test]
-    fn a_new_check_gets_a_stub_a_test_and_a_gates_entry_inside_the_sunset_window() {
+    fn a_new_check_gets_a_stub_a_test_and_a_gates_entry_without_a_date() {
         let src = check_stub("C201", "a thing is never done");
         assert!(src.contains("pub struct C201;") && src.contains("Mode::ReportOnly") && src.contains("\"C201\""));
         assert!(check_test_stub("C201").contains("\"C201\""));
-        let e = gates_entry("C201", "ER-21 class", "2026-12-13", &plus_days("2026-12-13", 14).unwrap());
+        let e = gates_entry("C201", "ER-21 class", "2026-12-13");
         let t: toml::Table = toml::from_str(&e).unwrap();
         let row = &t["report_only"][0];
         assert_eq!(row["id"].as_str(), Some("C201"));
-        assert_eq!(
-            row["review_by"].as_datetime().map(ToString::to_string).as_deref(),
-            Some("2026-12-27")
-        );
+        assert!(row.get("review_by").is_none(), "a register entry has no deadline (user decision 526)");
         assert!(row.get("approved").is_none(), "an agent never writes an approval (ER-39)");
-        assert_eq!(plus_days("2026-12-25", 14).unwrap(), "2027-01-08");
-        assert!(plus_days("soon", 14).is_err());
     }
 
     #[test]

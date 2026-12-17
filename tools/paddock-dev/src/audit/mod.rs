@@ -4,7 +4,7 @@
 //! run 8225), on main and every train alike. As Dependabot, Renovate and a scheduled `cargo deny` do, two questions are kept apart:
 //!
 //! - `nightly`: does main have a finding? Every one is an `::error::` that names the advisory, the dependency path and the decision
-//!   step (an exception with a reason and a review date, which the user approves, or a fix).
+//!   step (an exception with a reason and no date, which the user approves, or a fix).
 //! - `compare`: does this change add one? The merge base's lockfiles are audited with the same tools ([`GitBase`]), and a finding
 //!   main has too is a `::warning::` (decided there). Only a finding the change adds fails. No list of accepted findings exists
 //!   (ER-46): main's own result is the reference, measured again each time.
@@ -26,7 +26,7 @@ use clap::{Args, Subcommand};
 pub use judge::{Mode, Verdict, lines};
 use paddock_cli::{CliError, Exit, Report};
 use paddock_proc::{Limits, command as proc_command, run_bounded};
-pub use parse::{Finding, Measure, NPM_LEVELS, parse_deny, parse_npm};
+pub use parse::{Finding, Fix, Measure, NPM_LEVELS, fix_of, parse_deny, parse_npm};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -71,6 +71,13 @@ pub struct Npm {
     pub level: String,
     /// Dev dependencies are left out.
     pub omit_dev: bool,
+}
+
+impl Npm {
+    /// The rank of an npm severity (unknown ranks highest, so nothing is judged on it).
+    fn rank(level: &str) -> usize {
+        NPM_LEVELS.iter().position(|l| *l == level).unwrap_or(NPM_LEVELS.len())
+    }
 }
 
 impl AuditArgs {
@@ -287,11 +294,11 @@ pub fn judge_all(runner: &dyn Runner, root: &Path, targets: &[Target], npm: &Npm
 fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Report {
     let mut text: String = lines(verdict, mode, enforce).iter().map(|l| format!("{l}\n")).collect();
     text.push_str(&format!(
-        "audit: {targets} lockfile(s), {} new, {} already on main, {} allowed by an exception, {} exception(s) expired, {} not measured; {}\n",
+        "audit: {targets} lockfile(s), {} new, {} already on main, {} allowed by an exception, {} exception(s) ended, {} not measured; {}\n",
         verdict.new.len(),
         verdict.existing.len(),
         verdict.allowed.len(),
-        verdict.expired.len(),
+        verdict.ended.len(),
         verdict.not_measured.len(),
         if enforce {
             "enforced"
@@ -308,14 +315,14 @@ fn report(verdict: &Verdict, mode: Mode, enforce: bool, targets: usize) -> Repor
         "enforced": enforce,
         "new": f(&verdict.new),
         "existing": f(&verdict.existing),
-        "allowed": verdict.allowed.iter().map(|(f, e)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path, "reviewBy": e.review_by})).collect::<Vec<_>>(),
-        "expired": verdict.expired.iter().map(|e| json!({"id": e.id, "reviewBy": e.review_by})).collect::<Vec<_>>(),
+        "allowed": verdict.allowed.iter().map(|(f, _)| json!({"source": f.source, "id": f.id, "package": f.package, "path": f.path})).collect::<Vec<_>>(),
+        "ended": verdict.ended.iter().map(|(e, why)| json!({"id": e.id, "why": why})).collect::<Vec<_>>(),
         "not_measured": verdict.not_measured.iter().map(|(s, w)| json!({"source": s, "why": w})).collect::<Vec<_>>(),
     });
     let r = Report::new(data, text);
     if !enforce || verdict.clean() {
         r
-    } else if verdict.new.is_empty() && verdict.expired.is_empty() {
+    } else if verdict.new.is_empty() && verdict.ended.is_empty() {
         r.with_exit(Exit::NotMeasured)
     } else {
         r.with_exit(Exit::Findings)
@@ -417,7 +424,7 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
         AuditCommand::Nightly(a) => {
             let npm = a.npm();
             let root = root_of(a.root)?;
-            run(&Real, &root, &npm, &allow::today_utc(), a.enforce, None)
+            run(&Real, &root, &npm, a.enforce, None)
         }
         AuditCommand::Compare(a) => {
             let npm = a.common.npm();
@@ -426,7 +433,7 @@ pub fn command(c: AuditCommand) -> Result<Report, CliError> {
                 root: root.clone(),
                 base: a.base,
             };
-            run(&Real, &root, &npm, &allow::today_utc(), a.common.enforce, Some(&base))
+            run(&Real, &root, &npm, a.common.enforce, Some(&base))
         }
     }
 }
@@ -447,13 +454,13 @@ fn cannot_start(e: CliError, enforce: bool) -> Result<Report, CliError> {
         e.message.trim_end_matches('.')
     );
     Ok(Report::new(
-        json!({"enforced": false, "not_run": e.message, "new": [], "existing": [], "allowed": [], "expired": [], "not_measured": []}),
+        json!({"enforced": false, "not_run": e.message, "new": [], "existing": [], "allowed": [], "ended": [], "not_measured": []}),
         text,
     ))
 }
 
 /// Both commands, with the runner and the merge base given.
-pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, today: &str, enforce: bool, base: Option<&dyn Base>) -> Result<Report, CliError> {
+pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, enforce: bool, base: Option<&dyn Base>) -> Result<Report, CliError> {
     let targets = match tracked(root) {
         Ok(t) => plan(&t),
         Err(e) => return cannot_start(e, enforce),
@@ -469,13 +476,18 @@ pub fn run(runner: &dyn Runner, root: &Path, npm: &Npm, today: &str, enforce: bo
         Ok(a) => a,
         Err(e) => {
             return cannot_start(
-                CliError::failure(e).with_hint("Fix scripts/npm-audit-allow.json (id, reason, approvedBy, approved, reviewBy): it is the family's one list of npm audit exceptions."),
+                CliError::failure(e).with_hint("Fix scripts/npm-audit-allow.json (id, reason, approvedBy, approved; no dates): it is the family's one list of npm audit exceptions."),
                 enforce,
             );
         }
     };
     let mut verdict = judge_all(runner, root, &targets, npm, base);
-    verdict.apply_exceptions(&allow, today);
+    verdict.apply_exceptions(&allow);
+    // The nightly sees every finding of every lockfile, so only it can say that an advisory no longer applies anywhere; at the level
+    // `high` or below, which is what the family's exceptions are for (a higher level hides the advisories an entry names).
+    if base.is_none() && Npm::rank(&npm.level) <= Npm::rank("high") {
+        verdict.end_unused(&allow);
+    }
     Ok(report(
         &verdict,
         if base.is_some() { Mode::Compare } else { Mode::Nightly },

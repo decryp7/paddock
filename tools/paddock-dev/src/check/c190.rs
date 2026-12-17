@@ -12,7 +12,7 @@
 //! Lexical by design: a call inside a macro's tokens or through a renamed import (`use std::fs::hard_link as ln`) is not seen, and
 //! whether the linked file is a program is the waiver's to say, never guessed.
 //!
-//! **Errors, blocking (mode gate) since its first green run on the real tree** (ER-41, decision 495): FIRST_GREEN_RUN. The four
+//! **Errors, blocking (mode gate) from day one** (user decision 530). The four
 //! program sites of decision 283 were its real catch and are fixed. No baseline file (ER-46). Rust host only: born in Rust.
 
 use super::finding::Finding;

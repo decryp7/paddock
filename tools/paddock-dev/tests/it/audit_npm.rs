@@ -1,7 +1,5 @@
-//! `dev audit npm` against the script it replaced (user decision 379): `tests/golden/npm-audit/cases.json` holds what
-//! `scripts/npm-audit.mjs` printed and exited with on each case, recorded from the script (report on stdin, the allow list beside it,
-//! `--today`), with the allow file's and the folder's paths masked. The port must print the same lines and exit alike (the script wrote
-//! its `::error::` lines to stderr and the rest to stdout; the port writes one stream, so the streams are compared joined).
+//! `dev audit npm` (user decisions 379 and 526): the apps' plain npm audit with the family's exceptions. An exception has no date; it
+//! ends by condition (npm's `fixAvailable`), and what the audit could not read is not measured.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use paddock_cli::Exit;
 use paddock_dev::audit::plain;
@@ -36,57 +34,67 @@ fn root_with(allow: &Value) -> tempfile::TempDir {
     d
 }
 
-fn cases() -> Vec<Value> {
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/npm-audit/cases.json");
-    let v: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    assert!(v.len() > 20, "a loop over a few cases proves little");
-    v
-}
-
 fn mask(text: &str, root: &Path) -> String {
     text.replace(&root.join("scripts/npm-audit-allow.json").display().to_string(), "<ALLOW>")
         .replace(&root.display().to_string(), "<CWD>")
 }
 
-fn answer(root: &Path, report: &str, today: &str) -> (i32, String) {
-    let r = plain::run(
-        &Npm(None),
-        root,
-        root,
-        Some("-"),
-        today,
-        &mut Cursor::new(report.as_bytes().to_vec()),
+fn report_of(fix: &str) -> String {
+    format!(
+        r#"{{"vulnerabilities":{{"picomatch":{{"name":"picomatch","severity":"high","isDirect":true,{fix}"via":[{{"source":1,"name":"picomatch","severity":"high","title":"T","url":"https://github.com/advisories/GHSA-fc5q-39xc-vjpf","range":"<=4.0.7"}}],"effects":[]}}}},"metadata":{{"dependencies":{{"total":120}}}}}}"#
     )
-    .unwrap();
-    (r.exit.code(), mask(&r.text, root))
 }
 
+fn allow_one(extra: &str) -> Value {
+    serde_json::from_str(&format!(
+        r#"{{"allow":[{{"id":"GHSA-fc5q-39xc-vjpf","reason":"build tool only","approvedBy":"user","approved":"2026-11-18"{extra}}}]}}"#
+    ))
+    .unwrap()
+}
+
+fn answer(allow: &Value, report: &str) -> (Exit, String) {
+    let d = root_with(allow);
+    let r = plain::run(&Npm(None), d.path(), d.path(), Some("-"), &mut Cursor::new(report.as_bytes().to_vec())).unwrap();
+    (r.exit, mask(&r.text, d.path()))
+}
+
+/// User decision 526: an exception has no date and ends by condition, read from npm's own `fixAvailable`. Each case hides the signal of
+/// the one before it (positive controls, ER-33).
 #[test]
-fn every_recorded_case_prints_what_the_script_printed() {
-    for c in cases() {
-        let name = c["name"].as_str().unwrap();
-        let d = root_with(&c["allow"]);
-        let (code, text) = answer(d.path(), c["report"].as_str().unwrap(), c["today"].as_str().unwrap());
-        let want = format!("{}{}", c["stdout"].as_str().unwrap(), c["stderr"].as_str().unwrap());
-        assert_eq!(text.trim_end(), want.trim_end(), "{name}");
-        assert_eq!(i64::from(code), c["exit"].as_i64().unwrap(), "{name}");
+fn an_exception_stands_while_no_fix_exists_and_ends_when_one_is_in_range() {
+    let allow = allow_one("");
+    let (exit, text) = answer(&allow, &report_of(r#""fixAvailable":false,"#));
+    assert_eq!(exit, Exit::Ok, "{text}");
+    assert!(text.contains("allowed while no fix is available in range"), "{text}");
+    // a fix that needs a major bump is outside the allowed range: the exception stands
+    let major = r#""fixAvailable":{"name":"picomatch","version":"5.0.0","isSemVerMajor":true},"#;
+    assert_eq!(answer(&allow, &report_of(major)).0, Exit::Ok);
+    // a fix inside the range ends it
+    for fix in [r#""fixAvailable":true,"#, r#""fixAvailable":{"name":"picomatch","version":"4.0.8","isSemVerMajor":false},"#] {
+        let (exit, text) = answer(&allow, &report_of(fix));
+        assert_eq!(exit, Exit::Failure, "{fix}: {text}");
+        assert!(text.contains("the exception for GHSA-fc5q-39xc-vjpf has ended"), "{text}");
     }
 }
 
 #[test]
-fn the_recorded_cases_cover_every_exit_code_the_script_has() {
-    let exits: std::collections::BTreeSet<i64> = cases().iter().map(|c| c["exit"].as_i64().unwrap()).collect();
-    assert_eq!(
-        exits.into_iter().collect::<Vec<_>>(),
-        vec![0, 1, 2, 6],
-        "a golden without a code proves nothing about it"
-    );
+fn an_exception_whose_fix_the_report_does_not_say_is_not_measured_never_a_pass() {
+    let (exit, text) = answer(&allow_one(""), &report_of(""));
+    assert_eq!(exit, Exit::NotMeasured, "{text}");
+    assert!(text.contains("NOT MEASURED") && text.contains("fixAvailable"), "{text}");
+}
+
+#[test]
+fn an_allow_entry_with_a_review_by_is_refused_with_exit_2() {
+    let (exit, text) = answer(&allow_one(r#","reviewBy":"2027-01-01""#), &report_of(r#""fixAvailable":false,"#));
+    assert_eq!(exit, Exit::Usage, "{text}");
+    assert!(text.contains("decision 526"), "{text}");
 }
 
 #[test]
 fn npm_that_cannot_start_is_not_measured_with_an_error_line() {
     let d = root_with(&serde_json::json!({"allow": []}));
-    let r = plain::run(&Npm(None), d.path(), d.path(), None, "2026-11-20", &mut Cursor::new(Vec::new())).unwrap();
+    let r = plain::run(&Npm(None), d.path(), d.path(), None, &mut Cursor::new(Vec::new())).unwrap();
     assert_eq!(r.exit, Exit::NotMeasured);
     assert!(
         r.text.starts_with("::error::npm-audit: npm could not run: spawn npm ENOENT."),
@@ -104,8 +112,7 @@ fn npm_that_answers_is_judged_even_when_it_exits_1_for_a_finding() {
         d.path(),
         d.path(),
         None,
-        "2026-11-20",
-        &mut Cursor::new(Vec::new()),
+                &mut Cursor::new(Vec::new()),
     )
     .unwrap();
     assert_eq!(r.exit, Exit::Failure);
@@ -124,8 +131,7 @@ fn a_report_file_that_cannot_be_read_is_not_measured() {
         d.path(),
         d.path(),
         Some("/no/such/report.json"),
-        "2026-11-20",
-        &mut Cursor::new(Vec::new()),
+                &mut Cursor::new(Vec::new()),
     )
     .unwrap();
     assert_eq!(r.exit, Exit::NotMeasured);
@@ -138,9 +144,9 @@ fn a_report_file_that_cannot_be_read_is_not_measured() {
 }
 
 /// ER-46: the list only shrinks (C195 measures it against the merge base; a test cannot resolve a base against the real remote, ER-14).
-/// What counts as growth is `allow::growth_key`: the id and both days, never the reason.
-fn entry(id: &str, approved: &str, review_by: &str) -> String {
-    format!(r#"{{"id":"{id}","reason":"build tool only","approvedBy":"user","approved":"{approved}","reviewBy":"{review_by}"}}"#)
+/// What counts as growth is `allow::growth_key`: the id and the approval day, never the reason.
+fn entry(id: &str, approved: &str) -> String {
+    format!(r#"{{"id":"{id}","reason":"build tool only","approvedBy":"user","approved":"{approved}"}}"#)
 }
 
 fn list(es: &[String]) -> String {
@@ -152,23 +158,18 @@ fn keys(text: &str) -> std::collections::BTreeSet<String> {
 }
 
 #[test]
-fn the_growth_key_sees_a_new_id_a_later_review_day_and_a_changed_approval_day() {
-    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2026-12-18");
+fn the_growth_key_sees_a_new_id_and_a_changed_approval_day() {
+    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18");
     let base = keys(&list(std::slice::from_ref(&a)));
     let added = |es: &[String]| keys(&list(es)).difference(&base).count();
     assert_eq!(added(std::slice::from_ref(&a)), 0, "the same list is no growth");
     assert_eq!(
-        added(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18", "2026-12-18")]),
+        added(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")]),
         1,
         "a new id"
     );
     assert_eq!(
-        added(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2027-01-10")]),
-        1,
-        "a later review day"
-    );
-    assert_eq!(
-        added(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19", "2026-12-18")]),
+        added(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")]),
         1,
         "a changed approval day"
     );

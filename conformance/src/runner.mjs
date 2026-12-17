@@ -44,11 +44,11 @@ export async function runChecks({ root, app, only = null, options = {}, registry
       findings.push(unwaivable(error(check.id, check.rule, '', 1, outcome.reason, outcome.next)));
     } else {
       // A finding the check marked `inlineWaiver: <reason>` (and that is not `unwaivable`: no comment covers a check that could not look) is waived at its site (a comment): it counts as waived, never as a finding,
-      // and stays in the report (ER-33). `expires` is 'inline': there is no date.
+      // and stays in the report (ER-33). The waiver is marked `inline`: there is no date.
       for (const f of outcome.findings) {
         if (typeof f.inlineWaiver === 'string' && !f.unwaivable) {
           const { inlineWaiver, ...rest } = f;
-          inlineWaived.push({ ...rest, waiver: { reason: inlineWaiver, expires: 'inline' } });
+          inlineWaived.push({ ...rest, waiver: { reason: inlineWaiver, inline: true } });
         } else findings.push(f);
       }
       looked.add(check.id);

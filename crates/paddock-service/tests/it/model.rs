@@ -12,7 +12,7 @@
 //! breadth-first and ordered, so it is deterministic (there is no randomness and so no seed to print); a violation prints
 //! the shortest path, which `MODEL_REPLAY` replays with the OS calls of every step.
 //!
-//! Violations are either **bugs the model found** (listed in [`KNOWN_FAILING`] with where they point, an owner and a removal date; the test fails when
+//! Violations are either **bugs the model found** (listed in [`KNOWN_FAILING`] with where they point and an owner; the test fails when
 //! one is not found any more, so a fix removes its line) or new ones (the test fails). No invariant is weakened for a
 //! listed bug.
 
@@ -2264,42 +2264,12 @@ fn a_judged_wait_ends_as_the_judge_says_in_each_watched_configuration() {
 /// delete the line), and anything not listed fails the test when found. The text says where it points.
 const KNOWN_FAILING: &[Known] = &[];
 
-/// A listed bug: the kind (the name `bad(..)` reports), where it points, who fixes it and the day the line must be gone.
-/// The list may only shrink (ER-46): an entry has an owner and a removal date, and a run after that date fails (see
-/// [`overdue`]).
+/// A listed bug: the kind (the name `bad(..)` reports), where it points and who fixes it. The list may only shrink (ER-46); an entry
+/// has no date (user decision 526): a fixed bug fails the test until its line is deleted.
 struct Known {
     kind: &'static str,
     points_to: &'static str,
     owner: &'static str,
-    /// `YYYY-MM-DD`.
-    remove_by: &'static str,
-}
-
-/// Days since 1970-01-01 of a `YYYY-MM-DD` date (the civil-from-days algorithm run backwards), or `None` when it is not one.
-fn days_of(date: &str) -> Option<i64> {
-    let mut it = date.split('-');
-    let (y, m, d): (i64, i64, i64) = (
-        it.next()?.parse().ok()?,
-        it.next()?.parse().ok()?,
-        it.next()?.parse().ok()?,
-    );
-    if it.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
-/// The entries whose removal date is before `today` (days since the epoch), or whose date is malformed (never a pass, ER-33).
-fn overdue(list: &[Known], today: i64) -> Vec<&str> {
-    list.iter()
-        .filter(|k| k.owner.trim().is_empty() || days_of(k.remove_by).is_none_or(|d| d < today))
-        .map(|k| k.kind)
-        .collect()
 }
 
 /// The listed kinds a run shows as fixed. Only a run that reached a fixed point of the long alphabet can say a bug is gone: the
@@ -2315,49 +2285,11 @@ fn fixed_kinds<'a>(list: &'a [Known], found: &[&str], judged: bool) -> Vec<&'a s
 }
 
 #[test]
-fn a_listed_bug_has_an_owner_and_a_removal_date_and_is_overdue_after_it() {
-    let list = [Known {
-        kind: "k",
-        points_to: "x",
-        owner: "o",
-        remove_by: "2026-12-23",
-    }];
-    let day = days_of("2026-12-23").expect("a date");
-    assert_eq!(days_of("1970-01-01"), Some(0));
-    assert_eq!(days_of("2026-12-24"), Some(day + 1));
-    assert!(
-        overdue(&list, day).is_empty(),
-        "the removal day itself is allowed"
-    );
-    assert_eq!(overdue(&list, day + 1), ["k"]);
-    let bad = [
-        Known {
-            kind: "m",
-            points_to: "x",
-            owner: "",
-            remove_by: "2026-12-23",
-        },
-        Known {
-            kind: "n",
-            points_to: "x",
-            owner: "o",
-            remove_by: "soon",
-        },
-    ];
-    assert_eq!(
-        overdue(&bad, day),
-        ["m", "n"],
-        "no owner and no date are never a pass"
-    );
-}
-
-#[test]
 fn only_a_fixed_point_of_the_long_alphabet_judges_a_listed_bug_fixed() {
     let list = [Known {
         kind: "k",
         points_to: "x",
         owner: "o",
-        remove_by: "2026-12-23",
     }];
     assert!(
         fixed_kinds(&list, &[], false).is_empty(),
@@ -2641,10 +2573,7 @@ fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
     }
     let known: Vec<&str> = KNOWN_FAILING.iter().map(|k| k.kind).collect();
     for k in KNOWN_FAILING.iter().filter(|k| kinds.contains_key(k.kind)) {
-        out += &format!(
-            "known: {} (owner {}, remove by {}): {}\n",
-            k.kind, k.owner, k.remove_by, k.points_to
-        );
+        out += &format!("known: {} (owner {}): {}\n", k.kind, k.owner, k.points_to);
     }
     let new: Vec<&&str> = kinds.keys().filter(|k| !known.contains(k)).collect();
     let found: Vec<&str> = kinds.keys().copied().collect();
@@ -2654,16 +2583,6 @@ fn check_model(configs: &[(Caps, Resp)], floor: Option<Floor>) {
         &found,
         deep() && results.iter().all(|(_, _, ex)| ex.depth_cut == 0),
     );
-    if deep() {
-        let today = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| (d.as_secs() / 86_400) as i64);
-        let late = overdue(KNOWN_FAILING, today);
-        assert!(
-            late.is_empty(),
-            "known-failing entries past their removal date or without an owner: {late:?}\n{out}"
-        );
-    }
     assert!(new.is_empty(), "new violations {new:?}\n{out}");
     assert!(
         fixed.is_empty(),

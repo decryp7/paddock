@@ -1427,7 +1427,7 @@ status = "built"
   paths = ["tools/paddock-dev/src/audit/plain.rs"]
   owner = "paddock"
   delete_by = "v0.5.0"
-  note = "`dev audit npm` (the apps' plain audit, ported from the retired npm-audit script, decision 379) judges one app's report with the script's ids (the GHSA id found in the url, one finding per id) and keeps the script's lines and exit codes; `parse_npm` judges a whole repository with dependency paths. Both read the same not-measured cases from scripts/npm-audit-fixtures.json (tests.rs; tests/golden/npm-audit/cases.json holds the script's recorded answers). The allow list's reader is one: npm_allow.rs."
+  note = "`dev audit npm` (the apps' plain audit, ported from the retired npm-audit script, decision 379) judges one app's report with the script's ids (the GHSA id found in the url, one finding per id) and keeps the script's lines and exit codes; `parse_npm` judges a whole repository with dependency paths. Both read the same not-measured cases from scripts/npm-audit-fixtures.json (tests.rs). The allow list's reader is one: npm_allow.rs."
 
 # =====================================================================================================================
 # The re-land rule (what a re-land subject is, which body line names its revert)

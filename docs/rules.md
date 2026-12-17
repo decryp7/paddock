@@ -28,13 +28,10 @@ citation and sets the rule field of each check that names it (a check with an un
    sleeps or raised timeouts), never silently skipped. No limit (timeout, retry, wait, budget, tolerance, cap) is
    raised without a named, measured cause recorded next to it (ER-12); otherwise the cause is fixed. A new gate, CI job or
    check starts report-only, with zero findings on the real tree (rule 118), and blocks only after its first green run on the real tree, recorded by run id where the
-   gate is defined (ER-41). Its report-only phase is short: a report-only check, register or port registered after
-   2026-11-24 carries an expiry date (`review_by` of its `[[report_only]]` entry in docs/gates.toml) at most 14 days
-   later, and by then it is flipped to blocking, switched over (the old side deleted) or removed. C100 warns a week
-   before; after the date it blocks release tags and the entry's own changes, and warns on any other push (user, 2026-11-24).
-   The user may extend an entry once, to 28 days after its `since` at most, in a commit whose `Gates-date:` trailer for that move is approved
-   by the user; no trailer, another approver, a date past 28 days and a second extension are C100 errors (user decision 335, 2026-12-08).
-   Every report-only check, register and hook carries a review date; if it caught nothing real by then it is deleted, not extended, and extending needs the user (ER-41, 2026-11-24).
+   gate is defined (ER-41). No register entry, report-only or other, carries a date: nothing expires and nothing is "reviewed by" a day (user decision 526; the
+   gates register and the other registers refuse an entry that still has one). What replaces a date: the lists only shrink (ER-46), and an
+   exception to a security check ends by condition (npm audit exceptions turn red when a fixed version exists in range or the advisory is
+   gone). `./dev gates list` shows what is open.
    A report-only gate reports in the job summary, a `::warning::` per finding and the terminal, with a test
    that a planted finding appears there (ER-41, user, 2026-11-24).
    A FLAKY test (fails, then passes on its one retry) blocks a landing only when the change touches the test itself or the
@@ -63,6 +60,12 @@ citation and sets the rule field of each check that names it (a check with an un
 9. **Releases only from a tag in CI**, never from a local machine; a local build for the user to try is fine but is never
    published. Never tag a `[skip ci]` commit.
     A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
+
+NEW-finish-before-you-start. **Finish before you start** (user, 2026-12-17; decisions 546 and 547; ER-1). Work on one task. While it waits for
+    tests or CI, start the next one only if it touches different files; if everything left touches the same files, prepare without changing
+    code. A red on the first task pauses the second. A finished branch lands before anything new starts. Never more than two open branches,
+    and never two that touch `tools/paddock-dev`, the CI configuration or a shared register. *Why:* 43% of the branches came back with
+    conflicts in trains bn to bt, and 7 or more builders ran about as many gates an hour as 3 or 4.
 
 ## Long operations and performance
 10. **Every operation runs on a background thread or worker pool,** never on the UI thread, the Tauri main thread or an
@@ -148,8 +151,8 @@ citation and sets the rule field of each check that names it (a check with an un
 
 ## Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
-    machine busy but not overloaded: start more agents when load stays low, hold or stop starting them when it stays
-    high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
+    machine busy but not overloaded: start another task only as rule NEW-finish-before-you-start allows (at most two open branches), and hold or stop
+    when load stays high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
     Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
     job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
@@ -633,7 +636,7 @@ Until an app is imported, rules 2, 3, 8, 9, 39 and 42 above apply to it as writt
     (d) The landing needs the normal green gates and is a merge or fast-forward, never a rebase or squash, so the tag is an ancestor of main (later release notes read the history from the previous tag). Fixes for other products go on their own line, not on the release branch.
     *Why:* Dyno 1.1.0 was correctly blocked by Paddock run 7485 (mostly code Dyno ships). Run 7489 failed in the shell-demo's i18n check (outside Dyno) and in aggregate coverage; the coverage gate printed no per-crate output and a crate Dyno depends on was in it, so that blocked under (b) until the gate was fixed and a full run was green. The failures also skipped the dependency audit and several ui steps, which (a) asks to be cleared.
 
-101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (report-only, review 2026-12-09) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o); C172 report-only until its first green run on the real tree (ER-41), review 2026-12-09.
+101. **Local gates never start a VM or a container on a developer's Mac** (user, 2026-11-26). Linux checks run as CI's Linux jobs on the Linux runner, Windows checks on the Windows runner. The pre-push and member gate have no Linux row (`clippy-linux`, `tests-linux`, `--warm-linux` are removed; the register names them CI-owned), and conformance C172 (a gate) flags a docker, podman, nerdctl, orb, orbctl, vmrun or `linux-container.sh` call in local gate code. A builder may run the affected Linux tests as ONE CI trial of its own pushed branch (`./dev ci dispatch ci.yml --trial <branch> --onto origin/main`, never main or `train/*`; the playbook's ER-9 amendment, fb7cbce, user 2026-11-27); locally it runs only the fast static rows. *Why:* the container rows were the Mac's largest load, and the user decided on 2026-11-26 that no VM runs on the Mac. Status: in force (train o); C172 report-only until its first green run on the real tree (ER-41).
 
 ## Git fixtures (user decision 74, 2026-11-26)
 102. **A test that needs a git repository builds it once per machine and recipe through `paddock_testkit::git_fixture`** (ER-20, ER-22,
@@ -742,7 +745,7 @@ looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 20
 name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
 `place` copies on macOS (a clone on APFS: no bytes written, an inode of its own) and hard-links elsewhere, copying where a link cannot
 be made. A link of a file that is never run (a lock file, a test's data file) takes `// conformance: not-a-program — <why>`; C190
-(a gate, first green run FIRST_GREEN_RUN) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
+(a gate) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
 path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
 reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
 <https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief
@@ -795,7 +798,7 @@ C192 (report-only) flags a test opening such a file by its real path. *Why:* the
 is never dropped; the failure is logged with how it ended and its last stderr lines** (user decision 291, 2026-12-06, in chat; ER-27, ER-33, ER-41,
 ER-42, ER-21). In shell a probe runs through `probe <what> <command>` (conformance/ci/boot-volume.sh), in Rust the result goes through
 `ci_tool::probe_failure(what, &ran)`; a probe that may stay quiet says why in a `# probe-quiet: <reason>` or `// probe-quiet: <reason>` comment on or
-directly above the site, and a waiver with no reason is a finding. C191 (report-only, review 2026-12-20; `./dev conformance --only C191`) reads shell with
+directly above the site, and a waiver with no reason is a finding. C191 (report-only; `./dev conformance --only C191`) reads shell with
 tree-sitter-bash and Rust with syn; a status read in another function and a `set -e` script are its documented blind spots. **A `./dev` call never has its stderr thrown away, deciding or not** (user decision 394, 2026-12-13): the tool can build
 itself in the step (the build-jobs step did, 59 s on the Mac and 158 s on Windows, run 10233, and said nothing). C194 (a gate, landed at zero findings;
 `./dev conformance --only C194`) reads `./dev`, `bash ./dev`, `$PADDOCK_DEV`, `dev_tool` and the cache script's `"${dev[@]}"` in `.gitea/` run steps and

@@ -1,67 +1,57 @@
-# Waivers for Paddock's own conformance run (see .gitea/workflows/ci.yml, job "conformance"). Each one expires.
+# Waivers for Paddock's own conformance run (see .gitea/workflows/ci.yml, job "conformance"). Each one stays until its finding is fixed (W003 names a waiver that waives nothing; no dates, user decision 526).
 
 [[waiver]]
 check = "C15"
 path = "ui/projects/paddock-e2e/src/*"
 reason = "the unit tests of the installed-Chrome guard must name the installed Chrome (channel and paths) to prove it is refused"
-expires = "2027-04-30"
 
 # Findings in the imported apps (ADR 0014). Paddock's self-check is strict for its own shared code; the apps' gaps are
-# each app's follow-up work, dated so they cannot be forgotten.
+# each app's follow-up work.
 [[waiver]]
 check = "C36"
 path = "apps/dyno/*"
 reason = "Dyno: parser crates without a fuzz target or never-panics test (4); added as a follow-up of the app"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C36"
 path = "apps/pitcrew/*"
 reason = "Pitcrew: parser crates without a fuzz target or never-panics test (2); added as a follow-up of the app"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C36"
 path = "apps/pitwall/*"
 reason = "Pitwall: parser crates without a fuzz target or never-panics test (2); added as a follow-up of the app"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C36"
 path = "apps/spotter/*"
 reason = "Spotter: parser crates without a fuzz target or never-panics test (1); added as a follow-up of the app"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C37"
 path = "apps/dyno/*"
 reason = "Dyno's integration tests are still one binary per file (pre-monorepo); moving them into tests/it is a follow-up (Debrief's perf/test-speed shows how)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C37"
 path = "apps/pitcrew/*"
 reason = "Pitcrew's integration tests are still one binary per file (pre-monorepo); moving them into tests/it is a follow-up"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C37"
 path = "apps/spotter/*"
 reason = "Spotter's integration tests are still one binary per file (pre-monorepo); moving them into tests/it is a follow-up"
-expires = "2026-12-31"
 
 # C39 (ADR 0023): the apps' ports read off dropped listeners, one waiver per file so a new one in an app is still caught.
 [[waiver]]
 check = "C39"
 path = "apps/pitcrew/crates/notify-channels/src/tests.rs"
 reason = "Pitcrew: two refused-connection tests on freed ports; to use HeldPort::reset or a mapping test"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C39"
 path = "apps/spotter/crates/spotter-sources/tests/http_sources.rs"
 reason = "Spotter: an unreachable-source test on a freed port; to use HeldPort::reset"
-expires = "2026-12-31"
 
 # ADR 0033 (rule 53): known bare-pid kills, parent-pid walks and file-wide allows of the kill ban in the apps and tools,
 # each a dated follow-up with its work package.
@@ -69,55 +59,46 @@ expires = "2026-12-31"
 check = "C53"
 path = "apps/pitcrew/crates/pitcrew-service/examples/fake_runner.rs"
 reason = "ADR 0033 WP-6: a file-wide allow of disallowed_methods; allow it on the items that start programs"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "apps/pitcrew/crates/pitcrew-service/src/disclaim.rs"
 reason = "ADR 0033 WP-6 (test): killpg of a recorded pid; use paddock_proc"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "apps/pitcrew/crates/pitcrew-service/src/launch.rs"
 reason = "ADR 0033 WP-6: kill_tree is taskkill /T or killpg on a pid, including adopted runners from the state file, and the macOS spawned kill ignores the reaped flag; kill by ProcessId"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "apps/pitcrew/crates/pitcrew-service/src/process.rs"
 reason = "ADR 0033 WP-6: the taskkill /T fallback and killpg before reaping; use paddock_proc::Supervised"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "tools/paddock-dev/tests/it/cli.rs"
 reason = "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "tools/paddock-dev/tests/it/golden.rs"
 reason = "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "tools/paddock-dev/tests/it/inputs.rs"
 reason = "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "tools/paddock-dev/tests/it/isolation.rs"
 reason = "ADR 0033 WP-9 (test): a file-wide allow of disallowed_methods; allow it on the items that start programs"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C53"
 path = "tools/paddock-dev/tests/it/slots.rs"
 reason = "ADR 0033 WP-9 (test): a file-wide allow, and taskkill or kill of the slot holder by the pid it reported; use paddock_proc::ProcessId::of_recorded and end"
-expires = "2026-12-31"
 
 # C54 (rule 52): Dyno's lowered threads still use the starvable levels (macOS QoS BACKGROUND, Windows background mode);
 # whether anything waits on them (the disk-map scan calls background_current_thread) is being checked separately.
@@ -125,31 +106,26 @@ expires = "2026-12-31"
 check = "C54"
 path = "crates/paddock-service/src/render.rs"
 reason = "paddock-service: renders LowPriorityIO for every low_priority() service (the systemd text is best effort 7, not idle); to follow ADR 0020's priority helper (the class decides the level)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C54"
 path = "crates/paddock-service/src/golden.rs"
 reason = "paddock-service: the golden specs request ProcessType::Background as the apps do today; changes with the renderer (ADR 0020 helper)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C54"
 path = "apps/dyno/crates/dyno-helper/src/install.rs"
 reason = "Dyno: the privileged helper's plist is ProcessType Background while the user waits for its actions; being checked separately (Dyno review)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C54"
 path = "apps/shell-demo/src-tauri/agent/src/lib.rs"
 reason = "shell demo: its heartbeat agent asks paddock-service for a Background, low_priority service; follows the ADR 0020 helper"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C54"
 path = "apps/shell-demo/src-tauri/macos/agent.plist"
 reason = "shell demo: the heartbeat agent's plist (ProcessType Background, LowPriorityIO) as paddock-service renders it; follows the ADR 0020 helper"
-expires = "2026-12-31"
 
 # Two `wip:` commits of the Debrief 1.2 branches. They will land on main as they are: history is not rewritten (no force).
 # commit-lint (the push gate) and C23 both honour these. Once the 200-commit window of C23 has moved past them (about
@@ -158,13 +134,11 @@ expires = "2026-12-31"
 check = "C23"
 path = "commit 8e557a6567"
 reason = "wip: subject from an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit eecea633fa"
 reason = "wip: subject from an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 # Five 28-31 October commits of the Debrief 1.2 branches whose first line is over 100 characters (pre-landing check, rule 50(g)).
 
@@ -172,80 +146,67 @@ expires = "2026-12-31"
 check = "C23"
 path = "commit c5dfbb695e"
 reason = "first line over 100 characters on an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit f0f5ec91e8"
 reason = "first line over 100 characters on an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 9e3bb4a7f4"
 reason = "first line over 100 characters on an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 30b9deca5c"
 reason = "first line over 100 characters on an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 08cf9f0363"
 reason = "first line over 100 characters on an unshared branch; history cannot be rewritten (no force)"
-expires = "2026-12-31"
 # Eight commits of merged Pitwall history whose first line is over 100 characters (pre-landing check, rule 50(g)).
 
 [[waiver]]
 check = "C23"
 path = "commit ce296b04fb6b740d2b6192b82583982204ac3a4c"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 1169bcffb3ce247c2a3e62c1917065b7f60a04fd"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 3ee8b38f5c30a91bfd29cd8f23c1991ef76b3b35"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 734e69ca7ca67d946d07392a3f255db4606c3a7f"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 2e7745e5bb9457d4b44a1bc6768acd620411f484"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 9e3a1cbcdb4d2cd330c4f030ff4d0d3fee5a4947"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit efa279846f1e3cb951c66b11ed2cd49481e9a60b"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 89fc9df92215873b7901a7e919e448ed7b0775a5"
 reason = "merged Pitwall history, cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 # A commit of the merged Debrief branch whose body says "Generated with scripts/notices.sh" (the tool's name, not AI attribution);
 # the attribution rule reads it as a "Generated with" line. History is not rewritten.
@@ -253,32 +214,27 @@ expires = "2026-12-31"
 check = "C23"
 path = "commit c939d33e820ca1c7b8d44539645a75c11b3f7ec7"
 reason = "body names scripts/notices.sh as the generator of a file, not an AI tool; history cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 # Three ADR 0022 docs commits of the tooling train whose first line is over 100 characters; the branch is shared, history is not rewritten.
 [[waiver]]
 check = "C23"
 path = "commit 9c1e6810c7e56453e86ab2f2a8ce11a4663e157f"
 reason = "first line over 100 characters on a shared tooling branch; history cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 47f59e133ab2c61e86061d62aa2c7c5509d698ae"
 reason = "first line over 100 characters on a shared tooling branch; history cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 27d6782527d83b231388417be7f084be3dd30ec8"
 reason = "first line over 100 characters on a shared tooling branch; history cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 [[waiver]]
 check = "C23"
 path = "commit 3c1072407be6b76aee8dade41810e70aa49f2864"
 reason = "subject names two types (docs(wiki), ci); pushed already, history cannot be rewritten (no history rewrite)"
-expires = "2026-12-31"
 
 # C99 (ADR 0057, rule 72): the apps whose manifests still name keyring move their secrets to paddock-secrets' files in
 # their own work package (ADR 0057 §3 waiver table); each waiver goes with that work.
@@ -286,94 +242,78 @@ expires = "2026-12-31"
 check = "C99"
 path = "apps/debrief/app/src-tauri/Cargo.toml"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets"
-expires = "2027-06-30"
 
 [[waiver]]
 check = "C99"
 path = "apps/pitcrew/app/src-tauri/Cargo.toml"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/spotter/app/src-tauri/Cargo.toml"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets"
-expires = "2027-01-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/dyno/crates/dyno-platform/tests/no_keychain_on_macos.rs"
 reason = "Dyno's own no-Keychain test names the security subcommands it forbids; delete this waiver and the test only after C99 (all five layers) has gated green in CI on main (ADR 0057 WP-2)"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/debrief/Cargo.lock#keyring"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets (its macOS graph, C99 layer 4, holds keyring until then)"
-expires = "2027-06-30"
 
 [[waiver]]
 check = "C99"
 path = "apps/debrief/Cargo.lock#keyring-core"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets (its macOS graph, C99 layer 4, holds keyring-core until then)"
-expires = "2027-06-30"
 
 [[waiver]]
 check = "C99"
 path = "apps/debrief/Cargo.lock#apple-native-keyring-store"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets (its macOS graph, C99 layer 4, holds apple-native-keyring-store until then)"
-expires = "2027-06-30"
 
 [[waiver]]
 check = "C99"
 path = "apps/debrief/Cargo.lock#security-framework<-apple-native-keyring-store"
 reason = "Debrief: the Pitwall API key still uses keyring::Entry; ADR 0057 WP-5 (Debrief 1.2) moves it to FileSecrets (its macOS graph, C99 layer 4, holds security-framework until then)"
-expires = "2027-06-30"
 
 [[waiver]]
 check = "C99"
 path = "apps/pitcrew/Cargo.lock#keyring"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets (its macOS graph, C99 layer 4, holds keyring until then)"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/pitcrew/Cargo.lock#keyring-core"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets (its macOS graph, C99 layer 4, holds keyring-core until then)"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/pitcrew/Cargo.lock#apple-native-keyring-store"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets (its macOS graph, C99 layer 4, holds apple-native-keyring-store until then)"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/pitcrew/Cargo.lock#security-framework<-apple-native-keyring-store"
 reason = "Pitcrew: tokens and channel secrets still use keyring::Entry; ADR 0057 WP-6 (Pitcrew 1.1) moves them to FileSecrets (its macOS graph, C99 layer 4, holds security-framework until then)"
-expires = "2027-03-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/spotter/Cargo.lock#keyring"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets (its macOS graph, C99 layer 4, holds keyring until then)"
-expires = "2027-01-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/spotter/Cargo.lock#keyring-core"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets (its macOS graph, C99 layer 4, holds keyring-core until then)"
-expires = "2027-01-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/spotter/Cargo.lock#apple-native-keyring-store"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets (its macOS graph, C99 layer 4, holds apple-native-keyring-store until then)"
-expires = "2027-01-31"
 
 [[waiver]]
 check = "C99"
 path = "apps/spotter/Cargo.lock#security-framework<-apple-native-keyring-store"
 reason = "Spotter: credentials still use keyring::Entry; ADR 0057 WP-3 (Spotter 1.0) moves them to FileSecrets (its macOS graph, C99 layer 4, holds security-framework until then)"
-expires = "2027-01-31"

@@ -58,7 +58,7 @@ pub const MAX_LOGS: usize = 5;
 
 // ---- the register ----
 
-/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision and a review date). It is matched on
+/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision; no review date, user decision 526). It is matched on
 /// the failing TEST read from the job's log, never on job or step words: the job must have exactly one failing test, that test must be
 /// in a binary whose id holds `binary` and its name must start with `test_prefix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +73,6 @@ pub struct Accepted {
     pub decision: u32,
     /// The day it was decided.
     pub decided: String,
-    /// The day it is reviewed again (ER-41): past it, the line says so.
-    pub review: String,
     /// When the acceptance ends.
     pub ends: String,
     /// Why.
@@ -197,9 +195,12 @@ impl Register {
             let e = entry.as_table().ok_or_else(|| format!("{REGISTER}: {what} is not a table"))?;
             if let Some(k) = e
                 .keys()
-                .find(|k| !["app", "binary", "test_prefix", "decision", "decided", "review", "ends", "reason"].contains(&k.as_str()))
+                .find(|k| !["app", "binary", "test_prefix", "decision", "decided", "ends", "reason"].contains(&k.as_str()))
             {
-                return Err(format!("{REGISTER}: {what}: unknown key {k:?}"));
+                return Err(format!(
+                    "{REGISTER}: {what}: unknown key {k:?}{}",
+                    if k == "review" { " (an entry has no review date since user decision 526)" } else { "" }
+                ));
             }
             let text_of = |k: &str| {
                 e.get(k)
@@ -221,7 +222,6 @@ impl Register {
                 test_prefix: text_of("test_prefix")?,
                 decision,
                 decided: day(e, "decided", &what)?,
-                review: day(e, "review", &what)?,
                 ends: text_of("ends")?,
                 reason: text_of("reason")?,
             });
@@ -661,7 +661,7 @@ pub enum Verdict {
 /// Judges a finished run of `t`'s app, with `gates` the gates that were asked for. Never green and never accepted unless the run's
 /// declared proof ([`Proof`]) is complete: the gates' jobs passed when the gates were on, an installer was built, and nothing is
 /// unsettled; missing proof is `not measured` (ER-33).
-pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today: &str) -> Verdict {
+pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register) -> Verdict {
     let app = t.app.as_str();
     let unproven = |accepted: bool| t.proof.missing(&read.passed, t.gates_on(gates), accepted);
     match read.conclusion.as_str() {
@@ -692,12 +692,10 @@ pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today
             for j in &read.failed {
                 match register.accepts_job(app, j) {
                     Some(a) => accepted.push(format!(
-                        "{}: decision {} ({}; review {}{}; {}): {}",
+                        "{}: decision {} ({}; {}): {}",
                         j.name,
                         a.decision,
                         a.decided,
-                        a.review,
-                        if a.review.as_str() < today { ", OVERDUE" } else { "" },
                         a.ends,
                         a.reason
                     )),
@@ -877,7 +875,6 @@ pub fn execute(
     max: std::time::Duration,
     ports: &mut dyn Ports,
     register: &Register,
-    today: &str,
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -932,7 +929,7 @@ pub fn execute(
                 Ok(r) => r,
                 Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
             };
-            let verdict = judge(&read, t, gates, register, today);
+            let verdict = judge(&read, t, gates, register);
             if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
                 rerun_done = true;
                 let why = read

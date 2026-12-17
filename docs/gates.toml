@@ -1,13 +1,7 @@
 # The gate register (ADR 0060 section 3): what is deliberately not gated, conditional, report-only, ratcheted or planned.
-# `./dev gates check` (C100) fails on a check that no reachable CI line runs and that is not listed here, on an entry that
-# is no longer needed, on a review_by that has passed (at most 60 days after since) and on a moved date without a
-# `Gates-date:` trailer. Fix the cause and remove the entry rather than extend the date.
-# Sunset rule (user, 2026-11-24; docs/rules.md rule 5): a [[report_only]] entry is a report-only check, register or port, and its
-# review_by is its expiry date. One registered after 2026-11-24 expires at most 14 days after since (and, new on a branch, at most
-# 14 days after the day C100 runs). The user may extend it once, to at most 28 days after since, with a
-# `Gates-date: <id> <old> -> <new>; approved: user` trailer (user decision 335, 2026-12-08). On that date it is flipped to
-# blocking (remove the entry), switched over (the old side deleted) or removed. C100 warns a week before; an overdue entry is a warning on any other push and blocks only a release tag
-# (`./dev gates ratchet --release-tag`) and a change that touches the entry (ER-41's time rule).
+# `./dev gates check` (C100) fails on a check that no reachable CI line runs and that is not listed here, and on an entry that
+# is no longer needed. NO ENTRY HAS A DATE (user decision 526): nothing expires, `since` is history, and an entry that still has a
+# `review_by` is refused. The list only shrinks (ER-46): fix the cause and remove the entry.
 # Rule 118 (user decision 375, 2026-12-11): a [[report_only]] entry the base register lacks is refused while its check reports any finding on the real tree.
 # ER-41 checklist for a new check with a list (an allow list, a baseline, ESLint bulk suppressions): the list lands on main while the check is still report-only,
 # because a list that does not exist at the merge base is an empty base and every entry of a list created on a branch is growth (ER-46).
@@ -36,7 +30,6 @@ level = "release"
 reason = "release consistency: one version, the release job needs every gate: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
 owner = "ADR 0060 WP-6"
 since = 2026-12-16
-review_by = 2027-02-14
 approved = "user"
 
 [[level]]
@@ -45,7 +38,6 @@ level = "release"
 reason = "the shared release scripts, no drifted copy, and the release files: the release workflow of each app runs it on the tagged commit (a step of its plan job, or of the gates job of a demo) before any gate or installer starts; a branch has no tag to read, so it is not a branch check (audit 2026-12-16, user decision 446)"
 owner = "ADR 0060 WP-6"
 since = 2026-12-16
-review_by = 2027-02-14
 approved = "user"
 
 [[not_gated]]
@@ -54,7 +46,6 @@ apps = ["shell-demo", "workbench-demo"]
 reason = "the demos lack the workspace lint tables, their opt-ins and a clippy.toml (unwrap and expect would fail clippy)"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -63,7 +54,6 @@ apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sig
 reason = "the commit-lint half runs in ci.yml's conformance job (Paddock's own line) and the push gate; the doc-blocks half runs in no app leg, so block drift in an app AGENTS.md is not caught"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -72,7 +62,6 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[not_gated]]
@@ -80,7 +69,6 @@ id = "C50"
 reason = "fails on the current tree: apps/dyno/app/src-tauri/Cargo.toml opens its own main window (ADR 0029); fix Dyno, then add C50 to the conformance line; user approved 2026-11-23; Dyno shell-start fix (ADR 0029) queued after ADR 0117 lands"
 owner = "Dyno shell start (ADR 0029)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -89,7 +77,6 @@ apps = ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workb
 reason = "no CI line runs this check for the apps: the monorepo runs conformance for the repository itself only (ci.yml, root conformance step) and no app leg has a conformance line yet"
 owner = "ADR 0060 WP-6"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[not_gated]]
@@ -98,7 +85,6 @@ apps = ["debrief", "dyno", "pacenotes", "pitcrew", "pitwall", "shell-demo", "sig
 reason = "report-only first (ADR 0052 WP-A4, enforced before Pitcrew 1.1): no workflow line runs it for the apps yet. Pitwall's paddock.ci.json conformance line runs it for the one register that exists (apps/pitwall/features.toml); Dyno's and Spotter's registers are not written yet. Release-time report (ADR 0052 amendment 2026-11-12, user: report-only, never blocks a tag): the plan job of pitwall-release.yml runs C85 with --version on a pitwall-v* tag and reports the owed findings (an owed_until tag that exists or is past, an expired date, one past the next release line) as warnings; the step does not fail the plan. NOT measured by C85: panes, tray popovers and widget kinds (their surfaces are checked for spelling only; no reader enumerates them), so a pane with no feature is not seen until ADR 0052 WP-A1's wire.toml names them (the summary line says so too). Gap (owner: ADR 0052 WP-A4): a date-form `owed_until` can be renewed by editing the date, since the `Wiring-date: <entry> <old> -> <new> approved:` trailer of ADR 0052 §1.1 is not built; C85 counts the 60 days from the commit that last wrote the line, so a rewrite restarts the clock"
 owner = "ADR 0052 WP-A4"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[not_gated]]
@@ -106,7 +92,6 @@ id = "apps/debrief/scripts/ci/check-smoke-dialogs.mjs"
 reason = "no reachable CI line runs this script"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[level]]
@@ -115,7 +100,6 @@ level = "main"
 reason = "macOS only (PlistBuddy) and run with the Debrief bundle on main, nightly and release; a branch run has no macOS bundle"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
@@ -124,7 +108,6 @@ level = "release"
 reason = "reads the built Tauri bundle (.deb, .app): only the installer jobs build one, in the release workflows, the nightly and the rule-54 dispatches (docs/ci-rule54.toml)"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
@@ -133,7 +116,6 @@ level = "release"
 reason = "reads the built Windows binaries of the release: only the installer jobs build them"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -141,7 +123,6 @@ id = "conformance/ci/check-tag.mjs"
 reason = "no workflow runs it since the app-release.yml step that reran it was deleted (user decision 299, 2026-12-07); it stays as the module conformance/ci/request-tag.mjs imports for tag.yml and tag-rehearsal.yml, which the model does not follow"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[level]]
@@ -150,7 +131,6 @@ level = "release"
 reason = "reads the built NSIS installer: only the installer jobs build one"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -158,7 +138,6 @@ id = "apps/debrief/app:check:dialog-weight"
 reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[not_gated]]
@@ -166,7 +145,6 @@ id = "apps/debrief/app:check:window-weight"
 reason = "defined, but no reachable CI line runs this npm script or its command in the package folder"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[level]]
@@ -175,7 +153,6 @@ level = "nightly"
 reason = "reads the seen-commands file written by the nightly dialog-commands job (nightly.yml): a branch run does not produce it"
 owner = "ADR 0060 WP-7 (kept at its level)"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[not_gated]]
@@ -183,7 +160,6 @@ id = "action:conformance"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[not_gated]]
@@ -191,7 +167,6 @@ id = "action:strip-signing-keys"
 reason = "no workflow reaches this action (its only callers are the unreachable reusable workflows or nobody)"
 owner = "ADR 0060 WP-7"
 since = 2026-11-08
-review_by = 2026-12-27
 approved = "coordinator"
 
 [[ignored]]
@@ -201,7 +176,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: live: needs a browser and the network (manual runs only)"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -211,7 +185,6 @@ gate = "not-gated"
 reason = "a child probe: its parent test re-runs the binary with DEBRIEF_TEMP_KILL_PROBE set; it returns at once otherwise"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -221,7 +194,6 @@ gate = "not-gated"
 reason = "makes a session-wide drive letter with subst (ER-14): run by hand on Windows with --run-ignored, or on a CI leg that sets it up"
 owner = "Paddock"
 since = 2026-11-11
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -231,7 +203,6 @@ gate = "not-gated"
 reason = "ignored or env-gated: macOS creates the tray menu on the main thread only, and the test harness runs tests on worker threads; it runs on Linux and Windows CI"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -241,7 +212,6 @@ gate = "not-gated"
 reason = "a measurement (rule 48) whose results block is not written yet: timings_at_fifty_thousand_entities"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -251,7 +221,6 @@ gate = "not-gated"
 reason = "a measurement (rule 48) whose results block is not written yet: mines_one_million_lines_quickly, timing_sequential_against_pipelined"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -261,7 +230,6 @@ gate = "not-gated"
 reason = "a child probe: its parent test re-runs the binary with DEBRIEF_PROP_LEAK_PROBE set; it returns at once otherwise"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -271,7 +239,6 @@ gate = "not-gated"
 reason = "performance test run by hand: timing run"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -281,7 +248,6 @@ gate = "not-gated"
 reason = "a measurement (rule 48) whose results block is not written yet: bench_append_100k_to_1m"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -291,7 +257,6 @@ gate = "not-gated"
 reason = "dump_for_review writes the report PDF for a person to look at; a review aid with no assertion"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -301,7 +266,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: needs an elevated prompt: DEBRIEF_ETW_TESTS=1 cargo test -p debrief-plugin-dotnet --test it real_runtime:: -- --ignored --nocapture"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -311,7 +275,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: writes samples/dumps/*.dmp and the dump fuzz seeds; run with DEBRIEF_REGENERATE_SAMPLES=1"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -321,7 +284,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: needs administrator rights and DEBRIEF_ETW_TESTS=1"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -331,7 +293,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: writes samples/profiling/*.json, *.cpuprofile, *.heapsnapshot and the fuzz seeds; run with DEBRIEF_REGENERATE_SAMPLES=1"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -341,7 +302,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: writes samples/profiling/orders.nettrace and the fuzz seeds; run with DEBRIEF_REGENERATE_SAMPLES=1; needs DEBRIEF_NETTRACE_FILE"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -351,7 +311,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: writes samples/profiling; run with DEBRIEF_REGENERATE_SAMPLES=1"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -361,7 +320,6 @@ gate = "not-gated"
 reason = "a measurement (rule 48) whose results block is not written yet: a_256_mb_event_log_imports_within_the_default_plugin_cap, a_plugin_stopped_at_its_cap_says_so_instead_of_crashed"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -371,7 +329,6 @@ gate = "not-gated"
 reason = "a marked failing test of a later plan package (3.5, streaming legacy text): needs a 3 GiB generated file and minutes of CPU, enabled when it lands"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -381,7 +338,6 @@ gate = "measurement"
 reason = "the measurement behind paddock_proc::scope::GRACE and the guardian's SERVING_BOUND (ER-12), run by hand with --run-ignored only --no-capture; its results block is in docs/benchmarks.md (2026-11-24, scope grace)"
 owner = "ADR 0119"
 since = 2026-11-24
-review_by = 2027-01-24
 approved = "coordinator"
 
 [[ignored]]
@@ -391,7 +347,6 @@ gate = "not-gated"
 reason = "marked failing tests of later plan packages (3.5 streaming archives, 4.2 bounded engine queries): fail today by design, enabled when those land"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -401,7 +356,6 @@ gate = "measurement"
 reason = "a measurement of an idle store's statements and CPU, run by hand with --ignored --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -411,7 +365,6 @@ gate = "measurement"
 reason = "a measurement of memory while opening large captures, run by hand with --ignored --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -421,7 +374,6 @@ gate = "measurement"
 reason = "a measurement of CPU after an event log import (20 CPU-s per GB budget), run by hand with --ignored --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -431,7 +383,6 @@ gate = "measurement"
 reason = "a benchmark of the name rebuild's reads, run by hand with --release --ignored --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-11
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -441,7 +392,6 @@ gate = "measurement"
 reason = "env-gated (DEBRIEF_BENCH_WAITS=<calls>): measures what the wait phase logs cost a store call, run by hand with --release --nocapture; its results block is in apps/debrief/docs/performance.md"
 owner = "Debrief 1.2"
 since = 2026-11-12
-review_by = 2027-01-10
 approved = "coordinator"
 
 [[ignored]]
@@ -451,7 +401,6 @@ gate = "not-gated"
 reason = "performance test run by hand: measurement, run by the bench workflow (--ignored)"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -461,7 +410,6 @@ gate = "not-gated"
 reason = "needs a real runtime, network or sample set: writes samples/windows/WEB02/OrderService.exe.4120.dmp; run with DEBRIEF_REGENERATE_SAMPLES=1"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -471,7 +419,6 @@ gate = "not-gated"
 reason = "storage layout bake-off measurement (DEBRIEF_BENCH_COPIES, DEBRIEF_THREADS): its results block (rule 48) is not written"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -481,7 +428,6 @@ gate = "not-gated"
 reason = "performance test run by hand: measurement, run by the bench workflow with DEBRIEF_PERF_STORE set (--ignored)"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -491,7 +437,6 @@ gate = "not-gated"
 reason = "a measurement (rule 48), run by hand; results in apps/debrief/docs/performance.md, Store worker exit"
 owner = "Debrief 1.2"
 since = 2026-11-10
-review_by = 2027-01-07
 approved = "coordinator"
 
 [[ignored]]
@@ -501,7 +446,6 @@ gate = "not-gated"
 reason = "import-until-search-ready measurement on a real log folder (DEBRIEF_READY_CORPUS, DEBRIEF_READY_STORE): its results block (rule 48) is in apps/debrief/docs/performance.md, run by hand"
 owner = "Debrief 1.2"
 since = 2026-11-08
-review_by = 2027-01-07
 approved = "coordinator"
 
 # Debrief never adopted the lint preset (ADR 0060 3.2, 7): a release's worth of work, so a ratchet, not a 60-day exception. The
@@ -647,7 +591,6 @@ id = "C174"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c174.rs, then flip the mode to Gate. A fn in test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item) with six or more git starts (Command::new(\"git\") or a git, run_git, git_ok, git_in, git_out call) that does not use paddock_testkit::git_fixture is a per-test repository builder (rule 102). No baseline file (ER-46); a baseline needs the user's approval. Positive control in the check and tests/it/check_c174.rs"
 owner = "ER-21 class: a fixture builds its git repository once per test (trial::world 17 gits, green::train_g_shape 14: 710 s of train n's Windows job; user decision 74; perf/slow-git-tests-fixture)"
 since = 2026-11-26
-review_by = 2026-12-24
 approved = "user"
 
 [[report_only]]
@@ -655,7 +598,6 @@ id = "C176"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c176.rs, then flip the mode to Gate. In test code (a tests folder, tests.rs, testutil*.rs or a cfg(test) item), a path joined onto the shared temp folder (temp_dir().join, a name bound to temp_dir() and joined, .path().join(\"..\").join, .path().parent().unwrap().join) instead of a folder the test owns (tempfile::tempdir, paddock_testkit::private_tempdir, Repo::owned_file) is a name every test and run shares (rule 97, ER-51). First count 2026-11-27 on fix/member-trial-temp-origin: 34 sites in 30 files, plus one more train v added (merge_check.rs, found by the check); all converted to test-owned folders the same day. Real tree after conversion: 0 warnings, 2 waived with a reason (apps/dyno/crates/dyno-agent/tests/issues.rs: a traversal path built to be refused; crates/paddock-plugin-api/src/tools.rs: an absolute path only validated, never created). No baseline file (ER-46): the report is the starting list, a baseline needs the user's approval. Lexical by design: a path that reaches the temp folder through a helper is not seen. Positive control in the check and tests/it/check_c176.rs: a fixture's shared join goes red, the owned form stays green"
 owner = "ER-21 class: member_trial::pushed put its bare origin at <temp parent>/origin-<pid>.git (fetch first under overlapping runs), msg-final.txt and chain-final.txt were fixed names in the same parent"
 since = 2026-11-27
-review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -663,7 +605,6 @@ id = "C177"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c177.rs, then flip the mode to Gate. A test that include_str!s or reads, under the repository root, a register or record a tool writes (c177::TOOL_WRITTEN, declared once from the writers' own constants: test-cache.toml, ci-dispatch-guards.toml, ci-scope-first-runs.toml, escape-register.toml, lessons.md, conformance/reserved, conformance/baselines) asserts what the tool last wrote and breaks when it appends; a fixture copy or a shape test through the accessor is the fix. First count 2026-11-27 on origin/main 8599b8638: 1 site (test_cache/tests.rs include_str! of docs/test-cache.toml); 0 after this branch's fix. No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c177.rs: an include_str! and a live read go red, a read of a copy under a temporary folder and the accessor stay green"
 owner = "ER-21 class: tests assert the live content of a tool-written register (a_run_is_added_to_the_green_runs_once_and_the_file_still_parses broke when shadow-run --write added run 9180; commit 0e33f28f0 worked around it)"
 since = 2026-11-27
-review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -671,7 +612,6 @@ id = "C179"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c179.rs, then flip the mode to Gate. A member crate of a Cargo workspace whose Rust sources hold a read the reads extractor cannot resolve (a manifest folder in a variable, .ancestors(), current_dir, git ls-files, a join with a non-literal: repo_model::code::blind_of, the model's own definition) and that has no [package.metadata.paddock] test-reads makes the test cache refuse it and every crate that depends on it (ADR 0116 section 2, user decision 122); a declared glob that matches no tracked file is a finding too. First count 2026-11-27 on feat/test-cache-declared-reads: 49 crates with 221 blind sites and no declaration; 47 declared the same day, left: tools/paddock-dev (143 sites: it reads the whole tree) and tools/throttle (2: the cargo config folders above a working folder). No baseline file (ER-46): the report is the list. Positive control in the check and tests/it/check_c179.rs: a blind crate and a stale glob go red, a declared crate, an empty declaration, a crate with no blind site and a non-member stay green"
 owner = "ER-21 class: one blind crate (paddock-testkit, a dev-dependency of nearly every crate) kept 121 of 137 test crates Never; ADR 0116 amendment 2026-11-27"
 since = 2026-11-27
-review_by = 2026-12-25
 approved = "user"
 
 [[report_only]]
@@ -679,5 +619,4 @@ id = "C192"
 reason = "ER-41: report-only until its first green run on the real tree, recorded by run id here and in tools/paddock-dev/src/check/c192.rs, then flip the mode to Gate. A string literal in Rust test code (a tests folder, tests.rs, tests_*.rs, *_tests.rs, testutil*.rs, or a cfg(test)/test item) that names a repository config or register file by its real path (docs/*.toml or *.json, conformance/*.json, *paddock.ci.json), also inside macro tokens such as include_str!, is a test that passes or fails with the live tree and not with its code, unless its function name says `live`. Read with syn (ER-42), lexical by design: a path built from separate join segments is not seen. No baseline file (ER-46), the live-tree findings are counted and not mass-fixed. Positive control in the check and tests/it/check_c192.rs: reads in a test file and in a cfg(test) module go red, production code and a live-named test stay green"
 owner = "ER-21 class: tests that read docs/ci-active-apps.toml failed when run 9891 switched apps on in a trial (four tests of fix/rule54-review; user decision 316)"
 since = 2026-12-07
-review_by = 2026-12-28
 approved = "user"

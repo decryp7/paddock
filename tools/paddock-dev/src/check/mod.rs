@@ -580,11 +580,10 @@ impl RunResult {
         }
         for w in &self.waived {
             out.push(format!(
-                "waived {} {}  {} (until {}: {})",
+                "waived {} {}  {} ({})",
                 w.finding.check,
                 where_(&w.finding),
                 w.finding.message,
-                w.expires,
                 w.reason
             ));
         }
@@ -791,7 +790,7 @@ pub fn run_checks_in_at(
             Waived {
                 finding: f,
                 reason,
-                expires: "inline".into(),
+                inline: true,
             }
         }));
         record.matched = found
@@ -841,7 +840,6 @@ pub fn run_checks_in_at(
         findings,
         waivers: &parsed,
         problems: &problems,
-        today: &opts.today,
         checks_run: &checks_run,
         skip_unused: &skip_unused,
     });

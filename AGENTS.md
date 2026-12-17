@@ -145,7 +145,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   shows them; `./dev plan --ci` prints `::notice::<app>: text audit <test> NOT MEASURED in CI` for each one of an inactive app; and the push
   gate and the member gate run exactly those tests for an inactive app in the row `text-audits <workspace>` (host target, through the test
   cache and throttle, filterset `package(=<p>) & test(=<t>)`; a missing nextest is not measured, an active app's audits are CI's). Conformance
-  C189 (a gate, first green run FIRST_GREEN_RUN) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
+  C189 (a gate) finds a test in `apps/<app>` that reads a path outside the app (`include_str!`, a
   `..` literal joined to `CARGO_MANIFEST_DIR`) with no declaration, and a declaration whose test does not exist. A new test that reads an
   outside file adds its entry in the same change. Cost of the row: docs/benchmarks.md, "text-audits row".
 - **Merge queue: parked (user, 2026-11-24).** `./dev queue` and `./dev pr` (docs/plans/merge-queue.md) stay in the tool, but
@@ -168,7 +168,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   a local branch of that name; an explicit `sync/<member>/<sha>` or `trial/` ref stays as given. A local branch that differs is named on the
   member's line with both commits and the fix (`git branch -f <name> origin/<name>`, or delete it); a name with no pushed copy is not measured.
   Trains bh and bi had a false `conflict` from the main checkout's stale local `chore/gates-review-deletions`. Run `git fetch origin` first.
-- `./dev gates due [--days 7] [--json]` lists every gate-register entry whose `review_by` is within the window or past (exit 5 when it lists any; user decision 324): the integrator runs it as step 0 of the land-train skill before a train starts and, when it lists anything, stops and reports to the coordinator, who takes the moves to the user; integrators never move a date.
+- **Registers have no dates (user decision 526, 2026-12-17).** `docs/gates.toml`, the rule 54 register, the npm audit exceptions, the waiver file and the known-failing lists carry no `review_by`, `reviewBy`, `expires` or `remove_by`; a file that still has one is refused with a message that says so. Nothing expires and no train, push or tag waits on a day. What stays: lists only shrink (ER-46, checked against the merge base), and an npm audit exception ends by condition (it turns red as soon as `npm audit` shows a fixed version inside the allowed range, and the nightly turns it red when no lockfile reports the advisory any more; an unreadable `fixAvailable` is not measured). The commands that listed due dates are gone.
 - **Heavy push rows on idle runners (user decision 481a, 2026-12-16, phase 1; docs/plans/remote-gate-rows.md).** The detached slow run of a developer's push
   (`--set slow`) sends its host-test rows (`tests <ws>`, `overlap-tests <ws>`) to `.gitea/workflows/gate-rows.yml` on an idle Linux runner when `remote = true` in
   [docs/gate-rows.toml](docs/gate-rows.toml) (read only through `ci_runs/gate_config.rs`); it was switched on on 2026-12-17 after a live run of the shipped path (a real
@@ -268,7 +268,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `<app>-release.yml`. Any of these files marks only its app in the plan.
 - **A new conformance check** gets its id from `./dev check new-id --reserve <branch>` (the next free id across all branches and `conformance/reserved/`; it takes the id on origin at once by pushing a ref `refs/paddock/check-ids/C<n>`, which a second agent cannot create, so two agents never get one id; commit the reservation file as the record), never a hand-picked number. A Rust check is one file, `tools/paddock-dev/src/check/c<n>.rs`, that declares itself once in its `impl Check`, plus its `tests/it/check_c<n>.rs`: `build.rs` writes the registry and the test `mod` lines, and `./dev check lists` writes `conformance.rust` and the README table (`./dev gen check` flags a stale list; user, 2026-11-28); nothing names the check by hand but its `docs/gates.toml` entry.
   A live or fixture test of a check that compares a list with the merge base (a baseline, an allow list) judges `check::split_base_findings(&report).1` (`tools/paddock-dev/tests/it/check.rs`), never its own filter of the "shrink-only rule is not enforced here" note: a shallow checkout reports that note, typed as `Finding::base` (a note, or the list's growth) (C186 went red on nightlies 9578 and 9661 without it; user decision 225, 2026-12-03).
-  No test picks findings by their message text (user decision 236, 2026-12-03, ER-42): a finding carries the fact in a typed field (`Finding::base`, `outcome`, `severity`, `unwaivable`; `ci_job_model::Part`; the gates' `Finding::sunset` and `register::date_history_by_commit`), and the test selects on it. `tools/paddock-dev/tests/it/check_test_filters.rs` (a member audit) fails on a `filter`, `find`, `partition`, `position` or `retain` over a `message` in the tests of the checks, the job model and the gates; an assertion on wording is not a selection, and a selection that is about words carries `// message-filter: <why>`.
+  No test picks findings by their message text (user decision 236, 2026-12-03, ER-42): a finding carries the fact in a typed field (`Finding::base`, `outcome`, `severity`, `unwaivable`; `ci_job_model::Part`; the gates' `register::ratchet_history_by_commit`), and the test selects on it. `tools/paddock-dev/tests/it/check_test_filters.rs` (a member audit) fails on a `filter`, `find`, `partition`, `position` or `retain` over a `message` in the tests of the checks, the job model and the gates; an assertion on wording is not a selection, and a selection that is about words carries `// message-filter: <why>`.
 - **A new `./dev` command (user decision 417; docs/plans/dev-tool-registration.md).** It is a new file under `tools/paddock-dev/src/cmd/`
   (`<name>.rs`, or `<group>/<name>.rs`, `_` is `-` in the name): its `Args` (a clap `Args` struct whose doc comment is the help) and
   `run(args, io) -> Flow`. `build.rs` writes the enum of each group from the file names (`src/cmd_scan.rs`), so no list is edited and a
@@ -377,7 +377,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   The record job (`./dev mutants record`) names every shard that measured nothing or only part (yielded, cancelled, over a cap, cut short) and
   the mutants over the landing cap as NOT MEASURED, with the base to dispatch again. A MISSED mutant is a
   `::warning::` naming the function and the mutation; timeouts, unviable mutants and a shard that ran out of time are counted apart and never a
-  pass. Report-only until its first green run (`MODE`, review 2026-12-11). Locally: `./dev mutants gate --base <rev>` (pin installed by hand).
+  pass. Report-only (`MODE`, no deadline, user decision 526). Locally: `./dev mutants gate --base <rev>` (pin installed by hand).
   Measured: docs/benchmarks.md.
 - Before committing, the gates of the affected projects, for example:
 
