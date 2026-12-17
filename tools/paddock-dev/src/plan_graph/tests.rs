@@ -348,10 +348,6 @@ fn the_escape_record_names_what_the_graph_runs_not_the_rule_tables() {
         ("tests", Some(vec!["nextest:x-core::it".to_string()]))
     );
     assert_eq!(x.os, vec![LINUX.to_string()]);
-    assert!(
-        x.covers(LINUX, "nextest:x-core::it") && !x.covers(LINUX, "nextest:x-core"),
-        "only the affected target"
-    );
     assert_eq!(sel["conformance"].runs, "all");
     // Control: a full selection records `all` with no target list.
     r.nodes.insert("app:x".into(), hit(Reach::Code, true, true));

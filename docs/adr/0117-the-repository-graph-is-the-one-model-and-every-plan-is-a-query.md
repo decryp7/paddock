@@ -34,6 +34,7 @@
   `c61339b9f` (`hostTests`, C155), `origin/feat/infra-only-smoke` = `29864b700` (the ADR 0113 amendment, docs only; its planner work
   stopped unbuilt), `origin/docs/ci-run-audit` = `365d15bb7` (the gap list G1 to G14, `docs/research/ci-run-audit-2026-11-23.md`
   section 3), `origin/fix/plan-actions-readme-not-global` = `3461629bd` (the README fix with its red-first test).
+- Amendment 2026-12-17: D12 (the escape monitor) is withdrawn (user decisions 549 and 567, in chat); the monitor, its register and `dev plan --escapes` are deleted. The plan record (§8, D13) stays for the plan's scope line (`ci_runs/verdict.rs`, `ci_runs/artifact.rs::scope_of_run`).
 
 ## Context: the class
 

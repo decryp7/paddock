@@ -237,7 +237,7 @@ pub fn record(
                 format!("{:#}\n", serde_json::json!({"sha": sha, "parents": parents})),
             ));
         }
-        // The run's artifacts (the escape monitor's `plan-record`): the list as the API answers it, each download's redirect and its zip
+        // The run's artifacts (the `plan-record`): the list as the API answers it, each download's redirect and its zip
         // as hex. A run with none, or a server that cannot say, records none: this is no failure of the recording.
         match http.get_json(&format!("{api}/runs/{id}/artifacts"), token) {
             Ok(mut list) => {

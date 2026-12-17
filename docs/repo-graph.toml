@@ -155,11 +155,6 @@ reaches = ["project:paddock-dev"]
 adds = true
 
 [[input]]
-name = "escape-register"
-files = ["docs/escape-register.toml"]
-reaches = ["project:paddock-dev"]
-
-[[input]]
 name = "generators-register"
 files = ["docs/generators.toml"]
 reaches = ["project:paddock-dev"]

@@ -44,7 +44,7 @@ pub struct Register {
 }
 
 /// The registers tools write, declared once. A path is the writer's own constant where there is one.
-pub const TOOL_WRITTEN: [Register; 7] = [
+pub const TOOL_WRITTEN: [Register; 6] = [
     Register {
         path: crate::registers::TEST_CACHE,
         writer: "`./dev ci test-cache shadow-run --write` (adds to [switch] green_runs)",
@@ -56,10 +56,6 @@ pub const TOOL_WRITTEN: [Register; 7] = [
     Register {
         path: crate::run_scope::REGISTER,
         writer: "`./dev ci scope-record` (a producer's first green scope run)",
-    },
-    Register {
-        path: crate::escape::register::FILE,
-        writer: "`./dev escape` (appends a nightly row)",
     },
     Register {
         path: crate::registers::LESSONS,
@@ -186,7 +182,7 @@ impl Check for C177 {
                 ),
                 (
                     "tools/a/tests/it/y.rs",
-                    "fn t() {\n    let p = repo_root().join(\"docs/escape-register.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n",
+                    "fn t() {\n    let p = repo_root().join(\"docs/ci-dispatch-guards.toml\");\n    let _ = std::fs::read_to_string(p);\n}\n",
                 ),
                 (
                     "crates/b/src/lib.rs",
@@ -262,7 +258,7 @@ mod tests {
 
     #[test]
     fn an_include_of_a_register_in_test_code_is_a_site_and_in_production_code_it_is_not() {
-        let t = "const A: &str = include_str!(\"../../docs/escape-register.toml\");\n";
+        let t = "const A: &str = include_str!(\"../../docs/ci-dispatch-guards.toml\");\n";
         assert_eq!(lines(t, true), vec![1]);
         assert!(lines(t, false).is_empty());
         let cfg = format!("pub fn f() {{}}\n#[cfg(test)]\nmod t {{\n    {t}}}\n");

@@ -135,10 +135,6 @@ pub fn command(args: &[String], root: Option<PathBuf>) -> Result<Report, CliErro
     if let Some(line) = crate::gates::edge::sparse_problem(&root) {
         return Err(CliError::failure(line));
     }
-    if args.first().is_some_and(|a| a == "--escapes") {
-        // The escape monitor of the nightly (ADR 0117 WP-9); its exit comes from `escape_ci::cmd::MODE.exit`.
-        return crate::escape_ci::cmd::report_of(crate::escape_ci::cmd::command(&root, &args[1..], &env));
-    }
     if args.first().is_some_and(|a| a == "--hash") {
         return hash(&root, args.get(1).map(String::as_str));
     }
@@ -392,7 +388,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
     )
     .map_err(fail)?;
     let legs = crate::plan_graph::narrow_app_legs(legs, &plan, &graph);
-    // The selection record of the escape monitor (ADR 0117 WP-9): what this run's plan runs; never fails the plan.
+    // The plan record (ADR 0117 D13): what this run's plan runs; never fails the plan.
     if plan_app.is_none() {
         let selected = crate::plan_graph::escape_selected(&plan, &legs, &crate::plan_ci::os_legs());
         let mut reach = |commit: &str| -> Result<(paddock_repo_graph::model::Reached, Vec<(String, String)>), String> {
@@ -759,11 +755,6 @@ fn workflow_text(root: &Path, file: &str) -> Option<String> {
 
 /// Reads a finished run of this repository and decides what of it reruns; its phases go to the log (standard error).
 pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64) -> Result<SincePlan, String> {
-    read_run(root, env, id, false)
-}
-
-/// [`read_since_run`]; with `running` a run still going is read (see [`crate::plan_since::since_run_with`]).
-pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, running: bool) -> Result<SincePlan, String> {
     let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN")
@@ -772,13 +763,7 @@ pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u6
         .unwrap_or_default();
     let mut http = CurlHttp;
     let mut runs = GiteaRuns::new(&mut http, &server, &repo, token);
-    crate::plan_since::since_run_with(
-        &mut runs,
-        id,
-        &|f| workflow_text(root, f),
-        &mut |l| crate::log_text::eline(l),
-        running,
-    )
+    crate::plan_since::since_run(&mut runs, id, &|f| workflow_text(root, f), &mut |l| crate::log_text::eline(l))
 }
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.
