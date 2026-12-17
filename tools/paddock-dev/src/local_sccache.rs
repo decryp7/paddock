@@ -3552,6 +3552,20 @@ mod tests {
         assert_eq!(compile_requests("nothing"), None);
     }
 
+    /// The limit itself (a mutation of its arithmetic was missed): 64 MiB, so a log a little under stays and one a little over moves.
+    #[test]
+    fn the_logs_limit_is_64_mib() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("sccache.log");
+        let sparse = |len: u64| std::fs::File::create(&log).unwrap().set_len(len).unwrap();
+        sparse(63 * 1024 * 1024);
+        rotate_log(&log, LOG_LIMIT);
+        assert!(log.exists(), "63 MiB stays");
+        sparse(65 * 1024 * 1024);
+        rotate_log(&log, LOG_LIMIT);
+        assert!(!log.exists() && d.path().join("sccache.log.1").exists(), "65 MiB moves aside");
+    }
+
     #[test]
     fn the_server_log_moves_aside_once_it_passes_its_limit() {
         let d = tempfile::tempdir().unwrap();
