@@ -4,8 +4,8 @@
 //! through [`save`], the one writer: the plan job writes it to a file ([`crate::ci_runs::artifact::FileSink`]) that ci.yml uploads as the
 //! run's artifact `plan-record`, kept [`RETENTION_DAYS`] days by the server. The verdict reader reads it back through the Actions API
 //! ([`crate::ci_runs::artifact::ArtifactStore`]) for the plan's scope line when the job's log is lost (`ci_runs/verdict.rs`). A missing or
-//! unreadable record is `Missing` or `Unreadable`, never a guess (ER-33). ci.yml stays read-only: nothing pushes a ref. The escape monitor
-//! that once judged these records was deleted (user decisions 549 and 567).
+//! unreadable record is `Missing` or `Unreadable`, never a guess (ER-33). ci.yml stays read-only: nothing pushes a ref.
+//! (The escape monitor that once judged these records was deleted: user decisions 549 and 567.)
 
 #[cfg(test)]
 mod tests;
@@ -121,7 +121,7 @@ pub enum Load {
     Unreadable(String),
 }
 
-/// Where the nightly reads records from (D13: no database).
+/// Where a record is read from (D13: no database): the Actions artifact of the run, through [`crate::ci_runs::artifact::ArtifactStore`].
 pub trait Store {
     /// The record of a commit.
     fn get(&self, commit: &str) -> Load;

@@ -65,8 +65,8 @@ pub type ReachOf<'a> = dyn FnMut(&str) -> Result<(paddock_repo_graph::model::Rea
 pub const RECORD_FILE_ENV: &str = "PLAN_RECORD_FILE";
 
 /// What `dev plan --ci` does after planning in a workflow run: writes the selection record (`selected`, what this run's plan runs) with
-/// the model's reach to `PLAN_RECORD_FILE`. Never fails the plan: a record that is not saved makes the nightly `not measured` for that
-/// commit, which says so (ER-27); the cause is a `::warning::`. `reach` gives the model's reach (the graph planner has it already).
+/// the model's reach to `PLAN_RECORD_FILE`. Never fails the plan: a record that is not saved is a `::warning::` naming the cause (ER-27);
+/// if the plan job's log is lost too, the run's scope cannot be read and is not measured. `reach` gives the model's reach (the graph planner has it already).
 pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reach: &mut ReachOf, log: &mut dyn FnMut(&str)) {
     // Only a workflow run saves a record: a local `dev plan --ci` (and the golden harness, which removes GITHUB_*) writes no file, and a
     // workflow that names no file (every one but ci.yml) keeps none.
@@ -113,7 +113,7 @@ pub fn save_ci(root: &Path, req: &Request, selected: BTreeMap<String, Sel>, reac
     match run() {
         Ok(c) => log(&format!("selection record saved for {}", &c[..c.len().min(9)])),
         Err(e) => log(&format!(
-            "::warning::the selection record of this plan was not saved ({e}); the next nightly counts this commit as not measured. Next: fix the cause above; nothing else is needed."
+            "::warning::the selection record of this plan was not saved ({e}); if this job's log is lost too, the run's scope cannot be read and is not measured. Next: fix the cause above; nothing else is needed."
         )),
     }
 }

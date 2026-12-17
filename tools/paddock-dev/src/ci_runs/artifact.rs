@@ -1,9 +1,9 @@
 // ci-runs-reader: the plan record's artifact: finds the ci.yml runs of a commit and reads their `plan-record` artifact; judges no run
 //! Where the selection records live (ADR 0117 amendment D13, user 2026-11-27): an Actions artifact of the plan job's own run, so ci.yml
 //! stays read-only (no job writes to the repository). The plan job writes the record to a file ([`FileSink`]) and its upload step
-//! publishes it as the artifact [`ARTIFACT_NAME`] with `retention-days` [`crate::escape::RETENTION_DAYS`]; the nightly finds the runs of a
-//! commit through the Actions API (the one [`Client`]) and reads the artifact ([`ArtifactStore`]). A missing, expired or unreadable
-//! record is `Missing` or `Unreadable`, which the judgement reports as not measured, never clean and never a guess (ER-33).
+//! publishes it as the artifact [`ARTIFACT_NAME`] with `retention-days` [`crate::escape::RETENTION_DAYS`]; the verdict reader reads the plan's
+//! scope line from it ([`scope_of_run`]) when the job's log is lost, through the Actions API (the one [`Client`]). A missing, expired or
+//! unreadable record is `Missing` or `Unreadable`, never clean and never a guess (ER-33).
 
 use crate::ci_runs::client::Client;
 use crate::escape::{Load, Record, Sink, Store, valid_commit};
@@ -37,7 +37,7 @@ impl Sink for FileSink {
     }
 }
 
-/// The nightly's reader: the records of the commits' ci.yml runs, through the Actions API with its own read token.
+/// The reader of the records of the commits' ci.yml runs, through the Actions API with its own read token.
 pub struct ArtifactStore<'a> {
     client: RefCell<Client<'a>>,
 }
@@ -70,7 +70,7 @@ impl<'a> ArtifactStore<'a> {
     }
 }
 
-/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`super::cmd::add_scope`]):
+/// The scope line (`plan scope: {json}`) that run `run`'s plan job saved in its `plan-record` artifact ([`crate::escape_ci::cmd::add_scope`]):
 /// `Ok(None)` when the run has no such artifact, or a record without the line (a run made before it was kept there). `Err` when the
 /// artifact cannot be read.
 pub fn scope_of_run(client: &mut Client, run: u64) -> Result<Option<String>, String> {

@@ -142,7 +142,7 @@ pub fn inactive(set: &ActiveApps, apps: &BTreeSet<String>, every: bool, also: &[
 }
 
 /// Takes the inactive apps out of a plan (`apps`, `kinds`, the graph's selection and `cargoOnly`) and lists them as the plan's
-/// `inactive`, so nothing downstream (the matrix, the declared scope, the escape monitor) plans them and the output names them. A plan
+/// `inactive`, so nothing downstream (the matrix, the declared scope) plans them and the output names them. A plan
 /// with none is left as it is.
 pub fn apply(plan: &mut Value, inactive: &BTreeSet<String>) {
     if inactive.is_empty() {
