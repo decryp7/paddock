@@ -165,6 +165,14 @@ fn passed_later(client: &mut Client, run: &RunInfo, name: &str, latest: &mut Opt
         .is_some_and(|jobs| jobs.iter().any(|j| j.name == name && j.outcome == JobOutcome::Passed)))
 }
 
+/// The notice for a job of an earlier attempt that a passed rerun settled (`what`: its shape in [`super::infra::rerun_accepts`]).
+fn rerun_note(run: &RunInfo, j: &TimedJob, attempt: u64, what: &str) -> String {
+    format!(
+        "run {}: job {:?}, attempt {attempt}: {what}; its rerun in attempt {} passed",
+        run.id, j.name, run.run_attempt
+    )
+}
+
 /// The failed jobs of the earlier attempts of a run (1 up to `run_attempt - 1`). A job that failed in an attempt but is a proven lost
 /// report ([`lost_report_proof`], read from that attempt's own log) is not a failure: one `::notice::` line names it. A failed job
 /// whose log cannot be read makes the answer unknown, never clean (ER-33).
@@ -192,23 +200,6 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         }
                         continue;
                     }
-                    // A job whose failure a rerun settles (a state mismatch, a stopped start check: one table in infra.rs) is accepted when
-                    // that job passed in the deciding attempt; otherwise the rules below decide, as before.
-                    if let Ok(l) = &log
-                        && let Some(what) = super::infra::rerun_accepts(j, l.as_deref())
-                    {
-                        match passed_later(client, run, &j.name, &mut latest) {
-                            Ok(true) => {
-                                accepted.push(format!(
-                                    "run {}: job {:?}, attempt {n}: {what}; its rerun in attempt {} passed",
-                                    run.id, j.name, run.run_attempt
-                                ));
-                                continue;
-                            }
-                            Ok(false) => {}
-                            Err(e) => return Earlier::Unknown(format!("attempt {n}: {what}; the deciding attempt cannot be read: {e}")),
-                        }
-                    }
                     let log = match &log {
                         Ok(l) => l.as_deref(),
                         Err(e) => match &steps {
@@ -228,8 +219,25 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         Some(Lost::Failing(why)) => return was(&format!(" ({why})")),
                         // Gitea's state disagreed with the job's log and no record proves it (user decision 388): the rerun of that job
                         // decides. It passed in the deciding attempt: accepted, named once.
-                        Some(Lost::NotMeasured(why)) => return Earlier::Unknown(format!("attempt {n}: {why}")),
-                        None => return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into()))),
+                        Some(Lost::NotMeasured(why)) => match passed_later(client, run, &j.name, &mut latest) {
+                            Ok(true) => match super::infra::rerun_accepts(j, log) {
+                                Some(what) => accepted.push(rerun_note(run, j, n, what)),
+                                None => return Earlier::Unknown(format!("attempt {n}: {why}")),
+                            },
+                            Ok(false) => return Earlier::Unknown(format!("attempt {n}: {why}")),
+                            Err(e) => return Earlier::Unknown(format!("attempt {n}: {why}; the deciding attempt cannot be read: {e}")),
+                        },
+                        // A job the start check stopped has a failed step and no record that says otherwise: the one table says which
+                        // shapes a passed rerun settles, and only the start check's is read here (a failing record above stays red).
+                        None => {
+                            if super::infra::rerun_accepts(j, log) == Some(super::infra::START_CHECK_WHAT)
+                                && let Ok(true) = passed_later(client, run, &j.name, &mut latest)
+                            {
+                                accepted.push(rerun_note(run, j, n, super::infra::START_CHECK_WHAT));
+                                continue;
+                            }
+                            return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into())));
+                        }
                     }
                 }
             }
@@ -356,6 +364,13 @@ fn read_mode_plain(client: &mut Client, run: &RunInfo, scope_decisive: bool) -> 
         Ok(None) => return same(Mode::Unknown("the plan job has no log".into()), jobs),
         Err(e) => return same(Mode::Unknown(format!("the plan job's log could not be read: {e}")), jobs),
     };
+    // A plan job the start check stopped declared no scope: say what stopped it, not "no scope line" (the one name, infra.rs).
+    if plan.outcome == JobOutcome::Failed && super::infra::start_check_failed(plan, Some(&log)) {
+        return same(
+            Mode::Unknown(format!("its plan job failed: {}", super::infra::START_CHECK_WHAT)),
+            jobs,
+        );
+    }
     let scope = scope_mode(run, &jobs, &log);
     // A scope line that cannot be read refuses a tag on either basis (final review P2-2): a tag rests only on a run whose declared
     // scope was read and covers every OS (ER-15).
@@ -1833,6 +1848,34 @@ mod tests {
             .map(|i| json!({"name": format!("step {i}"), "number": i, "conclusion": "failure", "started_at": at, "completed_at": at}))
             .collect();
         json!({"id": id, "name": "ui", "conclusion": "failure", "steps": steps})
+    }
+
+    #[test]
+    fn a_state_mismatch_shape_with_a_failing_record_stays_red_whatever_the_rerun_did() {
+        // The job's own record shows a failing step: the passed rerun hid a failure, so the table's shape alone never accepts it.
+        let mut f = rerun_of_ui(never_ran_job(11), None);
+        serve_record(&mut f, API, 7, &ui_record("success", &[("tests", "failure")]));
+        deciding(&mut f, json!({"id": 12, "name": "ui", "conclusion": "success", "steps": []}));
+        let v = ask(&mut f);
+        assert!(
+            matches!(&v, Verdict::Red { run: Some(5), reason } if reason.contains("rerun") && reason.contains("tests")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn a_plan_job_the_start_check_stopped_is_named_as_the_reason() {
+        let mut f = server(vec![main_push(5, "failure")], &[]);
+        let at = "2026-12-18T03:10:01Z";
+        let step = |n: &str, i: u64, c: &str| json!({"name": n, "number": i, "conclusion": c, "started_at": at, "completed_at": at});
+        f.json(
+            &format!("{API}/runs/5/jobs?limit=50&page=1"),
+            json!({"total_count": 1, "jobs": [{"id": 5005, "name": "plan (affected projects)", "conclusion": "failure",
+                "steps": [step("Set up job", 1, "success"), step("Start check", 2, "failure")]}]}),
+        );
+        f.log(5005, START_CHECK_LOG);
+        let v = ask(&mut f);
+        assert!(format!("{v:?}").contains(super::super::infra::START_CHECK_WHAT), "{v:?}");
     }
 
     /// A job the start check stopped: its own step failed, the later ones were skipped.

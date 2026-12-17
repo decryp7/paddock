@@ -311,11 +311,12 @@ pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
         })
 }
 
-/// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
-/// One table, read by the verdict reader's earlier attempts ([`rerun_accepts`]) and by [`classify`]'s names (ER-22).
-/// A shape of a failed job: its record and log say whether it is this one.
+/// A shape of a failed job: its steps and log say whether it is this one.
 type Shape = fn(&TimedJob, Option<&str>) -> bool;
 
+/// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
+/// One table, read by the verdict reader's earlier attempts through [`rerun_accepts`] (ER-22). A shape alone never accepts: the verdict
+/// reader reads the job's own record first, and a failing record stays red.
 const ACCEPTED_AFTER_RERUN: [(Shape, &str); 2] = [(state_mismatch, STATE_MISMATCH_WHAT), (start_check_failed, START_CHECK_WHAT)];
 
 /// What `job`'s failure is called when a passed rerun settles it ([`ACCEPTED_AFTER_RERUN`]), or `None`.
