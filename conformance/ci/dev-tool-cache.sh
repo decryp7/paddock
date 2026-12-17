@@ -38,7 +38,7 @@ out() { echo "$1=$2" >> "${GITHUB_OUTPUT:-/dev/null}"; echo "dev-tool-cache: $1=
 # it again: 172 to 225 s in the ui and tools jobs of runs 10412, 10431, 10443 and 10452 (the third instance of "a step finds ./dev by
 # another path than the one restored", after runs 9054 and 10233). A job that had the credential is trusted for its whole length; a job
 # that never had it records nothing and builds from source in every step, as before. kit.sh and setup-rust ask this command and none
-# decides itself (conformance/test/dev-tool-lookup.test.mjs counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
+# decides itself (conformance/test/kit.test.mjs, "a Linux job whose tool was restored", counts the builds of a simulated job). An explicit PADDOCK_DEV_DOWNLOAD=0
 # always wins.
 cmd_no_download() {
   [ "${PADDOCK_DEV_DOWNLOAD:-}" = 0 ] && return 0
