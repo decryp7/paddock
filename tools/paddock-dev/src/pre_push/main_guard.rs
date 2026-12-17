@@ -1,5 +1,5 @@
 //! The guard of pushes to `refs/heads/main` (user, 2026-11-28; ER-49, ER-33): a push to main lands only a commit that
-//! `ci landing-held` says may land (the complete green CI run plus the green slow rows on that exact commit), and only as a
+//! `ci landing-held` says may land (the complete green CI run on that exact commit, and rule 54 when it is due), and only as a
 //! fast-forward. It reads git's pre-push lines (`<local ref> <local sha> <remote ref> <remote sha>`, githooks(5), "pre-push")
 //! and asks [`super::known::Lookups::landing`], which is [`super::landing_held::landing_of`]: the one definition (ER-22).
 //! A delete of main is refused (a landing is the only change main takes); deletes of other refs and every other ref are left
@@ -34,9 +34,28 @@ fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, St
 }
 
 /// The refusal for the pushed lines in `stdin`, or `None` when no push to main is in them or every one may land. The exit is
-/// `Findings` for a refusal that is a fact (not a fast-forward, red CI, a failed slow row) and `NotMeasured` for one that is not
+/// `Findings` for a refusal that is a fact (not a fast-forward, red CI, another ref in the push) and `NotMeasured` for one that is not
 /// held or could not be read. One `::error::` line, with the cause and the next step.
 pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, String)> {
+    // Main goes alone (review P2-2, ER-33): the guard and the rows of a push to main judge main's commit only, so another ref in the same push
+    // would ride along unchecked.
+    let refs: Vec<&str> = stdin
+        .lines()
+        .filter_map(|l| {
+            Some(l.split_whitespace().collect::<Vec<_>>())
+                .filter(|f| f.len() == 4)
+                .map(|f| f[2])
+        })
+        .collect();
+    if refs.contains(&MAIN_REF) && refs.iter().any(|r| *r != MAIN_REF) {
+        return Some((
+            Exit::Findings,
+            format!(
+                "::error::pre-push: refused: this push carries {MAIN_REF} and another ref ({}); main is pushed alone, because only main's commit is judged. Next step: git push origin <sha>:main, then push the other ref in its own push.",
+                refs.iter().filter(|r| **r != MAIN_REF).copied().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
     for line in stdin.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
         if f.is_empty() {
@@ -111,7 +130,7 @@ mod tests {
     use crate::git::git_text;
     use std::path::PathBuf;
 
-    /// The landing answer of a fake CI and slow record; nothing else is looked up.
+    /// The landing answer of a fake CI (and rule 54); nothing else is looked up.
     struct Fake(Landing);
     impl Lookups for Fake {
         fn ls_remote(&self, _: &str) -> Option<String> {
@@ -228,6 +247,20 @@ mod tests {
         assert!(text.contains("GITEA_TOKEN is not set"), "{text}");
     }
 
+    /// Review P2-2: a push of main beside another ref is refused with the next step, even when main's commit may land.
+    #[test]
+    fn main_goes_alone() {
+        let (_d, r, one, two, _) = repo();
+        let l = Fake(Landing::Landable);
+        let main = line("refs/heads/x", &two, MAIN_REF, &one);
+        let both = format!("{main}{}", line("refs/heads/y", &two, "refs/heads/y", &zero()));
+        let (exit, text) = check(&r, &both, &l).expect("refused");
+        assert_eq!(exit, Exit::Findings);
+        assert!(text.contains("refs/heads/y") && text.contains("Next step"), "{text}");
+        // The control: main alone passes with the same landing.
+        assert_eq!(check(&r, &main, &l), None);
+    }
+
     #[test]
     fn a_new_main_needs_a_landing_too() {
         let (_d, r, _one, two, _) = repo();
@@ -275,6 +308,7 @@ mod tests {
         let (_d, r, one, two, _) = repo();
         let l = line("refs/heads/a", &two, "refs/heads/feat/a", &zero()) + &line("refs/heads/b", &two, MAIN_REF, &one);
         assert!(check(&r, &l, &Fake(Landing::NotHeld("x".into()))).is_some());
-        assert_eq!(check(&r, &l, &Fake(Landing::Landable)), None);
+        // Main goes alone (`main_goes_alone`): even a landable main is refused beside another ref.
+        assert_eq!(check(&r, &l, &Fake(Landing::Landable)).map(|(e, _)| e), Some(Exit::Findings));
     }
 }

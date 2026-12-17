@@ -126,6 +126,11 @@ fn read_record(root: &Path, state: &Path, sha: &str, base: &str) -> Result<Evide
     Ok(Evidence::Record { id, outcome })
 }
 
+/// Whether `sha` has a valid pass record (the push gate passed on it): evidence a later push may be measured from.
+pub fn has_record(root: &Path, state: &Path, sha: &str) -> bool {
+    read_one(root, state, sha).is_some()
+}
+
 /// One record, adopted: its id, outcome and base commit.
 fn read_one(root: &Path, state: &Path, sha: &str) -> Option<(String, Outcome, String)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(record_path(state, sha)).ok()?).ok()?;

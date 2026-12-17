@@ -610,8 +610,12 @@ fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result
     {
         match job_record::finished(client, run.id, attempt, j) {
             job_record::Finish::Finished(Some(note)) => notice(&note),
-            job_record::Finish::Finished(None) | job_record::Finish::NoLog(_) => {}
-            job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => return Err(GradedResult::NotMeasured(why)),
+            job_record::Finish::Finished(None) => {}
+            // The CI verdict is nearly the only evidence a landing has (decision 550): a job the server marks success with neither a log nor a
+            // result record shows nothing of what ran (review P2-1, ER-33).
+            job_record::Finish::NoLog(why) | job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => {
+                return Err(GradedResult::NotMeasured(why));
+            }
             job_record::Finish::Failing(why) => return Err(GradedResult::Red(why)),
         }
     }

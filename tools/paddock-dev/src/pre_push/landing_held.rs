@@ -1,34 +1,47 @@
-//! `ci landing-held`: the command that joins the CI verdict with the local slow rows ([`super::train_split`]). It lives with the push gate
-//! (gates layer) because it needs both: the verdict reader of `ci_runs` and the slow record this gate writes.
+//! `ci landing-held`: the command that answers "may this commit land": the complete green CI run on that exact commit (user decision 550),
+//! plus rule 54 and the nightly hold when they apply. It lives with the push gate (gates layer) because the push to main reads it.
 
-use super::train_split::{Ci, Landing, SlowState, landing_with, read};
+use super::train_split::{Ci, Landing, landing_with};
 use crate::ci_runs::nightly_hold::Hold;
 use crate::ci_runs::{SERVER, dispatch_guards, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
 
-/// The one answer to "may `sha` land": the CI half ([`landing_verdict`]) joined with the slow-row record of `root`'s state folder
-/// ([`landing`]). `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
+/// The one answer to "may `sha` land": the CI verdict ([`landing_verdict`]) with rule 54 and the nightly hold. `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
 pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> Landing {
-    let mut tested = std::collections::BTreeSet::new();
-    let ci = match landing_verdict(server, repo, workflow, sha, root) {
-        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
-            // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
-            tested = crate::ci_runs::tested_apps(server, repo, workflow, run);
-            Ci::Green
-        }
-        verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
-        verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
-    };
-    let slow: SlowState = read(&crate::git::state_dir(root), sha);
-    // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
-    let landing = landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha, &tested));
+    let verdict = landing_verdict(server, repo, workflow, sha, root);
+    let landing = landing_from(
+        verdict,
+        &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
+        &|tested| crate::ci_runs::rule54::landing_state(root, sha, tested),
+    );
     // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
     let register = std::fs::read_to_string(root.join(crate::registers::DISPATCH_GUARDS)).map_err(|e| e.to_string());
     let mode = dispatch_guards::mode_of(register.as_deref().map_err(String::as_str), dispatch_guards::Guard::RedNightly);
     with_nightly(landing, &hold, &mode, &mut |l| eprintln!("{l}"))
+}
+
+/// The CI verdict and rule 54 joined into a landing, with what reads the server and the repository given (so a test can hold each side):
+/// red refuses, anything not measured is not held, and green lands only when rule 54 says it applies and holds, or does not apply.
+pub fn landing_from(
+    v: verdict::Verdict,
+    tested_apps: &dyn Fn(u64) -> std::collections::BTreeSet<String>,
+    rule54: &dyn Fn(&std::collections::BTreeSet<String>) -> crate::ci_runs::rule54::record::Rule54State,
+) -> Landing {
+    let mut tested = std::collections::BTreeSet::new();
+    let ci = match v {
+        verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => {
+            // The counting run tested the apps the train reaches (user decision 382): an installer-only rule 54 run of them is held.
+            tested = tested_apps(run);
+            Ci::Green
+        }
+        verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
+        verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
+    };
+    // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
+    landing_with(&ci, &rule54(&tested))
 }
 
 /// The landing with the nightly hold applied (user decision 359). Report-only (ER-41): a hold that is not clear is one `::warning::` line
@@ -72,9 +85,8 @@ pub struct LandingHeldArgs {
     server: String,
 }
 
-/// `ci landing-held`: ER-49's landing needs BOTH the complete green CI run ([`verdict::verdict_landing_at`]) and the green local slow rows
-/// (`./dev check --pre-push --member-gate --set slow`, [`super::train_split`]) on the same commit. Exit 0 landable, 5 refused
-/// (CI red or a slow row failed), 6 not held (anything unfinished, missing or unread: never a pass, ER-33).
+/// `ci landing-held`: ER-49's landing needs the complete green CI run ([`verdict::verdict_landing_at`]) on the same commit. Exit 0
+/// landable, 5 refused (CI red), 6 not held (anything unfinished, missing or unread: never a pass, ER-33).
 pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
     if a.sha.len() != 40 || !a.sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("--sha {:?} is not a full 40-hex commit id.", a.sha))
@@ -87,7 +99,7 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
         Landing::Landable => (
             Exit::Ok,
             format!(
-                "{} may land: the complete green CI run, the green slow rows, (when it applies) rule 54 and the nightly hold hold on it",
+                "{} may land: the complete green CI run, (when it applies) rule 54 and the nightly hold hold on it",
                 a.sha
             ),
         ),
@@ -100,7 +112,53 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ci_runs::rule54::record::Rule54State;
     use dispatch_guards::Mode;
+    use std::collections::BTreeSet;
+
+    /// Review (decision 550): the verdict of CI is nearly the only evidence a landing has, so each way it can fail is pinned: mapping a
+    /// red, a not-measured verdict or a missing rule 54 to a landing turns one of these red.
+    #[test]
+    fn a_landing_is_green_ci_and_rule_54_and_nothing_less() {
+        let no_apps = |_: u64| BTreeSet::new();
+        let applies = |s: Rule54State| move |_: &BTreeSet<String>| s.clone();
+        let green = || verdict::Verdict::Green { run: 7 };
+        let (not_applicable, missing) = (
+            applies(Rule54State::NotApplicable),
+            applies(Rule54State::NotHeld("no record".into())),
+        );
+        assert_eq!(landing_from(green(), &no_apps, &not_applicable), Landing::Landable);
+        let fix = verdict::Verdict::GreenWithFixItems { run: 7, items: Vec::new() };
+        assert_eq!(
+            landing_from(fix, &no_apps, &not_applicable),
+            Landing::Landable,
+            "FLAKY in untouched code lands"
+        );
+        let red = verdict::Verdict::Red {
+            run: Some(7),
+            reason: "job x failed".into(),
+        };
+        assert!(matches!(landing_from(red, &no_apps, &not_applicable), Landing::Refused(w) if w.contains("job x failed")));
+        for v in [
+            verdict::Verdict::NotMeasured("the run is cancelled".into()),
+            verdict::Verdict::Red {
+                run: None,
+                reason: "partial".into(),
+            },
+        ] {
+            assert!(
+                !matches!(landing_from(v, &no_apps, &not_applicable), Landing::Landable),
+                "never landable"
+            );
+        }
+        assert!(matches!(
+            landing_from(verdict::Verdict::NotMeasured("x".into()), &no_apps, &not_applicable),
+            Landing::NotHeld(_)
+        ));
+        assert!(matches!(landing_from(green(), &no_apps, &missing), Landing::NotHeld(w) if w == "no record"));
+        let red54 = applies(Rule54State::Failed(vec!["shell-demo".into()]));
+        assert!(matches!(landing_from(green(), &no_apps, &red54), Landing::Refused(w) if w.contains("shell-demo")));
+    }
 
     fn held() -> Hold {
         Hold::Held {

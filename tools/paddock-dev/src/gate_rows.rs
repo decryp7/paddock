@@ -56,8 +56,13 @@ pub struct RowKind {
     pub name: &'static str,
     /// The row is planned once per Cargo workspace (`clippy crates`); the bare name may also stand for the skip of all of them.
     pub per_workspace: bool,
-    /// A slow row (`--set slow`: the host tests): run beside CI, left out of `--set fast`, and left to the train by a scratch push.
+    /// A slow row (`--set slow`: the host tests): left out of `--set fast` and of a developer's push, because CI runs the same tests on
+    /// the same commit. Only where the row has a [`CiHome`] ([`is_slow`]); a row CI does not run is never slow.
     pub slow: bool,
+    /// A push to `main` runs this row when it is due, because CI does not run it for the reach (decision 550): `text-audits` (CI plans nothing
+    /// of an inactive app), `goldens` (CI runs only some generators) and `member-audits` (CI runs them only when it plans paddock-dev; the
+    /// push drops it then, `push_shape::skip_for_main`). A `tests` row with no [`CiHome`] counts too ([`runs_at_main_push`]).
+    pub main_push: bool,
     /// A row besides the slow ones that a push to a scratch ref (`sync/*`, `trial/sync/*`) leaves to the train's member gate.
     pub scratch_skipped: bool,
     /// What its reuse key reads (fixed repository-wide rows only).
@@ -90,6 +95,7 @@ const fn fixed(name: &'static str) -> RowKind {
         per_workspace: false,
         slow: false,
         scratch_skipped: false,
+        main_push: false,
         reads: Reads::Nothing,
         sync: Sync::No,
         join: false,
@@ -147,6 +153,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         sync: Sync::Present,
+        main_push: true,
         ..fixed("goldens")
     },
     RowKind {
@@ -157,6 +164,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         inactive: Inactive::Runs,
         static_first: true,
+        main_push: true,
         ..per_workspace("lockfile")
     },
     RowKind {
@@ -164,12 +172,15 @@ pub const ROWS: &[RowKind] = &[
         remote: Remote::Split,
         ..per_workspace("tests")
     },
+    // The four rows below run at a push to main too: CI runs none of them (decision 550, review); 0.1 to 0.5 s each.
     RowKind {
         static_first: true,
+        main_push: true,
         ..fixed("commit-lint")
     },
     RowKind {
         static_first: true,
+        main_push: true,
         ..fixed("port-claims")
     },
     // Decision 400: C175 and C178 and the declaration table's order, read together, first in the plan and in seconds.
@@ -179,9 +190,11 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("registrations")
     },
     // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
+    // Not slow (branch perf/land-on-ci-verdict): CI plans nothing of an inactive app, so the row has no CI home and stays required locally.
     RowKind {
         inactive: Inactive::Runs,
-        slow: true,
+        scratch_skipped: true,
+        main_push: true,
         remote: Remote::Split,
         ..per_workspace("text-audits")
     },
@@ -189,7 +202,10 @@ pub const ROWS: &[RowKind] = &[
         reads: Reads::Tree,
         ..fixed("conformance-tests")
     },
-    fixed("dyno-wire-fixtures"),
+    RowKind {
+        main_push: true,
+        ..fixed("dyno-wire-fixtures")
+    },
     fixed("job-model"),
     RowKind {
         static_first: true,
@@ -197,10 +213,14 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         scratch_skipped: true,
+        main_push: true,
         reads: Reads::Base,
         ..fixed("member-audits")
     },
-    fixed("merged-revert-intake"),
+    RowKind {
+        main_push: true,
+        ..fixed("merged-revert-intake")
+    },
     // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
     RowKind {
         advisory_at_push: true,
@@ -216,6 +236,53 @@ pub const ROWS: &[RowKind] = &[
         ..fixed("pitwall-scripts")
     },
 ];
+
+/// The CI job and step that run the same tests as a slow row for the same reach: the one reason a row may leave the required local set
+/// (`--set fast`; ER-33). A row of a kind marked `slow` with no home for its workspace stays required locally. The jobs and steps are read
+/// from `.gitea/workflows/ci.yml` by a test (`tests/it/gate_rows_in_ci.rs`), so a renamed step turns it red.
+#[derive(Debug, Clone, Copy)]
+pub struct CiHome {
+    /// The row kind (`tests`).
+    pub kind: &'static str,
+    /// The workspace the home covers: whole, or a folder prefix ending in `/`.
+    pub workspace: &'static str,
+    /// The job's key in ci.yml.
+    pub job: &'static str,
+    /// The step's `name:` or its `uses:` in that job.
+    pub step: &'static str,
+}
+
+/// The homes. `tests tools/throttle` has none: ci.yml's `quick` job runs its tests on Linux only, and `tests/it/places.rs` has a macOS
+/// branch no CI job runs (branch `ci/change-and-apps-jobs` gives it a home).
+pub const CI_HOMES: &[CiHome] = &[
+    CiHome {
+        kind: "tests",
+        workspace: "crates",
+        job: "crate",
+        step: "Tests (workspace, every feature)",
+    },
+    CiHome {
+        kind: "tests",
+        workspace: "tools/paddock-dev",
+        job: "paddock-dev",
+        step: "Tests",
+    },
+    // The apps are inactive today (docs/ci-active-apps.toml), so the local row is skipped too; an active app's tests are its app job's.
+    CiHome {
+        kind: "tests",
+        workspace: "apps/",
+        job: "app",
+        step: "./.gitea/actions/app-gates",
+    },
+];
+
+/// The home of the row `id` (`<kind> <workspace>`), if CI runs the same tests for it.
+pub fn ci_home(id: &str) -> Option<&'static CiHome> {
+    let (kind, ws) = id.split_once(' ')?;
+    CI_HOMES
+        .iter()
+        .find(|h| h.kind == kind && (h.workspace == ws || (h.workspace.ends_with('/') && ws.starts_with(h.workspace))))
+}
 
 /// The kind of the row `id`: a fixed row by its whole id, a per-workspace row by `<name>` or `<name> <workspace>`.
 pub fn kind_of(id: &str) -> Option<&'static RowKind> {
@@ -241,14 +308,22 @@ pub fn kind_names() -> Vec<&'static str> {
     ROWS.iter().map(|k| k.name).collect()
 }
 
-/// Whether the row `id` is a slow row: the host tests of the member gate, `tests` and `tests <workspace>`.
+/// Whether the row `id` is a slow row: the host tests CI runs on the same commit, `tests` and `tests <workspace>` with a [`CiHome`]. A row
+/// of a slow kind that CI does not run for its workspace is not slow: it is required locally.
 pub fn is_slow(id: &str) -> bool {
-    kind_of(id).is_some_and(|k| k.slow)
+    kind_of(id).is_some_and(|k| k.slow && (id == k.name || ci_home(id).is_some()))
 }
 
 /// Whether a push to a scratch ref leaves the row `id` to the train's member gate: the slow rows and the rows marked `scratch_skipped`.
 pub fn scratch_leaves(id: &str) -> bool {
-    kind_of(id).is_some_and(|k| k.slow || k.scratch_skipped)
+    is_slow(id) || kind_of(id).is_some_and(|k| k.scratch_skipped)
+}
+
+/// Whether a push to `main` runs the row `id` when it is due: a row CI does not run for its reach (decision 550, review P1-3): the kinds
+/// marked `main_push`, and a `tests <ws>` row of a workspace with no [`CiHome`] (`tools/throttle`). Every other row ran on the branch and
+/// the train and is CI's on the landing commit.
+pub fn runs_at_main_push(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.main_push || (k.slow && id != k.name && ci_home(id).is_none()))
 }
 
 /// Whether the row `id` is a cheap static row that decides before any heavy row starts ([`RowKind::static_first`]).
@@ -355,9 +430,14 @@ mod tests {
 
     #[test]
     fn the_slow_and_scratch_views_are_what_they_were() {
-        for id in ["tests", "tests crates", "tests apps/dyno", "text-audits apps/pitwall"] {
+        for id in ["tests", "tests crates", "tests apps/dyno"] {
             assert!(is_slow(id) && scratch_leaves(id), "{id}");
         }
+        // CI runs nothing for these, so they are required locally (`tests/it/gate_rows_in_ci.rs`), though a scratch push leaves them out.
+        for id in ["tests tools/throttle", "text-audits apps/pitwall"] {
+            assert!(!is_slow(id), "{id}");
+        }
+        assert!(scratch_leaves("text-audits apps/pitwall") && !scratch_leaves("tests tools/throttle"));
         assert!(!is_slow("overlap-tests crates") && !is_slow("member-audits"));
         assert!(scratch_leaves("member-audits"));
         for id in [
@@ -369,6 +449,34 @@ mod tests {
             "lockfile crates",
         ] {
             assert!(!scratch_leaves(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_push_to_main_runs_exactly_the_rows_ci_does_not_run_for_their_reach() {
+        for id in [
+            "text-audits apps/pitwall",
+            "goldens",
+            "member-audits",
+            "tests tools/throttle",
+            "dyno-wire-fixtures",
+            "lockfile crates",
+            "commit-lint",
+            "port-claims",
+            "merged-revert-intake",
+        ] {
+            assert!(runs_at_main_push(id), "{id}");
+        }
+        for id in [
+            "tests crates",
+            "tests tools/paddock-dev",
+            "fmt crates",
+            "clippy crates",
+            "conformance",
+            "conformance-tests",
+            "gates-register",
+        ] {
+            assert!(!runs_at_main_push(id), "{id}");
         }
     }
 

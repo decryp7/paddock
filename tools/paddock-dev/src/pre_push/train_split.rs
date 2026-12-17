@@ -1,11 +1,10 @@
-//! The train's ER-53 split: the FAST rows run locally first, CI is dispatched, and the SLOW rows (the macOS host tests, `tests <ws>`)
-//! run beside it; a slow failure cancels the run (`./dev ci cancel <run-id>`), and a landing (ER-49) needs BOTH the complete green CI
-//! run and the green slow rows on the same commit (user, 2026-11-26: Linux tests are CI's Linux jobs, no container runs on this Mac).
+//! The train's ER-53 split: the FAST rows run locally first and CI is dispatched; the SLOW rows (the host tests CI runs, `tests <ws>`) can
+//! still run by hand (`--set slow`), and a slow failure cancels a run (`./dev ci cancel <run-id>`). A landing (ER-49) needs the complete
+//! green CI run on the same commit alone (user decision 550; before it, also a green slow-row record of this Mac).
 //!
 //! - [`RowSet`] picks the rows of `./dev check --pre-push --set fast|slow|all`.
-//! - A slow run writes a [`SlowRecord`] for the commit it checked: first unfinished, then finished with each row's verdict. A record
-//!   that is missing, unfinished, for another commit or holds a row that was not measured is "not held" (ER-33), never a pass.
-//! - [`landing`] is the one place that combines the CI verdict with the [`SlowState`].
+//! - A slow run still writes a [`SlowRecord`] for the commit it checked (for a person and the member gate; a landing does not read it).
+//! - [`landing`] is the one place that turns the CI verdict into a landing; [`landing_with`] adds rule 54.
 //!
 //! Pure over its inputs; the record's folder is passed in.
 
@@ -50,34 +49,6 @@ pub fn select(planned: Vec<Planned>, set: RowSet) -> Vec<Planned> {
 }
 
 pub use crate::ci_runs::slow_record::{SlowState, held_rows, passed_rows, read, record_path, start, state_of, write};
-
-/// One step of the train's flow, in order (the commands to run for the commit `sha` of the train branch, `dispatch` being the full
-/// `./dev ci dispatch` line the integrator uses, which prints the `run <id>` handle the later steps name).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Step {
-    /// What the step is.
-    pub what: &'static str,
-    /// The command line.
-    pub command: String,
-}
-
-/// The ER-53 flow: the fast rows locally, THEN the CI dispatch, the slow rows beside it (a slow failure cancels the run), and last the
-/// landing check, which needs both halves. `run_id` is the handle the dispatch printed (`run <id>`), known only after step 2.
-pub fn train_flow(dispatch: &str, run_id: &str) -> Vec<Step> {
-    let step = |what, command: String| Step { what, command };
-    vec![
-        step(
-            "fast rows, locally",
-            "./dev check --pre-push --member-gate --priority train --set fast".into(),
-        ),
-        step("dispatch CI (prints `run <id>`)", dispatch.to_string()),
-        step(
-            "slow rows beside CI; a failure cancels the run",
-            format!("./dev check --pre-push --member-gate --priority train --set slow --cancel-ci-run {run_id}"),
-        ),
-        step("landing needs both halves", "./dev ci landing-held --sha <sha>".into()),
-    ]
-}
 
 /// The verdict word stored for a row.
 fn word(row: &Row) -> &'static str {
@@ -133,7 +104,7 @@ pub enum Ci {
 /// Whether the commit may land (ER-49).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Landing {
-    /// The complete green CI run AND the green slow rows, on the same commit.
+    /// The complete green CI run on the commit (and rule 54 when it is due).
     Landable,
     /// Something failed (why): fix it.
     Refused(String),
@@ -141,27 +112,21 @@ pub enum Landing {
     NotHeld(String),
 }
 
-/// The one rule: both the CI verdict and the slow rows must hold. A failure on either side refuses; otherwise anything unfinished or
-/// unread is "not held".
-pub fn landing(ci: &Ci, slow: &SlowState) -> Landing {
-    if let Ci::Red(why) = ci {
-        return Landing::Refused(format!("CI is not green: {why}"));
-    }
-    if let SlowState::Failed(ids) = slow {
-        return Landing::Refused(format!("the local slow rows failed: {}", ids.join(", ")));
-    }
-    match (ci, slow) {
-        (Ci::Green, SlowState::Green) => Landing::Landable,
-        (Ci::NotMeasured(why), _) => Landing::NotHeld(format!("CI: {why}")),
-        (_, SlowState::NotHeld(why)) => Landing::NotHeld(why.clone()),
-        _ => Landing::NotHeld("unreachable combination".into()),
+/// The CI verdict as a landing: a landing is judged by the complete green CI run on that exact commit alone (user decision 550); the
+/// local slow-row record is no longer read, because CI runs the host tests (`gate_rows::CI_HOMES`) and a row CI does not run stays in
+/// the fast set. Red refuses; anything unfinished or unread is "not held".
+pub fn landing(ci: &Ci) -> Landing {
+    match ci {
+        Ci::Red(why) => Landing::Refused(format!("CI is not green: {why}")),
+        Ci::NotMeasured(why) => Landing::NotHeld(format!("CI: {why}")),
+        Ci::Green => Landing::Landable,
     }
 }
 
 /// [`landing`] and rule 54 (user decision 271): when rule 54 applies to the train, its run must be green or accepted on the same commit. A
 /// red rule 54 refuses; a missing, unfinished or uncovered one is "not held"; a train it does not apply to is as [`landing`] says.
-pub fn landing_with(ci: &Ci, slow: &SlowState, rule54: &Rule54State) -> Landing {
-    let base = landing(ci, slow);
+pub fn landing_with(ci: &Ci, rule54: &Rule54State) -> Landing {
+    let base = landing(ci);
     match (&base, rule54) {
         (Landing::Refused(_), _) => base,
         (_, Rule54State::Failed(apps)) => Landing::Refused(format!("rule 54 is red: {}", apps.join(", "))),
@@ -227,31 +192,6 @@ mod tests {
         assert_eq!(ids(RowSet::All).len(), 6);
     }
 
-    /// Fast first, then the dispatch, then the slow rows beside it, and the landing check last; the cancel names the dispatch's run id.
-    #[test]
-    fn the_train_flow_runs_the_fast_rows_then_dispatches_then_the_slow_rows_then_checks_the_landing() {
-        let flow = train_flow("./dev ci dispatch ci.yml --ref train/x --max 40m", "9071");
-        let at = |needle: &str| {
-            flow.iter()
-                .position(|s| s.command.contains(needle))
-                .unwrap_or_else(|| panic!("{needle} missing: {flow:?}"))
-        };
-        assert!(
-            at("--set fast") < at("ci dispatch") && at("ci dispatch") < at("--set slow") && at("--set slow") < at("landing-held"),
-            "{flow:?}"
-        );
-        assert!(
-            flow[2].command.contains("--cancel-ci-run 9071"),
-            "the slow step names the run it may cancel"
-        );
-        assert!(
-            !flow
-                .iter()
-                .any(|s| s.command.contains("docker") || s.command.contains("linux-container")),
-            "no container on this Mac"
-        );
-    }
-
     #[test]
     fn a_slow_run_is_not_held_until_it_finished_on_the_same_commit() {
         let d = tempfile::tempdir().unwrap();
@@ -291,32 +231,13 @@ mod tests {
         assert_eq!(state_of(&text("passed"), "a"), SlowState::Green);
     }
 
-    /// Landing needs both halves on the same commit; an unfinished slow row is "not held", never a pass (ER-33).
+    /// A landing is the CI verdict alone: green lands, red refuses, anything unfinished or unread is "not held" (ER-33). A local slow-row
+    /// record is not an input (positive control: `landing` takes none).
     #[test]
-    fn landing_needs_both_the_green_ci_run_and_the_green_slow_rows() {
-        let unfinished = SlowState::NotHeld("not finished".into());
-        assert_eq!(landing(&Ci::Green, &SlowState::Green), Landing::Landable);
-        assert!(
-            matches!(landing(&Ci::Green, &unfinished), Landing::NotHeld(_)),
-            "CI green, slow rows unfinished"
-        );
-        assert!(matches!(
-            landing(&Ci::NotMeasured("cancelled".into()), &SlowState::Green),
-            Landing::NotHeld(_)
-        ));
-        assert!(matches!(landing(&Ci::Red("x".into()), &SlowState::Green), Landing::Refused(_)));
-        assert!(matches!(
-            landing(&Ci::Green, &SlowState::Failed(vec!["tests crates".into()])),
-            Landing::Refused(_)
-        ));
-        assert!(
-            matches!(
-                landing(&Ci::NotMeasured("running".into()), &SlowState::Failed(vec!["t".into()])),
-                Landing::Refused(_)
-            ),
-            "a failure refuses even while CI runs"
-        );
-        assert!(matches!(landing(&Ci::Red("x".into()), &unfinished), Landing::Refused(_)));
+    fn landing_is_the_ci_verdict_alone() {
+        assert_eq!(landing(&Ci::Green), Landing::Landable);
+        assert!(matches!(landing(&Ci::NotMeasured("cancelled".into())), Landing::NotHeld(_)));
+        assert!(matches!(landing(&Ci::Red("x".into())), Landing::Refused(_)));
     }
 
     /// A slow failure cancels the run at once, by its handle, exactly once; a pass or a fast failure never does.
@@ -371,25 +292,23 @@ mod tests {
     }
 
     #[test]
-    fn rule_54_red_or_missing_stops_a_landing_that_ci_and_the_slow_rows_allow() {
-        let (ci, slow) = (Ci::Green, SlowState::Green);
-        assert_eq!(landing_with(&ci, &slow, &Rule54State::Green), Landing::Landable);
+    fn rule_54_red_or_missing_stops_a_landing_that_ci_allows() {
+        let ci = Ci::Green;
+        assert_eq!(landing_with(&ci, &Rule54State::Green), Landing::Landable);
         assert_eq!(
-            landing_with(&ci, &slow, &Rule54State::NotApplicable),
+            landing_with(&ci, &Rule54State::NotApplicable),
             Landing::Landable,
             "a train it does not reach"
         );
-        assert!(
-            matches!(landing_with(&ci, &slow, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew"))
-        );
-        assert!(matches!(landing_with(&ci, &slow, &Rule54State::NotHeld("no record".into())), Landing::NotHeld(w) if w == "no record"));
+        assert!(matches!(landing_with(&ci, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew")));
+        assert!(matches!(landing_with(&ci, &Rule54State::NotHeld("no record".into())), Landing::NotHeld(w) if w == "no record"));
         // Red rule 54 refuses even while CI is still running; a refusal of CI stays a refusal.
         assert!(matches!(
-            landing_with(&Ci::NotMeasured("running".into()), &slow, &Rule54State::Failed(vec!["a".into()])),
+            landing_with(&Ci::NotMeasured("running".into()), &Rule54State::Failed(vec!["a".into()])),
             Landing::Refused(_)
         ));
         assert!(matches!(
-            landing_with(&Ci::Red("x".into()), &slow, &Rule54State::Green),
+            landing_with(&Ci::Red("x".into()), &Rule54State::Green),
             Landing::Refused(_)
         ));
     }

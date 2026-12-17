@@ -291,8 +291,50 @@ fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
     assert_eq!(other.exit, Exit::Ok, "{}", other.text);
     l.landing = Landing::Landable;
     let rep = run(&l, &to_main);
-    assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
-    assert_eq!(rep.data["verdict"], "known_commit");
+    // A landable main push is never the known commit: its due rows are planned (review of e5dcdd9237).
+    assert_ne!(rep.data["verdict"], "known_commit", "{}", rep.text);
+}
+
+/// The known-commit shortcut skipped every row of a train tip that is on origin with a green CI run (the commit has a pass record, the
+/// remote lists it, CI is green): `text-audits`, `goldens`, the throttle tests and the rows CI never runs were never planned. A landable
+/// main push plans them: commit-lint ran, and `goldens`, which this fixture cannot read, is named not measured, so the push is refused.
+/// The control: the same commit pushed to a branch IS the known commit.
+#[test]
+fn a_landable_main_push_of_a_known_train_tip_still_runs_its_due_rows() {
+    let (_d, r, one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let listing = format!("{two}\trefs/heads/train/t\n");
+    let mut l = fake(Some(&listing), Ok(1));
+    l.landing = Landing::Landable;
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let gates = standin_dev();
+    let main = command_in(
+        &a,
+        &r,
+        &format!("refs/heads/x {two} refs/heads/main {one}\n"),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&gates),
+    )
+    .unwrap();
+    assert_ne!(main.data["verdict"], "known_commit", "{}", main.text);
+    let rows = main.data["gates"].as_array().expect("the rows of the run");
+    let verdict = |id: &str| rows.iter().find(|g| g["id"] == id).map(|g| g["verdict"].clone());
+    assert_eq!(verdict("commit-lint"), Some(serde_json::json!("passed")), "{}", main.text);
+    assert_ne!(main.exit, Exit::Ok, "goldens is due and not measured here: {}", main.text);
+    let branch = command_in(
+        &a,
+        &r,
+        &push_line(&two),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&standin_dev()),
+    )
+    .unwrap();
+    assert_eq!(branch.data["verdict"], "known_commit", "positive control: {}", branch.text);
 }
 
 /// ADR 0089 amendment (rows 3 and 7): the known commit is an outcome that names the commit and tree it stands on, exits 0 and
@@ -571,19 +613,15 @@ fn a_scratch_push_runs_only_the_fast_rows_and_a_branch_push_the_slow_ones_too() 
     }
 }
 
-/// Decision 323 (2026-12-08): a developer's push runs no slow row in the push itself and says so; the control is the same commit pushed
-/// as a tag (the full gate), which says nothing of a detached run. This fixture's push is never green (it has no node_modules), so
-/// no run starts here: the start after a green push is pinned on `slow_after_fast` below.
+/// Decision 550: a developer's push runs no slow row (the host tests CI runs) and starts no detached run; the control is the same commit
+/// pushed as a tag (the full gate), which says nothing of a developer push. What the push left out is named by `untested_line`
+/// (`push_shape.rs`), pinned there with its positive control.
 #[test]
-fn a_developer_push_says_its_slow_rows_run_detached_and_a_red_push_starts_none() {
+fn a_developer_push_runs_no_slow_row_and_starts_no_detached_run() {
     use super::super::push_shape::detached_row;
     let (_d, r, _one, two) = repo();
     let zero = "0".repeat(40);
-    let gates = super::Fake {
-        dev_program: Some("/x/dev".into()),
-        slow: Some(Default::default()),
-        ..Default::default()
-    };
+    let gates = standin_dev();
     let push = |remote_ref: &str, g: &super::Fake| {
         command_in(
             &PrePushArgs {
@@ -604,91 +642,13 @@ fn a_developer_push_says_its_slow_rows_run_detached_and_a_red_push_starts_none()
         "no slow row runs in the push"
     );
     assert!(
-        dev.text.contains("developer push:") && dev.text.contains("run detached on the pushed commit"),
+        dev.data.get("slow_run").is_none() && !dev.text.contains("run detached"),
         "{}",
         dev.text
     );
-    assert_ne!(dev.exit, Exit::Ok, "this fixture is not green");
-    assert!(
-        gates.slow.as_ref().unwrap().started.lock().unwrap().is_empty(),
-        "a push that is not green starts no run"
-    );
-    let tag_gates = super::Fake {
-        dev_program: Some("/x/dev".into()),
-        slow: Some(Default::default()),
-        ..Default::default()
-    };
+    let tag_gates = standin_dev();
     let tag = push("refs/tags/x-v1.0.0", &tag_gates);
     assert!(!tag.text.contains("developer push:"), "{}", tag.text);
-}
-
-/// The start itself, on a green push: one run of the exact pushed commit, fed the push's own lines, named in one line (pid plus start
-/// time, log). Not for a red or not-measured push, a partial run, a dry run, a push of another shape, and never from the slow run itself.
-#[test]
-fn the_slow_run_starts_once_after_a_green_developer_push_and_in_no_other_case() {
-    use super::super::push_shape::{self, Shape};
-    use super::super::{parse_push, slow_after_fast};
-    use super::SpyStarter;
-    let d = tempfile::tempdir().unwrap();
-    let line = format!("refs/heads/x {} refs/heads/feat/x {}\n", "a".repeat(40), "0".repeat(40));
-    let pushed = parse_push(&line).unwrap().remove(0);
-    let spy = SpyStarter::default();
-    let ask = |a: &PrePushArgs, rule: push_shape::Rule, exit: Exit, st: Option<&dyn super::super::detached_slow::Starter>| {
-        slow_after_fast(rule, a, exit, Some(&pushed), st, d.path(), &line, d.path())
-    };
-    let dev = Shape::Developer.rule();
-    let started = ask(&args(), dev, Exit::Ok, Some(&spy)).expect("a green developer push starts the run");
-    assert_eq!(started.outcome, "started");
-    assert!(
-        started.line.contains("pid 4242 (started at 77") && started.line.contains("log "),
-        "{}",
-        started.line
-    );
-    assert_eq!(
-        *spy.started.lock().unwrap(),
-        [("a".repeat(40), "refs/heads/feat/x".to_string(), line.clone())]
-    );
-    // Every other case starts nothing: positive control above, one change each below.
-    let none = |a: &PrePushArgs, rule, exit| ask(a, rule, exit, Some(&spy)).is_none();
-    assert!(none(&args(), dev, Exit::Findings) && none(&args(), dev, Exit::NotMeasured) && none(&args(), dev, Exit::CheckBroken));
-    assert!(
-        none(&args(), Shape::Branch.rule(), Exit::Ok)
-            && none(&args(), Shape::Scratch.rule(), Exit::Ok)
-            && none(&args(), Shape::Main.rule(), Exit::Ok)
-    );
-    assert!(none(
-        &PrePushArgs {
-            only: vec!["fmt".into()],
-            ..args()
-        },
-        dev,
-        Exit::Ok
-    ));
-    assert!(none(
-        &PrePushArgs {
-            files: vec!["a".into()],
-            ..args()
-        },
-        dev,
-        Exit::Ok
-    ));
-    assert!(none(&PrePushArgs { dry_run: true, ..args() }, dev, Exit::Ok));
-    assert!(
-        none(
-            &PrePushArgs {
-                set: super::super::train_split::RowSet::Slow,
-                ..args()
-            },
-            dev,
-            Exit::Ok
-        ),
-        "the slow run starts no run"
-    );
-    assert!(
-        ask(&args(), dev, Exit::Ok, None).is_none(),
-        "an executor with no starter starts none"
-    );
-    assert_eq!(spy.started.lock().unwrap().len(), 1, "exactly the one start");
 }
 
 /// A scratch run skipped rows, so it is not a complete pass and leaves no pass record (the table's `leaves_record` is tested
@@ -702,38 +662,66 @@ fn a_scratch_push_leaves_no_pass_record() {
     assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
 }
 
-/// A push to main still runs every row and goes through the guard first.
+/// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from
+/// main's old tip. A landing that is not held refuses with no row run; a due row that fails refuses a push whose CI is green (positive
+/// control: the same row passing lets it through); no other row runs (the control: a tag's full gate runs them).
 #[test]
-fn a_main_push_still_runs_every_row_after_the_guard() {
+fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
     use super::super::push_shape::skipped_row;
     let (_d, r, one, two) = repo();
-    let mut l = fake(None, Err("x"));
-    l.landing = Landing::Landable;
-    let gates = standin_dev();
-    let a = PrePushArgs {
-        root: Some(r.clone()),
-        ..args()
+    let line = format!("refs/heads/x {two} refs/heads/main {one}\n");
+    let run = |landing: Landing, fail: &[&str]| {
+        let mut l = fake(None, Err("x"));
+        l.landing = landing;
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            fail: fail.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
+        let rep = command_in(
+            &PrePushArgs {
+                root: Some(r.clone()),
+                ..args()
+            },
+            &r,
+            &line,
+            &l,
+            crate::local_sccache::Lazy::off(),
+            Some(&gates),
+        )
+        .unwrap();
+        let ran = gates.ran.lock().unwrap().clone();
+        (rep, ran, l.asked.borrow().clone())
     };
-    let rep = command_in(
-        &a,
-        &r,
-        &format!("refs/heads/x {two} refs/heads/main {one}\n"),
-        &l,
-        crate::local_sccache::Lazy::off(),
-        Some(&gates),
-    )
-    .unwrap();
+    for (landing, exit) in [
+        (Landing::Refused("CI is not green: red".into()), Exit::Findings),
+        (Landing::NotHeld("CI: the run is cancelled".into()), Exit::NotMeasured),
+        (Landing::NotHeld("CI: the run could not be read".into()), Exit::NotMeasured),
+    ] {
+        let (rep, ran, _) = run(landing, &[]);
+        assert_eq!(rep.exit, exit, "{}", rep.text);
+        assert!(ran.is_empty(), "a refused push runs no row: {ran:?}");
+    }
+    let (rep, ran, asked) = run(Landing::Landable, &[]);
+    assert!(asked.iter().any(|q| q.starts_with("landing ")), "the guard asked: {asked:?}");
     assert!(
-        l.asked.borrow().iter().any(|q| q.starts_with("landing ")),
-        "the guard asked: {:?}",
-        l.asked.borrow()
+        ran.iter().all(|id| crate::gate_rows::runs_at_main_push(id)),
+        "only the rows CI does not run: {ran:?}"
+    );
+    assert!(rep.text.contains("main's old tip"), "measured from main's old tip: {}", rep.text);
+    // A due row that cannot be measured refuses a push whose CI is green (ER-33): here the generator registry of the fixture is unreadable.
+    assert_eq!(rep.exit, Exit::NotMeasured, "{}", rep.text);
+    assert!(
+        rep.text.contains("goldens"),
+        "the row that was due and not measured is named: {}",
+        rep.text
     );
     let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/tags/x-v1.0.0 {}\n", "0".repeat(40)), &r);
-    let ran = gates.ran.lock().unwrap().clone();
-    assert!(rep.data["verdict"] != "known_commit", "{rep:?}");
     assert!(
-        ran.iter().any(|id| skipped_row(id)) && ran.len() >= branch_ran.len(),
-        "{ran:?} vs {branch_ran:?}"
+        branch_ran
+            .iter()
+            .any(|id| !skipped_row(id) && !crate::gate_rows::runs_at_main_push(id)),
+        "positive control: a tag runs the other rows: {branch_ran:?}"
     );
 }
 
