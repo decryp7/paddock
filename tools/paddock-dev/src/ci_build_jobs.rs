@@ -51,8 +51,33 @@ pub fn host_reading() -> String {
     format!("{load}, {memory}")
 }
 
+/// The job's start marker: `<runner temp>/.job-start`, the one path `ci test-results write --since-job-start` reads (a report not newer than
+/// it belongs to an earlier job on a kept build folder). The runner's own temp folder exists on every OS and every job, unlike the job
+/// temp folder that only `job-tmpdir` makes (run 10753: no marker in the Linux jobs and the Mac's, so every report was thrown away).
+pub fn job_start_marker(runner_temp: &std::path::Path) -> std::path::PathBuf {
+    runner_temp.join(".job-start")
+}
+
+/// Makes the job's start marker now, replacing an older one (a host's runner temp folder can outlive the job that made it). `None`: no runner
+/// temp folder, nothing to mark.
+pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
+    let Some(temp) = runner_temp.filter(|t| !t.is_empty()) else {
+        return Ok(());
+    };
+    let marker = job_start_marker(std::path::Path::new(temp));
+    std::fs::create_dir_all(temp)?;
+    std::fs::write(marker, "")
+}
+
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.
 pub fn run(_args: &BuildJobsArgs, _out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    // The first step every job passes, on every OS: it also makes the job's start marker (twin: conformance/ci/build-jobs.sh).
+    if let Err(e) = mark_job_start(std::env::var("RUNNER_TEMP").ok().as_deref()) {
+        let _ = writeln!(
+            err,
+            "::warning::build-jobs: the job start marker could not be made ({e}); the job's test results cannot be read from its reports"
+        );
+    }
     let _ = writeln!(
         err,
         "build-jobs: host at the start of the job: {}. No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit.",
@@ -80,5 +105,30 @@ mod tests {
         let text = String::from_utf8(err).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(text.contains("No job, thread or worker number is set"), "{text}");
+    }
+
+    #[test]
+    fn the_start_marker_is_made_fresh_at_the_one_path_and_an_older_one_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        let marker = job_start_marker(d.path());
+        assert_eq!(marker, d.path().join(".job-start"));
+        std::fs::write(&marker, "").unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&marker)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        mark_job_start(Some(d.path().to_str().unwrap())).unwrap();
+        let made = std::fs::metadata(&marker).unwrap().modified().unwrap();
+        assert!(
+            made > long_ago + std::time::Duration::from_secs(3600),
+            "a kept runner folder's old marker is replaced, not kept"
+        );
+        // No runner temp folder: nothing to mark, and that is not an error.
+        assert!(mark_job_start(None).is_ok());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run(&BuildJobsArgs { split: "1".into() }, &mut out, &mut err), 0);
     }
 }

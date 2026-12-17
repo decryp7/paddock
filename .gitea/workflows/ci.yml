@@ -148,6 +148,10 @@ jobs:
         with:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
           producer: "true"
+      # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
 
       # User decision 688: the machine is asked before any other job starts (./dev start-check; the needs are entries of
       # docs/prerequisites.toml with scope = "start"). A need that stops the job ends it with one typed infrastructure verdict
@@ -523,6 +527,10 @@ jobs:
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
         uses: ./.gitea/actions/dev-tool-cache
+      # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - name: Test cache lookup (the plan job's own)
         id: cache_lookup
         env:
@@ -1630,6 +1638,10 @@ jobs:
           # scans 0 commits and ends "no leaks found" with exit 0 (measured 2026-12-17, gitleaks 8.30.1, a promisor remote out of reach), so a
           # filtered checkout could turn a gap in the fetched versions into a pass. It must find every blob locally.
           fetch-depth: 0
+      # The job's start marker (ci build-jobs: `$RUNNER_TEMP/.job-start`): the result-record step reads this job's test reports against it.
+      - uses: ./.gitea/actions/build-jobs
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - uses: ./.gitea/actions/gitleaks
 
       # The job's result record (decision 172): the last step, always; `job-name` is this job's `name:` exactly (ci_job_model checks it).

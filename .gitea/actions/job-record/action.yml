@@ -48,7 +48,7 @@ runs:
     # The test results (user decision 398): the native reports of the job's test tools (nextest's JUnit in the build folder, the JSON files of
     # Playwright's reporter in <job temp>/test-results, written by `resultsReporters` of @decryp7/paddock-e2e; vitest's JSON reporter, set in each angular.json test target, in <app>/.angular/vitest-results) become one versioned
     # `results.jsonl` (`./dev ci test-results write`, ci_runs/results_adapt.rs), uploaded as `test-results-<job>-a<attempt>`; the readers read
-    # it (ci_runs/results.rs) and read the log only for a tool with no lines, saying so. A report not newer than the job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by job-tmpdir)
+    # it (ci_runs/results.rs) and read the log only for a tool with no lines, saying so. A report not newer than the job's start marker (`$RUNNER_TEMP/.job-start`, made by `ci build-jobs`, the first step of every job: `build-jobs` or setup-rust)
     # is an earlier job's (the build folder is kept between jobs) and is left out (`--newer-than`). A job that ran no test tool writes nothing and uploads nothing.
     - id: results
       name: Write the test results
@@ -66,7 +66,7 @@ runs:
         # probe-quiet: a results folder that was not made (the leg ran no vitest) lists nothing: the find is a listing of what exists
         while IFS= read -r f; do [ -n "$f" ] && args+=(--vitest "$f"); done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u)
         "$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "$JOB_NAME" --attempt "${RUN_ATTEMPT:-1}" \
-          --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \
+          --since-job-start --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT" \
           || echo "::warning::test results not written (exit $?): the readers read the log for this job's tests."
     - name: Upload the test results
       id: upload-results
