@@ -85,6 +85,7 @@ app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo v
 app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	conformance			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	conformance			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
@@ -742,6 +743,7 @@ job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.conf
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=2/2
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	tools			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	tools			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
@@ -964,6 +966,7 @@ job	tools			{
 job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
 job	ui			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"

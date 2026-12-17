@@ -247,9 +247,25 @@ pub fn parse_count(code: i32, out: &str, err: &str) -> super::register::Count {
     }
 }
 
-/// The register at a revision, if the revision and the file exist.
-pub fn register_at(root: &Path, rev: &str) -> Option<String> {
-    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None).ok()
+/// The register at a revision: `Ok(None)` only when the revision's tree really has no `docs/gates.toml` (it was never made, or deleted).
+/// A register the tree lists but whose contents cannot be read (a `blob:none` clone whose remote cannot be reached, a pruned object)
+/// is an error naming the object and the next step: unreadable is never "absent" (ER-33).
+pub fn register_read(root: &Path, rev: &str) -> Result<Option<String>, String> {
+    let listing = Real
+        .run("git", &["ls-tree", rev, "--", "docs/gates.toml"], root, None)
+        .map_err(|e| format!("the register at {rev} cannot be listed: {}", first_line(&e.message)))?;
+    let Some(entry) = listing.lines().next() else { return Ok(None) };
+    // `<mode> blob <object>\t<path>`
+    let object = entry.split_whitespace().nth(2).unwrap_or("?");
+    Real.run("git", &["show", &format!("{rev}:docs/gates.toml")], root, None)
+        .map(Some)
+        .map_err(|e| {
+            format!(
+                "the register at {rev} is NOT MEASURED: its file object {object} is missing from this clone and could not be fetched ({}). \
+                 Next: fetch the old file versions (`./dev ci old-versions`) or use a clone with full history",
+                first_line(&e.message)
+            )
+        })
 }
 
 /// The merge base of what `base` means now ([`crate::base_ref::resolve`]: never a stale local ref, user decision 336) and HEAD, or
@@ -291,8 +307,8 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
         .map_err(|e| e.message)?;
     let mut out: Vec<Version> = Vec::new();
     for sha in list.lines() {
-        // A commit that deleted the register has no version.
-        let Some(text) = register_at(root, sha) else { continue };
+        // A commit that deleted the register has no version; one whose register cannot be read is an error, never a skip.
+        let Some(text) = register_read(root, sha)? else { continue };
         let mut trailers = Real
             .run("git", &["log", "-1", &trailers_format(), sha], root, None)
             .map_err(|e| format!("git log {sha}: {}", e.message))?;
@@ -327,7 +343,9 @@ pub fn register_history(root: &Path, base: &str) -> Result<Vec<Version>, String>
                 None,
             )
             .map_err(|e| e.message)?;
-        if let (false, Some(text)) = (messages.trim().is_empty(), register_at(root, "HEAD")) {
+        if !messages.trim().is_empty()
+            && let Some(text) = register_read(root, "HEAD")?
+        {
             out.push(Version {
                 sha: "HEAD".into(),
                 trailers: messages,
@@ -434,12 +452,18 @@ pub fn base_register(root: &Path, base: &str) -> Option<String> {
             return None;
         }
     };
-    register_at(root, &rev).or_else(|| {
+    match register_read(root, &rev) {
+        Ok(Some(text)) => Some(text),
         // A revision that exists but has no register: the branch creates it, so there is no list that could have grown.
-        Real.run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
+        Ok(None) => Real
+            .run("git", &["rev-parse", "--verify", "-q", &format!("{rev}^{{commit}}")], root, None)
             .ok()
-            .map(|_| "version = 1\n".to_string())
-    })
+            .map(|_| "version = 1\n".to_string()),
+        Err(why) => {
+            crate::log_text::eline(&format!("::warning::gates: {why}"));
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -730,7 +754,7 @@ mod tests {
         // good: the merge base is the commit the branch started from
         assert_eq!(base_register(root, "main").unwrap(), "version = 1\n# base\n");
         // bad (what the plain base would give): main's later text
-        assert_eq!(register_at(root, "main").unwrap(), "version = 1\n# main moved\n");
+        assert_eq!(register_read(root, "main").unwrap().unwrap(), "version = 1\n# main moved\n");
         // no such revision: nothing to compare with, the caller reports "not measured"
         assert!(base_register(root, "nope").is_none());
         // a revision without a register (the branch creates it): an empty register, nothing could have grown
@@ -772,6 +796,72 @@ mod tests {
         );
         // a branch that creates the register has no history to judge
         assert!(register_history(root, "nope").is_err() || register_history(root, "nope").unwrap().is_empty());
+    }
+
+    /// A `blob:none` clone has every commit and listing but only HEAD's file contents; its remote then goes away (the server is out of
+    /// reach). The register's old versions cannot be read, and `register_history` must say so, never return the versions it could read
+    /// (ER-33: the C100 ratchet check would pass without having looked).
+    #[test]
+    fn a_register_version_that_cannot_be_read_is_not_measured_never_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().join("origin");
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        std::fs::create_dir_all(origin.join("docs")).unwrap();
+        let commit = |msg: &str| git(&origin, &[&init[..], &["commit", "-q", "-am", msg]].concat());
+        git(&origin, &["init", "-q", "-b", "main"]);
+        git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+        git(&origin, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        for n in 1..=3 {
+            std::fs::write(origin.join("docs/gates.toml"), entry(&format!("debrief-v1.{n}.0"))).unwrap();
+            git(&origin, &["add", "."]);
+            commit(&format!("docs: register {n}"));
+        }
+        let tip = Real.run("git", &["rev-parse", "HEAD"], &origin, None).unwrap().trim().to_string();
+        let url = format!("file://{}", origin.display());
+        // With the remote reachable the old versions are fetched on demand: all three read.
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "reachable"]);
+        assert_eq!(register_history(&dir.path().join("reachable"), &tip).unwrap().len(), 3);
+        // A second clone, then the server goes away: only HEAD's contents are local.
+        let clone = dir.path().join("gone");
+        git(dir.path(), &["clone", "-q", "--filter=blob:none", &url, "gone"]);
+        git(&clone, &["remote", "set-url", "origin", "file:///no/such/server"]);
+        let why = register_history(&clone, &tip).expect_err("two of three versions are unreadable: not measured, not a shorter history");
+        assert!(why.contains("NOT MEASURED") && why.contains("ci old-versions"), "{why}");
+    }
+
+    /// A commit that really deleted the register has no version: that is not an error.
+    #[test]
+    fn a_commit_that_deleted_the_register_has_no_version_and_is_no_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let init = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        git(root, &["init", "-q", "-b", "main"]);
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/gates.toml"), entry("debrief-v1.1.0")).unwrap();
+        git(root, &["add", "."]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "one"]].concat());
+        git(root, &["rm", "-q", "docs/gates.toml"]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "delete"]].concat());
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("docs/gates.toml"), entry("debrief-v1.2.0")).unwrap();
+        git(root, &["add", "."]);
+        git(root, &[&init[..], &["commit", "-q", "-m", "three"]].concat());
+        assert_eq!(register_history(root, "main").unwrap().len(), 2);
+        assert_eq!(register_read(root, "HEAD~1").unwrap(), None);
     }
 
     #[test]

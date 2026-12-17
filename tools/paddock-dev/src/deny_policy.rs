@@ -36,12 +36,19 @@ pub fn run_kind(env: &dyn Fn(&str) -> Option<String>) -> RunKind {
     }
 }
 
-/// The `cargo deny check` options of this kind: cargo-deny's `--warn <lint>` for each advisory lint (a yanked version is `yanked`).
+/// Left out of every `cargo deny check` of CI: the inclusion graph printed under each finding (one run printed 35,000 lines, 2.5 MB, in a
+/// burst that made the server's last log upload take 20 to 60 s). A finding still names its crate and version, the lint and the rule; the
+/// graph (who depends on it) is `cargo tree -i <crate>` or a local `cargo deny check` without the flag.
+pub const HIDE_INCLUSION_GRAPH: &str = "--hide-inclusion-graph";
+
+/// The `cargo deny check` options of this kind: [`HIDE_INCLUSION_GRAPH`] for every kind, and cargo-deny's `--warn <lint>` for each
+/// advisory lint when an advisory is a warning (a yanked version is `yanked`).
 pub fn flags(kind: RunKind) -> Vec<&'static str> {
-    match kind {
+    let lints: Vec<&'static str> = match kind {
         RunKind::Warn => ADVISORY_LINTS.iter().flat_map(|l| ["--warn", *l]).collect(),
         RunKind::Strict => Vec::new(),
-    }
+    };
+    std::iter::once(HIDE_INCLUSION_GRAPH).chain(lints).collect()
 }
 
 /// The advisory lints of cargo-deny 0.20 (`cargo deny check advisories`).
@@ -100,14 +107,15 @@ mod tests {
         ] {
             assert_eq!(kind(&vars), RunKind::Strict, "{vars:?}");
         }
-        // Positive control: a strict run adds no option that could loosen it.
-        assert!(flags(RunKind::Strict).is_empty());
+        // Positive control: a strict run adds no option that could loosen it, only the one that shortens the log.
+        assert_eq!(flags(RunKind::Strict), [HIDE_INCLUSION_GRAPH]);
     }
 
     #[test]
     fn the_warning_kind_warns_every_advisory_lint() {
         let f = flags(RunKind::Warn);
-        assert_eq!(f.len(), 2 * ADVISORY_LINTS.len());
+        assert_eq!(f.len(), 1 + 2 * ADVISORY_LINTS.len());
+        assert!(f.contains(&HIDE_INCLUSION_GRAPH));
         for lint in ADVISORY_LINTS {
             assert!(f.windows(2).any(|w| w == ["--warn", lint]), "{lint}");
         }
