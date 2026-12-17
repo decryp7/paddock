@@ -138,9 +138,7 @@ pub fn apply(a: Applying<'_>) -> (Vec<Finding>, Vec<Waived>) {
     for w in a.waivers {
         let check = w.check.clone().unwrap_or_default();
         let path = w.path.clone().unwrap_or_default();
-        let complete = !check.is_empty()
-            && !path.is_empty()
-            && w.reason.as_deref().is_some_and(|r| !trim(r).is_empty());
+        let complete = !check.is_empty() && !path.is_empty() && w.reason.as_deref().is_some_and(|r| !trim(r).is_empty());
         if w.dated {
             extra.push(Finding::waiver_problem(
                 "W002",

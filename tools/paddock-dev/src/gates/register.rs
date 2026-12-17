@@ -26,7 +26,6 @@ impl Date {
         let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
         Some(Date(era * 146_097 + doe - 719_468))
     }
-
 }
 
 impl fmt::Display for Date {
@@ -767,7 +766,9 @@ approved = "user"
     }
 
     fn report_only(id: &str, apps: &str, since: &str) -> String {
-        format!("version = 1\n\n[[report_only]]\nid = \"{id}\"\n{apps}reason = \"r\"\nowner = \"o\"\nsince = {since}\napproved = \"user\"\n")
+        format!(
+            "version = 1\n\n[[report_only]]\nid = \"{id}\"\n{apps}reason = \"r\"\nowner = \"o\"\nsince = {since}\napproved = \"user\"\n"
+        )
     }
 
     /// Rule 118 (user decision 375): a new report-only entry with findings on the real tree is refused; the positive
@@ -777,11 +778,7 @@ approved = "user"
         let with = |ids: &[&str]| {
             let text: String = ids
                 .iter()
-                .map(|id| {
-                    report_only(id, "", "2026-12-11")
-                        .trim_start_matches("version = 1\n")
-                        .to_string()
-                })
+                .map(|id| report_only(id, "", "2026-12-11").trim_start_matches("version = 1\n").to_string())
                 .collect();
             parse(&format!("version = 1\n{text}")).0
         };
@@ -907,7 +904,10 @@ approved = "user"
         let (base, errs) = parse_base(&dated);
         assert!(errs.is_empty(), "{errs:?}");
         let now = parse(&report_only("C900", "", "2026-12-01")).0;
-        assert!(new_report_only_ids(&now, Some(&base)).is_empty(), "the entry is on the base: not new");
+        assert!(
+            new_report_only_ids(&now, Some(&base)).is_empty(),
+            "the entry is on the base: not new"
+        );
         assert!(!parse(&dated).1.is_empty(), "the branch's own register with a date is refused");
     }
 
@@ -959,10 +959,7 @@ approved = "user"
             "target = \"debrief-v1.2.0\"\nblocks_tag = \"report-only\"\n",
         );
         for tag in ["debrief-v1.2.0", "debrief-v1.2.1", "debrief-v2.0.0"] {
-            assert!(
-                release_refusals(Some(&report_only), Some(&report_only), tag).is_empty(),
-                "{tag}"
-            );
+            assert!(release_refusals(Some(&report_only), Some(&report_only), tag).is_empty(), "{tag}");
             let rep = release_reports(Some(&report_only), tag);
             assert_eq!(rep.len(), 1, "{tag}: {rep:?}");
             assert!(rep[0].contains("report-only") && rep[0].contains("xtask"), "{rep:?}");
@@ -1113,6 +1110,4 @@ approved = "user"
                 .all(|e| !e.apps.iter().any(|a| a == "debrief"))
         );
     }
-
-
 }

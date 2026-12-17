@@ -289,10 +289,7 @@ approved = "coordinator"
         let (reg, errs) = register::parse(REG);
         assert!(errs.is_empty(), "{errs:?}");
         let got = review_fields(&reg, &check(Kind::Conformance, "C13", None));
-        assert_eq!(
-            got,
-            json!({"since": "2026-11-08", "reason": "missing lint tables"})
-        );
+        assert_eq!(got, json!({"since": "2026-11-08", "reason": "missing lint tables"}));
         let got = review_fields(&reg, &check(Kind::Script, "tools/x.sh", Some("tools/x.sh")));
         assert_eq!(got["since"], "2026-11-09");
         // An ignored test is covered by the entry of its file that names it.

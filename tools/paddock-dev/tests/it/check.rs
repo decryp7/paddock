@@ -139,9 +139,7 @@ fn fixture_findings_equal_the_recorded_js_findings_exactly() {
         serde_json::to_string_pretty(&want).unwrap()
     );
     assert!(
-        r.errors() > 40
-            && r.waived.iter().filter(|w| !w.inline).count() == 3
-            && r.waived.iter().filter(|w| w.inline).count() == 10,
+        r.errors() > 40 && r.waived.iter().filter(|w| !w.inline).count() == 3 && r.waived.iter().filter(|w| w.inline).count() == 10,
         "the fixture must exercise many findings, the dated waivers and the inline ones (listed under waived, ER-33)"
     );
 }

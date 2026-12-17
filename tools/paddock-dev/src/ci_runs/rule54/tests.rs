@@ -7,7 +7,6 @@ use crate::queue::real::GitTrain;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-
 pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -391,10 +390,7 @@ fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_e
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
-    assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &empty),
-        Verdict::Red { .. }
-    ));
+    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &empty), Verdict::Red { .. }));
     assert!(
         matches!(judge(&read, &real_target("dyno"), true, &register()), Verdict::Red { .. }),
         "another app"
@@ -761,15 +757,7 @@ fn targets(apps: &[&str]) -> Vec<Target> {
 
 fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
     let mut log = Vec::new();
-    execute(
-        &targets(apps),
-        "throwaway/rule54-x-abc",
-        true,
-        MAX,
-        script,
-        &register(),
-        &mut log,
-    )
+    execute(&targets(apps), "throwaway/rule54-x-abc", true, MAX, script, &register(), &mut log)
 }
 
 #[test]

@@ -195,7 +195,10 @@ pub fn judge(report: &Value, allow: &[Exception]) -> Judged {
                 if let Some(e) = allow.iter().find(|e| e.id == a.id)
                     && !ended.iter().any(|(x, _)| x == e)
                 {
-                    ended.push((e.clone(), format!("npm audit shows a fixed version of {} inside the allowed range", a.name)));
+                    ended.push((
+                        e.clone(),
+                        format!("npm audit shows a fixed version of {} inside the allowed range", a.name),
+                    ));
                 }
             }
             Fix::Unknown => unread.push(a),

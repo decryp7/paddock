@@ -592,7 +592,12 @@ mod tests {
                 "docs: one".to_string(),
                 format!("The line {} is how a move is approved.", t("debrief-v1.2.0", "debrief-v1.2.1")),
             ),
-            ("debrief-v1.2.1", "debrief-v1.2.2", t("debrief-v1.2.1", "debrief-v1.2.2"), String::new()),
+            (
+                "debrief-v1.2.1",
+                "debrief-v1.2.2",
+                t("debrief-v1.2.1", "debrief-v1.2.2"),
+                String::new(),
+            ),
             (
                 "debrief-v1.2.2",
                 "debrief-v1.2.3",

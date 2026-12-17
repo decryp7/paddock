@@ -192,10 +192,7 @@ fn an_unwaivable_finding_is_never_waived_by_a_comment_and_an_inline_waived_one_c
     };
     let r = run_checks(&opts, &[Box::new(Fake)]).unwrap();
     assert_eq!(r.waived.len(), 1);
-    assert_eq!(
-        (r.waived[0].reason.as_str(), r.waived[0].inline),
-        ("a reason here", true)
-    );
+    assert_eq!((r.waived[0].reason.as_str(), r.waived[0].inline), ("a reason here", true));
     assert_eq!(r.findings.len(), 1);
     assert_eq!(r.findings[0].line, 2, "the unwaivable finding stays a finding");
     assert_eq!(r.errors(), 1);

@@ -92,14 +92,20 @@ impl Verdict {
                     Some(e) if f.fix == Fix::NotInRange => allowed.push((f, e.clone())),
                     Some(e) if f.fix == Fix::InRange => {
                         if !ended.iter().any(|(x, _)| x == e) {
-                            ended.push((e.clone(), format!("npm audit shows a fixed version of {} inside the allowed range", f.package)));
+                            ended.push((
+                                e.clone(),
+                                format!("npm audit shows a fixed version of {} inside the allowed range", f.package),
+                            ));
                         }
                         keep.push(f);
                     }
                     Some(_) => {
                         not_measured.push((
                             f.source.clone(),
-                            format!("npm audit does not say whether a fix exists for {} ({}): fixAvailable is missing or unreadable", f.package, f.id),
+                            format!(
+                                "npm audit does not say whether a fix exists for {} ({}): fixAvailable is missing or unreadable",
+                                f.package, f.id
+                            ),
                         ));
                         keep.push(f);
                     }
@@ -109,7 +115,12 @@ impl Verdict {
             keep
         };
         self.new = sort(std::mem::take(&mut self.new), &mut self.allowed, &mut self.ended, &mut not_measured);
-        self.existing = sort(std::mem::take(&mut self.existing), &mut self.allowed, &mut self.ended, &mut not_measured);
+        self.existing = sort(
+            std::mem::take(&mut self.existing),
+            &mut self.allowed,
+            &mut self.ended,
+            &mut not_measured,
+        );
         self.not_measured.extend(not_measured);
     }
 
@@ -119,12 +130,16 @@ impl Verdict {
         if !self.not_measured.is_empty() {
             return;
         }
-        let used = |e: &Exception| {
-            self.new.iter().chain(&self.existing).any(|f| f.id == e.id) || self.allowed.iter().any(|(f, _)| f.id == e.id)
-        };
-        let gone: Vec<Exception> = allow.iter().filter(|e| !used(e) && !self.ended.iter().any(|(x, _)| x == *e)).cloned().collect();
+        let used =
+            |e: &Exception| self.new.iter().chain(&self.existing).any(|f| f.id == e.id) || self.allowed.iter().any(|(f, _)| f.id == e.id);
+        let gone: Vec<Exception> = allow
+            .iter()
+            .filter(|e| !used(e) && !self.ended.iter().any(|(x, _)| x == *e))
+            .cloned()
+            .collect();
         for e in gone {
-            self.ended.push((e, "no lockfile reports the advisory any more, so it no longer applies".to_string()));
+            self.ended
+                .push((e, "no lockfile reports the advisory any more, so it no longer applies".to_string()));
         }
     }
 

@@ -95,14 +95,7 @@ pub fn format_markdown(r: &RunResult) -> String {
         let rows: Vec<String> = r
             .waived
             .iter()
-            .map(|w| {
-                format!(
-                    "| {} | `{}` | {} |",
-                    w.finding.check,
-                    esc(&where_(&w.finding)),
-                    esc(&w.reason)
-                )
-            })
+            .map(|w| format!("| {} | `{}` | {} |", w.finding.check, esc(&where_(&w.finding)), esc(&w.reason)))
             .collect();
         md.push_str(&format!("{}\n", rows.join("\n")));
     }

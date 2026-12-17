@@ -396,7 +396,10 @@ mod tests {
         let t: toml::Table = toml::from_str(&e).unwrap();
         let row = &t["report_only"][0];
         assert_eq!(row["id"].as_str(), Some("C201"));
-        assert!(row.get("review_by").is_none(), "a register entry has no deadline (user decision 526)");
+        assert!(
+            row.get("review_by").is_none(),
+            "a register entry has no deadline (user decision 526)"
+        );
         assert!(row.get("approved").is_none(), "an agent never writes an approval (ER-39)");
     }
 

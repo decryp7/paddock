@@ -357,15 +357,7 @@ pub fn run(
         now: window::now_utc,
         started: std::time::Instant::now(),
     };
-    let mut rows = execute(
-        targets,
-        git_ref,
-        gates,
-        max,
-        &mut ports,
-        register,
-        &mut std::io::stderr(),
-    );
+    let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &mut std::io::stderr());
     rows.extend(skipped);
     if let Err(e) = super::record::finish(&state, tip, &rows) {
         eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");

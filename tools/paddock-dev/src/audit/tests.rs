@@ -544,7 +544,8 @@ fn an_exception_ends_when_a_fix_is_available_in_range_and_not_otherwise() {
     assert!(!v.clean() && v.allowed.is_empty() && v.new.len() == 1 && v.ended.len() == 1);
     let text = lines(&v, Mode::Nightly, true);
     assert!(
-        text.iter().any(|l| l.starts_with("::error::") && l.contains("has ended") && l.contains("inside the allowed range")),
+        text.iter()
+            .any(|l| l.starts_with("::error::") && l.contains("has ended") && l.contains("inside the allowed range")),
         "{text:?}"
     );
     // The signal hidden: the fix needs a major bump (outside the range), so the exception stands.
@@ -569,7 +570,10 @@ fn an_ended_exception_for_a_finding_main_has_too_is_an_error_and_fails_an_enforc
     v.apply_exceptions(&[exception()]);
     assert!(v.new.is_empty() && v.existing.len() == 1 && v.ended.len() == 1);
     let text = lines(&v, Mode::Compare, true);
-    assert!(text.iter().any(|l| l.starts_with("::error::") && l.contains("has ended")), "{text:?}");
+    assert!(
+        text.iter().any(|l| l.starts_with("::error::") && l.contains("has ended")),
+        "{text:?}"
+    );
     assert!(!v.clean());
     assert_eq!(exit_of(&v, true), Exit::Findings.code());
     assert_eq!(exit_of(&v, false), Exit::Ok.code(), "report-only");
@@ -595,7 +599,10 @@ fn an_exception_no_lockfile_uses_any_more_ends_in_the_nightly_only_when_everythi
     let mut blind = Verdict::nightly("npm package-lock.json", &Measure::NotMeasured("offline".into()));
     blind.apply_exceptions(&[exception()]);
     blind.end_unused(&[exception()]);
-    assert!(blind.ended.is_empty() && !blind.not_measured.is_empty(), "not measured claims nothing, and never passes");
+    assert!(
+        blind.ended.is_empty() && !blind.not_measured.is_empty(),
+        "not measured claims nothing, and never passes"
+    );
 }
 
 #[test]

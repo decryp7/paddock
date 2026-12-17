@@ -54,7 +54,14 @@ fn allow_one(extra: &str) -> Value {
 
 fn answer(allow: &Value, report: &str) -> (Exit, String) {
     let d = root_with(allow);
-    let r = plain::run(&Npm(None), d.path(), d.path(), Some("-"), &mut Cursor::new(report.as_bytes().to_vec())).unwrap();
+    let r = plain::run(
+        &Npm(None),
+        d.path(),
+        d.path(),
+        Some("-"),
+        &mut Cursor::new(report.as_bytes().to_vec()),
+    )
+    .unwrap();
     (r.exit, mask(&r.text, d.path()))
 }
 
@@ -70,7 +77,10 @@ fn an_exception_stands_while_no_fix_exists_and_ends_when_one_is_in_range() {
     let major = r#""fixAvailable":{"name":"picomatch","version":"5.0.0","isSemVerMajor":true},"#;
     assert_eq!(answer(&allow, &report_of(major)).0, Exit::Ok);
     // a fix inside the range ends it
-    for fix in [r#""fixAvailable":true,"#, r#""fixAvailable":{"name":"picomatch","version":"4.0.8","isSemVerMajor":false},"#] {
+    for fix in [
+        r#""fixAvailable":true,"#,
+        r#""fixAvailable":{"name":"picomatch","version":"4.0.8","isSemVerMajor":false},"#,
+    ] {
         let (exit, text) = answer(&allow, &report_of(fix));
         assert_eq!(exit, Exit::Failure, "{fix}: {text}");
         assert!(text.contains("the exception for GHSA-fc5q-39xc-vjpf has ended"), "{text}");
@@ -107,14 +117,7 @@ fn npm_that_cannot_start_is_not_measured_with_an_error_line() {
 fn npm_that_answers_is_judged_even_when_it_exits_1_for_a_finding() {
     let d = root_with(&serde_json::json!({"allow": []}));
     let report = r#"{"vulnerabilities":{"a":{"severity":"high","via":[{"source":3,"name":"a","severity":"high","title":"T","url":"https://github.com/advisories/GHSA-aaaa-bbbb-cccc"}]}}}"#;
-    let r = plain::run(
-        &Npm(Some(report.into())),
-        d.path(),
-        d.path(),
-        None,
-                &mut Cursor::new(Vec::new()),
-    )
-    .unwrap();
+    let r = plain::run(&Npm(Some(report.into())), d.path(), d.path(), None, &mut Cursor::new(Vec::new())).unwrap();
     assert_eq!(r.exit, Exit::Failure);
     assert!(
         r.text.contains("::error::npm-audit: GHSA-aaaa-bbbb-cccc high in a: T "),
@@ -131,7 +134,7 @@ fn a_report_file_that_cannot_be_read_is_not_measured() {
         d.path(),
         d.path(),
         Some("/no/such/report.json"),
-                &mut Cursor::new(Vec::new()),
+        &mut Cursor::new(Vec::new()),
     )
     .unwrap();
     assert_eq!(r.exit, Exit::NotMeasured);
@@ -163,16 +166,8 @@ fn the_growth_key_sees_a_new_id_and_a_changed_approval_day() {
     let base = keys(&list(std::slice::from_ref(&a)));
     let added = |es: &[String]| keys(&list(es)).difference(&base).count();
     assert_eq!(added(std::slice::from_ref(&a)), 0, "the same list is no growth");
-    assert_eq!(
-        added(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")]),
-        1,
-        "a new id"
-    );
-    assert_eq!(
-        added(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")]),
-        1,
-        "a changed approval day"
-    );
+    assert_eq!(added(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")]), 1, "a new id");
+    assert_eq!(added(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")]), 1, "a changed approval day");
     assert_eq!(added(&[]), 0, "removing an entry is shrinking");
     let reworded = a.replace("build tool only", "other words");
     assert_eq!(added(&[reworded]), 0, "the reason is not the signal");

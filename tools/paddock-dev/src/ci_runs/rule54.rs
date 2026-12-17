@@ -199,7 +199,11 @@ impl Register {
             {
                 return Err(format!(
                     "{REGISTER}: {what}: unknown key {k:?}{}",
-                    if k == "review" { " (an entry has no review date since user decision 526)" } else { "" }
+                    if k == "review" {
+                        " (an entry has no review date since user decision 526)"
+                    } else {
+                        ""
+                    }
                 ));
             }
             let text_of = |k: &str| {
@@ -693,11 +697,7 @@ pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register) -> Ve
                 match register.accepts_job(app, j) {
                     Some(a) => accepted.push(format!(
                         "{}: decision {} ({}; {}): {}",
-                        j.name,
-                        a.decision,
-                        a.decided,
-                        a.ends,
-                        a.reason
+                        j.name, a.decision, a.decided, a.ends, a.reason
                     )),
                     None => {
                         let more = read.failed.len() - 1 + read.unread;

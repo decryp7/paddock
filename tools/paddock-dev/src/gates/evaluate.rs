@@ -1141,7 +1141,11 @@ mod tests {
         let old = step_register().replace("since = 2026-11-08", "since = 2025-01-01");
         for stage in [Stage::BranchPush, Stage::MemberGate, Stage::Landing] {
             let o = run_approvals(&old, Some(&old), stage);
-            assert!(!messages(&o).iter().any(|m| m.contains("step:tools/hooks")), "{stage:?}: {:?}", messages(&o));
+            assert!(
+                !messages(&o).iter().any(|m| m.contains("step:tools/hooks")),
+                "{stage:?}: {:?}",
+                messages(&o)
+            );
             assert!(o.warnings.is_empty(), "{stage:?}: {:?}", o.warnings);
         }
         let dated = old.replace("approved", "review_by = 2025-02-01\napproved");

@@ -77,14 +77,8 @@ fn a_new_id_and_a_changed_approval_day_are_growth() {
     let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18");
     let base = list(std::slice::from_ref(&a));
     for (what, now) in [
-        (
-            "a new id",
-            list(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")]),
-        ),
-        (
-            "a changed approval day",
-            list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")]),
-        ),
+        ("a new id", list(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")])),
+        ("a changed approval day", list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")])),
     ] {
         let d = tree(&base, &now);
         let r = run(d.path(), "main");
