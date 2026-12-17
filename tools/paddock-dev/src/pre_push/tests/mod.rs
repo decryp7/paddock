@@ -732,6 +732,10 @@ const NONE: Shape = Shape { train: 0, pushed: 0, sibling: false, undone: false, 
 #[cfg(unix)]
 mod deny_row;
 
+/// The Windows Clippy row's environment (`xwin_env`) through the real executor and a stand-in `cargo`.
+#[cfg(unix)]
+mod xwin_row;
+
 mod only_selection;
 
 /// The active apps (docs/ci-active-apps.toml, user 2026-11-24): the push and member gate run the foundation's rows and the active
