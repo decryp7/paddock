@@ -73,6 +73,7 @@ mod doctests_off;
 mod dyno_check_bundle;
 mod dyno_release_units;
 mod folder_time_lint;
+mod gate_rows_in_ci;
 mod gates_planner;
 mod generators;
 mod golden;

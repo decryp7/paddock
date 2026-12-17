@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use yaml_rust2::{Yaml, YamlLoader};
 
-fn workflows() -> Vec<(String, String)> {
+pub(crate) fn workflows() -> Vec<(String, String)> {
     let root: PathBuf = crate::full_tree(Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap());
     let dir = root.join(".gitea/workflows");
     let mut out: Vec<(String, String)> = std::fs::read_dir(&dir)

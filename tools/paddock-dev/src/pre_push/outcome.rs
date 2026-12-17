@@ -121,6 +121,14 @@ pub fn gate_push() -> Outcome {
     ))
 }
 
+/// The outcome of a push to main that the main guard let through: the guard judged the commit (the complete green CI run on it), no row
+/// ran at the push, so it is not applicable, never a pass of rows (user decision 550).
+pub fn main_push() -> Outcome {
+    Outcome::NotApplicable(Reason::new(
+        "the push to main runs no row: the main guard judged the commit by its complete green CI run",
+    ))
+}
+
 /// The outcome of a push that only deletes refs (git's local sha is all zeros): no commit is sent, so not applicable, never a pass.
 pub fn delete_only_push() -> Outcome {
     Outcome::NotApplicable(Reason::new(

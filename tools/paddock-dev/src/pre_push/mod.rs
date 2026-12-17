@@ -644,17 +644,15 @@ fn command_in(
             ));
         }
     }
-    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); a developer's push leaves the host
-    // tests to the detached run it starts (decision 323); the table says so. The detached run itself (`--set slow`) runs them.
+    // A scratch push leaves the slow rows and member-audits to the train's member gate (push_shape.rs, user decision 171); a developer's
+    // push leaves the host tests to CI (decision 550) and says which ones did not run here, so a green push is not read as tested.
     if rule.skip_slow && args.set != train_split::RowSet::Slow {
-        let left_out;
-        if rule.detach_slow {
-            (planned, left_out) = push_shape::skip_for_developer(planned);
-            notes.push(format!(
-                "developer push: {left_out} slow row(s) (the host tests) run detached on the pushed commit once these rows are green (user decision 323, 2026-12-08); this run leaves no pass record"
-            ));
+        if matches!(shape, push_shape::Shape::Developer) {
+            (planned, _) = push_shape::skip_for_developer(planned);
+            notes.extend(push_shape::untested_line(&planned));
         } else {
-            (planned, left_out) = push_shape::skip_for_scratch(planned);
+            let (rest, left_out) = push_shape::skip_for_scratch(planned);
+            planned = rest;
             notes.push(format!(
                 "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
             ));
@@ -844,12 +842,6 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
-    // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
-    let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
-    if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
-        report.text.push_str(&format!("\n{}", started.line));
-        report.data["slow_run"] = json!({"outcome": started.outcome});
-    }
     if let Some(sha) = checked.filter(|_| {
         known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
     }) {
@@ -879,6 +871,11 @@ fn nothing_to_check(shape: &push_shape::Shape) -> Report {
         push_shape::Shape::Gate => Report::new(
             json!({"gates": [], "changed": 0, "outcome": outcome::gate_push().json()}),
             "pre-push: the push only sends a gate ref (gate/...) of a slow run already under way for that commit; nothing to check.".to_string(),
+        ),
+        push_shape::Shape::Main => Report::new(
+            json!({"gates": [], "changed": 0, "outcome": outcome::main_push().json()}),
+            "pre-push: the push to main passed the main guard (a fast-forward of a commit with the complete green CI run); it runs no row (user decision 550)."
+                .to_string(),
         ),
         _ => Report::new(
             json!({"gates": [], "changed": 0, "outcome": outcome::reservation_push().json()}),
@@ -1016,46 +1013,6 @@ fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option
         .ok()
         .flatten()
         .map(|h| h.scope("macos-latest"))
-}
-
-/// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
-/// Only a whole, green push has a commit whose slow rows mean something: the fast rows passed (`exit` is `Ok`, nothing not measured),
-/// no `--only` or `--files` narrowed the run, it is not a dry run, and it is not itself the slow run (`--set slow` runs the rows it
-/// was started for and starts nothing). `None`: nothing to say.
-#[allow(clippy::too_many_arguments)]
-fn slow_after_fast(
-    rule: push_shape::Rule,
-    args: &PrePushArgs,
-    exit: Exit,
-    push: Option<&Pushed>,
-    starter: Option<&dyn detached_slow::Starter>,
-    root: &Path,
-    stdin: &str,
-    state: &Path,
-) -> Option<detached_slow::Started> {
-    if !rule.detach_slow
-        || args.set != train_split::RowSet::All
-        || !args.only.is_empty()
-        || !args.files.is_empty()
-        || args.dry_run
-        || exit != Exit::Ok
-    {
-        return None;
-    }
-    let (push, starter) = (push?, starter?);
-    Some(detached_slow::start_for_push(
-        starter,
-        &detached_slow::Request {
-            root: root.to_path_buf(),
-            remote_ref: push.remote_ref.clone(),
-            sha: push.sha.clone(),
-            stdin: stdin.to_string(),
-            remote: args.remote.clone(),
-            base: args.base.clone(),
-            all_apps: args.all_apps,
-            state: state.to_path_buf(),
-        },
-    ))
 }
 
 /// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`

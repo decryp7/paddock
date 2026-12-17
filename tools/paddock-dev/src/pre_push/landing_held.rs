@@ -1,15 +1,14 @@
-//! `ci landing-held`: the command that joins the CI verdict with the local slow rows ([`super::train_split`]). It lives with the push gate
-//! (gates layer) because it needs both: the verdict reader of `ci_runs` and the slow record this gate writes.
+//! `ci landing-held`: the command that answers "may this commit land": the complete green CI run on that exact commit (user decision 550),
+//! plus rule 54 and the nightly hold when they apply. It lives with the push gate (gates layer) because the push to main reads it.
 
-use super::train_split::{Ci, Landing, SlowState, landing_with, read};
+use super::train_split::{Ci, Landing, landing_with};
 use crate::ci_runs::nightly_hold::Hold;
 use crate::ci_runs::{SERVER, dispatch_guards, find_root, landing_verdict, verdict};
 use clap::Args;
 use paddock_cli::{CliError, Exit, Report};
 use std::path::PathBuf;
 
-/// The one answer to "may `sha` land": the CI half ([`landing_verdict`]) joined with the slow-row record of `root`'s state folder
-/// ([`landing`]). `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
+/// The one answer to "may `sha` land": the CI verdict ([`landing_verdict`]) with rule 54 and the nightly hold. `ci landing-held` and the pre-push guard of pushes to main ([`super::main_guard`]) both read it here (ER-22).
 pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &std::path::Path) -> Landing {
     let mut tested = std::collections::BTreeSet::new();
     let ci = match landing_verdict(server, repo, workflow, sha, root) {
@@ -21,9 +20,8 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
         verdict::Verdict::Red { reason, .. } => Ci::Red(reason),
         verdict::Verdict::NotMeasured(why) => Ci::NotMeasured(why),
     };
-    let slow: SlowState = read(&crate::git::state_dir(root), sha);
     // Rule 54 (user decision 271): when the train reaches an app with a release workflow, `./dev ci rule54` must have recorded it green or accepted.
-    let landing = landing_with(&ci, &slow, &crate::ci_runs::rule54::landing_state(root, sha, &tested));
+    let landing = landing_with(&ci, &crate::ci_runs::rule54::landing_state(root, sha, &tested));
     // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);
     let register = std::fs::read_to_string(root.join(crate::registers::DISPATCH_GUARDS)).map_err(|e| e.to_string());
@@ -72,9 +70,8 @@ pub struct LandingHeldArgs {
     server: String,
 }
 
-/// `ci landing-held`: ER-49's landing needs BOTH the complete green CI run ([`verdict::verdict_landing_at`]) and the green local slow rows
-/// (`./dev check --pre-push --member-gate --set slow`, [`super::train_split`]) on the same commit. Exit 0 landable, 5 refused
-/// (CI red or a slow row failed), 6 not held (anything unfinished, missing or unread: never a pass, ER-33).
+/// `ci landing-held`: ER-49's landing needs the complete green CI run ([`verdict::verdict_landing_at`]) on the same commit. Exit 0
+/// landable, 5 refused (CI red), 6 not held (anything unfinished, missing or unread: never a pass, ER-33).
 pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
     if a.sha.len() != 40 || !a.sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(CliError::usage(format!("--sha {:?} is not a full 40-hex commit id.", a.sha))
@@ -87,7 +84,7 @@ pub fn landing_held(a: &LandingHeldArgs) -> Result<Report, CliError> {
         Landing::Landable => (
             Exit::Ok,
             format!(
-                "{} may land: the complete green CI run, the green slow rows, (when it applies) rule 54 and the nightly hold hold on it",
+                "{} may land: the complete green CI run, (when it applies) rule 54 and the nightly hold hold on it",
                 a.sha
             ),
         ),

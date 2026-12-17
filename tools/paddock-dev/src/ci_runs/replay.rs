@@ -489,6 +489,32 @@ const SHAPES: &[Shape] = &[
         why: "train am, run 9510: `crate (ubuntu-latest, 2/3)` was marked success but the Linux runner cut its log at test 659 of 2691 (no nextest summary). The reuse reader already said not measured while the verdict and landing-held counted it complete (ER-49: one definition); both now read `job_record::finished`: a cut log is complete only when the job's own record shows it finished, so the landing is not held",
     },
     Shape {
+        name: "rerun-after-cancel",
+        workflow: "ci.yml",
+        run: 10520,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "a landing run"),
+        on_line: V::Red(None, "a landing run"),
+        on_landing: V::Green(10520),
+        reuse: None,
+        trial: None,
+        why: "train bw (f54e79d5e), attempt 1: a Windows job was cancelled by a false local red, the rerun of only that job (attempt 2) passed and the run ended success. A landing counts it (user decision 559: green jobs plus a rerun of only the cancelled job, no failure line in its log); it is a landing run (smoke set of icons), never a full one, so the full-run readers say so; the rerun rule itself is the green unit test `a_landing_counts_a_rerun_...` (a tag and a test failure refused). It cost the full run 10523 (13 minutes, 95 runner-minutes)",
+    },
+    Shape {
+        name: "job-record-cut-log",
+        workflow: "ci.yml",
+        run: 10523,
+        asking: Some(10524),
+        touched: Touch::Nothing,
+        on_scope: V::Red(None, "a landing run"),
+        on_line: V::Red(None, "plan verdict: complete="),
+        on_landing: V::Green(10523),
+        reuse: None,
+        trial: None,
+        why: "train bw's full run 10523: job 74443's log stops at test 1411 of 1414 but its own result record (decision 172) shows it finished and green. The verdict and landing-held counted it; `ci reuse` read the cut log alone and ran the push 10524 in full again (79 runner-minutes). All three now read `job_record::finished` (user decision 550, one reader of \"is this job green\"), so the push skips and reuses 10523 (the test `a_job_whose_log_is_cut_but_whose_record_is_green_is_reusable`; a replay holds no git, so the push's base is not asked here)",
+    },
+    Shape {
         name: "inactive-app-push-plan-only",
         workflow: "debrief.yml",
         run: 9548,
@@ -945,6 +971,16 @@ fn a_results_file_cut_before_its_end_line_is_not_measured() {
         matches!(&cut, verdict::Trial::NotMeasured(why) if why.contains("incomplete")),
         "{cut:?}"
     );
+}
+
+/// Run 10523's job 74443 has a log cut at test 1411 of 1414 and a result record that shows it finished and green (decision 172): the
+/// reuse reader reads every job through `job_record::finished` like the verdict, so it accepts the run. Before decision 550 it read the cut
+/// log alone ("the test results cannot be read") and the push 10524 ran the whole suite again.
+#[test]
+fn a_job_whose_log_is_cut_but_whose_record_is_green_is_reusable() {
+    let mut f = serve("job-record-cut-log");
+    let mut c = Client::new(&mut f, "https://gitea.invalid", "example/paddock", "t");
+    assert_eq!(super::reuse::clean_of_flaky(&mut c, 10523), Ok(21));
 }
 
 #[test]

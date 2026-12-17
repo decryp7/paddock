@@ -165,11 +165,50 @@ fn passed_later(client: &mut Client, run: &RunInfo, name: &str, latest: &mut Opt
         .is_some_and(|jobs| jobs.iter().any(|j| j.name == name && j.outcome == JobOutcome::Passed)))
 }
 
+/// Decision 559 for one job of an earlier attempt of a landing's run: `Ok(Some(note))` when it was cancelled with no failure line in its
+/// log or failed by a proven infrastructure fault, and the deciding attempt's job of that name passed; `Ok(None)` when this rule does not
+/// apply (the strict rule judges it: a test failure, an unknown cause, no passing rerun); `Err` when the log or the deciding attempt cannot
+/// be read (not measured, never a pass).
+fn landing_rerun(
+    client: &mut Client,
+    run: &RunInfo,
+    n: u64,
+    j: &TimedJob,
+    classifier: &mut super::infra::Classifier,
+    latest: &mut Option<Vec<TimedJob>>,
+) -> Result<Option<String>, String> {
+    let log = client
+        .log(j.id)
+        .map_err(|e| format!("attempt {n}: the log of job {:?} could not be read: {e}", j.name))?;
+    let what = match j.outcome {
+        JobOutcome::Cancelled if !matches!(job_record::log_shows(log.as_deref()), LogShows::Failure(_)) => "was cancelled".to_string(),
+        JobOutcome::Failed => match classifier.classify(client, j, log.as_deref()) {
+            fault if fault.is_infra() => format!("failed by {fault}"),
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    match passed_later(client, run, &j.name, latest) {
+        Ok(true) => Ok(Some(format!(
+            "run {}: job {:?}, attempt {n}: {what} (not a test failure); its rerun in attempt {} passed (user decision 559, a landing only)",
+            run.id, j.name, run.run_attempt
+        ))),
+        Ok(false) => Ok(None),
+        Err(e) => Err(format!("attempt {n}: job {:?} {what} and the deciding attempt cannot be read: {e}", j.name)),
+    }
+}
+
 /// The failed jobs of the earlier attempts of a run (1 up to `run_attempt - 1`). A job that failed in an attempt but is a proven lost
 /// report ([`lost_report_proof`], read from that attempt's own log) is not a failure: one `::notice::` line names it. A failed job
 /// whose log cannot be read makes the answer unknown, never clean (ER-33).
-pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
+///
+/// For a LANDING (`landing`, never a tag or a release; user decision 559) an earlier job that was cancelled with no failure in its log
+/// (our own cancellation) or that failed by a proven infrastructure fault ([`super::infra::Classifier`], the one classifier) is also
+/// accepted when the rerun of that job in the deciding attempt passed: the commit was then tested in full by green jobs and a rerun of
+/// only those. A job that failed on a test (any log with a failure line, any fault that is [`super::infra::Fault::Real`]) is never accepted.
+pub(super) fn read_earlier(client: &mut Client, run: &RunInfo, landing: bool) -> Earlier {
     let mut accepted = Vec::new();
+    let mut classifier = super::infra::Classifier::default();
     // The deciding attempt's jobs, read once and only when a state mismatch asks for them.
     let mut latest: Option<Vec<TimedJob>> = None;
     for n in 1..run.run_attempt {
@@ -177,6 +216,16 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
             Ok(Some(jobs)) => {
                 for j in jobs.iter().filter(|j| earlier_failed(&j.outcome)) {
                     let was = |why: &str| Earlier::Failed(format!("attempt {n}: job {:?} was {}{why}", j.name, j.outcome));
+                    if landing {
+                        match landing_rerun(client, run, n, j, &mut classifier, &mut latest) {
+                            Ok(Some(note)) => {
+                                accepted.push(note);
+                                continue;
+                            }
+                            Ok(None) => {}
+                            Err(unknown) => return Earlier::Unknown(unknown),
+                        }
+                    }
                     if j.outcome != JobOutcome::Failed {
                         return was("");
                     }
@@ -732,7 +781,7 @@ pub fn apps_in_scope(d: &run_scope::Declared, needs: &[String]) -> Result<(), St
 
 /// A finished trial run that counts as success: no earlier attempt failed for real, and its own declared scope ran.
 fn green_trial(client: &mut Client, run: &RunInfo, needs: &[String]) -> Trial {
-    match read_earlier(client, run) {
+    match read_earlier(client, run, false) {
         Earlier::Clean => declared_scope_of_trial(client, run, needs),
         Earlier::Failed(why) => Trial::Red {
             run: run.id,

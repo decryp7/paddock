@@ -215,9 +215,10 @@ fn a_plan_with_no_reach_leaves_the_tests_not_measured() {
 #[test]
 fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
     use crate::pre_push::train_split::{RowSet, select};
-    // The host tests: `tests <ws>` and, since decision 323, `text-audits <ws>` (an inactive app's tests that read files as text).
+    // The slow rows are the host tests CI runs (`tests <ws>` with a CI home); `text-audits <ws>` (an inactive app's tests that read files
+    // as text) has none, so it is fast and stays required locally (decision 550).
     let is_host_tests = |i: &str| {
-        ["tests", "text-audits"]
+        ["tests"]
             .iter()
             .any(|k| i == *k || i.strip_prefix(*k).is_some_and(|r| r.starts_with(' ')))
     };
@@ -237,6 +238,7 @@ fn the_fast_and_slow_sets_split_the_member_gate_at_the_host_tests() {
         "conformance",
         "conformance-tests",
         "member-audits",
+        "text-audits",
     ] {
         assert!(fast.iter().any(|i| i.starts_with(want)), "{want} is a fast row: {fast:?}");
     }

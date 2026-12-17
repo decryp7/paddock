@@ -230,8 +230,6 @@ struct Fake {
     dev_program: Option<String>,
     /// The limits every gate was started with.
     limits: Mutex<Vec<(String, Limits)>>,
-    /// What starts the detached slow run of a developer's push (None: this executor starts none).
-    slow: Option<SpyStarter>,
     /// Decision 356: the entry's readiness step answers through this executor when set: the ids it reports as not ready. Each call
     /// records how many rows had run before it.
     not_ready: Option<Vec<String>>,
@@ -252,43 +250,12 @@ impl crate::prerequisites::before_rows::Readiness for Fake {
     }
 }
 
-/// A stand-in for the starter of the detached slow rows: it starts no process (ER-14) and keeps what it was asked.
-#[derive(Default)]
-struct SpyStarter {
-    started: Mutex<Vec<(String, String, String)>>,
-}
-
-impl super::detached_slow::Starter for SpyStarter {
-    fn start(&self, req: &super::detached_slow::Request) -> Result<super::detached_slow::Entry, String> {
-        self.started
-            .lock()
-            .unwrap()
-            .push((req.sha.clone(), req.remote_ref.clone(), req.stdin.clone()));
-        Ok(super::detached_slow::Entry {
-            remote_ref: req.remote_ref.clone(),
-            sha: req.sha.clone(),
-            pid: 4242,
-            start_micros: 77,
-            log: req.state.join("slow-runs/spy.log"),
-        })
-    }
-    fn cancel(&self, e: &super::detached_slow::Entry) -> String {
-        format!("cancel {}", e.pid)
-    }
-    fn presence(&self, _: &super::detached_slow::Entry) -> paddock_proc::Presence {
-        paddock_proc::Presence::Running
-    }
-}
-
 impl Exec for Fake {
     fn readiness(&self) -> Result<&dyn crate::prerequisites::before_rows::Readiness, &'static str> {
         self.not_ready
             .as_ref()
             .map(|_| self as &dyn crate::prerequisites::before_rows::Readiness)
             .ok_or("the test gives none")
-    }
-    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
-        self.slow.as_ref().map(|s| s as &dyn super::detached_slow::Starter)
     }
     fn dev_program(&self) -> Result<String, String> {
         self.dev_program.clone().map_or_else(

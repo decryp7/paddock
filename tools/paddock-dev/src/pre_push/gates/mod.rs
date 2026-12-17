@@ -410,7 +410,9 @@ pub fn plan_gates(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> 
 fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     let proof = ReachProof::of(plan);
     let mut out = Vec::new();
-    let own = own_workspaces(plan, &change.files);
+    // The workspaces whose own code changed: documentation next to it cannot change what Clippy or rustfmt say (as for the tests).
+    let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
+    let own = own_workspaces(plan, &code);
     let mut dependents = Vec::new();
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
     out.push(registrations(facts));

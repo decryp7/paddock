@@ -265,15 +265,12 @@ citation and sets the rule field of each check that names it (a check with an un
     agents has its own allowance of 30 min per push and is reported apart (ADR 0102 and its 2026-11-15 amendment). Lint and type-check of the touched
     TS files stay by hand until WP-3. Then dispatch with `./dev`
     and, at the same time, run the slower local checks in parallel: the affected host tests (`tests <ws>`, macOS; the Linux tests are
-    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. A developer's push no longer waits for the host tests
-    (user decision 323, 2026-12-08): it runs the fast rows, then starts them detached on the exact pushed commit and prints the run's
-    handle and log; the member gate reuses a green record of the member's head, refuses a red one, and runs the rows itself when
-    the record is missing or unfinished (AGENTS.md, "A developer's push runs the fast rows"). In the train this is the ER-53 split: `./dev check
-    --pre-push --member-gate --set fast` first, then `./dev ci dispatch` (prints `run <id>`), then `--set slow --cancel-ci-run <id>`
-    beside it: a slow-row failure cancels that run at once through `./dev ci cancel <id>` (the run's own cancel URL, never the newest
-    run; a cancelled run reads "cancelled: not measured"), and the landing (ER-49) needs both the complete green CI run and the green
-    slow rows on the same commit: `./dev ci landing-held --sha <sha>` (exit 0 landable, 5 refused, 6 not held: an unfinished slow row
-    is not held, ER-33). Cap local builds (`CARGO_BUILD_JOBS=2`) while CI runners share the machine. Fix every failure and push once;
+    CI's Linux jobs, user 2026-11-26) and timing-sensitive tests under load. A developer's push runs the fast rows and no host test (user decision 550,
+    2026-12-17; before it, decision 323 started them detached): CI runs them on the landing commit, and the push prints which tests it did not run and the command that
+    runs them (AGENTS.md, "A developer's push runs the fast rows"). In the train: `./dev check --pre-push --member-gate --set fast` first, then `./dev ci dispatch`
+    (prints `run <id>`); `--set slow --cancel-ci-run <id>` may still run the host tests beside it and cancels that run at once through `./dev ci cancel <id>` (the run's own
+    cancel URL, never the newest run). The landing (ER-49) needs the complete green CI run on the same commit alone: `./dev ci landing-held --sha <sha>` (exit 0 landable, 5 refused,
+    6 not held: an unfinished or unreadable run is not held, ER-33). Cap local builds (`CARGO_BUILD_JOBS=2`) while CI runners share the machine. Fix every failure and push once;
     this cancel needs no further approval. (a) and (b) still hold.
     (i) After a CI run fails, each fix round reruns only what failed in the last run: the failed jobs, and inside them only
     the failed tests (nextest or vitest filter) where the job's runner supports it. Jobs and tests that passed aren't rerun
@@ -410,7 +407,7 @@ citation and sets the rule field of each check that names it (a check with an un
     it before that run has finished; a product keeps `gates=true` until then, an active one too. A demo's gate is dispatched
     **beside** the counting run, `ci.yml` first and rule 54 second, because they share one runner reservation: the dispatcher counts a train's run at
     its tip and the runs of that tip's rule 54 throwaway as one reservation (`ci_runs::dispatch::rule54_train_of`), and
-    `./dev ci landing-held` needs **both** on that exact commit (ER-49): the complete green `ci.yml` run, whose declared scope shows
+    `./dev ci landing-held` needs **both** on that exact commit (ER-49; the slow rows of this Mac are not read since decision 550): the complete green `ci.yml` run, whose declared scope shows
     the app's legs ran (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or
     unfinished is not held, and a gates-off record of an app the counting run did not test is not held. Any other app gets
     `gates=true`. Checked 2026-11-16 in the workflows: in `dyno-`, `pitwall-`,
