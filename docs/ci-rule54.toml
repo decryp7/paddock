@@ -18,7 +18,8 @@ last = ["pitcrew"]
 # train's rule 54 (`ci rule54 --train`, the planner's reach and `--all`) plans only `phase_apps`, a landing (`landing-held`) and a member's
 # gate (`merge sync-member`, `merge check --gates`, the push gate) require a record only for them, and the product apps' release builds
 # run once a night on main instead (a red one stops the line, decision 410). An explicit `ci rule54 --apps <app>` still builds the app: a
-# product tag needs a full rule 54 on its exact commit. Remove these four keys to ask every reached app again.
+# product tag needs a full rule 54 on its exact commit. The same switch limits a train's landing ci.yml run to the active apps and these
+# (user decision 508, 2026-12-17; read by `./dev plan --ci`). Remove these four keys to ask every reached app again.
 phase = "foundation"
 phase_apps = ["shell-demo", "workbench-demo"]
 phase_decision = 431

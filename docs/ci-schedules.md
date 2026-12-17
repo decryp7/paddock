@@ -15,6 +15,9 @@ most one skipped night. When the Actions API cannot be read the run proceeds (fa
 **A landing run tests the apps the train reaches (user decision 382, 2026-12-11).** The planner switches on, for a `train/*` run with
 `PLAN_LANDING_BASE`, each inactive app the diff reaches, so the counting `ci.yml` run tests it; rule 54 then needs only the installers
 (`gates=false`) for it, and `landing-held` holds that record because the run's declared scope names the app's legs (rule 54 (a4)).
+**While the foundation phase is set** (`phase` in [ci-rule54.toml](ci-rule54.toml), decision 431's one switch), it switches on only the
+phase's apps (the demos); a product the train reaches is named `landing run: <app> is not switched on` and its legs run in the nightly
+(user decision 508, 2026-12-17). Removing the phase brings back the switch for every reached app.
 
 **A push to main reuses a green train run (ER-49, user, 2026-11-21).** `ci.yml` and `debrief.yml` ask `./dev ci reuse` first for a push
 to main: when `./dev ci verdict`'s reader finds a complete green run of the same workflow on that exact commit (the train's
