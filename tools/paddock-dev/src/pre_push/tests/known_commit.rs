@@ -291,8 +291,50 @@ fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
     assert_eq!(other.exit, Exit::Ok, "{}", other.text);
     l.landing = Landing::Landable;
     let rep = run(&l, &to_main);
-    assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
-    assert_eq!(rep.data["verdict"], "known_commit");
+    // A landable main push is never the known commit: its due rows are planned (review of e5dcdd9237).
+    assert_ne!(rep.data["verdict"], "known_commit", "{}", rep.text);
+}
+
+/// The known-commit shortcut skipped every row of a train tip that is on origin with a green CI run (the commit has a pass record, the
+/// remote lists it, CI is green): `text-audits`, `goldens`, the throttle tests and the rows CI never runs were never planned. A landable
+/// main push plans them: commit-lint ran, and `goldens`, which this fixture cannot read, is named not measured, so the push is refused.
+/// The control: the same commit pushed to a branch IS the known commit.
+#[test]
+fn a_landable_main_push_of_a_known_train_tip_still_runs_its_due_rows() {
+    let (_d, r, one, two) = repo();
+    known::write_record(&r, &state(&r), &two, "origin/main", &[], 5, &pass_for(&r, &two)).unwrap();
+    let listing = format!("{two}\trefs/heads/train/t\n");
+    let mut l = fake(Some(&listing), Ok(1));
+    l.landing = Landing::Landable;
+    let a = PrePushArgs {
+        root: Some(r.clone()),
+        ..args()
+    };
+    let gates = standin_dev();
+    let main = command_in(
+        &a,
+        &r,
+        &format!("refs/heads/x {two} refs/heads/main {one}\n"),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&gates),
+    )
+    .unwrap();
+    assert_ne!(main.data["verdict"], "known_commit", "{}", main.text);
+    let rows = main.data["gates"].as_array().expect("the rows of the run");
+    let verdict = |id: &str| rows.iter().find(|g| g["id"] == id).map(|g| g["verdict"].clone());
+    assert_eq!(verdict("commit-lint"), Some(serde_json::json!("passed")), "{}", main.text);
+    assert_ne!(main.exit, Exit::Ok, "goldens is due and not measured here: {}", main.text);
+    let branch = command_in(
+        &a,
+        &r,
+        &push_line(&two),
+        &l,
+        crate::local_sccache::Lazy::off(),
+        Some(&standin_dev()),
+    )
+    .unwrap();
+    assert_eq!(branch.data["verdict"], "known_commit", "positive control: {}", branch.text);
 }
 
 /// ADR 0089 amendment (rows 3 and 7): the known commit is an outcome that names the commit and tree it stands on, exits 0 and

@@ -3,9 +3,8 @@
 //! green CI run on the same commit alone (user decision 550; before it, also a green slow-row record of this Mac).
 //!
 //! - [`RowSet`] picks the rows of `./dev check --pre-push --set fast|slow|all`.
-//! - A slow run writes a [`SlowRecord`] for the commit it checked: first unfinished, then finished with each row's verdict. A record
-//!   that is missing, unfinished, for another commit or holds a row that was not measured is "not held" (ER-33), never a pass.
-//! - [`landing`] is the one place that combines the CI verdict with the [`SlowState`].
+//! - A slow run still writes a [`SlowRecord`] for the commit it checked (for a person and the member gate; a landing does not read it).
+//! - [`landing`] is the one place that turns the CI verdict into a landing; [`landing_with`] adds rule 54.
 //!
 //! Pure over its inputs; the record's folder is passed in.
 

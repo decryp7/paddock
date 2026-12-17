@@ -57,7 +57,7 @@ pub enum Shape {
     Scratch,
     /// Sends commits only to `gate/*` refs ([`GATE_PREFIX`]): the tool's own push for a remote gate job; no gate runs.
     Gate,
-    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows now, the slow rows detached.
+    /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows only; the host tests are CI's (decision 550).
     Developer,
     /// Every other push.
     Branch,
@@ -160,7 +160,7 @@ pub fn skipped_row(id: &str) -> bool {
     rows::scratch_leaves(id)
 }
 
-/// Whether a developer's push leaves the row `id` to its detached run: exactly the slow rows (`member-audits` stays in the push).
+/// Whether a developer's push leaves the row `id` to CI: exactly the slow rows (`member-audits` stays in the push).
 pub fn detached_row(id: &str) -> bool {
     rows::is_slow(id)
 }
@@ -195,7 +195,7 @@ pub fn skip_for_scratch(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, skipped_row, NotHere::ScratchPush)
 }
 
-/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names the detached run.
+/// [`skip_for_scratch`] for a developer's push: the slow rows only, with the reason that names CI.
 pub fn skip_for_developer(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
     skip_rows(planned, detached_row, NotHere::DeveloperPush)
 }
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(classify(&line("refs/heads/feat/sync/x", &sha()), &blob), Shape::Developer);
     }
 
-    /// Decision 323: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits-free fast rows stay),
+    /// Decision 550: a developer's push leaves out the slow rows and nothing else (member-audits and text-audits stay),
     /// each skip names the detached run, and a scratch push still leaves the wider set.
     #[test]
     fn a_developer_push_lists_only_the_fast_rows_and_names_the_detached_run() {
@@ -458,6 +458,37 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// `member-audits` is CI's only when CI plans paddock-dev: dropping that condition would drop it for a change CI does not test, so this
+    /// goes red; the other CI-run rows are always dropped and the ones CI never runs always kept.
+    #[test]
+    fn a_push_to_main_keeps_member_audits_only_when_ci_does_not_plan_paddock_dev() {
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = || {
+            vec![
+                gate("member-audits"),
+                gate("goldens"),
+                gate("fmt crates"),
+                gate("tests tools/throttle"),
+                gate("tests crates"),
+            ]
+        };
+        let ran = |out: Vec<Planned>| -> Vec<String> {
+            out.iter()
+                .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.clone()) } else { None })
+                .collect()
+        };
+        assert_eq!(
+            ran(skip_for_main(plan(), false)),
+            ["member-audits", "goldens", "tests tools/throttle"]
+        );
+        assert_eq!(
+            ran(skip_for_main(plan(), true)),
+            ["goldens", "tests tools/throttle"],
+            "CI runs the audits when it plans paddock-dev"
+        );
     }
 
     #[test]

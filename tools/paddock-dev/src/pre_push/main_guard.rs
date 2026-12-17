@@ -1,5 +1,5 @@
 //! The guard of pushes to `refs/heads/main` (user, 2026-11-28; ER-49, ER-33): a push to main lands only a commit that
-//! `ci landing-held` says may land (the complete green CI run plus the green slow rows on that exact commit), and only as a
+//! `ci landing-held` says may land (the complete green CI run on that exact commit, and rule 54 when it is due), and only as a
 //! fast-forward. It reads git's pre-push lines (`<local ref> <local sha> <remote ref> <remote sha>`, githooks(5), "pre-push")
 //! and asks [`super::known::Lookups::landing`], which is [`super::landing_held::landing_of`]: the one definition (ER-22).
 //! A delete of main is refused (a landing is the only change main takes); deletes of other refs and every other ref are left
@@ -34,7 +34,7 @@ fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool, St
 }
 
 /// The refusal for the pushed lines in `stdin`, or `None` when no push to main is in them or every one may land. The exit is
-/// `Findings` for a refusal that is a fact (not a fast-forward, red CI, a failed slow row) and `NotMeasured` for one that is not
+/// `Findings` for a refusal that is a fact (not a fast-forward, red CI, another ref in the push) and `NotMeasured` for one that is not
 /// held or could not be read. One `::error::` line, with the cause and the next step.
 pub fn check(root: &Path, stdin: &str, look: &dyn Lookups) -> Option<(Exit, String)> {
     // Main goes alone (review P2-2, ER-33): the guard and the rows of a push to main judge main's commit only, so another ref in the same push
@@ -130,7 +130,7 @@ mod tests {
     use crate::git::git_text;
     use std::path::PathBuf;
 
-    /// The landing answer of a fake CI and slow record; nothing else is looked up.
+    /// The landing answer of a fake CI (and rule 54); nothing else is looked up.
     struct Fake(Landing);
     impl Lookups for Fake {
         fn ls_remote(&self, _: &str) -> Option<String> {

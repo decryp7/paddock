@@ -85,7 +85,7 @@ pub enum NotHere {
     CiCoversDependents(Vec<String>),
     /// A push to a scratch ref leaves the slow rows to the train.
     ScratchPush,
-    /// A developer's push leaves the slow rows to the detached run it starts on the pushed commit (user decision 323, 2026-12-08).
+    /// A developer's push leaves the slow rows (the host tests) to CI on the landing commit (user decision 550); no detached run is started.
     DeveloperPush,
     /// A push to main leaves out the rows CI runs on the landing commit.
     CiRunsIt,
