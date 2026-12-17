@@ -84,6 +84,7 @@ mod installer_upload_if;
 mod ipc_endpoints;
 mod isolation;
 mod job_model;
+mod lean_checkout;
 mod lessons_merge;
 mod lists_merge;
 mod locks;

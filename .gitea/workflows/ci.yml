@@ -1021,6 +1021,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
       - uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -1134,6 +1149,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1398,6 +1428,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1730,8 +1775,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
           filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
 
       # Set up first and unconditionally, so a failed check never leaves the steps after it without their toolchain.
       - uses: ./.gitea/actions/build-jobs

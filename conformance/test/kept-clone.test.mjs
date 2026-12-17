@@ -421,7 +421,7 @@ test('checkout profiles: every exclusion names tracked files, every bootstrap fo
     if (d.kind === 'exclude') assert.ok(files.some((f) => toRe(d.parts[1].replace(/\/$/, '')).test(f)), `exclude ${d.parts[1]}: no tracked file below it (stale entry)`);
     if (d.kind === 'bootstrap') assert.ok(files.some((f) => f.startsWith(`${d.parts[0]}/`)), `bootstrap ${d.parts[0]}: nothing tracked below it`);
     if (d.kind === 'mention') assert.ok(files.some((f) => f === d.parts[0] || (d.parts[0].endsWith('/') && f.startsWith(d.parts[0]))), `mention ${d.parts[0]}: no such file (stale entry)`);
-    assert.ok(['bootstrap', 'exclude', 'mention'].includes(d.kind), `unknown kind in: ${d.line}`);
+    assert.ok(['bootstrap', 'exclude', 'mention', 'reads'].includes(d.kind), `unknown kind in: ${d.line}`);
   }
 });
 
