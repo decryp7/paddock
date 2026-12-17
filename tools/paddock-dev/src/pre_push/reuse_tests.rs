@@ -107,6 +107,7 @@ fn gate(id: &str, cwd: &str) -> Gate {
         children_queue: false,
         reads_not_measured: false,
         flaky: None,
+        remote: None,
     }
 }
 
