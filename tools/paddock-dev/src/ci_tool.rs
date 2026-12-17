@@ -493,15 +493,12 @@ mod tests {
         assert_eq!(ni(ToolCall::new("sh").lowered(), true), "10");
         assert_eq!(ni(ToolCall::new("sh").lowered(), false), "10");
         // The control: a plain call keeps the level of this process (which a throttled run has lowered itself).
-        let own = std::process::Command::new("ps")
-            .args(["-o", "ni=", "-p", &std::process::id().to_string()])
-            .output()
+        let env = std::collections::HashMap::from([("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]);
+        let own = ToolCall::new("sh")
+            .args(["-c", &format!("ps -o ni= -p {}", std::process::id())])
+            .run(&env, &mut std::io::sink())
             .unwrap();
-        assert_eq!(
-            ni(ToolCall::new("sh"), false),
-            String::from_utf8_lossy(&own.stdout).trim(),
-            "a plain call is not lowered"
-        );
+        assert_eq!(ni(ToolCall::new("sh"), false), own.stdout.trim(), "a plain call is not lowered");
     }
 
     #[test]
