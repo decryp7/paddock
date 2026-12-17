@@ -3483,11 +3483,10 @@ mod tests {
         // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache.
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
-        let me = std::env::current_exe().unwrap();
         let command = listener_command(port).expect("lsof and ps see this process");
-        assert!(command.contains(me.file_name().unwrap().to_str().unwrap()), "{command}");
+        assert!(command.contains("paddock_dev"), "the test program of this crate: {command}");
         assert!(!listener_has_children(port), "a test process has no child here");
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let mut child = paddock_proc::command("sleep").arg("30").spawn().unwrap();
         let busy = listener_has_children(port);
         let _ = child.kill();
         let _ = child.wait();

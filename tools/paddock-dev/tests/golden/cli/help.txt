@@ -360,6 +360,7 @@ Options:
       --vitest <VITEST>          vitest's JSON report files; a missing file is skipped
       --dir <DIR>                The folder `results.jsonl` is written to
       --newer-than <NEWER_THAN>  The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
+      --since-job-start          The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
       --job-name <JOB_NAME>      The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
       --attempt <ATTEMPT>        The run attempt
       --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
