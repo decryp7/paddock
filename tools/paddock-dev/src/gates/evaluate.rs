@@ -289,7 +289,7 @@ pub fn evaluate(input: &Input) -> Outcome {
     let mut problems = register::ratchet_history(&input.history);
     // Nothing in the register expires (user decision 526): no date is judged here. An old entry that still has one is refused by
     // `register::parse`; the lists only shrink (ER-46, `check_ratchets` below and the approvals above).
-    let base_reg = input.base_register_text.as_deref().map(|t| register::parse(t).0);
+    let base_reg = input.base_register_text.as_deref().map(|t| register::parse_base(t).0);
     problems.extend(register::land_at_zero(&reg, base_reg.as_ref(), &input.new_entry_findings));
     if let Some(why) = &input.history_error {
         finding(

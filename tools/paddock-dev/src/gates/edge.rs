@@ -167,7 +167,7 @@ pub fn new_entry_findings(
     register_text: Option<&str>,
     base_text: Option<&str>,
 ) -> std::collections::BTreeMap<String, super::register::Count> {
-    let parse = |t: Option<&str>| t.map(|t| super::register::parse(t).0);
+    let parse = |t: Option<&str>| t.map(|t| super::register::parse_base(t).0);
     let (reg, base) = (parse(register_text), parse(base_text));
     let Some(reg) = reg else { return Default::default() };
     super::register::new_report_only_ids(&reg, base.as_ref())

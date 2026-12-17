@@ -211,7 +211,7 @@ fn date(t: &toml::Table, k: &str) -> Option<Date> {
     }
 }
 
-fn stamp(t: &toml::Table, ctx: &str, errors: &mut Vec<String>) -> Option<Stamp> {
+fn stamp(t: &toml::Table, ctx: &str, lenient: bool, errors: &mut Vec<String>) -> Option<Stamp> {
     let mut missing = Vec::new();
     // `approved` is not read here: the approvals have one reader (`paddock_approvals`, judged in `evaluate`).
     for k in ["reason", "owner", "since"] {
@@ -224,7 +224,7 @@ fn stamp(t: &toml::Table, ctx: &str, errors: &mut Vec<String>) -> Option<Stamp> 
         return None;
     }
     // A register entry has no deadline (user decision 526): an old entry that still has a date is refused, so dates cannot creep back.
-    if t.contains_key("review_by") {
+    if !lenient && t.contains_key("review_by") {
         errors.push(format!(
             "{ctx} has a review_by: register entries carry no dates since user decision 526. Remove the review_by line; `since` stays as history."
         ));
@@ -250,6 +250,17 @@ fn tables<'a>(t: &'a toml::Table, k: &str) -> Vec<&'a toml::Table> {
 
 /// Parses the register. Every problem is returned, none is skipped (fail closed).
 pub fn parse(src: &str) -> (Register, Vec<String>) {
+    parse_with(src, false)
+}
+
+/// [`parse`] for the register at the MERGE BASE only: a base that still has `review_by` dates (the change that removes them is being
+/// judged against it) is read with the dates ignored, so the base's entries can be compared. It is the one place a date is tolerated,
+/// and the base is never judged for its own content.
+pub fn parse_base(src: &str) -> (Register, Vec<String>) {
+    parse_with(src, true)
+}
+
+fn parse_with(src: &str, lenient: bool) -> (Register, Vec<String>) {
     let mut errors = Vec::new();
     let mut r = Register::default();
     let table: toml::Table = match src.parse() {
@@ -282,7 +293,7 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
                 errors.push(format!("{ctx} lacks id"));
                 continue;
             };
-            let Some(st) = stamp(e, &ctx, &mut errors) else { continue };
+            let Some(st) = stamp(e, &ctx, lenient, &mut errors) else { continue };
             let entry = Entry {
                 id,
                 apps: strings(e, "apps"),
@@ -306,7 +317,7 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
         let mut e2 = e.clone();
         e2.entry("reason".to_string())
             .or_insert_with(|| toml::Value::String(format!("planned by ADR {adr}")));
-        if let Some(stamp) = stamp(&e2, &ctx, &mut errors) {
+        if let Some(stamp) = stamp(&e2, &ctx, lenient, &mut errors) {
             r.planned.push(Planned { id, adr, stamp });
         }
     }
@@ -338,7 +349,7 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
             errors.push(format!("{ctx} lists no tests"));
             continue;
         }
-        if let Some(stamp) = stamp(e, &ctx, &mut errors) {
+        if let Some(stamp) = stamp(e, &ctx, lenient, &mut errors) {
             r.ignored.push(IgnoredEntry { path, tests, gate, stamp });
         }
     }
@@ -373,7 +384,7 @@ pub fn parse(src: &str) -> (Register, Vec<String>) {
     for (i, e) in tables(&table, "defect").into_iter().enumerate() {
         let path = text(e, "path").unwrap_or_default();
         let ctx = format!("[[defect]] #{} ({path})", i + 1);
-        if let Some(stamp) = stamp(e, &ctx, &mut errors) {
+        if let Some(stamp) = stamp(e, &ctx, lenient, &mut errors) {
             r.defects.push(Defect { path, stamp });
         }
     }
@@ -886,6 +897,18 @@ approved = "user"
         let (base, _) = parse(GOOD);
         let grown = GOOD.replace("[\"xtask\", \"examples/x\"]", "[\"xtask\", \"examples/x\", \"newcrate\"]");
         assert!(!check_ratchets(&parse(&grown).0, Some(&base), None).is_empty());
+    }
+
+    /// The merge base still has the dates (this change removes them): read for comparison, so no entry of it looks new (rule 118), while a
+    /// register of the branch itself is refused for the same dates.
+    #[test]
+    fn a_base_with_dates_is_read_for_comparison_and_the_branch_with_dates_is_refused() {
+        let dated = report_only("C900", "", "2026-12-01").replace("approved", "review_by = 2027-01-01\napproved");
+        let (base, errs) = parse_base(&dated);
+        assert!(errs.is_empty(), "{errs:?}");
+        let now = parse(&report_only("C900", "", "2026-12-01")).0;
+        assert!(new_report_only_ids(&now, Some(&base)).is_empty(), "the entry is on the base: not new");
+        assert!(!parse(&dated).1.is_empty(), "the branch's own register with a date is refused");
     }
 
     const RATCHET: &str = r#"
