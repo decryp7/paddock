@@ -55,8 +55,6 @@ pub(super) fn conformance(facts: &Facts) -> Planned {
 /// Blocking since its first green run on the real tree (ER-41): `./dev check --pre-push --refs-from-stdin --remote origin` on
 /// ci/conformance-every-change, 2026-11-14 (6002697d3: 71.1 s; the hook's run on the push of c84694951: 70.6 s), recorded in
 /// docs/benchmarks.md, "Conformance tests in the push gate". A local gate has no CI run id; the benchmark section is its record.
-///
-
 pub(super) fn conformance_tests(plan: &Value, facts: &Facts) -> Planned {
     let id = "conformance-tests";
     if !facts.member_gate && !crate::plan::reaches_conformance(plan) {

@@ -400,7 +400,7 @@ impl CodeExtractor {
 }
 
 /// [`rust_reads`] of each `(file, text, crate folder)`, in order, in as many threads as the standard library's own
-/// `available_parallelism` says (no number of ours; `syn` parses the about 430 candidate sources in 0.7 s of one core, 2026-11-24 (results do not depend on the
+/// `available_parallelism` says (no number of ours; the results do not depend on the
 /// thread count). A worker that panicked is parsed again on this thread, so its panic surfaces here as it did before.
 fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
     let workers = std::thread::available_parallelism()
