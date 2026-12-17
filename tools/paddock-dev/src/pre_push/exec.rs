@@ -684,8 +684,6 @@ const DEFAULT_NEXT: &str = "make the test's precondition true (its reason is abo
 
 /// How a run is bounded.
 pub struct RunOpts<'a> {
-    /// Gates at a time.
-    pub workers: usize,
     /// How long a step's wait for the heavy slot may go without progress ([`QUEUE_STALL`]). No total is shared by the rows.
     pub queue_stall: Duration,
     /// Set by SIGINT or SIGTERM: nothing more starts.
@@ -696,14 +694,13 @@ pub struct RunOpts<'a> {
     pub reuse: Option<&'a super::reuse::Reuse>,
 }
 
-/// Every planned row decided, `workers` at a time, lowest rank first; the result keeps the planned order. The default stall limit,
+/// Every planned row decided, all at once (one worker per row: [`crate::fan_out::one_per_item`]), lowest rank first; the result keeps the planned order. The default stall limit,
 /// never stopped.
-pub fn run_all(planned: &[Planned], exec: &dyn Exec, workers: usize, subject: &Subject) -> Vec<(String, Row)> {
+pub fn run_all(planned: &[Planned], exec: &dyn Exec, subject: &Subject) -> Vec<(String, Row)> {
     run_all_with(
         planned,
         exec,
         &RunOpts {
-            workers,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject,
@@ -898,7 +895,7 @@ pub fn run_all_detailed(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) ->
     let concurrency = Mutex::new(BTreeMap::<String, usize>::new());
     let results: Vec<Mutex<Option<Row>>> = planned.iter().map(|_| Mutex::new(None)).collect();
     std::thread::scope(|s| {
-        for _ in 0..opts.workers.max(1) {
+        for _ in 0..crate::fan_out::one_per_item(planned.len()) {
             s.spawn(|| {
                 while let Some((i, start)) = turns.next(planned, opts) {
                     let v = match &planned[i] {
@@ -1126,20 +1123,22 @@ impl RealExec {
         self.logs.join(format!("{}.end", log_name(&gate.id)))
     }
 
-    /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]);
-    /// `None` for any other row, and for a row whose preparation failed (it then runs `cargo xwin` itself, as before, and the reason is said once).
-    fn xwin_prepared(&self, gate: &Gate) -> Option<Vec<(String, String)>> {
+    /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]).
+    /// `Ok(None)` for any other row; `Err` (the row is not measured, with this cause) when the preparation failed: no fallback into the
+    /// race the preparation exists to avoid.
+    fn xwin_prepared(&self, gate: &Gate, limits: Limits) -> Result<Option<Vec<(String, String)>>, String> {
         if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
-            return None;
+            return Ok(None);
         }
         // In the checkout's own state folder (every worktree of the repository shares it, as the build-folder locks of this gate do).
         let lock = self.state.join("xwin-cache.lock");
-        let prepared = super::xwin_env::environment(&lock, || {
+        let prepared = super::xwin_env::environment(&lock, limits.stall, &self.stop, &|l| eprintln!("{l}"), || {
             let call = ToolCall::new("cargo")
                 .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
                 .pass(crate::child_env::PASS.iter().copied())
                 .cwd(self.root.clone())
-                .timeout(Duration::from_secs(30 * 60));
+                .timeout(Duration::from_secs(30 * 60))
+                .cancel_on(Arc::clone(&self.stop));
             let ran = call.run(&self.env, &mut std::io::sink())?;
             if ran.success {
                 Ok(ran.stdout)
@@ -1148,13 +1147,10 @@ impl RealExec {
             }
         });
         match prepared {
-            Ok(v) => Some(v.clone()),
-            Err(why) => {
-                eprintln!(
-                    "pre-push: the Windows environment could not be prepared once ({why}); the Windows Clippy rows run `cargo xwin` themselves"
-                );
-                None
-            }
+            Ok(v) => Ok(Some(v.clone())),
+            Err(why) => Err(format!(
+                "the Windows environment could not be prepared ({why}). Next step: run `cargo xwin env --target x86_64-pc-windows-msvc` by hand, then push again"
+            )),
         }
     }
 
@@ -1187,7 +1183,7 @@ impl RealExec {
         };
         // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
         // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
-        let xwin = self.xwin_prepared(gate);
+        let xwin = self.xwin_prepared(gate, limits).ok().flatten();
         let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
             Some(plain) => plain,
             None => gate_args,
@@ -1217,17 +1213,8 @@ impl RealExec {
             .cwd(self.root.join(&gate.cwd))
             .timeout(timeout)
             .cancel_on(Arc::clone(&self.stop));
-        if let Some(prepared) = xwin {
-            let mut call_env = call;
-            for (k, v) in prepared {
-                if k == "PATH" {
-                    let own = self.env.get("PATH").map_or("", String::as_str);
-                    call_env = call_env.env("PATH", super::xwin_env::path_with_added(own, &v));
-                } else {
-                    call_env = call_env.env(k, v);
-                }
-            }
-            call = call_env;
+        if let Some(prepared) = &xwin {
+            call = super::xwin_env::apply(call, prepared, self.env.get("PATH").map_or("", String::as_str));
         }
         // The row's own name (its id: the step and its workspace), so heavy keeps how long it takes and lets a row that takes seconds
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
@@ -1415,6 +1402,8 @@ impl Exec for RealExec {
             return Err(why);
         }
         crate::test_cost::charge_argv("pre_push::exec (gate row)", &gate.program, &gate.args)?;
+        // A Windows Clippy row whose environment could not be prepared is not measured, with the cause.
+        self.xwin_prepared(gate, limits)?;
         let _ = std::fs::create_dir_all(&self.logs);
         let log = self.logs.join(format!("{}.log", log_name(&gate.id)));
         // Best-effort: the .id file only helps a reader; a failed write never stops the gate.

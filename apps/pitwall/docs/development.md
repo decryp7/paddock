@@ -31,7 +31,7 @@ docs/screenshots/        UI screenshots (light and dark), produced by the Playwr
   (git hooks: `npx lefthook install`), draw.io desktop (diagrams).
 
 Use a private build folder when several checkouts or agents build at once, for example
-`CARGO_TARGET_DIR=~/.pitwall-target CARGO_BUILD_JOBS=4`. Do not run `cargo fmt --all` or `cargo clippy --fix` across the
+`CARGO_TARGET_DIR=~/.pitwall-target`. Do not run `cargo fmt --all` or `cargo clippy --fix` across the
 workspace while others are editing; format your own files with `rustfmt <files>`.
 
 ## Run the server

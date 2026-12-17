@@ -321,8 +321,9 @@ impl Exec for Fake {
     }
 }
 
-fn run_all(planned: &[Planned], exec: &dyn Exec, workers: usize) -> Vec<(String, Row)> {
-    super::exec::run_all(planned, exec, workers, &test_subject())
+/// Every row at once, as the gate runs them; the count some tests still pass is the old worker count and is ignored.
+fn run_all(planned: &[Planned], exec: &dyn Exec, _old_workers: usize) -> Vec<(String, Row)> {
+    super::exec::run_all(planned, exec, &test_subject())
 }
 
 /// A row's reason and next step when it is a plain not-measured row.

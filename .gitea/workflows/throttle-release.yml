@@ -53,7 +53,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      # CARGO_BUILD_JOBS: this runner's share of the host (Linux keeps cargo's default).
+      # build-jobs logs the host's load; no job or thread number is set.
       - uses: ./.gitea/actions/build-jobs
 
       - name: The tag says the package's version
@@ -124,7 +124,7 @@ jobs:
 
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      # CARGO_BUILD_JOBS: this runner's share of the host's cores (before job-isolation, which builds paddock-dev).
+      # build-jobs logs the host's load; no job or thread number is set (before job-isolation, which builds paddock-dev).
       - uses: ./.gitea/actions/build-jobs
 
       # A slot of the host (job isolation; after Git bash on Windows).

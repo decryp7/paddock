@@ -753,7 +753,6 @@ fn command_in(
         );
     }
     let opts = RunOpts {
-        workers: n,
         queue_stall,
         stop: &stop,
         subject: &subject,

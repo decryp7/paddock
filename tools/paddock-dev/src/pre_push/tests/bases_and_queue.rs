@@ -186,7 +186,6 @@ fn queue_time_and_run_time_are_reported_apart_and_the_pass_counts_only_the_run()
         &planned,
         &fake,
         &RunOpts {
-            workers: 2,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -226,7 +225,6 @@ fn a_step_that_never_got_a_slot_is_not_measured_with_its_queue_time_never_passed
         &planned,
         &fake,
         &RunOpts {
-            workers: 2,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -260,7 +258,6 @@ fn a_long_queue_wait_followed_by_a_short_run_passes() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -288,7 +285,6 @@ fn rows_that_together_run_far_longer_than_the_old_total_all_pass() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -319,7 +315,6 @@ fn a_queue_with_no_progress_is_not_measured_and_names_the_holder() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 1,
             queue_stall: QUEUE_STALL,
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -388,9 +383,9 @@ fn an_environment_not_ready_ends_the_run_with_exit_6_not_7() {
 /// `peak_heavy` and each row's concurrency must agree, and reach the worker count (a positive control: a measure that never saw a step
 /// would also read "never above the limit", ER-33). The queued seconds of a row stay apart from its run time (the row-timings table).
 #[test]
-fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
+fn a_push_runs_every_heavy_step_at_once_and_measures_it() {
     use crate::pre_push::exec::run_all_detailed;
-    let fake = Queued::new(Duration::from_millis(30)).with_batch(3);
+    let fake = Queued::new(Duration::from_millis(30)).with_batch(4);
     let planned = vec![
         heavy_gate("clippy a", 1),
         heavy_gate("clippy b", 1),
@@ -401,7 +396,6 @@ fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
         &planned,
         &fake,
         &RunOpts {
-            workers: 3,
             queue_stall: Duration::from_secs(60),
             stop: &AtomicBool::new(false),
             subject: &test_subject(),
@@ -410,18 +404,18 @@ fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
     );
     assert!(detail.rows.iter().all(|(_, v)| v.kind() == Kind::Passed), "{:?}", detail.rows);
     let seen = fake.most.load(std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(seen, 3, "three workers, three heavy steps in flight at once");
+    assert_eq!(seen, 4, "four rows, four heavy steps in flight at once: no limit of ours");
     assert_eq!(detail.peak_heavy, seen, "the run's measure agrees with what really ran");
     assert_eq!(detail.concurrency.len(), 4, "every row that ran has its concurrency");
     assert!(
-        detail.concurrency.values().all(|&c| (1..=3).contains(&c)),
+        detail.concurrency.values().all(|&c| (1..=4).contains(&c)),
         "{:?}",
         detail.concurrency
     );
     assert_eq!(
         detail.concurrency.values().copied().max(),
-        Some(3),
-        "a row started beside two other heavy ones"
+        Some(4),
+        "the last row started beside the three others"
     );
     let lines = crate::pre_push::row_timings::lines(&detail);
     assert_eq!(lines.len(), 4);
@@ -441,7 +435,6 @@ fn every_planned_row_is_in_flight_together() {
         &planned,
         &fake,
         &RunOpts {
-            workers: crate::fan_out::one_per_item(planned.len()),
             queue_stall: Duration::from_secs(60),
             stop: &AtomicBool::new(false),
             subject: &test_subject(),

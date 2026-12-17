@@ -10,4 +10,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-slow-timeout = { period = "20s", terminate-after = 3 }
+# A hang detector, not a speed limit (ER-12): 300 s with a wide margin, as every other workspace (the cause of the raised limit: runs 9530 and
+# 9532, Windows, 16 threads and 3 jobs at once took healthy 2-6 s tests up to 60 s).
+slow-timeout = { period = "60s", terminate-after = 5 }

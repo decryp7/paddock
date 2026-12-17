@@ -206,7 +206,7 @@ dev_isolation() {
 job_setup() {
   "$@" && exit 0
   rc=$?
-  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot, temp folders and core share that step sets up. Read the error above it, fix that, and rerun the job." >&2
+  echo "::error::A job setup step failed (exit $rc: $*). The job's later steps are skipped, because they would run without the slot and temp folders that step sets up. Read the error above it, fix that, and rerun the job." >&2
   if [ -n "${GITHUB_ENV:-}" ]; then echo "PADDOCK_JOB_ABORTED=1" >> "$GITHUB_ENV" || true; fi
   exit "$rc"
 }
