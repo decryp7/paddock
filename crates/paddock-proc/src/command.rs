@@ -72,6 +72,13 @@ pub fn lower_spawned(child: &std::process::Child) -> bool {
     crate::sys::lower_child(child)
 }
 
+/// Lowers the priority of a running process this program did not start (Unix: nice 10, never raising a lower one; Windows: not
+/// done, false). Acts only when `id` is **confirmed running** (the pid still belongs to that start, rule 53); false when it is
+/// not, or the OS refused (another user's process).
+pub fn lower_process(id: crate::ProcessId) -> bool {
+    id.confirmed_running() && crate::sys::lower_pid(id.pid())
+}
+
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or
 /// ended a moment ago and something (a child another thread forked in the middle of the write, a dying process's address
 /// space) still holds it. Every start of this crate goes through here, so a plugin or helper installed a moment ago is not

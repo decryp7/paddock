@@ -732,10 +732,9 @@ pub fn run_all_with(planned: &[Planned], exec: &dyn Exec, opts: &RunOpts) -> Vec
 }
 
 /// How many heavy steps of one push may run at once: as many as the gate has workers (ADR 0102, amendment 2026-11-26, at the user's
-/// request of that day; it was one since 2026-11-15). `heavy`'s own slots, which follow the machine's cores and load, still decide
-/// whether a step runs, so a step beyond them waits in heavy's queue and its wait is reported apart as the row's "queued" seconds (the
-/// row-timings table): waiting for others is still told from running. Each step's threads are heavy's share of the cores
-/// (`gate::step_threads`: cores divided by the steps in flight). [`workers`] is one at machine load 20 or more, so a loaded machine
+/// request of that day; it was one since 2026-11-15). Without a queue (user decision 584) every step starts at once, so this limit is
+/// the only bound on a push's own heavy steps; each runs at nice 10 with the fixed threads of `gate::fixed_threads`. With the queue on,
+/// `heavy`'s slots still decide whether a step runs and its wait is reported apart as the row's "queued" seconds. [`workers`] is one at machine load 20 or more, so a loaded machine
 /// runs one at a time. `PADDOCK_HEAVY_AT_ONCE` (a number from 1) overrides it, for a measurement (1 is the earlier behaviour).
 pub fn heavy_limit(env: &std::collections::HashMap<String, String>, workers: usize) -> usize {
     env.get(PADDOCK_HEAVY_AT_ONCE.name)
@@ -1159,6 +1158,11 @@ impl RealExec {
         (gate.children_queue && !gate.heavy).then(|| self.logs.join(format!("{}.queue.jsonl", log_name(&gate.id))))
     }
 
+    /// The file a heavy row's `throttle` writes its end record to (`THROTTLE_END_FILE`): the row's own, beside its log.
+    fn end_file(&self, gate: &Gate) -> PathBuf {
+        self.logs.join(format!("{}.end", log_name(&gate.id)))
+    }
+
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
         // A heavy step: its run time is limited by heavy itself (`--run-max`), its wait for a slot separately (`--queue-stall`: no
@@ -1229,6 +1233,13 @@ impl RealExec {
         // watch tells waiting from stuck by it, and the row's queue seconds are reported apart from its run seconds.
         if let Some(queue) = self.queue_file(gate) {
             call = call.env(paddock_throttle::status::STATUS_FILE_VAR, queue.to_string_lossy().to_string());
+        }
+        // How the run ended, typed: with no queue throttle prints no `timing` line, so hung and the run limit are read from this record.
+        if gate.heavy {
+            call = call.env(
+                paddock_throttle::capture::END_FILE_VAR,
+                self.end_file(gate).to_string_lossy().to_string(),
+            );
         }
         // A row that runs nextest tells its tests where to record that they could not measure (`paddock_env::not_measured`); the gate
         // reads the file when the run ends ([`decide_with`]). The file is the run's own: an earlier run's is cleared first.
@@ -1428,6 +1439,7 @@ impl Exec for RealExec {
         };
         let call = self.call(gate, limits, &log, &name);
         let _ = std::fs::File::create(&log);
+        let _ = std::fs::remove_file(self.end_file(gate));
         // Fresh for this row: no event of an earlier run of it is read.
         let queue = self.queue_file(gate);
         if let Some(q) = &queue {
@@ -1524,6 +1536,16 @@ impl Exec for RealExec {
                 }
                 None => None,
             };
+            // The typed end of the run (`THROTTLE_END_FILE`): there is none for a row that is not ours or that never ran.
+            let end = paddock_throttle::capture::read_end_of(&self.end_file(gate));
+            if timing.is_none()
+                && let Some(e) = &end
+            {
+                timing = Some(Timing {
+                    queued: 0.0,
+                    ran: e.seconds,
+                });
+            }
             // heavy's own limits: 79 no slot in time (the command never ran), 80 the command was ended at its run limit.
             let how = ran.how.clone();
             match how.as_str() {
@@ -1532,11 +1554,11 @@ impl Exec for RealExec {
                     ending = Ending::QueueLimit;
                 }
                 // 81: `--stall` found the command silent and idle for its hang limit and ended it with everything it started.
-                "exit 81" if timing.is_some() && hang_limit(first_word(&gate.id)).is_some() => {
+                "exit 81" if end.as_ref().is_some_and(|e| e.hung) && hang_limit(first_word(&gate.id)).is_some() => {
                     ran.how = hung_how(&gate.id);
                     ending = Ending::Hung;
                 }
-                "exit 80" if timing.is_some() => {
+                "exit 80" if end.as_ref().is_some_and(|e| e.exit == 80) => {
                     ran.how = format!("timed out after {} s of running", timing.map_or(0.0, |t| t.ran).round());
                     ending = Ending::RowCap;
                 }
@@ -2991,22 +3013,46 @@ exit $rc
             assert!(!lines[5].contains("--stall"), "{}", lines[5]);
         }
 
-        /// A row `throttle` ended as hung (exit 81) is not measured, says how long nothing moved and what to do; never a pass or a finding.
+        /// Without a queue throttle prints no `timing queued ..` line (user decision 584): the end is read from the typed end record the row's
+        /// `THROTTLE_END_FILE` names (`paddock_throttle::capture::RunEnd`, written by the real tool: `tools/throttle` tests/it/no_queue.rs).
+        /// The gate here writes it with the same writer. Controls: the same exit codes without a record are the row's own failure.
         #[test]
-        fn a_row_throttle_ended_as_hung_is_not_measured_and_says_so() {
+        fn a_hung_or_capped_row_of_a_run_without_a_queue_is_read_from_the_end_record() {
+            use paddock_throttle::capture::RunEnd;
             let d = tempfile::tempdir().unwrap();
             let ex = repo_with_fake_cargo(d.path(), true);
-            let g = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 910.0 s'; exit 81");
-            let r = decide(&g, &ex, &test_subject());
+            let end_path = |g: &Gate| ex.logs.join(format!("{}.end", log_name(&g.id)));
+            let with_end = |id: &str, exit: i32, hung: bool| {
+                let end = RunEnd {
+                    exit,
+                    seconds: 910.0,
+                    hung,
+                    class: None,
+                    quiet_max_secs: None,
+                };
+                let line = end.record(&end_path(&gate(id, "")));
+                gate(id, &format!("printf '%s\\n' '{line}' > \"$THROTTLE_END_FILE\"; exit {exit}"))
+            };
+            let hung = with_end("tests a", 81, true);
+            let r = decide(&hung, &ex, &test_subject());
             assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
             assert!(r.reason().contains("hung (no output, no CPU for 900 s)"), "{}", r.reason());
-            assert!(r.next.contains("sccache"), "{}", r.next);
-            assert_eq!(r.ended_by.as_deref(), Some("hang detector"));
+            let capped = with_end("tests a", 80, false);
+            let r = decide(&capped, &ex, &test_subject());
+            assert_eq!(r.kind(), Kind::NotMeasured, "{r:?}");
+            assert!(r.reason().contains("timed out after 910 s of running"), "{}", r.reason());
             // A row that ran busy to a normal end (or failed with another code) is judged by its own exit, never as hung.
             let busy = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 910.0 s'; exit 0");
             assert_eq!(decide(&busy, &ex, &test_subject()).kind(), Kind::Passed);
-            let failed = gate("tests a", "echo 'throttle: pre-push timing queued 0.5 s, ran 9.0 s'; exit 1");
-            assert_eq!(decide(&failed, &ex, &test_subject()).kind(), Kind::Failed);
+            // Controls: the row itself exits 81 or 80 and throttle wrote no record.
+            for code in [81, 80] {
+                let own = gate("tests a", &format!("exit {code}"));
+                assert_eq!(
+                    decide(&own, &ex, &test_subject()).kind(),
+                    Kind::Failed,
+                    "exit {code} without a record"
+                );
+            }
         }
 
         #[test]

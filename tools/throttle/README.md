@@ -15,7 +15,7 @@ throttle status
 weight or priority marker, so `--high`, `--gate-load`, `--slots`, `--queue-max` and `--queue-stall` have no effect. The command runs at nice 10
 (below normal on Windows; its children inherit it) with the fixed threads of `gate::fixed_threads`: two build jobs and half the cores as test
 threads (7 on 14 cores). The line says `<agent> starts at once (no queue)`; the status file keeps its `queued`, `admitted` (`queued_secs` 0) and `done`
-events. The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
+events. A container run no longer runs alone (nothing counts the steps; rule 101 keeps containers off this Mac). The run log, the hang detector (`--stall`), masking and the held child are as before. **To go back,** set
 `QUEUE_DEFAULT` to `true` in `crates/paddock-throttle/src/config.rs` (one line), or `THROTTLE_QUEUE=1` for one process; the rest of this
 file describes that queue, which stays until it is deleted.
 
@@ -84,6 +84,8 @@ exit code). The caller reads the file through `paddock_throttle::status::read` (
 ER-42): a child that is `queued` is waiting for a slot, never stuck, and the queue seconds are told from the run seconds. A file that cannot be
 written is skipped and the run goes on; a reader that cannot read it says "not measured", never "waiting" (ER-33). A run inside a held slot
 (`THROTTLE_HELD`) queues for nothing and writes nothing.
+
+**End file, `THROTTLE_END_FILE`.** A caller names a file; the run writes its end record there (the same record as the last line of the run log, `capture::read_end_of` reads it): how it ended, `hung` included. The push gate decides "hung" and "run limit" from it, because a run without a queue prints no `timing queued` line. Memory: a step that starts with under 8 GiB available prints one `::warning::` with the figure and the number of steps running, and both are in the `throttle.run` record `admitted at once: no queue` (`AvailableMemoryMb`, `RunningSteps`); it is never refused.
 
 ## The slot locks: kernel file locks held by handle (user decision, 2026-11-26)
 

@@ -66,6 +66,8 @@ pub struct Config {
     /// The queue status file of the caller's row (`THROTTLE_STATUS_FILE`, [`crate::status`]): every run appends its queued, admitted
     /// and done events to it. `None`: nothing is written.
     pub status_file: Option<PathBuf>,
+    /// The file the caller wants the run's end record in (`THROTTLE_END_FILE`, [`crate::capture::END_FILE_VAR`]); `None`: none.
+    pub end_file: Option<PathBuf>,
 }
 
 /// Problems found while reading settings (shown once, then the default is used).
@@ -218,6 +220,7 @@ impl Config {
             ),
             runs: None,
             status_file: first(get, &[crate::status::STATUS_FILE_VAR]).map(PathBuf::from),
+            end_file: first(get, &[crate::capture::END_FILE_VAR]).map(PathBuf::from),
             stall: match first(get, &["THROTTLE_STALL"]) {
                 None => crate::quiet::Stall::Default,
                 Some(v) => match v.trim().parse::<f64>() {

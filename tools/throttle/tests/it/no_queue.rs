@@ -146,3 +146,20 @@ fn the_step_gets_the_fixed_threads_of_its_cores_when_the_queue_is_off() {
         assert!(o.contains(want), "{cpus} cores: {o}");
     }
 }
+
+#[test]
+fn the_end_file_tells_a_caller_how_the_run_ended_without_any_queue_line() {
+    use paddock_throttle::capture::read_end_of;
+    let w = World::new();
+    let end = w.path("end.json");
+    let envs = [("THROTTLE_QUEUE", "0"), ("THROTTLE_END_FILE", end.to_str().unwrap())];
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &envs);
+    assert_eq!(code, 81, "{e}");
+    assert!(!e.contains("timing queued"), "no queue line to read: {e}");
+    let r = read_end_of(&end).expect("the end record");
+    assert!(r.hung && r.exit == 81, "{r:?}");
+    let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "R", "--", "sh", "-c", "exit 3"], &envs);
+    assert_eq!(code, 3, "{e}");
+    let r = read_end_of(&end).expect("the end record of the second run");
+    assert!(!r.hung && r.exit == 3, "{r:?}");
+}

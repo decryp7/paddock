@@ -104,9 +104,10 @@ pub fn run_nested(
 }
 
 /// A declared light command that ran `secs` over its class limit ([`crate::gate::LIGHT_LIMIT_SECS`]) is said and logged: it is not
-/// stopped (it may be a one-off), but never silent (ER-33). Returns whether it was over.
+/// stopped (it may be a one-off), but never silent (ER-33). Returns whether it was over. Only with the queue on: a light command takes
+/// a place in the quick lane, and without a queue there is no lane to take it from (user decision 584).
 pub fn report_light_over(h: &Throttle, req: &Request, secs: f64) -> bool {
-    if !crate::gate::light_over(req.light, secs) {
+    if !h.cfg.queue || !crate::gate::light_over(req.light, secs) {
         return false;
     }
     (h.say)(&format!(
@@ -187,6 +188,8 @@ pub struct Admitted<'a> {
     pub waited: u64,
     /// Epoch second the slot was taken.
     pub held_from: u64,
+    /// Without a queue: this step's entry in the folder of running steps, removed when the step ends ([`RunMark`]).
+    pub mark: Option<RunMark>,
 }
 
 /// Admission of one run: a ticket, the queue, the load gate and the slot, with every wait timed and logged and the queue limit, the queue
@@ -256,6 +259,56 @@ fn status_event(h: &Throttle, event: Event) {
     }
 }
 
+/// Available memory under which a step that starts at once says so (MiB; user decision 584: it warns and never refuses).
+pub const LOW_MEMORY_MB: u64 = 8 * 1024;
+
+/// A step that runs without a queue, written down as a file `<root>/running/<pid>.<start>` so the next step can count how many run at
+/// that moment. By identity (pid plus start time, rule 53): the file of a step that ended without removing it is not counted and is
+/// removed by whoever counts. Removed when the step ends.
+#[derive(Debug)]
+pub struct RunMark(std::path::PathBuf);
+
+impl RunMark {
+    fn make(root: &std::path::Path) -> Option<RunMark> {
+        let id = paddock_proc::ProcessId::of(std::process::id())?;
+        let dir = root.join("running");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("{}.{}", id.pid(), id.started().as_micros()));
+        std::fs::write(&path, b"").ok()?;
+        Some(RunMark(path))
+    }
+
+    /// How many steps run now: the files whose process is confirmed running; a file whose process is confirmed gone is removed.
+    fn running(root: &std::path::Path) -> usize {
+        let Ok(dir) = std::fs::read_dir(root.join("running")) else {
+            return 0;
+        };
+        let mut n = 0;
+        for e in dir.filter_map(Result::ok) {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Some((pid, at)) = name
+                .split_once('.')
+                .and_then(|(p, a)| Some((p.parse::<u32>().ok()?, a.parse::<u64>().ok()?)))
+            else {
+                continue;
+            };
+            let id = paddock_proc::ProcessId::new(pid, paddock_proc::StartTime::from_micros(at));
+            if id.confirmed_running() {
+                n += 1;
+            } else if id.has_ended() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        n
+    }
+}
+
+impl Drop for RunMark {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// The admission of a step when steps do not queue (user decision 584): at once, with no ticket, slot, load gate, weight or priority
 /// marker made, and no wait to report. The line says so (never "waited 0 s").
 fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
@@ -265,16 +318,46 @@ fn admit_at_once<'a>(h: &'a Throttle, req: &Request) -> Admitted<'a> {
         "{} started at once, no queue: {} (cwd {})",
         req.name, req.cmdline, req.cwd
     ));
+    // Nothing waits for the machine now, so the trial is judged by what the machine had when each step started: the available memory and
+    // the number of steps running (this one included), in the log record; under 8 GiB also one warning. Never a refusal.
+    let mark = RunMark::make(&h.cfg.root);
+    let running = RunMark::running(&h.cfg.root);
+    let memory = h.load.available_memory_mb();
     h.log.info(
         "throttle.run",
         "admitted at once: no queue",
-        &[("Agent", json!(req.name)), ("Queue", json!(false))],
+        &[
+            ("Agent", json!(req.name)),
+            ("Queue", json!(false)),
+            ("AvailableMemoryMb", json!(memory)),
+            ("RunningSteps", json!(running)),
+            ("Load", json!(h.load_now())),
+        ],
     );
+    if let Some(mb) = memory.filter(|m| *m < LOW_MEMORY_MB) {
+        let msg = format!(
+            "::warning::throttle: {} starts with {:.1} GiB of memory available (under {} GiB) and {running} heavy steps running; it is not held back",
+            req.name,
+            mb as f64 / 1024.0,
+            LOW_MEMORY_MB / 1024
+        );
+        (h.say)(&msg);
+        h.log.warn(
+            "throttle.memory",
+            "low memory at the start of a step",
+            &[
+                ("AvailableMemoryMb", json!(mb)),
+                ("RunningSteps", json!(running)),
+                ("LimitMb", json!(LOW_MEMORY_MB)),
+            ],
+        );
+    }
     Admitted {
         acq: None,
         queued: 0.0,
         waited: 0,
         held_from: t,
+        mark,
     }
 }
 
@@ -537,6 +620,7 @@ fn admit_queue<'a>(
     }
     let queued = queued_secs();
     Ok(Admitted {
+        mark: None,
         acq: Some(acq),
         queued,
         waited,
@@ -566,6 +650,7 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
         queued,
         waited,
         held_from: t1,
+        mark: _mark,
     } = match admit(h, &req, &opts, stop) {
         Ok(a) => a,
         Err(code) => return code,
@@ -604,16 +689,21 @@ pub fn run(h: &Throttle, req: Request, args: &[String], opts: RunOpts, stop: Sto
             .map_or(String::new(), |l| format!("; log {}", l.path().display()))
     );
     (h.say)(&summary);
+    let end = crate::capture::RunEnd {
+        exit: code,
+        seconds: t_run.elapsed().as_secs_f64(),
+        hung,
+        class: Some(crate::quiet::classify(args).name().to_string()),
+        quiet_max_secs: quiet_max,
+    };
     if let Some(l) = &run_log {
         l.note(&format!("throttle: {summary}"));
         // The one final record `./dev wait --run` reads (user decision 422): last in the log, written once.
-        l.finish(&crate::capture::RunEnd {
-            exit: code,
-            seconds: t_run.elapsed().as_secs_f64(),
-            hung,
-            class: Some(crate::quiet::classify(args).name().to_string()),
-            quiet_max_secs: quiet_max,
-        });
+        l.finish(&end);
+    }
+    // The caller's own copy of it (`THROTTLE_END_FILE`): how a caller learns "hung" without a queue line to read.
+    if let Some(p) = &h.cfg.end_file {
+        crate::capture::write_end_file(p, &end);
     }
     report_light_over(h, &req, t_run.elapsed().as_secs_f64());
     // A row that passed teaches the history how long it takes (a failure is not its usual time).
@@ -842,6 +932,8 @@ fn exec(
     cmd.args(&args[1..]);
     // The correlation id travels to the command, so its own logs can be matched to this run.
     cmd.env("DEVKIT_RUN_ID", h.log.run_id());
+    // The end file is this run's: a throttle run the command starts never writes it.
+    cmd.env_remove(crate::capture::END_FILE_VAR);
     // A heavy step of this command runs inside this slot (run_nested); a nested run passes on the marker it was given.
     if !nested {
         let held = format!("{}:{}", h.log.run_id(), h.pid);
@@ -853,13 +945,16 @@ fn exec(
     // once times threads stay within the cores. The caller's own values win (ER-47: children inherit the environment; a caller that set
     // one chose it).
     // A nested run (no slot of its own) inherits its holder's share: the variables its parent set stay as they are.
-    // Without a queue every step gets the fixed share of two (`gate::fixed_threads`).
-    let share = match acq.as_ref() {
-        Some(a) => a.share(),
-        None if nested => 1,
-        None => crate::gate::NO_QUEUE_SHARE,
+    // Without a queue every step gets the fixed threads (`gate::fixed_threads`).
+    let (share, threads) = match acq.as_ref() {
+        Some(a) => (a.share(), crate::gate::step_threads(h.cfg.cpus, a.share())),
+        None if nested => (1, crate::gate::step_threads(h.cfg.cpus, 1)),
+        None => (
+            crate::gate::MAX_AUTO_SLOTS,
+            crate::gate::fixed_threads(h.cfg.cpus),
+        ),
     };
-    let env = crate::gate::step_env(h.cfg.cpus, share, &|k| {
+    let env = crate::gate::env_for(threads, &|k| {
         std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
     });
     if !env.is_empty() {

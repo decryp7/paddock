@@ -113,7 +113,7 @@ mod uid_tests {
 
 pub use command::{
     CREATE_NO_WINDOW, KEPT_ENV, RESTRICTING, attached_command, clean_env, command, lower_priority,
-    lower_spawned,
+    lower_process, lower_spawned,
 };
 pub use detach::{
     DetachError, close_inherited, keep_handles_from_children, note_inherited, spawn_detached,

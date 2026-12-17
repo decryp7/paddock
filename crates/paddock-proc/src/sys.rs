@@ -143,7 +143,11 @@ mod unix {
     /// between its start and this call; for work that lasts at least milliseconds that is harmless. True when the child
     /// is at that level or lower afterwards.
     pub fn lower_child(child: &std::process::Child) -> bool {
-        let pid = child.id();
+        lower_pid(child.id())
+    }
+
+    /// [`lower_child`] for a pid the caller has just confirmed by identity (see [`crate::lower_process`]).
+    pub fn lower_pid(pid: u32) -> bool {
         // SAFETY: getpriority takes two integers and has no memory effects.
         if unsafe { libc::getpriority(libc::PRIO_PROCESS, pid) } >= LOWERED_NICE {
             return true;
@@ -823,6 +827,12 @@ pub fn own_group(_cmd: &mut std::process::Command) {}
 #[cfg(not(unix))]
 pub fn lower_child(_child: &std::process::Child) -> bool {
     true
+}
+
+/// Windows has no nice value to set after the start.
+#[cfg(not(unix))]
+pub fn lower_pid(_pid: u32) -> bool {
+    false
 }
 
 #[cfg(all(test, unix))]
