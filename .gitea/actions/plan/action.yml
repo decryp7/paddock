@@ -19,9 +19,6 @@ inputs:
   dev-token:
     description: "Read token of the private package store for ./dev's prebuilt download (ADR 0022 R0b); empty: ./dev builds the tool. Pass BUILD_INPUTS_TOKEN."
     default: ""
-  start-needs:
-    description: "The start checks the plan job asks once for the whole run (`./dev start-check --needs`; entries with scope = \"start\" in docs/prerequisites.toml), comma-separated; empty: none. A failed one ends the plan job, so no other job starts on an unhealthy machine (user decision 688)."
-    default: "ci-server,results-upload,actions-cache,own-network"
   schedule-workflow:
     description: "The calling workflow's file (nightly.yml): a scheduled run of it ends early while a train is in CI (./dev ci schedule-skip). Empty: no such check."
     default: ""
@@ -55,15 +52,6 @@ runs:
       env:
         PADDOCK_DEV_TOKEN: ${{ inputs.dev-token }}
         PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
-    # The machine-wide start checks, once for the run (user decision 688): a failure ends this job with one typed infrastructure verdict and
-    # every job that needs it never starts. Exit 6 (a need that cannot be told here) is a warning, never a pass.
-    - name: Start check
-      if: inputs.start-needs != ''
-      shell: bash
-      env:
-        NEEDS: ${{ inputs.start-needs }}
-      run: |
-        bash "${{ github.action_path }}/../../../dev" start-check --needs "$NEEDS" || { rc=$?; [ "$rc" -eq 6 ] && exit 0; exit "$rc"; }
     # The caller checks out with fetch-depth 1 on pushes to main (only `git ls-remote` is used: credentials and remote URL).
     # Exact-key lookup only: nothing is downloaded. The marker is saved by nightly-mark after a fully green run.
     - id: green

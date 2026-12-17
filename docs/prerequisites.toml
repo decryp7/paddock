@@ -11,8 +11,8 @@
 #   what      one line.
 #   scope     "start": what a job needs of its machine before it starts (user decision 688). Looked at by `./dev start-check --needs <ids>`
 #             (a job declares its needs; the plan job asks for the machine-wide ones once, every other job for what differs for it), never
-#             made and never run by `worktree ready`. `check` is one of the fixed kinds `server-answers`, `round-trip`, `actions-cache`,
-#             `own-network`, `store-answers`, `store-round-trip` (tools/paddock-dev/src/start_check, `registry::Kind`) or a program command with `expect`; `setup` is the next
+#             made and never run by `worktree ready`. `check` is one of the fixed kinds `results-service`,
+#             `own-network` (tools/paddock-dev/src/start_check, `registry::Kind`); `setup` is the next
 #             step text for a person, `on_failure` ("stop": the job ends with the typed infrastructure verdict; "warn": a counted warning, the job goes on) is required;
 #             `provides`, `keys` and `requires` stay empty. No address, key, machine or job name belongs in an entry
 #             (the parser refuses a URL or an IPv4 address): they come from the settings and the job's environment.
@@ -135,45 +135,8 @@ owner = "the user's toolchain (ER-14: checked and named, never installed here)"
 
 # Start checks (user decision 688). A failed one that `stop`s ends `./dev start-check` with `::error::infra: start check failed: <id>:
 # <cause>. Next step: <setup>`, which tools/paddock-dev/src/ci_runs/infra.rs reads as an infrastructure fault: only the affected jobs are
-# rerun. One that `warn`s is a counted warning and the job goes on (builds fall back to the local disk cache). Every finding is printed at
-# once and kept in the job's result record. Last night's faults (runs 10722, 10725, 10726) sat on the way to the CI server: action
-# downloads, artifact uploads and job reports; what a job cannot see is the runner's own connection.
-
-[[prerequisite]]
-id = "ci-server"
-what = "the CI server the job reports to answers, asked from the job's own environment"
-scope = "start"
-when = "on-demand"
-cost = "fast"
-check = "server-answers"
-on_failure = "stop"
-setup = "check the CI server and the runner host's route to it, then rerun the failed jobs"
-lock = "none: one bounded HTTP look"
-owner = "tools/paddock-dev start_check; reads GITHUB_SERVER_URL and writes nothing"
-
-[[prerequisite]]
-id = "results-upload"
-what = "the results service the job uploads its artifacts through answers a request with the job's own token"
-scope = "start"
-when = "on-demand"
-cost = "fast"
-check = "round-trip"
-on_failure = "stop"
-setup = "check the runner's results service and its route from the job container, then rerun the failed jobs (runs 10722 and 10725)"
-lock = "none: one bounded request that stores nothing"
-owner = "tools/paddock-dev start_check; reads ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN and writes nothing"
-
-[[prerequisite]]
-id = "actions-cache"
-what = "the Actions cache service the runner hands the job answers"
-scope = "start"
-when = "on-demand"
-cost = "fast"
-check = "actions-cache"
-on_failure = "stop"
-setup = "restart the runner's cache service on its host or rerun the failed jobs (runs 10722 and 10725)"
-lock = "none: one bounded HTTP look"
-owner = "tools/paddock-dev start_check; reads ACTIONS_CACHE_URL or ACTIONS_RESULTS_URL and writes nothing"
+# rerun. One that `warn`s is a counted warning and the job goes on. Every line is printed at once. What a start check cannot see: the
+# runner's own connection (the log and the job's result, runs 10725 and 10726) and a fault in the middle of a run (run 10722).
 
 [[prerequisite]]
 id = "own-network"
@@ -188,25 +151,13 @@ lock = "none: it reads the job's own network interfaces"
 owner = "tools/paddock-dev start_check; reads /proc/net/dev and writes nothing"
 
 [[prerequisite]]
-id = "compile-cache-server"
-what = "the compile-cache store (the S3 endpoint of the settings) answers a health look"
+id = "results-upload"
+what = "the results service the job uploads its artifacts through answers a request with the job's own token"
 scope = "start"
 when = "on-demand"
 cost = "fast"
-check = "store-answers"
+check = "results-service"
 on_failure = "warn"
-setup = "start the compile-cache store on its host (docs/dev-setup.md); jobs build on the local disk cache until then"
-lock = "none: one bounded HTTP look"
-owner = "tools/paddock-dev start_check; reads PADDOCK_SCCACHE_S3_ENDPOINT and writes nothing"
-
-[[prerequisite]]
-id = "compile-cache-roundtrip"
-what = "the compile-cache store takes a small object, gives it back and deletes it, with this job's key"
-scope = "start"
-when = "on-demand"
-cost = "fast"
-check = "store-round-trip"
-on_failure = "warn"
-setup = "free space or raise the quota of the compile-cache bucket, or fix the key's rights; jobs build on the local disk cache until then"
-lock = "none: one object under the job's own key prefix, removed at once"
-owner = "tools/paddock-dev start_check; writes and removes one object under paddock-ci/<runner class>/ in the store"
+setup = "check the runner's results service and its route from the job container; artifact uploads may time out until then (runs 10722 and 10725)"
+lock = "none: one bounded request that stores nothing"
+owner = "tools/paddock-dev start_check; reads ACTIONS_RESULTS_URL and ACTIONS_RUNTIME_TOKEN and writes nothing"

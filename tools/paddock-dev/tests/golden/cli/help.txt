@@ -13,7 +13,7 @@ Commands:
   throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
   load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
   places            The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
-  start-check       Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 0 when every need is ok, 1 when one failed, 6 when one could not be measured (never a pass). The same command in CI and locally
+  start-check       Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
   probe             The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
   coverage-gate     The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
   svg-drift         The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
@@ -1365,7 +1365,7 @@ Options:
   -h, --help         Print help
 
 === start-check
-Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 0 when every need is ok, 1 when one failed, 6 when one could not be measured (never a pass). The same command in CI and locally
+Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
 
 Usage: dev start-check [OPTIONS] --needs <NEEDS>
 
