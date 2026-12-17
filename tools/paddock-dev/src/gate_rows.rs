@@ -59,6 +59,10 @@ pub struct RowKind {
     /// A slow row (`--set slow`: the host tests): left out of `--set fast` and of a developer's push, because CI runs the same tests on
     /// the same commit. Only where the row has a [`CiHome`] ([`is_slow`]); a row CI does not run is never slow.
     pub slow: bool,
+    /// A push to `main` runs this row when it is due, because CI does not run it for the reach (decision 550): `text-audits` (CI plans nothing
+    /// of an inactive app), `goldens` (CI runs only some generators) and `member-audits` (CI runs them only when it plans paddock-dev; the
+    /// push drops it then, `push_shape::skip_for_main`). A `tests` row with no [`CiHome`] counts too ([`runs_at_main_push`]).
+    pub main_push: bool,
     /// A row besides the slow ones that a push to a scratch ref (`sync/*`, `trial/sync/*`) leaves to the train's member gate.
     pub scratch_skipped: bool,
     /// What its reuse key reads (fixed repository-wide rows only).
@@ -91,6 +95,7 @@ const fn fixed(name: &'static str) -> RowKind {
         per_workspace: false,
         slow: false,
         scratch_skipped: false,
+        main_push: false,
         reads: Reads::Nothing,
         sync: Sync::No,
         join: false,
@@ -148,6 +153,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         sync: Sync::Present,
+        main_push: true,
         ..fixed("goldens")
     },
     RowKind {
@@ -184,6 +190,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         inactive: Inactive::Runs,
         scratch_skipped: true,
+        main_push: true,
         remote: Remote::Split,
         ..per_workspace("text-audits")
     },
@@ -199,6 +206,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         scratch_skipped: true,
+        main_push: true,
         reads: Reads::Base,
         ..fixed("member-audits")
     },
@@ -299,6 +307,13 @@ pub fn is_slow(id: &str) -> bool {
 /// Whether a push to a scratch ref leaves the row `id` to the train's member gate: the slow rows and the rows marked `scratch_skipped`.
 pub fn scratch_leaves(id: &str) -> bool {
     is_slow(id) || kind_of(id).is_some_and(|k| k.scratch_skipped)
+}
+
+/// Whether a push to `main` runs the row `id` when it is due: a row CI does not run for its reach (decision 550, review P1-3): the kinds
+/// marked `main_push`, and a `tests <ws>` row of a workspace with no [`CiHome`] (`tools/throttle`). Every other row ran on the branch and
+/// the train and is CI's on the landing commit.
+pub fn runs_at_main_push(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.main_push || (k.slow && id != k.name && ci_home(id).is_none()))
 }
 
 /// Whether the row `id` is a cheap static row that decides before any heavy row starts ([`RowKind::static_first`]).
@@ -424,6 +439,25 @@ mod tests {
             "lockfile crates",
         ] {
             assert!(!scratch_leaves(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_push_to_main_runs_exactly_the_rows_ci_does_not_run_for_their_reach() {
+        for id in ["text-audits apps/pitwall", "goldens", "member-audits", "tests tools/throttle"] {
+            assert!(runs_at_main_push(id), "{id}");
+        }
+        for id in [
+            "tests crates",
+            "tests tools/paddock-dev",
+            "fmt crates",
+            "clippy crates",
+            "conformance",
+            "conformance-tests",
+            "gates-register",
+            "commit-lint",
+        ] {
+            assert!(!runs_at_main_push(id), "{id}");
         }
     }
 

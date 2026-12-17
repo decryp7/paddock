@@ -410,8 +410,8 @@ pub fn plan_gates(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> 
 fn plan_rows(plan: &Value, change: &Change, facts: &Facts) -> Vec<Planned> {
     let proof = ReachProof::of(plan);
     let mut out = Vec::new();
-    // The workspaces whose own code changed: documentation next to it cannot change what Clippy or rustfmt say (as for the tests).
-    let code: Vec<String> = change.files.iter().filter(|f| !docs_only(f)).cloned().collect();
+    // The workspaces whose own code changed: an AGENTS.md, a README.md or a file under a docs/ folder cannot change what Clippy or rustfmt say.
+    let code: Vec<String> = change.files.iter().filter(|f| !lint_docs_only(f)).cloned().collect();
     let own = own_workspaces(plan, &code);
     let mut dependents = Vec::new();
     // First, so a missing registration (a module with no layer, a setting with no declaration) fails in seconds, before any build.
@@ -603,7 +603,14 @@ pub fn touched_workspaces(plan: &Value, change: &Change) -> BTreeSet<String> {
     out
 }
 
-/// A file that cannot change what Clippy says: documentation next to the code.
+/// A file that cannot change what Clippy or rustfmt say, narrowly (review P2-5): an `AGENTS.md`, a `README.md` or a file under a `docs/` folder.
+/// A CHANGELOG, a notices file, a `.txt` or anything else stays a change (an `include_str!` can read it, and doc lints read doc comments).
+fn lint_docs_only(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, "AGENTS.md" | "README.md") || path.starts_with("docs/") || path.contains("/docs/")
+}
+
+/// A file that cannot change what the tests say: documentation next to the code.
 fn docs_only(path: &str) -> bool {
     [".md", ".txt", ".adoc"].iter().any(|e| path.ends_with(e))
 }

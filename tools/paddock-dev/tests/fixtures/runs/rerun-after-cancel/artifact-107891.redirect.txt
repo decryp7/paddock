@@ -1,1 +1,0 @@
-https://gitea.invalid/api/v1/repos/example/paddock/actions/artifacts/107891/zip/raw

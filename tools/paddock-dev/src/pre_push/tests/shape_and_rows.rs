@@ -287,6 +287,14 @@ fn a_documentation_change_in_an_app_plans_no_clippy_or_fmt_row_and_a_rust_change
     for row in ["clippy apps/dyno", "clippy-windows apps/dyno", "fmt apps/dyno"] {
         assert!(code.iter().any(|id| id == row), "{row} missing: {code:?}");
     }
+    // Narrow (review P2-5): a CHANGELOG, a notices file or a .txt can be read by code, so each still plans the rows.
+    for f in [
+        "apps/dyno/CHANGELOG.md",
+        "apps/dyno/THIRD_PARTY_NOTICES.md",
+        "apps/dyno/app/notes.txt",
+    ] {
+        assert!(lint(&[f]).iter().any(|id| id == "clippy apps/dyno"), "{f} must plan the lint rows");
+    }
     let both = lint(&["apps/dyno/AGENTS.md", "apps/dyno/app/src-tauri/src/lib.rs"]);
     assert!(both.iter().any(|id| id == "clippy apps/dyno"), "{both:?}");
 }

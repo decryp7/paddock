@@ -292,7 +292,7 @@ fn a_push_to_main_needs_a_landing_before_the_known_commit_shortcut_applies() {
     l.landing = Landing::Landable;
     let rep = run(&l, &to_main);
     assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
-    assert!(rep.text.contains("runs no row"), "{}", rep.text);
+    assert_eq!(rep.data["verdict"], "known_commit");
 }
 
 /// ADR 0089 amendment (rows 3 and 7): the known commit is an outcome that names the commit and tree it stands on, exits 0 and
@@ -620,16 +620,22 @@ fn a_scratch_push_leaves_no_pass_record() {
     assert!(!state(&r).join("records").join(format!("{two}.json")).exists());
 }
 
-/// Decision 550: a push to main runs no row, only the guard: a landing that is not held (CI red, partial, cancelled, running or unreadable)
-/// refuses, and the one that is held passes with no row started (positive control: the same push as a tag runs rows).
+/// Decision 550 (review P1-3): a push to main is judged by the guard and runs only the rows CI does not run for their reach, measured from
+/// main's old tip. A landing that is not held refuses with no row run; a due row that fails refuses a push whose CI is green (positive
+/// control: the same row passing lets it through); no other row runs (the control: a tag's full gate runs them).
 #[test]
-fn a_main_push_runs_no_row_only_the_guard() {
+fn a_main_push_runs_only_the_guard_and_the_rows_ci_does_not_run() {
+    use super::super::push_shape::skipped_row;
     let (_d, r, one, two) = repo();
     let line = format!("refs/heads/x {two} refs/heads/main {one}\n");
-    let run = |landing: Landing| {
+    let run = |landing: Landing, fail: &[&str]| {
         let mut l = fake(None, Err("x"));
         l.landing = landing;
-        let gates = standin_dev();
+        let gates = super::Fake {
+            dev_program: Some("/x/dev".into()),
+            fail: fail.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        };
         let rep = command_in(
             &PrePushArgs {
                 root: Some(r.clone()),
@@ -650,16 +656,31 @@ fn a_main_push_runs_no_row_only_the_guard() {
         (Landing::NotHeld("CI: the run is cancelled".into()), Exit::NotMeasured),
         (Landing::NotHeld("CI: the run could not be read".into()), Exit::NotMeasured),
     ] {
-        let (rep, ran, _) = run(landing);
+        let (rep, ran, _) = run(landing, &[]);
         assert_eq!(rep.exit, exit, "{}", rep.text);
         assert!(ran.is_empty(), "a refused push runs no row: {ran:?}");
     }
-    let (rep, ran, asked) = run(Landing::Landable);
-    assert_eq!(rep.exit, Exit::Ok, "{}", rep.text);
+    let (rep, ran, asked) = run(Landing::Landable, &[]);
     assert!(asked.iter().any(|q| q.starts_with("landing ")), "the guard asked: {asked:?}");
-    assert!(ran.is_empty(), "a held landing runs no row: {ran:?}");
+    assert!(
+        ran.iter().all(|id| crate::gate_rows::runs_at_main_push(id)),
+        "only the rows CI does not run: {ran:?}"
+    );
+    assert!(rep.text.contains("main's old tip"), "measured from main's old tip: {}", rep.text);
+    // A due row that cannot be measured refuses a push whose CI is green (ER-33): here the generator registry of the fixture is unreadable.
+    assert_eq!(rep.exit, Exit::NotMeasured, "{}", rep.text);
+    assert!(
+        rep.text.contains("goldens"),
+        "the row that was due and not measured is named: {}",
+        rep.text
+    );
     let (branch_ran, _) = rows_run(&format!("refs/heads/x {two} refs/tags/x-v1.0.0 {}\n", "0".repeat(40)), &r);
-    assert!(!branch_ran.is_empty(), "positive control: the full gate of a tag does run rows");
+    assert!(
+        branch_ran
+            .iter()
+            .any(|id| !skipped_row(id) && !crate::gate_rows::runs_at_main_push(id)),
+        "positive control: a tag runs the other rows: {branch_ran:?}"
+    );
 }
 
 /// The executor of the gates with a stand-in for this program: in a test process the real one is the test harness, which the

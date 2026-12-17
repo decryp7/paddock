@@ -211,7 +211,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   file whose result adds back at least two lines (and half) that the first parent removed since the merge base, kind `readded`, answered by `Reverted: <path>: <reason>`.
 - **A push to main is held by the pre-push hook (user, 2026-11-28).** `./dev check --pre-push --refs-from-stdin` (the hook) refuses a push to `refs/heads/main`
   unless it is a fast-forward and `./dev ci landing-held --sha <pushed sha>` says it may land (the complete green CI run on that exact commit, plus rule 54 when it is due,
-  ER-49); an unreadable verdict refuses too (ER-33). **A push to main runs no row** (user decision 550): only this guard (`Shape::Main`, `pre_push/push_shape.rs`); the rows ran on the branch and the train. Deletes and other refs are unaffected (`tools/paddock-dev/src/pre_push/main_guard.rs`).
+  ER-49); an unreadable verdict refuses too (ER-33). **A push to main runs only the rows CI does not run for their reach** (user decision 550, review P1-3; `Shape::Main`, `pre_push/push_shape.rs`): `text-audits`, `goldens`, `tests tools/throttle` and `member-audits` when CI plans no paddock-dev (`gate_rows::runs_at_main_push`), when they are due, measured from main's old tip; a due row that is not measured refuses the push. Every other row ran on the branch and the train and is CI's on the landing commit. A push that carries main and another ref is refused (`main_guard`): main goes alone. Deletes and other refs are unaffected (`tools/paddock-dev/src/pre_push/main_guard.rs`).
 - **One queue for trials (user decision 390, 2026-12-12).** `./dev ci dispatch --trial` takes its turn in one shared queue before it pushes anything
   (`tools/paddock-dev/src/ci_runs/dispatch_queue.rs`, the module doc has the rules and the common-practice comparison with GitHub's merge queue and Bors):
   a train run or a rule 54 throwaway run (`goes_first`) on any workflow, or the train's local reservation, holds every trial back; trials go in the order they came,
@@ -349,14 +349,12 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   with the command that runs them (`./dev check --pre-push --set slow --only '<row>'`), so a green push is never read as tested. The detached run of decisions 164 and 323 is not
   started any more (nothing reads its slow-row record: landing reads CI alone); `detached_slow.rs`, `slow_record.rs`, `merge_check/member_slow.rs` and the remote gate rows
   above are dead code until branches 5 and 6 delete them. The member gate, finding no record, runs the host tests itself until branch 4. A person's run with no stdin, a tag and a
-  mixed push stay the full gate. Inactive apps are skipped and named. The Clippy and fmt rows read the workspaces whose own code changed, documentation aside (`.md`, `.txt`,
-  `.adoc`), as the test rows do: one changed line in each app's AGENTS.md cost 20 minutes of Clippy in train bw.
+  mixed push stay the full gate. Inactive apps are skipped and named. The Clippy and fmt rows read the workspaces whose own code changed, an `AGENTS.md`, a `README.md` and a file under a `docs/` folder aside (a CHANGELOG, a notices file or a `.txt` still plans them: code can read it): one changed line in each app's AGENTS.md cost 20 minutes of Clippy in train bw.
+  **A base needs evidence (review P1-4, ER-33):** a developer's push is measured from the nearest commit of the remote it contains only when that commit is on main, has a pass record or has a complete green CI run; else from main (`nearest_base`). bx's pushes were measured from an unproven branch, saw 0 changed files and skipped the host tests.
 - **The train's flow (user decision 550).** `./dev check --pre-push --member-gate --set fast` runs every row `gate_rows.rs` does not mark `slow`, then `./dev ci dispatch` prints
-  `run <id>`; landing (ER-49) is `./dev ci landing-held --sha <sha>`: **the complete green CI run on that exact commit, plus rule 54 when it is due, and nothing local** (6, not held,
+  `run <id>`; landing (ER-49) is `./dev ci landing-held --sha <sha>`: **the complete green CI run on that exact commit, plus rule 54 when it is due, and no slow-row record of this Mac** (6, not held,
   while CI is unfinished, missing or unreadable). The Linux tests are CI's Linux jobs on d-gtr9. `--set slow --cancel-ci-run <id>` still runs the host tests by hand and cancels that
-  run on a failure. **A rerun counts for a landing (user decision 559):** green jobs plus a rerun of only the cancelled or failed jobs on the same commit are complete when each earlier
-  job was cancelled with no failure line in its log, or failed by a proven infrastructure fault (`ci_runs/infra.rs`, the one classifier), and its rerun passed
-  (`verdict::read_earlier`, replay shape `rerun-after-cancel`, run 10520); a job that failed on a test, or any rerun for a tag or a release, is red. `ci reuse`, `landing-held`
+  run on a failure. A job the server marks success with neither a log nor a result record is not measured (P2-1). `ci reuse`, `landing-held`
   and the fix items ask "is this job green" through the one function `job_record::finished` (replay shape `job-record-cut-log`, runs 10523 and 10524). A push or member gate prints a
   per-row table (queued s, run s, concurrent) and writes `row-timings.tsv` in its log folder.
 - **Mutation-testing of the diff (user decisions 127 and 143, 2026-11-27 and 11-28).** `.gitea/workflows/mutants.yml` (Linux; a push to main

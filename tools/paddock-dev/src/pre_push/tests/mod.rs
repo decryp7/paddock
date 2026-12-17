@@ -438,7 +438,8 @@ impl Repo {
     }
 
     fn choose(&self, p: &super::Pushed) -> (String, String) {
-        super::choose_base(&self.root, p, Some("origin"), "origin/main", &self.live())
+        // Every commit has evidence here, so these tests are about which candidate is nearest (the evidence rule: base_choice.rs).
+        super::choose_base(&self.root, p, Some("origin"), "origin/main", &base_choice::AllProven(&self.live()))
     }
 }
 

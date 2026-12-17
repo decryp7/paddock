@@ -610,8 +610,12 @@ fn all_finished(client: &mut Client, run: &RunInfo, jobs: &[TimedJob]) -> Result
     {
         match job_record::finished(client, run.id, attempt, j) {
             job_record::Finish::Finished(Some(note)) => notice(&note),
-            job_record::Finish::Finished(None) | job_record::Finish::NoLog(_) => {}
-            job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => return Err(GradedResult::NotMeasured(why)),
+            job_record::Finish::Finished(None) => {}
+            // The CI verdict is nearly the only evidence a landing has (decision 550): a job the server marks success with neither a log nor a
+            // result record shows nothing of what ran (review P2-1, ER-33).
+            job_record::Finish::NoLog(why) | job_record::Finish::Cut(why) | job_record::Finish::Unread(why) => {
+                return Err(GradedResult::NotMeasured(why));
+            }
             job_record::Finish::Failing(why) => return Err(GradedResult::Red(why)),
         }
     }
@@ -638,21 +642,8 @@ pub fn grade_run_for(
     tag: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
 ) -> Outcome {
-    grade_run_in(client, run, scope_decisive, tag, false, touched)
-}
-
-/// [`grade_run_for`] with `landing_rerun`: for a landing (never with `tag`) green jobs plus a rerun of only the cancelled or
-/// infrastructure-failed jobs count (user decision 559, [`verdict::read_earlier`]).
-pub fn grade_run_in(
-    client: &mut Client,
-    run: &RunInfo,
-    scope_decisive: bool,
-    tag: bool,
-    landing_rerun: bool,
-    touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
-) -> Outcome {
     let mut landing_base = None;
-    let mut o = grade_run_inner(client, run, scope_decisive, tag, landing_rerun && !tag, touched, &mut landing_base);
+    let mut o = grade_run_inner(client, run, scope_decisive, tag, touched, &mut landing_base);
     if o.scope == Scope::Landing {
         o.landing_base = landing_base;
     }
@@ -664,7 +655,6 @@ fn grade_run_inner(
     run: &RunInfo,
     scope_decisive: bool,
     tag: bool,
-    landing_rerun: bool,
     touched: &mut dyn FnMut(&mut Client) -> Option<Touched>,
     landing_base: &mut Option<String>,
 ) -> Outcome {
@@ -719,7 +709,7 @@ fn grade_run_inner(
     }
     // A rerun in place keeps the run id: an earlier attempt's failed job makes it red, an unreadable one not measured.
     if run.run_attempt > 1 {
-        match verdict::read_earlier(client, run, landing_rerun) {
+        match verdict::read_earlier(client, run) {
             Earlier::Clean => {}
             Earlier::Failed(w) => {
                 let r = GradedResult::Red(format!("it ended {state} after a rerun of failed jobs ({w})"));
@@ -821,7 +811,7 @@ pub fn commit_outcome_for(
     let mut partial = Vec::new();
     let mut fallback: Option<(u64, Outcome)> = None;
     for r in newest {
-        let o = grade_run_in(client, r, scope_decisive, tag, landing, touched);
+        let o = grade_run_for(client, r, scope_decisive, tag, touched);
         if o.unreadable || o.blocking || o.scope == Scope::Complete || (landing && o.scope == Scope::Landing) {
             return Some(CommitOutcome {
                 run: r.id,

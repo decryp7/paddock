@@ -123,6 +123,11 @@ impl Fake {
         self.logs.insert(job, Ok(text.to_string()));
     }
 
+    /// Forget the log of `job` (the server has none: a 404).
+    pub fn forget_log(&mut self, job: u64) {
+        self.logs.remove(&job);
+    }
+
     /// Fail the log of `job` with `error`.
     pub fn fail(&mut self, job: u64, error: &str) {
         self.logs.insert(job, Err(error.to_string()));

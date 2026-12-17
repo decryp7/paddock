@@ -8,14 +8,16 @@
 //! |---|---|---|---|
 //! | `Reservation` (only check-id blobs) | none | no | all |
 //! | `DeleteOnly` (no commit is sent) | none | no | all |
-//! | `Main` (any line names `refs/heads/main`) | none: only the main guard | yes | all |
+//! | `Main` (any line names `refs/heads/main`) | only the rows CI does not run for their reach | yes | the rest ([`rows::runs_at_main_push`]) |
 //! | `Scratch` (`sync/*`, `trial/sync/*` only) | fast rows | no | [`rows::scratch_leaves`] |
 //! | `Developer` (commits to `refs/heads/*` only, none scratch) | fast rows | no | [`rows::is_slow`] (CI runs them) |
 //! | `Branch` (anything else: a person's run, an unreadable line, a tag, a mix) | full | no | none |
 //!
-//! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) runs no row: the guard asks `ci landing-held` for the complete
-//! green CI run on that exact commit (and rule 54 when due), and the rows already ran on the branch and the train, so a second run of them
-//! at the push cost 7.5 to 10 minutes for nothing (ER-49).
+//! A push to main (user decision 550, branch `perf/land-on-ci-verdict`) is judged by the guard (`ci landing-held`: the complete green CI run
+//! on that exact commit, and rule 54 when due) and runs only the rows CI does not run for their reach and that are due (`text-audits`,
+//! `goldens`, `member-audits` when CI plans no paddock-dev, `tests tools/throttle`; [`rows::runs_at_main_push`]), measured from main's old tip.
+//! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
+//! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!
 //! A `Developer` push runs the fast rows and no host test: CI runs the host tests (`tests <ws>` with a [`rows::CI_HOMES`] entry) on the
 //! landing commit. The detached run of decision 323 is not started any more (its record is no longer read by a landing); the push
@@ -84,7 +86,7 @@ impl Shape {
     pub fn rule(&self) -> Rule {
         let (gate, main_guard, skip_slow) = match self {
             Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false),
-            Shape::Main => (false, true, false),
+            Shape::Main => (true, true, true),
             Shape::Scratch => (true, false, true),
             Shape::Developer => (true, false, true),
             Shape::Branch => (true, false, false),
@@ -161,6 +163,30 @@ pub fn skipped_row(id: &str) -> bool {
 /// Whether a developer's push leaves the row `id` to its detached run: exactly the slow rows (`member-audits` stays in the push).
 pub fn detached_row(id: &str) -> bool {
     rows::is_slow(id)
+}
+
+/// `planned` for a push to main: every row CI runs on the landing commit is a skip that says so (a `NotMeasured` or `Broken` one too: a
+/// check CI covers cannot refuse the push); the rows [`rows::runs_at_main_push`] names stay, `member-audits` only when CI does not plan
+/// paddock-dev (`paddock_dev_in_ci`).
+pub fn skip_for_main(planned: Vec<Planned>, paddock_dev_in_ci: bool) -> Vec<Planned> {
+    let keep = |id: &str| rows::runs_at_main_push(id) && !(paddock_dev_in_ci && id == "member-audits");
+    planned
+        .into_iter()
+        .map(|p| {
+            let id = match &p {
+                Planned::Run(g) => g.id.clone(),
+                Planned::Skip { id, .. } | Planned::NotMeasured { id, .. } | Planned::Broken { id, .. } => id.clone(),
+            };
+            match p {
+                Planned::Skip { .. } => p,
+                _ if keep(&id) => p,
+                _ => Planned::Skip {
+                    id,
+                    reason: SkipReason::NotHere(NotHere::CiRunsIt),
+                },
+            }
+        })
+        .collect()
 }
 
 /// `planned` with the rows a scratch push leaves out turned into skips that say why; the other rows as they were. Returns how many
@@ -276,18 +302,18 @@ mod tests {
                 line(MAIN_REF, &sha()),
                 Shape::Main,
                 Rule {
-                    gate: false,
+                    gate: true,
                     main_guard: true,
-                    skip_slow: false,
+                    skip_slow: true,
                 },
             ),
             (
                 del(MAIN_REF),
                 Shape::Main,
                 Rule {
-                    gate: false,
+                    gate: true,
                     main_guard: true,
-                    skip_slow: false,
+                    skip_slow: true,
                 },
             ),
             (
