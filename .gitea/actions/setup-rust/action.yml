@@ -253,7 +253,7 @@ runs:
               MEM="memory of the outer machine (/proc/meminfo) $OUTER (this job cannot see the limit of the runner itself)"
             fi
             USED="$(cg memory.current)"
-            CORES="$(nproc 2>/dev/null || echo unknown)"
+            CORES="$(nproc || echo unknown)"
             SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
             LANES=64  # a safety bound, not a capacity: the first free lane by lock, else the next (ADR 0111; the Rust twin is ci_setup_rust::LANE_BOUND)
             LANE="${PADDOCK_CI_SLOT:-}"
