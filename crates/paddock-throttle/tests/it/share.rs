@@ -396,3 +396,39 @@ fn when_one_of_two_ends_its_slot_goes_to_the_next_and_the_other_keeps_its_own() 
     hc.release();
     assert_eq!(hd.poll(), Poll::Held);
 }
+
+/// Steps that do not queue (user decision 584) get the share of two steps, one function of the cores: no typed number.
+#[test]
+fn the_fixed_threads_are_the_share_of_two_steps_on_4_14_and_64_cores() {
+    use paddock_throttle::gate::fixed_threads;
+    let t = |cpus| {
+        let f = fixed_threads(cpus);
+        (f.build_jobs, f.test_threads)
+    };
+    assert_eq!((t(4), t(14), t(64)), ((2, 2), (2, 7), (2, 32)));
+    assert_eq!(t(1), (1, 1), "one core is one thread");
+    assert_eq!(fixed_threads(14), step_threads(14, MAX_AUTO_SLOTS));
+}
+
+#[test]
+fn the_queue_is_off_by_default_and_the_variable_sets_it_back() {
+    use paddock_throttle::config::{Config, QUEUE_DEFAULT};
+    use paddock_throttle::places::Host;
+    let cfg = |v: Option<&'static str>| {
+        Config::from_env(
+            &|k| {
+                (k == "THROTTLE_QUEUE")
+                    .then(|| v.map(String::from))
+                    .flatten()
+            },
+            &Host::none(),
+        )
+    };
+    assert_eq!(cfg(None).0.queue, QUEUE_DEFAULT);
+    assert!(cfg(Some("1")).0.queue && !cfg(Some("0")).0.queue);
+    let (c, w) = cfg(Some("maybe"));
+    assert!(
+        c.queue == QUEUE_DEFAULT && w.iter().any(|m| m.contains("THROTTLE_QUEUE")),
+        "{w:?}"
+    );
+}

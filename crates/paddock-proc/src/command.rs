@@ -64,6 +64,24 @@ pub fn lower_priority(cmd: &mut Command) {
     let _: &mut Command = cmd;
 }
 
+/// Lowers the priority of a child that was just started (Unix: nice 10, never raising a lower one; children it starts later inherit
+/// it; Windows lowered it with [`lower_priority`] on the command, so this does nothing there). For a caller that spawns with
+/// `std::process::Command` and keeps the child unreaped, as [`Supervised::lower_priority`] does for the held child. True when the
+/// child is at that level or lower afterwards.
+pub fn lower_spawned(child: &std::process::Child) -> bool {
+    crate::sys::lower_child(child)
+}
+
+/// The nice value of a lowered process (below normal priority on Windows).
+pub const LOWERED_NICE: i32 = 10;
+
+/// Lowers the priority of a running process this program did not start to the nice value `nice` ([`LOWERED_NICE`] in production;
+/// Unix, never raising a lower one; Windows: not done, false). Acts only when `id` is **confirmed running** (the pid still belongs to
+/// that start, rule 53); false when it is not, or the OS refused (another user's process).
+pub fn lower_process(id: crate::ProcessId, nice: i32) -> bool {
+    id.confirmed_running() && crate::sys::lower_pid(id.pid(), nice)
+}
+
 /// Starts `cmd`, trying again for a bounded time when the OS answers `ETXTBSY` ("text file busy"): the program was written or
 /// ended a moment ago and something (a child another thread forked in the middle of the write, a dying process's address
 /// space) still holds it. Every start of this crate goes through here, so a plugin or helper installed a moment ago is not

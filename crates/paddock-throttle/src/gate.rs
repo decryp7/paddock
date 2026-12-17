@@ -305,13 +305,23 @@ pub fn step_threads(cpus: u32, share: u32) -> StepThreads {
     }
 }
 
+/// The threads of every step while steps do not queue (user decision 584): the share of two steps ([`MAX_AUTO_SLOTS`]), whatever runs
+/// beside it. On 14 cores that is 7 test threads and 2 build jobs; one function of the cores, so no number is typed (ER-24, ER-62).
+pub fn fixed_threads(cpus: u32) -> StepThreads {
+    step_threads(cpus, MAX_AUTO_SLOTS)
+}
+
 /// The variables throttle gives the command for its share of the cores, leaving out any the caller set itself (its value wins, ER-47).
 pub fn step_env(
     cpus: u32,
     share: u32,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(String, String)> {
-    let t = step_threads(cpus, share);
+    env_for(step_threads(cpus, share), get)
+}
+
+/// [`step_env`] for threads already decided (the fixed ones of [`fixed_threads`] when steps do not queue).
+pub fn env_for(t: StepThreads, get: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     [
         ("CARGO_BUILD_JOBS", t.build_jobs),
         ("NEXTEST_TEST_THREADS", t.test_threads),

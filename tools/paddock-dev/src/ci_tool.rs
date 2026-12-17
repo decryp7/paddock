@@ -18,7 +18,7 @@
 //! [`crate::log_text::error_line`]: the cause, then `Next step:`.
 
 use crate::log_text::describe_status;
-use paddock_proc::{KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_waited_noting};
+use paddock_proc::{KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_waited_noting_lowered};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -97,6 +97,7 @@ pub struct ToolCall {
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     held: Option<std::sync::Arc<crate::ci_host::phase::Held>>,
     started: Option<StartNote>,
+    lowered: bool,
 }
 
 /// How a run ended.
@@ -135,6 +136,7 @@ impl ToolCall {
             cancel: None,
             held: None,
             started: None,
+            lowered: false,
         }
     }
 
@@ -221,6 +223,18 @@ impl ToolCall {
         self
     }
 
+    /// Runs the program at a lowered priority (nice 10, below normal on Windows), the programs it starts included: for a server that
+    /// does the compiling (user decision 584).
+    pub fn lowered(mut self) -> ToolCall {
+        self.lowered = true;
+        self
+    }
+
+    /// Whether the call runs at a lowered priority ([`ToolCall::lowered`]).
+    pub fn is_lowered(&self) -> bool {
+        self.lowered
+    }
+
     /// The timeout.
     pub fn timeout(mut self, timeout: Duration) -> ToolCall {
         self.timeout = timeout;
@@ -286,6 +300,9 @@ impl ToolCall {
         for (k, v) in self.child_env(parent) {
             cmd.env(k, v);
         }
+        if self.lowered {
+            paddock_proc::lower_priority(&mut cmd);
+        }
         cmd
     }
 
@@ -306,7 +323,16 @@ impl ToolCall {
                 h.note(id);
             }
         };
-        let out = run_bounded_noting(cmd, Limits::new(self.timeout), &note).map_err(|e| self.not_started(e))?;
+        let out = run_bounded_noting(
+            cmd,
+            if self.lowered {
+                Limits::new(self.timeout).lowered()
+            } else {
+                Limits::new(self.timeout)
+            },
+            &note,
+        )
+        .map_err(|e| self.not_started(e))?;
         let (success, how) = match out.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
             Outcome::TimedOut => (false, self.timed_out()),
@@ -333,7 +359,8 @@ impl ToolCall {
                 (n.0)(id);
             }
         };
-        let (outcome, cancelled) = run_waited_noting(cmd, self.timeout, sink, flag, &noted).map_err(|e| self.not_started(e))?;
+        let (outcome, cancelled) =
+            run_waited_noting_lowered(cmd, self.timeout, sink, flag, &noted, self.lowered).map_err(|e| self.not_started(e))?;
         let text = file.map(|p| read_tail(p, FILE_TAIL_BYTES)).unwrap_or_default();
         let (success, how) = match outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
@@ -444,6 +471,36 @@ pub fn quote(arg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A lowered call and a captured one: the child's niceness is 10 (`ps`, as `nice` prints nothing useful on macOS); the control is
+    /// the same program not lowered, which keeps its parent's level.
+    #[cfg(unix)]
+    #[test]
+    fn a_lowered_call_runs_at_nice_10_in_both_run_modes_and_a_plain_one_does_not() {
+        use super::{Output, ToolCall};
+        let dir = tempfile::tempdir().unwrap();
+        let ni = |call: ToolCall, file: bool| {
+            let call = call.args(["-c", "ps -o ni= -p $$"]);
+            let env = std::collections::HashMap::from([("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]);
+            if file {
+                let out = dir.path().join("ni.txt");
+                let call = call.output(Output::File(out.clone()));
+                call.run(&env, &mut std::io::sink()).unwrap();
+                std::fs::read_to_string(out).unwrap().trim().to_string()
+            } else {
+                call.run(&env, &mut std::io::sink()).unwrap().stdout.trim().to_string()
+            }
+        };
+        assert_eq!(ni(ToolCall::new("sh").lowered(), true), "10");
+        assert_eq!(ni(ToolCall::new("sh").lowered(), false), "10");
+        // The control: a plain call keeps the level of this process (which a throttled run has lowered itself).
+        let env = std::collections::HashMap::from([("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]);
+        let own = ToolCall::new("sh")
+            .args(["-c", &format!("ps -o ni= -p {}", std::process::id())])
+            .run(&env, &mut std::io::sink())
+            .unwrap();
+        assert_eq!(ni(ToolCall::new("sh"), false), own.stdout.trim(), "a plain call is not lowered");
+    }
+
     #[test]
     fn a_failed_probe_is_one_line_with_how_it_ended_and_its_last_words() {
         use super::{Ran, probe_failure};
