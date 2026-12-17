@@ -96,10 +96,13 @@ mod tests {
     use paddock_cli::CliError;
     use std::cell::RefCell;
 
+    /// One recorded start: its arguments, working folder and standard input.
+    type Call = (Vec<String>, std::path::PathBuf, Vec<u8>);
+
     /// A rustfmt stand-in: answers with `reply` and records each call (args, cwd, stdin).
     struct Stub {
         reply: Result<String, String>,
-        calls: RefCell<Vec<(Vec<String>, std::path::PathBuf, Vec<u8>)>>,
+        calls: RefCell<Vec<Call>>,
     }
 
     impl Stub {
