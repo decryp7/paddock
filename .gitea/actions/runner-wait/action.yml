@@ -7,6 +7,7 @@ inputs:
     # 94.6 min since 2026-11-13 (run 8047), p95 130.1 min; the six spans over 150 min (up to 327.9 min, run 7925) were the
     # overlapping runs of 2026-11-11 that one Mac-heavy run at a time removes. Under act_runner's default 3 h job timeout.
     # Linux slots: this job holds one of them while it waits; the dispatcher does not count or limit the waiting runs (the server queues).
+    # That is safe while fewer runs wait than the runner has slots; with a full house the waiters block each other and end at `max`.
     # A train dispatches up to eight workflows that use this action; `./dev ci dispatch` sends each at once.
     description: "The longest to wait: 2h30m covers every measured run since 2026-11-13 (longest 94.6 min) and stays under act_runner's default 3 h job timeout."
     default: "2h30m"

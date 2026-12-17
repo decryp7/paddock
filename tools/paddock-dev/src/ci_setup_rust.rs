@@ -13,7 +13,7 @@
 //!    fails the step.
 //! 2. **Configure** it: the backend (`local`, `auto` or `redis`), the server port (4227 in a Linux container, else the job
 //!    slot's own port), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
-//!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111; the host's budget divided between the slots or lanes), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
+//!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
 //! 3. **Tauri libraries** (`--tauri-linux-deps true`, Linux only): `apt-get update` and `apt-get install` of the libraries.
 //!
@@ -48,7 +48,8 @@ pub const SCCACHE_VERSION: &str = "0.20.1";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
 /// The size of one Linux lane's compile cache. Fixed: no count of lanes divides a budget, because no count exists (a lane is the first
 /// free one by lock, else a new one). The mount holds as many lanes as jobs ever ran at once, so it holds at most that many times
-/// this size (plus the S3 level's sibling folder when that backend is on), and never more than [`LANE_BOUND`] times it.
+/// this size, twice when the S3 level's sibling folder (`<mount>/sccache-<lane>-s3`) is on, so up to 20 GB a lane and never more than
+/// [`LANE_BOUND`] times that. No sweep removes an idle lane yet.
 pub const LANE_SCCACHE_SIZE: &str = "10G";
 /// The most lanes one mount hands out: a safety bound against a runaway, not a capacity. A job that cannot get a lane runs without one
 /// and says so in one log line; the CI server decides how many jobs run at once.
@@ -364,19 +365,35 @@ pub fn slot_cache_size(total_gb: Option<&str>, slots: u64) -> String {
     format!("{per}G")
 }
 
-/// What a job sees of its machine when it takes its lane, for the one log line that answers later how loaded the host was: the cores
-/// it may use and the memory free right now (`MemAvailable`, Linux); `unknown` for what cannot be read (ER-27: said, never guessed).
+/// What a job sees of its machine when it starts its cache, for the one log line per job (ER-27). The cores it may use, and its memory
+/// as far as it can be read: with a numeric cgroup `memory.max` that limit, else (`max`, or no cgroup v2) the memory of the OUTER
+/// machine from /proc/meminfo, said so and never called free memory of the job, because a container inside an LXC does not see the
+/// runner's own limit. `memory.current` is the job's own use. `unknown` for what cannot be read: said, never guessed. The shell
+/// twin of this text is the `SEEN` variable of setup-rust's action.yml.
 pub fn seen_by_the_job() -> String {
     let cores = std::thread::available_parallelism().map_or_else(|_| "unknown".to_string(), |n| n.get().to_string());
-    let free = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|t| {
-            t.lines()
-                .find_map(|l| l.strip_prefix("MemAvailable:"))
-                .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
-        })
-        .map_or_else(|| "unknown".to_string(), |kb| format!("{} MB", kb / 1024));
-    format!("cores {cores}, free memory {free}")
+    let cgroup = |file: &str| {
+        std::fs::read_to_string(format!("/sys/fs/cgroup/{file}"))
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+            .map(|b| b / 1_048_576)
+    };
+    let memory = match cgroup("memory.max") {
+        Some(limit) => format!("cgroup memory.max {limit} MB"),
+        None => {
+            let outer = std::fs::read_to_string("/proc/meminfo")
+                .ok()
+                .and_then(|t| {
+                    t.lines()
+                        .find_map(|l| l.strip_prefix("MemAvailable:"))
+                        .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+                })
+                .map_or_else(|| "unknown".to_string(), |kb| format!("{} MB", kb / 1024));
+            format!("memory of the outer machine (/proc/meminfo) {outer} (this job cannot see the limit of the runner itself)")
+        }
+    };
+    let used = cgroup("memory.current").map_or_else(String::new, |m| format!(", memory.current of this job {m} MB"));
+    format!("cores {cores}, {memory}{used}")
 }
 
 /// Cargo's switch back to its legacy build-dir layout (one `-L dependency=<deps>` instead of one per indirect dependency), read
@@ -1025,6 +1042,7 @@ impl Step<'_> {
             let own = |s: &mut Self, why: &str| {
                 let temp = s.path_var("RUNNER_TEMP").unwrap_or_else(|| "/tmp".to_string());
                 s.say(format!("::notice::{why}; the compile cache lives and dies with the job."));
+                s.say(format!("sccache: this job has no lane ({})", seen_by_the_job()));
                 let plain = format!("{temp}/sccache");
                 let tier = s3_tier_of(&plain);
                 (plain, "20G".to_string(), tier)

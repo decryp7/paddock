@@ -717,7 +717,7 @@ pub fn train_and_its_rule54(a: &(String, String), b: &(String, String)) -> bool 
 }
 
 /// Whether a ref's runs share one reservation of the runners: a train's (`train/...`) or a rule-54 throwaway's. Only this sharing is
-/// widened; everything else that asks [`is_train`] (yielding to trains, the waiter cap, the train guards) is unchanged.
+/// widened; everything else that asks [`is_train`] (yielding to trains, the train guards) is unchanged.
 pub fn shares_reservation(git_ref: &str) -> bool {
     is_train(git_ref) || git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).starts_with(RULE54_PREFIX)
 }
