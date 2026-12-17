@@ -330,7 +330,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
     let mount = mount.display().to_string();
-    // Both implementations, the lane an earlier step took: its folder, its share of the budget (60 GB over 6 lanes).
+    // Both implementations, the lane an earlier step took: its folder and its fixed size (10 GB).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -347,7 +347,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
         "never the mount root: {}",
         rs.env
     );
-    // Another host layout: 3 lanes share the same budget, 20 GB each.
+    // A lane's size is fixed: no count of slots or budget variable divides it (a number the machine knows is never typed here).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -356,17 +356,26 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
             ("PADDOCK_SCCACHE_MOUNT", &mount),
             ("PADDOCK_CI_SLOT", "s2"),
             ("PADDOCK_CI_SLOTS", "3"),
+            ("PADDOCK_CI_SCCACHE_GB", "60"),
         ],
         true,
     );
     assert!(
-        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
+        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
         "{}",
         rs.env
     );
     let absent = r.root.join("absent").display().to_string();
-    let (_, rs) = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)], true);
+    let (sh, rs) = same(&r, &LOCAL, &[("RUNNER_OS", "Linux"), ("PADDOCK_SCCACHE_MOUNT", &absent)], true);
     assert!(rs.env.contains("/temp/sccache\n"), "{}", rs.env);
+    // A job without a lane says what it saw as well, in both twins (the log is how the next run is understood).
+    for (who, out) in [("shell", &sh.out), ("rust", &rs.out)] {
+        assert!(
+            out.lines()
+                .any(|l| l.starts_with("sccache: this job has no lane (cores ") && l.contains("memory")),
+            "{who}: {out}"
+        );
+    }
     assert!(rs.out.contains("::notice::no /sccache mount in this container"), "{}", rs.out);
 }
 
@@ -382,7 +391,6 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let extra = [
         ("RUNNER_OS", "Linux"),
         ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
-        ("PADDOCK_CI_SLOTS", "2"),
         ("PADDOCK_CI_SLOT", ""),
     ];
     let first = r.rust(&LOCAL, &extra);
@@ -403,6 +411,72 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let second = other.rust(&LOCAL, &extra);
     assert_eq!(second.code, 0, "{}", second.out);
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s2\n")), "{}", second.env);
+}
+
+/// The shell twin's two numbers are the Rust ones: a lane bound and a lane size typed in `action.yml` that drift from `LANE_BOUND` and
+/// `LANE_SCCACHE_SIZE` are what a Linux job would otherwise show as two sizes for one lane (ER-22). The step is read by `step_body`.
+#[test]
+fn the_shell_twin_uses_the_lane_bound_and_the_lane_size_of_the_rust_command() {
+    let body = step_body("sccache");
+    let value = |name: &str| {
+        body.lines()
+            .find_map(|l| l.trim().strip_prefix(&format!("{name}=")))
+            .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+    };
+    assert_eq!(value("LANES"), Some(paddock_dev::ci_setup_rust::LANE_BOUND.to_string()), "{body}");
+    let sizes: Vec<_> = body
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("SIZE="))
+        .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+        .collect();
+    assert!(
+        sizes.iter().any(|s| s == paddock_dev::ci_setup_rust::LANE_SCCACHE_SIZE),
+        "no SIZE= of the lane in {sizes:?}"
+    );
+}
+
+#[test]
+fn with_more_jobs_than_any_earlier_count_each_job_gets_its_own_lane_and_says_what_it_saw() {
+    // No count of lanes exists: the first free lane by lock, else the next one. Twelve jobs at once (more than any count this
+    // repository ever declared: 3, 4, 6, 8) get twelve different lanes and none is refused or runs without one.
+    let first = Runner::new(Some(Fail::Never));
+    let mount = first.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount = mount.display().to_string();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", ""),
+    ];
+    let mut lanes = Vec::new();
+    let mut held = Vec::new(); // a job's holder lives as long as its folder: keep every job until the end
+    for n in 0..12 {
+        let job = if n == 0 { None } else { Some(Runner::new(Some(Fail::Never))) };
+        let rs = job.as_ref().unwrap_or(&first).rust(&LOCAL, &extra);
+        assert_eq!(rs.code, 0, "job {n}: {}", rs.out);
+        let lane = rs
+            .env
+            .lines()
+            .find_map(|l| l.strip_prefix("PADDOCK_CI_SLOT="))
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !lane.is_empty() && !lanes.contains(&lane),
+            "job {n} got lane '{lane}', taken: {lanes:?}\n{}",
+            rs.out
+        );
+        assert!(rs.env.contains(&format!("SCCACHE_DIR={mount}/sccache-{lane}\n")), "{}", rs.env);
+        assert!(
+            rs.out
+                .lines()
+                .any(|l| l.starts_with(&format!("sccache: this job holds lane {lane} on {mount} (cores ")) && l.contains("memory")),
+            "one log line says the lane and what the job saw: {}",
+            rs.out
+        );
+        assert!(!rs.out.contains("slots are busy"), "{}", rs.out);
+        lanes.push(lane);
+        held.push(job);
+    }
 }
 
 /// `dir` and every folder below it were last changed `days` days ago.
@@ -447,7 +521,6 @@ fn a_lane_removes_what_older_jobs_left_at_the_mount_root_and_never_the_lanes_or_
         ("RUNNER_OS", "Linux"),
         ("PADDOCK_SCCACHE_MOUNT", mount_text.as_str()),
         ("PADDOCK_CI_SLOT", ""),
-        ("PADDOCK_CI_SLOTS", "4"),
     ];
     let rs = r.rust(&LOCAL, &extra);
     assert_eq!(rs.code, 0, "{}", rs.out);

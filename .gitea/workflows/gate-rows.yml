@@ -8,7 +8,7 @@
 # `cancel-in-progress: false` a new run of the group CANCELS the older run that is still blocked (one running, one pending, as on GitHub).
 # So the driver never queues a second job: `remote_rows::decide` runs the rows on the Mac while another gate job is unfinished.
 #
-# How it never holds capacity a train needs (ER-43; the Linux runner has the slots declared in conformance/ci/runner-slots.json):
+# How it never holds capacity a train needs (ER-43; the Linux runner's capacity is its own configuration, never a number here):
 #   1. At most one gate job at a time: the driver starts none while another is unfinished (`remote_rows::decide`), and `concurrency` below
 #      is the safety net for a race (a pending run is then cancelled by the next, and its driver sees `not measured`).
 #   2. The first step asks `./dev ci gate-yield`: while a train's or rule 54 throwaway's run, a landing on main or a scheduled run is

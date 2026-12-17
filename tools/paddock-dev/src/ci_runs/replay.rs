@@ -1094,23 +1094,81 @@ fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_
     assert!(f.posted().is_empty(), "and sends nothing");
 }
 
-/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A dispatch of the
-/// train at their tip does not wait for them; the same train at another head does.
-#[test]
-fn a_recorded_train_is_dispatched_beside_its_own_rule54_runs_and_at_another_head_it_waits() {
-    use super::dispatch::Dispatched;
-    let at = "2026-12-17T01:26:30Z";
-    let (mut f, unfinished) = server_at(at, BU_TRAIN, BU_TIP);
-    assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
-    let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
-    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{r:?}: {log}");
-    let (mut f, _) = server_at(at, BU_TRAIN, BU_THROWAWAY_HEAD);
-    let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
-    assert!(
-        matches!(&r, Dispatched::StillBusy { last } if last.contains("10478") || last.contains("10479")),
-        "a moved train waits for the old tip's rule 54: {r:?}: {log}"
+/// `ci runner-wait` of a train run `own` (created just after `at`) whose head is `own_head`, against `f`: what the first job of a train
+/// run does since the dispatcher stopped waiting for a workflow that waits itself (nothing counts the waiting runs any more; the server
+/// queues them, and this wait keeps the order of one landing). The clock only moves when it sleeps.
+fn runner_wait_of_train_run(f: &mut Fake, own_head: &str) -> (super::dispatch::RunnerWait, String) {
+    struct Steps(std::time::Duration);
+    impl crate::wait::Clock for Steps {
+        fn elapsed(&self) -> std::time::Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: std::time::Duration) {
+            self.0 += d;
+        }
+    }
+    let own = 10490;
+    let mut run: Value = serde_json::from_slice(&std::fs::read(dir_of(RESERVATION_SHAPE).join("run-10475.json")).unwrap()).unwrap();
+    run["id"] = json!(own);
+    run["head_sha"] = json!(own_head);
+    run["status"] = json!("in_progress");
+    run["conclusion"] = json!("");
+    run["created_at"] = json!("2026-12-17T01:26:31Z");
+    f.json(
+        &format!("https://gitea.invalid/api/v1/repos/example/paddock/actions/runs/{own}"),
+        run,
     );
-    assert!(f.posted().is_empty());
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let target = super::dispatch::Target {
+        server: "https://gitea.invalid",
+        repo: "example/paddock",
+        token: "t",
+    };
+    let mut log = Vec::new();
+    let r = super::dispatch::runner_wait(
+        f,
+        &target,
+        own,
+        std::time::Duration::from_secs(600),
+        std::time::Duration::from_secs(15),
+        &read,
+        &mut Steps(std::time::Duration::ZERO),
+        &mut log,
+    );
+    let log = String::from_utf8(log).unwrap();
+    (r.unwrap_or_else(|e| panic!("{e}: {log}")), log)
+}
+
+/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A dispatch of the
+/// train is sent at once whatever it meets (a workflow that waits itself is never held by the dispatcher, user decision 606: the server
+/// queues). What keeps the order of one landing is the run's own first job (`runner-wait`): at the tip the rule 54 runs belong to its own
+/// reservation and it does not wait for them; the same train run at another head does wait for the old tip's rule 54.
+#[test]
+fn a_recorded_train_is_dispatched_at_once_and_its_own_wait_ignores_its_rule54_runs_but_not_the_old_tips() {
+    use super::dispatch::{Dispatched, RunnerWait};
+    let at = "2026-12-17T01:26:30Z";
+    for head in [BU_TIP, BU_THROWAWAY_HEAD] {
+        let (mut f, unfinished) = server_at(at, BU_TRAIN, head);
+        assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
+        let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
+        assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{head}: {r:?}: {log}");
+        assert_eq!(f.posted().len(), 1, "one dispatch was sent: {log}");
+    }
+    let (mut f, _) = server_at(at, BU_TRAIN, BU_TIP);
+    let (r, log) = runner_wait_of_train_run(&mut f, BU_TIP);
+    assert!(
+        matches!(r, RunnerWait::Free { .. }),
+        "at the tip the run does not wait for its own rule 54: {r:?}: {log}"
+    );
+    // A head that is neither the tip nor the rule 54 runs' own: the train moved on after its rule 54 began.
+    let moved = "0123456789abcdef0123456789abcdef01234567";
+    let (mut f, _) = server_at(at, BU_TRAIN, moved);
+    let (r, log) = runner_wait_of_train_run(&mut f, moved);
+    assert!(
+        matches!(&r, RunnerWait::StillBusy { last } if last.contains("10478") || last.contains("10479")),
+        "a moved train's run waits for the old tip's rule 54: {r:?}: {log}"
+    );
 }
 
 /// The first real gate job (user decision 481a): `gate-rows.yml` run 10457 on `gate/feat/remote-gate-rows/cb294d984c59` (2026-12-16), whose

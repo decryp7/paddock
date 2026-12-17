@@ -192,6 +192,17 @@ eviction = "sccache's own LRU"
 sites = ["tools/paddock-dev/src/local_sccache.rs"]
 
 [[entry]]
+id = "sccache-lane"
+path = "<the Linux CI runner's /sccache mount>/sccache-<lane> and sccache-<lane>-s3 (ADR 0111)"
+shared_by = "the CI jobs of one runner, one job per lane at a time"
+key = "the lane: the first free one by lock, else a new one (a safety bound of 64, no count of lanes is typed)"
+lock = "the lane's slot lock under <mount>/lanes, held by the job's slot holder for the whole job"
+owner = "ci_setup_rust (the Rust command) and the shell twin in .gitea/actions/setup-rust/action.yml"
+cap = "10G a folder (LANE_SCCACHE_SIZE), two folders a lane, so 20G a lane; the mount holds as many lanes as jobs ever ran at once (bound 64: 1280G)"
+eviction = "sccache's own LRU inside a lane; an idle lane is not removed yet (a sweep of a lane unused for 14 days, taken by lock first, is planned)"
+sites = []
+
+[[entry]]
 id = "playwright-browsers"
 path = "<PADDOCK_PLAYWRIGHT_BROWSERS or ~/Library/Caches/paddock-ci/ms-playwright> (macOS CI runners only; the boot disk, never the work volume)"
 shared_by = "every CI job of the Mac runner (conformance/ci/playwright-browsers.sh, the one place that installs Playwright's browsers)"

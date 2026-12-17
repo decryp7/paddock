@@ -142,8 +142,8 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
     the dispatcher. A run holds a class while it has an unfinished job on it; in a busy check, unknown counts as busy (a job
     whose label is unresolved, empty or of no known class counts its run by its workflow file); only an unreadable API fails
-    open. At most the Linux slots less one (`conformance/ci/runner-slots.json`) train runs wait at once, so one Linux slot
-    stays free (ER-24; 2026-11-12, mechanism 2026-11-15; first live run: pending).
+    open. Train runs wait in their own first job and the CI server queues them: the dispatcher counts and limits none, and
+    the dispatcher and the cache lanes use no typed capacity (ER-24; 2026-11-12, mechanism 2026-11-15; no cap, user 2026-12-17).
 
 ### Sharing (user, 2026-10-24)
 42. **Share first.** Before building anything in an app, check Paddock's shared crates and packages (crates/README.md,

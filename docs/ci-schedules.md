@@ -1,8 +1,8 @@
 # Scheduled CI runs
 
-Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the three Linux
-runner slots. Matrix jobs are capped with `strategy.max-parallel` so one Linux slot stays free for release and branch runs
-(rule 50; trigger: Debrief's fuzz run at 10:23 local held all three slots for about 30 minutes).
+Scheduled workflows run at night, local time UTC+8 (cron is UTC), staggered so they do not overlap on the Linux
+runner. Matrix jobs are capped with `strategy.max-parallel` so Linux slots stay free for release and branch runs
+(rule 50; trigger: Debrief's fuzz run at 10:23 local held every slot of the then three for about 30 minutes).
 
 **A train in CI skips the night (user, 2026-11-12).** Every scheduled workflow first asks `./dev ci schedule-skip` (the
 `schedule-skip` action, or the `plan` action's step): while a train's `workflow_dispatch` run on `train/*` is queued or in
@@ -74,7 +74,7 @@ known; 04:00 local (20:00 UTC) is assumed until evidence says otherwise. The Win
 Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 to 11-10; the failed runs count, they
 ran the same jobs).
 
-The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci/runner-slots.json`).
+The Linux runner runs as many jobs at once as its own configuration says (`capacity`); no file here states the number, and each Rust job logs the lane (or that it has none), the cores and the memory it saw.
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |
@@ -208,8 +208,8 @@ night red (nightlies 9661, 9901, 10023). Decision 569: on a branch, a trial, a t
 `cargo deny` step runs with every advisory lint as a warning (`./dev ci deny-flags`, `tools/paddock-dev/src/deny_policy.rs`); the `audit` job of nightly.yml
 (`./dev audit nightly`) is the one job that turns red for it, naming each advisory, crate and lockfile (it fails the nightly only when the repository
 variable `PADDOCK_AUDIT_ENFORCE` is `1`, ER-41; the user sets it); a tag or release run (`publish.yml`, the demos' release workflows, a `PLAN_RELEASE` or tag
-ref) keeps every check strict, so an advisory blocks a tag; a `throttle-v*` tag, whose release workflow has no deny step of its own, runs the strict
-`cargo deny check` for `tools/throttle` in the `deny` job of throttle-release.yml, which `release` needs, so a failed, skipped or cancelled check publishes nothing
+ref) keeps every check strict, so an advisory blocks a tag; ci.yml's step for `tools/throttle` only warns, so a `throttle-v*` tag runs the strict
+`cargo deny check` for it in the `deny` job of throttle-release.yml, which `release` needs: a failed, skipped or cancelled check publishes nothing
 (tag.yml runs nothing of the tagged tree). A change that adds or updates a dependency with an advisory is red at once:
 `./dev audit compare` in ci.yml's quick job audits the merge base's lockfiles with the same tools and fails a finding the base lacks, for a cargo
 lockfile on another version of the same dependency too (the lettre case; once `PADDOCK_AUDIT_ENFORCE` is `1`, like the nightly audit). The push hook's deny row

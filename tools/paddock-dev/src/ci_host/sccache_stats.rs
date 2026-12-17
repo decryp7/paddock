@@ -10,7 +10,7 @@
 use super::Step;
 use crate::ci_tool::ToolCall;
 use crate::pathfind::on_path;
-use paddock_ci_config::settings::{PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
+use paddock_ci_config::settings::{PADDOCK_CGROUP_DIR, PADDOCK_CI_SLOT, PADDOCK_S3_GUARD_LOG};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
@@ -220,9 +220,57 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
     0
 }
 
+/// The job's own memory use at its end, from its cgroup (v2): the peak, the current use and the `oom_kill` count of `memory.events`
+/// (ER-27, ER-33). A runner that is an LXC does not pass its own memory to the job containers (/proc/meminfo is the outer machine's),
+/// so the job's own cgroup is the only truthful reading. `oom_kill` above 0 says in words that a process was killed for lack of memory,
+/// so that kill is never read as a failed test (exit 137, "Killed"). Files that cannot be read are `not measured`, never a pass.
+pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
+    let number = |file: &str| {
+        std::fs::read_to_string(cgroup.join(file))
+            .ok()
+            .and_then(|t| t.trim().parse::<u64>().ok())
+    };
+    let mb = |file: &str| number(file).map(|b| b / 1_048_576);
+    let oom_kill = std::fs::read_to_string(cgroup.join("memory.events")).ok().and_then(|t| {
+        t.lines()
+            .find_map(|l| l.strip_prefix("oom_kill "))
+            .and_then(|n| n.trim().parse::<u64>().ok())
+    });
+    let (peak, current) = (mb("memory.peak"), mb("memory.current"));
+    if peak.is_none() && current.is_none() && oom_kill.is_none() {
+        return vec![
+            "sccache-stats: not measured: memory.peak, memory.current and memory.events of this job's cgroup are not readable here".into(),
+        ];
+    }
+    let show = |v: Option<u64>, unit: &str| v.map_or_else(|| "unknown".to_string(), |n| format!("{n}{unit}"));
+    let mut lines = vec![format!(
+        "sccache-stats: this job's memory at its end (its own cgroup): peak {}, current {}, oom_kill {}",
+        show(peak, " MB"),
+        show(current, " MB"),
+        show(oom_kill, "")
+    )];
+    if let Some(n) = oom_kill.filter(|n| *n > 0) {
+        lines.push(format!(
+            "::error::{n} process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak {}): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
+            show(peak, " MB")
+        ));
+    }
+    lines
+}
+
 /// What every job ends with, measured or not: the server's error log, the S3 guard's log and its stop, then the job's own server's stop
 /// (only when `stop_server`: a port in the environment of a job whose server never started is not this job's).
 fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
+    // Where the job's own cgroup (v2) is: a folder that exists only where there is one (Linux); `PADDOCK_CGROUP_DIR` moves it, so the
+    // line is testable on any OS and the shell twin reads the same variable.
+    let cgroup = step
+        .var(PADDOCK_CGROUP_DIR.name)
+        .map_or_else(|| std::path::PathBuf::from("/sys/fs/cgroup"), std::path::PathBuf::from);
+    if cgroup.is_dir() {
+        for line in memory_end_lines(&cgroup) {
+            step.say(line);
+        }
+    }
     // What the server logged as an error (setup-rust puts it in the job's temp folder when the S3 level is on): a failed S3 write
     // never fails a build, so this is where it shows (ER-27).
     if let Some(log) = step.var("SCCACHE_ERROR_LOG")
@@ -332,6 +380,35 @@ Multi-level cache levels              2
   L1 (s3) misses                     62
   L1 (s3) hit rate                 0.00 %
 ";
+
+    #[test]
+    fn the_memory_line_gives_peak_current_and_oom_kill_and_says_a_kill_in_words() {
+        let d = tempfile::tempdir().unwrap();
+        for (f, v) in [
+            ("memory.peak", "3145728000\n"),
+            ("memory.current", "1048576000\n"),
+            ("memory.events", "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n"),
+        ] {
+            std::fs::write(d.path().join(f), v).unwrap();
+        }
+        let ok = memory_end_lines(d.path());
+        assert_eq!(ok.len(), 1, "{ok:?}");
+        assert!(ok[0].contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
+        // Control: the same folder with a kill gets the error line that names it; hiding the count (no events file) never says "killed".
+        std::fs::write(d.path().join("memory.events"), "oom 2\noom_kill 2\n").unwrap();
+        let killed = memory_end_lines(d.path());
+        assert!(
+            killed
+                .iter()
+                .any(|l| l.starts_with("::error::2 process(es) of this job were killed for lack of memory")),
+            "{killed:?}"
+        );
+        std::fs::remove_file(d.path().join("memory.events")).unwrap();
+        assert!(memory_end_lines(d.path()).iter().all(|l| !l.contains("killed")));
+        // No cgroup at all: not measured, never a pass.
+        let none = tempfile::tempdir().unwrap();
+        assert!(memory_end_lines(none.path())[0].contains("not measured"));
+    }
 
     #[test]
     fn a_job_with_no_hit_at_any_level_and_many_s3_misses_gets_one_warning_naming_leg_and_slot() {

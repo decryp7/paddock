@@ -7,8 +7,7 @@ this branch adds.
 
 ## Why
 
-The Mac's 15-minute load is about 17. Push gates queue behind each other in throttle while the CI runners sit idle (three Linux slots,
-`conformance/ci/runner-slots.json`). The heavy rows of a push (the host tests `tests <ws>` and `overlap-tests <ws>`, the host Clippy and
+The Mac's 15-minute load is about 17. Push gates queue behind each other in throttle while the CI runners sit idle. The heavy rows of a push (the host tests `tests <ws>` and `overlap-tests <ws>`, the host Clippy and
 the xwin Clippy) are CPU work with no need of the Mac, except where the code is OS-specific. Decision 481a: they run as one short job
 on an idle Linux runner; the fast static rows stay local; a train, a landing or the nightly always goes first. ER-9 is amended for
 those rows only: lint and type-check of the touched files stay local.
