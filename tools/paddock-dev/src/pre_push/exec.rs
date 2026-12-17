@@ -1126,6 +1126,38 @@ impl RealExec {
         self.logs.join(format!("{}.end", log_name(&gate.id)))
     }
 
+    /// The Windows cross-compile environment for a `cargo xwin ...` row, prepared once per process under one lock ([`super::xwin_env`]);
+    /// `None` for any other row, and for a row whose preparation failed (it then runs `cargo xwin` itself, as before, and the reason is said once).
+    fn xwin_prepared(&self, gate: &Gate) -> Option<Vec<(String, String)>> {
+        if !crate::cargo_target::is_cargo(&gate.program) || super::xwin_env::plain_cargo_args(&gate.args).is_none() {
+            return None;
+        }
+        let lock = crate::places::dev_targets(&self.root, &|k| self.env.get(k).cloned())
+            .map_or_else(|_| self.state.join("xwin-cache.lock"), |d| d.join("locks").join("xwin-cache.lock"));
+        let prepared = super::xwin_env::environment(&lock, || {
+            let call = ToolCall::new("cargo")
+                .args(["xwin", "env", "--target", "x86_64-pc-windows-msvc"])
+                .pass(crate::child_env::PASS.iter().copied())
+                .cwd(self.root.clone())
+                .timeout(Duration::from_secs(30 * 60));
+            let ran = call.run(&self.env, &mut std::io::sink())?;
+            if ran.success {
+                Ok(ran.stdout)
+            } else {
+                Err(format!("cargo xwin env failed ({})", ran.how))
+            }
+        });
+        match prepared {
+            Ok(v) => Some(v.clone()),
+            Err(why) => {
+                eprintln!(
+                    "pre-push: the Windows environment could not be prepared once ({why}); the Windows Clippy rows run `cargo xwin` themselves"
+                );
+                None
+            }
+        }
+    }
+
     fn call(&self, gate: &Gate, limits: Limits, log: &Path, name: &str) -> ToolCall {
         let own = own_run_limit(gate);
         // A heavy step: its run time is limited by heavy itself (`--run-max`), its wait for a slot separately (`--queue-stall`: no
@@ -1153,6 +1185,13 @@ impl RealExec {
         } else {
             gate.args.clone()
         };
+        // A Windows Clippy row runs plain `cargo clippy --target ...` with the environment `cargo xwin env` printed once (under one lock):
+        // `cargo xwin` itself would rewrite the user's shared cache folder at every start, and the rows start together.
+        let xwin = self.xwin_prepared(gate);
+        let gate_args = match xwin.as_ref().and_then(|_| super::xwin_env::plain_cargo_args(&gate_args)) {
+            Some(plain) => plain,
+            None => gate_args,
+        };
         let (program, args): (String, Vec<String>) = match heavy.split_first() {
             Some((first, rest)) => (
                 first.clone(),
@@ -1178,6 +1217,21 @@ impl RealExec {
             .cwd(self.root.join(&gate.cwd))
             .timeout(timeout)
             .cancel_on(Arc::clone(&self.stop));
+        if let Some(prepared) = xwin {
+            let mut call_env = call;
+            for (k, v) in prepared {
+                if k == "PATH" {
+                    let own = self.env.get("PATH").map_or("", String::as_str);
+                    let sep = if cfg!(windows) { ";" } else { ":" };
+                    let mut dirs = super::xwin_env::added_path_dirs(own, &v);
+                    dirs.push(own.to_string());
+                    call_env = call_env.env("PATH", dirs.join(sep));
+                } else {
+                    call_env = call_env.env(k, v);
+                }
+            }
+            call = call_env;
+        }
         // The row's own name (its id: the step and its workspace), so heavy keeps how long it takes and lets a row that takes seconds
         // go first (the run's agent name differs every run, so it cannot be the key). An older heavy ignores the variable.
         if gate.heavy {

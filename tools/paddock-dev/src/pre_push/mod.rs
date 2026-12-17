@@ -35,6 +35,7 @@ pub mod progress;
 pub mod stacks;
 pub mod stall;
 pub mod watchdog;
+pub mod xwin_env;
 
 /// How many earlier runs' log folders are kept beside the current one.
 const KEEP_RUN_LOGS: usize = 20;
