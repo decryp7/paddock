@@ -164,6 +164,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         inactive: Inactive::Runs,
         static_first: true,
+        main_push: true,
         ..per_workspace("lockfile")
     },
     RowKind {
@@ -171,12 +172,15 @@ pub const ROWS: &[RowKind] = &[
         remote: Remote::Split,
         ..per_workspace("tests")
     },
+    // The four rows below run at a push to main too: CI runs none of them (decision 550, review); 0.1 to 0.5 s each.
     RowKind {
         static_first: true,
+        main_push: true,
         ..fixed("commit-lint")
     },
     RowKind {
         static_first: true,
+        main_push: true,
         ..fixed("port-claims")
     },
     // Decision 400: C175 and C178 and the declaration table's order, read together, first in the plan and in seconds.
@@ -198,7 +202,10 @@ pub const ROWS: &[RowKind] = &[
         reads: Reads::Tree,
         ..fixed("conformance-tests")
     },
-    fixed("dyno-wire-fixtures"),
+    RowKind {
+        main_push: true,
+        ..fixed("dyno-wire-fixtures")
+    },
     fixed("job-model"),
     RowKind {
         static_first: true,
@@ -210,7 +217,10 @@ pub const ROWS: &[RowKind] = &[
         reads: Reads::Base,
         ..fixed("member-audits")
     },
-    fixed("merged-revert-intake"),
+    RowKind {
+        main_push: true,
+        ..fixed("merged-revert-intake")
+    },
     // Decision 340 (2026-12-09; ER-21, third instance): a branch that reaches a release app must hold its apps-on trial before the train.
     RowKind {
         advisory_at_push: true,
@@ -444,7 +454,17 @@ mod tests {
 
     #[test]
     fn a_push_to_main_runs_exactly_the_rows_ci_does_not_run_for_their_reach() {
-        for id in ["text-audits apps/pitwall", "goldens", "member-audits", "tests tools/throttle"] {
+        for id in [
+            "text-audits apps/pitwall",
+            "goldens",
+            "member-audits",
+            "tests tools/throttle",
+            "dyno-wire-fixtures",
+            "lockfile crates",
+            "commit-lint",
+            "port-claims",
+            "merged-revert-intake",
+        ] {
             assert!(runs_at_main_push(id), "{id}");
         }
         for id in [
@@ -455,7 +475,6 @@ mod tests {
             "conformance",
             "conformance-tests",
             "gates-register",
-            "commit-lint",
         ] {
             assert!(!runs_at_main_push(id), "{id}");
         }

@@ -455,7 +455,8 @@ fn command_in(
     };
     let (base, base_why) = bases[0].clone();
     let mut lookup_notes = Vec::new();
-    if known::applicable(args, &pushed) {
+    // A push to main never takes the shortcut: its rows (the ones CI does not run) are due whatever record the commit has (review).
+    if !matches!(shape, push_shape::Shape::Main) && known::applicable(args, &pushed) {
         let measured: Vec<&str> = bases.iter().map(|(b, _)| b.as_str()).collect();
         let (found, trail) = known::find(&root, &state, args.remote.as_deref(), &pushed, &measured, look);
         log_known(&state, &pushed, args.remote.as_deref(), &trail);
@@ -745,7 +746,9 @@ fn command_in(
     if let Some(sha) = &slow_sha
         && let Err(e) = train_split::start(&state, sha)
     {
-        eprintln!("::warning::pre-push: the slow-row record of {sha} was not started: {e}. A landing reads it as not held.");
+        eprintln!(
+            "::warning::pre-push: the slow-row record of {sha} was not started: {e}. The record is for a person's use only (a landing does not read it, decision 550)."
+        );
     }
     let limit = heavy_limit(&env, n);
     let opts = RunOpts {
@@ -822,7 +825,9 @@ fn command_in(
     accept_not_measured(&mut rows, &accept, &state);
     if let Some(sha) = &slow_sha {
         if let Err(e) = train_split::finish(&state, sha, &rows) {
-            eprintln!("::warning::pre-push: the slow-row record of {sha} was not written: {e}. A landing reads it as not held.");
+            eprintln!(
+                "::warning::pre-push: the slow-row record of {sha} was not written: {e}. The record is for a person's use only (a landing does not read it, decision 550)."
+            );
         }
         let mut cancel = |id: u64| crate::ci_runs::cancel_by_id(id);
         if let Some(line) = train_split::cancel_failed_run(&rows, args.cancel_ci_run, &mut cancel) {

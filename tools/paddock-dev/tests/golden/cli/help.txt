@@ -118,7 +118,7 @@ Commands:
   record-fixture       Record finished runs as test fixtures (run, jobs, failed-job logs), with people, e-mail addresses, avatars and runner names replaced by invented values on capture. Conformance C110 fails a fixture that holds a real one
   test-cost            The cost classes of paddock-dev's tests against what they took (ADR 0121): per class the longest test, and every unclassed test over a quarter of its stop, from a run's job logs or a saved nextest output. Report-only (exit 0) unless --fail-on-findings (5); 6 when no whole nextest run of paddock-dev was read
   cancel               Cancels one CI run by the id `./dev ci dispatch` printed, through that run's own cancel URL (never "the newest run", ER-51). A cancelled run reads as "cancelled: not measured". Exit 0 sent or already finished, 6 not measured
-  landing-held         May the commit land (ER-49)? Needs the complete green CI run AND the green local slow rows (`./dev check --pre-push --member-gate --set slow`) on the same commit. Exit 0 landable, 5 refused, 6 not held (an unfinished or missing half is never a pass)
+  landing-held         May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
   verdict              Is there a full green run of a workflow on a commit? The one reader of the runs for that verdict (the tag workflow asks it). A run counts if it is a push to main or its plan job logged `plan mode: full=true`; the newest full run decides. Exit 0 full green (with `--landing` also green with fix items: FLAKY tests in untouched code), 5 red, only partial runs, or fix items without `--landing` (a tag needs a run without them), 6 not measured (never a pass)
   trial-verdict        What the member's own trial run says (the run `./dev merge sync-member` dispatched with `ci dispatch --trial`): `green` (exit 0), `red` (5), `running`, `no-run` or `not-measured` (6, never a pass). Read by `merge check`
   fix-items            Records the fix items of a run that is green with fix items (FLAKY tests of crates and apps the change did not reach, ER-12) in docs/lessons.md, once whatever the number of calls: the call a landing makes on the landed commit, the queue's or an integrator's by hand. Exit 0 recorded or already recorded (or nothing to record on a plain green), 5 red or partial, 6 not measured. With `--nightly`: one fix item per red job of the newest scheduled nightly on main (or `--run`), with its first error
@@ -853,7 +853,7 @@ Options:
   -h, --help             Print help
 
 === ci landing-held
-May the commit land (ER-49)? Needs the complete green CI run AND the green local slow rows (`./dev check --pre-push --member-gate --set slow`) on the same commit. Exit 0 landable, 5 refused, 6 not held (an unfinished or missing half is never a pass)
+May the commit land (ER-49)? Needs the complete green CI run on that exact commit, and rule 54 when it is due (user decision 550: no local slow-row record). Exit 0 landable, 5 refused, 6 not held (an unfinished, missing or unreadable run is never a pass)
 
 Usage: dev ci landing-held [OPTIONS] --sha <SHA>
 
