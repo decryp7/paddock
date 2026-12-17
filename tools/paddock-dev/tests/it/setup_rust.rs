@@ -330,7 +330,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
     let mount = r.root.join("mount");
     std::fs::create_dir_all(&mount).unwrap();
     let mount = mount.display().to_string();
-    // Both implementations, the lane an earlier step took: its folder, its share of the budget (60 GB over 6 lanes).
+    // Both implementations, the lane an earlier step took: its folder and its fixed size (10 GB).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -347,7 +347,7 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
         "never the mount root: {}",
         rs.env
     );
-    // Another host layout: 3 lanes share the same budget, 20 GB each.
+    // A lane's size is fixed: no count of slots or budget variable divides it (a number the machine knows is never typed here).
     let (_, rs) = same(
         &r,
         &LOCAL,
@@ -356,11 +356,12 @@ fn a_container_lane_gets_its_own_folder_on_the_mount_never_the_mount_itself() {
             ("PADDOCK_SCCACHE_MOUNT", &mount),
             ("PADDOCK_CI_SLOT", "s2"),
             ("PADDOCK_CI_SLOTS", "3"),
+            ("PADDOCK_CI_SCCACHE_GB", "60"),
         ],
         true,
     );
     assert!(
-        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=20G\n"),
+        rs.env.contains("/sccache-s2\n") && rs.env.contains("SCCACHE_CACHE_SIZE=10G\n"),
         "{}",
         rs.env
     );
@@ -403,6 +404,50 @@ fn a_container_job_without_a_slot_takes_a_lane_and_two_jobs_never_share_one() {
     let second = other.rust(&LOCAL, &extra);
     assert_eq!(second.code, 0, "{}", second.out);
     assert!(second.env.contains(&format!("SCCACHE_DIR={mount}/sccache-s2\n")), "{}", second.env);
+}
+
+#[test]
+fn with_more_jobs_than_any_earlier_count_each_job_gets_its_own_lane_and_says_what_it_saw() {
+    // No count of lanes exists: the first free lane by lock, else the next one. Twelve jobs at once (more than any count this
+    // repository ever declared: 3, 4, 6, 8) get twelve different lanes and none is refused or runs without one.
+    let first = Runner::new(Some(Fail::Never));
+    let mount = first.root.join("mount");
+    std::fs::create_dir_all(&mount).unwrap();
+    let mount = mount.display().to_string();
+    let extra = [
+        ("RUNNER_OS", "Linux"),
+        ("PADDOCK_SCCACHE_MOUNT", mount.as_str()),
+        ("PADDOCK_CI_SLOT", ""),
+    ];
+    let mut lanes = Vec::new();
+    let mut held = Vec::new(); // a job's holder lives as long as its folder: keep every job until the end
+    for n in 0..12 {
+        let job = if n == 0 { None } else { Some(Runner::new(Some(Fail::Never))) };
+        let rs = job.as_ref().unwrap_or(&first).rust(&LOCAL, &extra);
+        assert_eq!(rs.code, 0, "job {n}: {}", rs.out);
+        let lane = rs
+            .env
+            .lines()
+            .find_map(|l| l.strip_prefix("PADDOCK_CI_SLOT="))
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !lane.is_empty() && !lanes.contains(&lane),
+            "job {n} got lane '{lane}', taken: {lanes:?}\n{}",
+            rs.out
+        );
+        assert!(rs.env.contains(&format!("SCCACHE_DIR={mount}/sccache-{lane}\n")), "{}", rs.env);
+        assert!(
+            rs.out
+                .lines()
+                .any(|l| l.starts_with(&format!("sccache: this job holds lane {lane} on {mount} (cores ")) && l.contains("free memory")),
+            "one log line says the lane and what the job saw: {}",
+            rs.out
+        );
+        assert!(!rs.out.contains("slots are busy"), "{}", rs.out);
+        lanes.push(lane);
+        held.push(job);
+    }
 }
 
 /// `dir` and every folder below it were last changed `days` days ago.

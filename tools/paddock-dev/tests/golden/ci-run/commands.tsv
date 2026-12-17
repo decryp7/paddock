@@ -89,7 +89,6 @@ job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record wr
 job	conformance			*) continue
 job	conformance			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	conformance			*[!0-9]*) TOTAL=40
-job	conformance			*[!0-9]*) TOTAL=60
 job	conformance			./dev check test-features
 job	conformance			./dev conformance --app paddock --root . --only $RUST_ONLY
 job	conformance			./dev gates check
@@ -117,14 +116,13 @@ job	conformance			IFS= read -r f
 job	conformance			LANE=""
 job	conformance			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	conformance			LANE="${PADDOCK_CI_SLOT:-}"
-job	conformance			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	conformance			LANES=64
 job	conformance			LANE_ERR="$(mktemp)"
 job	conformance			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	conformance			NAME="sccache-v$VERSION-$T"
 job	conformance			P="$(cygpath -m "$P")"
 job	conformance			P="${P%/}"
 job	conformance			PATH="$PINNED:$PATH"
-job	conformance			PER=$((TOTAL / LANES
 job	conformance			PER=$((TOTAL / SLOTS
 job	conformance			PER=2
 job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
@@ -138,6 +136,7 @@ job	conformance			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	conformance			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	conformance			SETTINGS=(
 job	conformance			SIZE="${PER}G"
+job	conformance			SIZE=10G
 job	conformance			SIZE=20G
 job	conformance			SLOTS="$(bash "$iso" slots)"
 job	conformance			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -152,7 +151,6 @@ job	conformance			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	conformance			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	conformance			TOOLCHAIN=${TOOLCHAIN:-stable
 job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	conformance			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	conformance			UP=""
 job	conformance			UP=1
 job	conformance			VERSION=0.20.1
@@ -232,7 +230,7 @@ job	conformance			echo "sccache: base directories $BASES"
 job	conformance			echo "sccache: local disk $DIR"
 job	conformance			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	conformance			echo "sccache: the server did not start; stopping it and starting it once more."
-job	conformance			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	conformance			echo "sccache: this job holds lane $LANE on $MOUNT (cores $(nproc 2>/dev/null || echo unknown), free memory $(awk '/^MemAvailable:/ { printf "%d MB", $2 / 1024; f = 1 } END { if (!f) printf "unknown" }' /proc/meminfo 2>/dev/null))"
 job	conformance			echo "setup-rust: compile cache through the $kit implementation"
 job	conformance			else
 job	conformance			exit 0
@@ -292,7 +290,6 @@ job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write -
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	crates			*[!0-9]*) TOTAL=40
-job	crates			*[!0-9]*) TOTAL=60
 job	crates			./dev locks guard
 job	crates			BACKEND=local
 job	crates			BASES=""
@@ -318,14 +315,13 @@ job	crates			IFS= read -r f
 job	crates			LANE=""
 job	crates			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	crates			LANE="${PADDOCK_CI_SLOT:-}"
-job	crates			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	crates			LANES=64
 job	crates			LANE_ERR="$(mktemp)"
 job	crates			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	crates			NAME="sccache-v$VERSION-$T"
 job	crates			P="$(cygpath -m "$P")"
 job	crates			P="${P%/}"
 job	crates			PATH="$PINNED:$PATH"
-job	crates			PER=$((TOTAL / LANES
 job	crates			PER=$((TOTAL / SLOTS
 job	crates			PER=2
 job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
@@ -339,6 +335,7 @@ job	crates			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	crates			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	crates			SETTINGS=(
 job	crates			SIZE="${PER}G"
+job	crates			SIZE=10G
 job	crates			SIZE=20G
 job	crates			SLOTS="$(bash "$iso" slots)"
 job	crates			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -353,7 +350,6 @@ job	crates			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	crates			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	crates			TOOLCHAIN=${TOOLCHAIN:-stable
 job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	crates			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	crates			UP=""
 job	crates			UP=1
 job	crates			VERSION=0.20.1
@@ -432,7 +428,7 @@ job	crates			echo "sccache: base directories $BASES"
 job	crates			echo "sccache: local disk $DIR"
 job	crates			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	crates			echo "sccache: the server did not start; stopping it and starting it once more."
-job	crates			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	crates			echo "sccache: this job holds lane $LANE on $MOUNT (cores $(nproc 2>/dev/null || echo unknown), free memory $(awk '/^MemAvailable:/ { printf "%d MB", $2 / 1024; f = 1 } END { if (!f) printf "unknown" }' /proc/meminfo 2>/dev/null))"
 job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
 job	crates			exit 0
@@ -500,7 +496,6 @@ job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --jo
 job	e2e			*) continue
 job	e2e			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	e2e			*[!0-9]*) TOTAL=40
-job	e2e			*[!0-9]*) TOTAL=60
 job	e2e			BACKEND=local
 job	e2e			BASES=""
 job	e2e			BASES="${BASES:+$BASES$SEP}$P"
@@ -525,14 +520,13 @@ job	e2e			IFS= read -r f
 job	e2e			LANE=""
 job	e2e			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	e2e			LANE="${PADDOCK_CI_SLOT:-}"
-job	e2e			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	e2e			LANES=64
 job	e2e			LANE_ERR="$(mktemp)"
 job	e2e			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	e2e			NAME="sccache-v$VERSION-$T"
 job	e2e			P="$(cygpath -m "$P")"
 job	e2e			P="${P%/}"
 job	e2e			PATH="$PINNED:$PATH"
-job	e2e			PER=$((TOTAL / LANES
 job	e2e			PER=$((TOTAL / SLOTS
 job	e2e			PER=2
 job	e2e			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
@@ -546,6 +540,7 @@ job	e2e			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	e2e			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	e2e			SETTINGS=(
 job	e2e			SIZE="${PER}G"
+job	e2e			SIZE=10G
 job	e2e			SIZE=20G
 job	e2e			SLOTS="$(bash "$iso" slots)"
 job	e2e			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -560,7 +555,6 @@ job	e2e			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	e2e			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	e2e			TOOLCHAIN=${TOOLCHAIN:-stable
 job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	e2e			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	e2e			UP=""
 job	e2e			UP=1
 job	e2e			VERSION=0.20.1
@@ -645,7 +639,7 @@ job	e2e			echo "sccache: base directories $BASES"
 job	e2e			echo "sccache: local disk $DIR"
 job	e2e			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	e2e			echo "sccache: the server did not start; stopping it and starting it once more."
-job	e2e			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT (cores $(nproc 2>/dev/null || echo unknown), free memory $(awk '/^MemAvailable:/ { printf "%d MB", $2 / 1024; f = 1 } END { if (!f) printf "unknown" }' /proc/meminfo 2>/dev/null))"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
@@ -710,7 +704,6 @@ job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --
 job	tools			*) continue
 job	tools			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	tools			*[!0-9]*) TOTAL=40
-job	tools			*[!0-9]*) TOTAL=60
 job	tools			./dev svg-drift
 job	tools			BACKEND=local
 job	tools			BASES=""
@@ -736,14 +729,13 @@ job	tools			IFS= read -r f
 job	tools			LANE=""
 job	tools			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	tools			LANE="${PADDOCK_CI_SLOT:-}"
-job	tools			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	tools			LANES=64
 job	tools			LANE_ERR="$(mktemp)"
 job	tools			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	tools			NAME="sccache-v$VERSION-$T"
 job	tools			P="$(cygpath -m "$P")"
 job	tools			P="${P%/}"
 job	tools			PATH="$PINNED:$PATH"
-job	tools			PER=$((TOTAL / LANES
 job	tools			PER=$((TOTAL / SLOTS
 job	tools			PER=2
 job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
@@ -757,6 +749,7 @@ job	tools			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	tools			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	tools			SETTINGS=(
 job	tools			SIZE="${PER}G"
+job	tools			SIZE=10G
 job	tools			SIZE=20G
 job	tools			SLOTS="$(bash "$iso" slots)"
 job	tools			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -771,7 +764,6 @@ job	tools			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	tools			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	tools			TOOLCHAIN=${TOOLCHAIN:-stable
 job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	tools			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	tools			UP=""
 job	tools			UP=1
 job	tools			VERSION=0.20.1
@@ -857,7 +849,7 @@ job	tools			echo "sccache: base directories $BASES"
 job	tools			echo "sccache: local disk $DIR"
 job	tools			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	tools			echo "sccache: the server did not start; stopping it and starting it once more."
-job	tools			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	tools			echo "sccache: this job holds lane $LANE on $MOUNT (cores $(nproc 2>/dev/null || echo unknown), free memory $(awk '/^MemAvailable:/ { printf "%d MB", $2 / 1024; f = 1 } END { if (!f) printf "unknown" }' /proc/meminfo 2>/dev/null))"
 job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
 job	tools			exit 0
@@ -920,7 +912,6 @@ job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job
 job	ui			*) continue
 job	ui			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
 job	ui			*[!0-9]*) TOTAL=40
-job	ui			*[!0-9]*) TOTAL=60
 job	ui			BACKEND=local
 job	ui			BASES=""
 job	ui			BASES="${BASES:+$BASES$SEP}$P"
@@ -945,14 +936,13 @@ job	ui			IFS= read -r f
 job	ui			LANE=""
 job	ui			LANE="$("$PADDOCK_DEV" ci slot acquire --max "$LANES" --owner "$RUNNER_TEMP" --root "$MOUNT/lanes" 2>"$LANE_ERR" | awk 'NR == 1 { print $1 }')"
 job	ui			LANE="${PADDOCK_CI_SLOT:-}"
-job	ui			LANES="${PADDOCK_CI_SLOTS:-${PADDOCK_CI_JOBS_PER_HOST:-6}}"
+job	ui			LANES=64
 job	ui			LANE_ERR="$(mktemp)"
 job	ui			MOUNT="${PADDOCK_SCCACHE_MOUNT:-/sccache}"
 job	ui			NAME="sccache-v$VERSION-$T"
 job	ui			P="$(cygpath -m "$P")"
 job	ui			P="${P%/}"
 job	ui			PATH="$PINNED:$PATH"
-job	ui			PER=$((TOTAL / LANES
 job	ui			PER=$((TOTAL / SLOTS
 job	ui			PER=2
 job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
@@ -966,6 +956,7 @@ job	ui			SETTINGS+=("SCCACHE_DIR=$DIR" "SCCACHE_CACHE_SIZE=$SIZE"
 job	ui			SETTINGS+=("SCCACHE_REDIS_ENDPOINT=" "SCCACHE_REDIS_DB=${REDIS_DB:-5}"
 job	ui			SETTINGS=(
 job	ui			SIZE="${PER}G"
+job	ui			SIZE=10G
 job	ui			SIZE=20G
 job	ui			SLOTS="$(bash "$iso" slots)"
 job	ui			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
@@ -980,7 +971,6 @@ job	ui			TOOLCHAIN=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' "$pin"
 job	ui			TOOLCHAIN=${TOOLCHAIN%%$'\n'*
 job	ui			TOOLCHAIN=${TOOLCHAIN:-stable
 job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-40}"
-job	ui			TOTAL="${PADDOCK_CI_SCCACHE_GB:-60}"
 job	ui			UP=""
 job	ui			UP=1
 job	ui			VERSION=0.20.1
@@ -1064,7 +1054,7 @@ job	ui			echo "sccache: base directories $BASES"
 job	ui			echo "sccache: local disk $DIR"
 job	ui			echo "sccache: shared backend  db ${REDIS_DB:-5}"
 job	ui			echo "sccache: the server did not start; stopping it and starting it once more."
-job	ui			echo "sccache: this job holds lane $LANE of $LANES on $MOUNT"
+job	ui			echo "sccache: this job holds lane $LANE on $MOUNT (cores $(nproc 2>/dev/null || echo unknown), free memory $(awk '/^MemAvailable:/ { printf "%d MB", $2 / 1024; f = 1 } END { if (!f) printf "unknown" }' /proc/meminfo 2>/dev/null))"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else

@@ -74,7 +74,7 @@ known; 04:00 local (20:00 UTC) is assumed until evidence says otherwise. The Win
 Typical durations are from the last five scheduled runs (Gitea API, 2026-11-06 to 11-10; the failed runs count, they
 ran the same jobs).
 
-The Linux runner runs 3 jobs at once (3 Linux slots, declared in `conformance/ci/runner-slots.json`).
+The Linux runner runs as many jobs at once as its own configuration says (`capacity`); no file here states the number, and each job logs the lane, cores and free memory it saw.
 
 | Workflow | Cron (UTC) | Local (UTC+8) | OS legs | Typical duration | Linux slots at most |
 | --- | --- | --- | --- | --- | --- |

@@ -31,9 +31,9 @@ use crate::log_text::error_line;
 use clap::Args;
 use paddock_ci_config::settings::sccache::{S3Ci, S3Off};
 use paddock_ci_config::settings::{
-    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_JOBS_PER_HOST, PADDOCK_CI_SCCACHE_GB,
-    PADDOCK_CI_SLOT, PADDOCK_CI_SLOTS, PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT,
-    PADDOCK_SCCACHE_RELEASES, PADDOCK_SCCACHE_STATE, PADDOCK_WORKSPACE,
+    PADDOCK_ARCHIVE, PADDOCK_ARCHIVE_TO, PADDOCK_BUILD_FOLDER, PADDOCK_CI_ASSUME_WINDOWS, PADDOCK_CI_SCCACHE_GB, PADDOCK_CI_SLOT,
+    PADDOCK_S3_GUARD_LOG, PADDOCK_S3_GUARD_PORT, PADDOCK_SCCACHE_MOUNT, PADDOCK_SCCACHE_REDIS_ENDPOINT, PADDOCK_SCCACHE_RELEASES,
+    PADDOCK_SCCACHE_STATE, PADDOCK_WORKSPACE,
 };
 use paddock_env::Vars;
 use sha2::{Digest, Sha256};
@@ -46,10 +46,13 @@ use std::time::{Duration, Instant};
 /// (`ci-image/Dockerfile`, checked by scripts/ci-image.test.mjs).
 pub const SCCACHE_VERSION: &str = "0.20.1";
 const RELEASES: &str = "https://github.com/mozilla/sccache/releases/download";
-/// The compile-cache budget of a Linux host in GB, divided between its lanes like the other classes' (`PADDOCK_CI_SCCACHE_GB`
-/// overrides it): 6 lanes get 10 GB each, the share Mac and Windows slots have. Before ADR 0111 the whole `/sccache` mount was
-/// one 20 GB cache. Not measured against d-gtr9's disk: that needs a run there.
-pub const LINUX_SCCACHE_GB: u64 = 60;
+/// The size of one Linux lane's compile cache. Fixed: no count of lanes divides a budget, because no count exists (a lane is the first
+/// free one by lock, else a new one). The mount holds as many lanes as jobs ever ran at once, so it holds at most that many times
+/// this size (plus the S3 level's sibling folder when that backend is on), and never more than [`LANE_BOUND`] times it.
+pub const LANE_SCCACHE_SIZE: &str = "10G";
+/// The most lanes one mount hands out: a safety bound against a runaway, not a capacity. A job that cannot get a lane runs without one
+/// and says so in one log line; the CI server decides how many jobs run at once.
+pub const LANE_BOUND: u32 = 64;
 /// The folder of lane `lane` on the kept `mount`: the one place that names it (`<mount>/sccache-<lane>`). Never the mount itself.
 /// Another tier of the compile cache that needs a folder of its own beside it (a local tier of an S3 cache) derives its folder from
 /// this one (`<mount>/sccache-<lane>-s3`), so no two writers ever share a folder.
@@ -353,17 +356,27 @@ pub fn choose_backend(backend: &str, endpoint: &str, db: &str) -> Result<Backend
 /// A host slot's share of the host's sccache budget: `total_gb` (`PADDOCK_CI_SCCACHE_GB`; 40 when unset or not digits)
 /// divided by the slots, at least 2 GB.
 pub fn slot_cache_size(total_gb: Option<&str>, slots: u64) -> String {
-    slot_cache_size_or(total_gb, slots, 40)
-}
-
-/// [`slot_cache_size`] with the class's own default budget (Linux: [`LINUX_SCCACHE_GB`]).
-pub fn slot_cache_size_or(total_gb: Option<&str>, slots: u64, default_gb: u64) -> String {
     let total = total_gb
         .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(default_gb);
+        .unwrap_or(40);
     let per = (total / slots.max(1)).max(2);
     format!("{per}G")
+}
+
+/// What a job sees of its machine when it takes its lane, for the one log line that answers later how loaded the host was: the cores
+/// it may use and the memory free right now (`MemAvailable`, Linux); `unknown` for what cannot be read (ER-27: said, never guessed).
+pub fn seen_by_the_job() -> String {
+    let cores = std::thread::available_parallelism().map_or_else(|_| "unknown".to_string(), |n| n.get().to_string());
+    let free = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("MemAvailable:"))
+                .and_then(|r| r.split_whitespace().next()?.parse::<u64>().ok())
+        })
+        .map_or_else(|| "unknown".to_string(), |kb| format!("{} MB", kb / 1024));
+    format!("cores {cores}, free memory {free}")
 }
 
 /// Cargo's switch back to its legacy build-dir layout (one `-L dependency=<deps>` instead of one per indirect dependency), read
@@ -1017,11 +1030,10 @@ impl Step<'_> {
                 (plain, "20G".to_string(), tier)
             };
             if Path::new(&mount).is_dir() && dir_writable(Path::new(&mount)) {
-                let slots = self.lane_count();
-                match slots.and_then(|slots| self.lane(&mount, slots).map(|lane| (lane, slots))) {
-                    Ok((lane, slots)) => (
+                match self.lane(&mount) {
+                    Ok(lane) => (
                         lane_sccache_dir(&mount, &lane),
-                        slot_cache_size_or(self.get(PADDOCK_CI_SCCACHE_GB.name), slots, LINUX_SCCACHE_GB),
+                        LANE_SCCACHE_SIZE.to_string(),
                         lane_s3_dir(&mount, &lane),
                     ),
                     Err(why) => {
@@ -1098,33 +1110,15 @@ impl Step<'_> {
         }
     }
 
-    /// How many lanes a Linux host has: `PADDOCK_CI_SLOTS`, else the runner's jobs per host, else the Linux class of docs/ci-fleet.toml
-    /// (6 on d-gtr9); `Err` when that file cannot be read (the caller takes a job-private folder: ER-33).
-    fn lane_count(&self) -> Result<u64, String> {
-        let n = |k: &str| {
-            self.get(k)
-                .filter(|v| crate::ci_build_jobs::is_count(v))
-                .and_then(|v| v.parse::<u64>().ok())
-        };
-        match n(PADDOCK_CI_SLOTS.name).or_else(|| n(PADDOCK_CI_JOBS_PER_HOST.name)) {
-            Some(slots) => Ok(slots),
-            None => Ok(crate::ci_fleet::Fleet::load_here()?.layout("Linux").jobs_per_host as u64),
-        }
-    }
-
     /// The job's lane on a Linux host: the slot an earlier step took (`PADDOCK_CI_SLOT`), else one taken now from the mount's
     /// `lanes/` folder with the same slot holder the host runners use (`dev ci slot`), and recorded in `$GITHUB_ENV` so every later
     /// step of the job keeps it. The holder lives until the job's folder (`RUNNER_TEMP`) is gone.
-    fn lane(&mut self, mount: &str, slots: u64) -> Result<String, String> {
+    fn lane(&mut self, mount: &str) -> Result<String, String> {
         if let Some(s) = self.get(PADDOCK_CI_SLOT.name).filter(|s| home::valid_slot(s)) {
             return Ok(s.to_string());
         }
         let owner = self.path_var("RUNNER_TEMP").ok_or("RUNNER_TEMP is not set")?;
-        let args = crate::slots::AcquireArgs::new(
-            u32::try_from(slots).unwrap_or(1),
-            PathBuf::from(&owner),
-            Path::new(mount).join("lanes"),
-        );
+        let args = crate::slots::AcquireArgs::new(LANE_BOUND, PathBuf::from(&owner), Path::new(mount).join("lanes"));
         let report = crate::slots::acquire(&args).map_err(|e| format!("{e}"))?;
         let slot = report.json()["slot"]
             .as_str()
@@ -1137,7 +1131,7 @@ impl Step<'_> {
         }
         self.append("GITHUB_ENV", &env_lines)
             .map_err(|_| format!("the lane {slot} could not be recorded in GITHUB_ENV (the error is above)"))?;
-        self.say(format!("sccache: this job holds lane {slot} of {slots} on {mount}"));
+        self.say(format!("sccache: this job holds lane {slot} on {mount} ({})", seen_by_the_job()));
         self.clean_legacy_mount(mount);
         Ok(slot)
     }
