@@ -18,7 +18,9 @@
 //! [`crate::log_text::error_line`]: the cause, then `Next step:`.
 
 use crate::log_text::describe_status;
-use paddock_proc::{KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_waited_noting};
+use paddock_proc::{
+    KEPT_ENV, Limits, Outcome, RunError, Sink, command, run_bounded_noting, run_bounded_with_input_noting, run_waited_noting,
+};
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write;
@@ -97,6 +99,8 @@ pub struct ToolCall {
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     held: Option<std::sync::Arc<crate::ci_host::phase::Held>>,
     started: Option<StartNote>,
+    input: Option<Vec<u8>>,
+    max_output: Option<usize>,
 }
 
 /// How a run ended.
@@ -135,6 +139,8 @@ impl ToolCall {
             cancel: None,
             held: None,
             started: None,
+            input: None,
+            max_output: None,
         }
     }
 
@@ -218,6 +224,20 @@ impl ToolCall {
     /// time and end it through `paddock_proc`. Only for [`Output::Stream`] and [`Output::File`] runs.
     pub fn on_start(mut self, note: std::sync::Arc<dyn Fn(Option<paddock_proc::ProcessId>) + Send + Sync>) -> ToolCall {
         self.started = Some(StartNote(note));
+        self
+    }
+
+    /// Bytes written to the program's standard input, then closed (a captured run only): a list for a batch program
+    /// (`git fetch --stdin`, `git cat-file --batch-check`) in one start.
+    pub fn input(mut self, bytes: Vec<u8>) -> ToolCall {
+        self.input = Some(bytes);
+        self
+    }
+
+    /// The most bytes kept of each output stream (a captured run only); a program that writes more is ended and the run reports
+    /// `stopped at the output cap`, never a cut answer (ER-33). The default cap drops the rest silently.
+    pub fn max_output(mut self, bytes: usize) -> ToolCall {
+        self.max_output = Some(bytes);
         self
     }
 
@@ -306,7 +326,15 @@ impl ToolCall {
                 h.note(id);
             }
         };
-        let out = run_bounded_noting(cmd, Limits::new(self.timeout), &note).map_err(|e| self.not_started(e))?;
+        let limits = match self.max_output {
+            Some(n) => Limits::new(self.timeout).max_output(n).stop_on_cap(),
+            None => Limits::new(self.timeout),
+        };
+        let out = match &self.input {
+            Some(bytes) => run_bounded_with_input_noting(cmd, bytes.clone(), limits, &note),
+            None => run_bounded_noting(cmd, limits, &note),
+        }
+        .map_err(|e| self.not_started(e))?;
         let (success, how) = match out.outcome {
             Outcome::Exited(s) => (s.success(), describe_status(s)),
             Outcome::TimedOut => (false, self.timed_out()),

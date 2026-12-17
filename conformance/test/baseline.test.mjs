@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openTree } from '../src/util/fs.mjs';
-import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile } from '../src/util/baseline.mjs';
+import { baselineGrowth, enforceShrinkOnly, growthDigest, reconcile, unmeasuredFinding } from '../src/util/baseline.mjs';
 
 const gitWith = (base) => (args) => {
   if (args[0] === 'rev-parse') return args[1] === 'HEAD' ? 'def\n' : 'abc\n';
@@ -109,4 +109,16 @@ test('a folder that is not a work tree lists what is on disk', () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a baseline that cannot be read is a not-measured error in CI, a warning outside it, never a pass (a blob:none clone without the old file versions)', () => {
+  const g = { kind: 'unreadable', reason: 'the baseline at abc cannot be read' };
+  const args = { id: 'CX', rule: 21, file: 'f.json', g };
+  const ci = unmeasuredFinding({ options: { ci: true } }, args);
+  assert.equal(ci.severity, 'error');
+  assert.match(ci.message, /^not measured: the baseline's shrink-only rule cannot be checked, the baseline at the merge base cannot be read/);
+  assert.match(ci.fix, /old-versions/);
+  assert.equal(unmeasuredFinding({ options: { ci: false } }, args).severity, 'warn');
+  // The rest of the kinds are as before: an older format stays a warning in CI.
+  assert.equal(unmeasuredFinding({ options: { ci: true } }, { ...args, g: { kind: 'unparsed', reason: 'x' } }).severity, 'warn');
 });

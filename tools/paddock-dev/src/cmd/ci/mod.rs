@@ -32,6 +32,7 @@ mod job_record;
 mod landing_held;
 mod nextest_exit;
 mod nightly_ack;
+mod old_versions;
 mod playwright_exit;
 mod record_fixture;
 mod release_isolation;

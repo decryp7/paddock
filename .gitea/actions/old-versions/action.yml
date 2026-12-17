@@ -1,0 +1,16 @@
+name: old-versions
+description: "After a `filter: blob:none` checkout (every commit and listing, only HEAD's file contents) and after `./dev` is there: `./dev ci old-versions` fetches the older file versions the job reads (the branch's commits, the base's files, the register's history) in one request, with the job's own token in the step's environment only, and fails with one ::error:: line when one is still missing (tools/paddock-dev/src/ci_old_versions.rs)."
+inputs:
+  base:
+    description: "The ref the job compares with (the dispatch's `base`, else origin/main)."
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Older file versions (one request)
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        BASE: ${{ inputs.base }}
+        GITEA_TOKEN: ${{ github.token }}
+      run: '"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "$BASE"'

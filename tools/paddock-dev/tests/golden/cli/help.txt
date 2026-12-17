@@ -95,7 +95,8 @@ Commands:
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
   playwright-exit      What a report-only `playwright test` step ended with, as an exit code (rule 113, user decision 288): the step runs Playwright with the json reporter and hands its exit code and report here; a failed test of the finding project is a warning and exit 0, no test run is exit 6, and a broken harness (another project failed, a global error, no report) is exit 7
   build-jobs           The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker number: every tool uses its own default and the runner's capacity is the only limit
-  deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, nothing on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
+  deny-flags           The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
+  old-versions         After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
   build-env            PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails
   dev-tool-store       The runner-local store of `./dev`'s own binary on a Linux runner (user decision 109): `publish` keeps the verified tool by its hash in a folder of the `/sccache` volume (the plan job's step; atomic, locked, size-limited, evicted). Never fails the job
   run                  The gate executor (ADR 0038 §1): the commands of one phase of a project's `paddock.ci.json`, one per line, a `cd` holds for the lines after it, each logged with its duration and exit; the port of conformance/ci/run-commands.sh for every project (an app under apps/, or crates, ui, conformance, tools, icons, eslint). `--list` prints the lines and runs nothing
@@ -442,13 +443,23 @@ Options:
   -h, --help  Print help
 
 === ci deny-flags
-The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, nothing on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
+The extra `cargo deny check` options of this run's kind (user decisions 227 and 569): `--hide-inclusion-graph` always (a log of 35,000 lines slowed the server's last log upload), and every advisory lint as a warning on a branch, trial, train, push to main or the nightly leg, no warning on a tag or a release run (deny.toml keeps `yanked = "deny"`). Prints one line; exit 0
 
 Usage: dev ci deny-flags [OPTIONS]
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== ci old-versions
+After a `filter: blob:none` checkout: fetches the older file versions a job reads (the branch's commits on both sides, what the base had where HEAD differs, every version of docs/gates.toml along the base) in one request, and fails with one `::error::` line when one is still missing. The login is `GITEA_TOKEN`, read from the environment only
+
+Usage: dev ci old-versions [OPTIONS] --base <BASE>
+
+Options:
+      --base <BASE>  The ref the job compares with (the dispatch's `base`, else `origin/main`)
+      --json         Write exactly one JSON object to standard output (errors included)
+  -h, --help         Print help
 
 === ci build-env
 PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for the About page (the port of conformance/ci/build-env.mjs): appended to $GITHUB_ENV and printed. Never fails

@@ -318,6 +318,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
+          filter: blob:none
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: runner.os != 'Linux'
@@ -346,6 +348,11 @@ jobs:
 
       # A slot of the host (job isolation; after Git bash on Windows): its kept folders and ports are this job's alone.
       - uses: ./.gitea/actions/job-isolation
+      # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        if: runner.os == 'Linux'
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
 
       - uses: ./.gitea/actions/kept-clone
         if: runner.os != 'Linux'
@@ -570,6 +577,8 @@ jobs:
           persist-credentials: false
           # The base of the allow list growth test (PADDOCK_BASE_REF) and its merge base.
           fetch-depth: 0
+          # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
+          filter: blob:none
 
       # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
       - env:
@@ -580,6 +589,10 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
 
       - uses: ./.gitea/actions/node-caches
         if: needs.plan.outputs.ui == 'true' || needs.plan.outputs.eslint == 'true' || needs.plan.outputs.icons == 'true'
@@ -860,6 +873,8 @@ jobs:
           persist-credentials: false
           # C100 reads the register's history (the Gates-date trailers) and the base revision.
           fetch-depth: 0
+          # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
+          filter: blob:none
 
       # Before the first ./dev of the job (the commands below are ./dev ci run steps).
       - uses: ./.gitea/actions/setup-rust
@@ -868,6 +883,10 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
 
       - name: Install (yaml for C111, from the root package-lock.json)
         working-directory: .
@@ -923,6 +942,8 @@ jobs:
           persist-credentials: false
           # The base of the allow list growth test (PADDOCK_BASE_REF) and its merge base.
           fetch-depth: 0
+          # Every commit and listing, but only this commit's file contents (411 instead of 1,951 MiB, measured 2026-12-17).
+          filter: blob:none
 
       # Before the first ./dev of the job: it hashes and builds itself with the job's pinned compiler.
       - env:
@@ -933,6 +954,10 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
 
       - env:
           PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
@@ -1006,6 +1031,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
       - uses: ./.gitea/actions/setup-rust
         with:
           sccache-s3-access-key-id: ${{ secrets.PADDOCK_SCCACHE_S3_ACCESS_KEY_ID }}
@@ -1119,6 +1159,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1383,6 +1438,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
         if: runner.os == 'Linux'
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -1558,7 +1628,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          # The history scan reads origin/main..HEAD.
+          # The history scan reads origin/main..HEAD. No blob filter here: with a file version missing gitleaks prints one error line,
+          # scans 0 commits and ends "no leaks found" with exit 0 (measured 2026-12-17, gitleaks 8.30.1, a promisor remote out of reach), so a
+          # filtered checkout could turn a gap in the fetched versions into a pass. It must find every blob locally.
           fetch-depth: 0
       - uses: ./.gitea/actions/gitleaks
 
@@ -1713,6 +1785,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          # Everything but the picture folders the `lean` profile leaves out (conformance/ci/checkout-profiles.txt; a test holds the two equal).
+          # A job that reads one of them is listed there as `reads` and is never given these lines.
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/ui/docs/review/
+            !/ui/docs/screenshots/
+            !/icons/archive/
+            !/icons/screenshots/
+            !/icons/alternative/
+            !/docs/design/
+            !/apps/*/docs/screenshots/
+            !/apps/*/docs/images/
+            !/apps/*/docs/design/
 
       # Set up first and unconditionally, so a failed check never leaves the steps after it without their toolchain.
       - uses: ./.gitea/actions/build-jobs
@@ -1724,6 +1811,10 @@ jobs:
           sccache-s3-secret-access-key: ${{ secrets.PADDOCK_SCCACHE_S3_SECRET_ACCESS_KEY }}
           sccache-s3-endpoint: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
           sccache-s3-bucket: ${{ vars.PADDOCK_SCCACHE_S3_BUCKET }}
+      # The file contents this job reads at older commits, in one request (`./dev ci old-versions`; after the step that makes ./dev).
+      - uses: ./.gitea/actions/old-versions
+        with:
+          base: ${{ inputs.base || 'origin/main' }}
 
       # The keychain action clears RUSTC_WRAPPER for its own cargo calls (no compile cache), as in its own job.
       - uses: ./.gitea/actions/keychain
