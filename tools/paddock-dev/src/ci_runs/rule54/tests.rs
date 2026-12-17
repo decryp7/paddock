@@ -587,7 +587,7 @@ pub(super) fn escaped(p: &Path) -> String {
 
 /// An origin and a working copy with the train's files: docs/ci-active-apps.toml (inactive), another docs file and a root file.
 pub(super) fn template() -> PathBuf {
-    paddock_testkit::git_fixture::template("rule54", include_str!("tests.rs"), |build, ready| {
+    paddock_testkit::git_fixture::template_with("rule54", include_str!("tests.rs"), &[crate::active_apps::TEST_FIXTURE], |build, ready| {
         let origin = build.join("origin.git");
         let work = build.join("work");
         std::fs::create_dir_all(work.join("docs")).unwrap();

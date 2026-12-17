@@ -48,7 +48,30 @@ const BUILDING: &str = "building-";
 /// When the folder cannot be made or renamed, or the template is bigger than [`MAX_TEMPLATE_BYTES`] (the test cannot run).
 #[allow(clippy::expect_used)]
 pub fn template(name: &str, recipe: &str, build: impl FnOnce(&Path, &Path)) -> PathBuf {
-    template_in(&ambient().temp_dir.join(ROOT_NAME), name, recipe, build)
+    template_with(name, recipe, &[], build)
+}
+
+/// [`template`] for a builder that puts text from outside `recipe` into the repository: a file read at run time (docs/rules.md), a
+/// constant of another file, a parameter. The key covers `recipe` and the content of every one of `inputs`, so a changed input is a new
+/// template, never the old copy (the stale `docs/rules.md` of `append_merge`'s template made a ready-check red in four trains). A builder
+/// that uses such text and passes it nowhere here is the mistake this exists for: pass it.
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_with(
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
+    build: impl FnOnce(&Path, &Path),
+) -> PathBuf {
+    template_in_with(
+        &ambient().temp_dir.join(ROOT_NAME),
+        name,
+        recipe,
+        inputs,
+        build,
+    )
 }
 
 /// [`template`] under `root` (the kit's own tests give it a folder of their own).
@@ -62,8 +85,28 @@ pub fn template_in(
     recipe: &str,
     build: impl FnOnce(&Path, &Path),
 ) -> PathBuf {
+    template_in_with(root, name, recipe, &[], build)
+}
+
+/// [`template_with`] under `root`.
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_in_with(
+    root: &Path,
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
+    build: impl FnOnce(&Path, &Path),
+) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     recipe.hash(&mut h);
+    // Each input's length first, so ["ab", "c"] and ["a", "bc"] are two keys.
+    for input in inputs {
+        input.len().hash(&mut h);
+        input.hash(&mut h);
+    }
     let dir_name = format!("{name}-{:016x}", h.finish());
     let ready = root.join(&dir_name);
     if ready.join(READY).is_file() {
@@ -236,6 +279,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// An input the recipe does not show: the old copy is reused with `template` (the bug), a changed input is a new template with
+    /// `template_with`, and the same input reuses its template.
+    #[test]
+    fn a_changed_input_is_a_new_template_and_the_same_input_reuses_it() {
+        let root = crate::tempdir();
+        let build = |text: &'static str| {
+            move |s: &Path, _: &Path| std::fs::write(s.join("f"), text).expect("write")
+        };
+        let read = |t: &Path| std::fs::read_to_string(t.join("f")).expect("read");
+        // The control: the text is outside the key, so the second call returns the first template.
+        let old = template_in(root.path(), "stale", "recipe", build("old"));
+        let reused = template_in(root.path(), "stale", "recipe", build("new"));
+        assert_eq!((read(&reused), &reused == &old), ("old".to_string(), true));
+        // With the text as an input the key changes.
+        let a = template_in_with(root.path(), "keyed", "recipe", &["old"], build("old"));
+        let b = template_in_with(root.path(), "keyed", "recipe", &["new"], build("new"));
+        assert_ne!(a, b);
+        assert_eq!(read(&b), "new");
+        let again = template_in_with(
+            root.path(),
+            "keyed",
+            "recipe",
+            &["new"],
+            build("never built"),
+        );
+        assert_eq!((again, read(&b)), (b.clone(), "new".to_string()));
+        // Splits of the same bytes are different inputs.
+        let ab = template_in_with(root.path(), "split", "r", &["ab", "c"], build("1"));
+        let a_bc = template_in_with(root.path(), "split", "r", &["a", "bc"], build("2"));
+        assert_ne!(ab, a_bc);
     }
 
     #[test]

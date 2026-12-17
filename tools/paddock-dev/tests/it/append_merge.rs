@@ -11,7 +11,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_testkit::TestCommand;
-use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -60,21 +60,27 @@ fn real_driver_of(file: &str) -> String {
 
 /// A repository with `main` at `base` and branches `a` and `b`, one commit each from `main`, built once per machine for a case.
 fn template_of(file: &str, attr: &str, case: &str, base: &str, a: &str, b: &str) -> PathBuf {
-    template(&format!("append-merge-{case}"), include_str!("append_merge.rs"), |build, _ready| {
-        std::fs::create_dir_all(build.join(file).parent().unwrap()).unwrap();
-        git(build, &["init", "-q", "-b", "main"]);
-        lf_only(build);
-        std::fs::write(build.join(file), base).unwrap();
-        std::fs::write(build.join(".gitattributes"), format!("/{file} merge={attr}\n")).unwrap();
-        ok(build, &["add", "-A"]);
-        ok(build, &["commit", "-q", "-m", "base"]);
-        for (branch, text) in [("a", a), ("b", b)] {
-            ok(build, &["checkout", "-q", "-b", branch, "main"]);
-            std::fs::write(build.join(file), text).unwrap();
-            ok(build, &["commit", "-q", "-am", branch]);
-        }
-        ok(build, &["checkout", "-q", "main"]);
-    })
+    // The file, the attribute and the three texts are outside the recipe (the real docs/rules.md among them): they key the template.
+    template_with(
+        &format!("append-merge-{case}"),
+        include_str!("append_merge.rs"),
+        &[file, attr, base, a, b],
+        |build, _ready| {
+            std::fs::create_dir_all(build.join(file).parent().unwrap()).unwrap();
+            git(build, &["init", "-q", "-b", "main"]);
+            lf_only(build);
+            std::fs::write(build.join(file), base).unwrap();
+            std::fs::write(build.join(".gitattributes"), format!("/{file} merge={attr}\n")).unwrap();
+            ok(build, &["add", "-A"]);
+            ok(build, &["commit", "-q", "-m", "base"]);
+            for (branch, text) in [("a", a), ("b", b)] {
+                ok(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(file), text).unwrap();
+                ok(build, &["commit", "-q", "-am", branch]);
+            }
+            ok(build, &["checkout", "-q", "main"]);
+        },
+    )
 }
 
 /// Merges `a` then `b` into main in a private copy; the second merge's status and the file.
