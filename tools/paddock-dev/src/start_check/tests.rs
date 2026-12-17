@@ -476,7 +476,7 @@ mod real {
     }
 
     fn real(env: HashMap<String, String>) -> Real {
-        let temp = env.get("TMPDIR").map(std::path::PathBuf::from).unwrap_or_default();
+        let temp = env.get("TMPDIR").map(std::path::PathBuf::from);
         Real {
             env,
             os: "Linux".into(),
@@ -592,14 +592,104 @@ mod real {
         assert!(r.1.borrow().is_empty());
     }
 
-    const OWN: &str = "Inter-|   Receive\n face |bytes\n    lo: 1 2\n  eth0: 3 4\n";
-    const HOST: &str =
-        "Inter-|   Receive\n face |bytes\n    lo: 1 2\n enp3s0: 3 4\n docker0: 0 0\nbr-1a2b3c4d5e6f: 0 0\nveth9f8e7d6: 0 0\n";
+    /// A stand-in HTTP server that answers every request with `status` and records each request's head.
+    fn fixed(status: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        (addr, seen)
+    }
+
+    #[test]
+    fn the_ci_server_is_asked_from_the_jobs_own_environment_and_any_answer_below_500_is_up() {
+        for (reach, up) in [
+            (Reach::Answered(200), true),
+            (Reach::Answered(401), true),
+            (Reach::Answered(502), false),
+            (Reach::Down("timed out".into()), false),
+        ] {
+            let mut r = Reach1(reach, Default::default());
+            let seen = ci_server_seen(&env_of(&[("GITHUB_SERVER_URL", "https://ci.invalid/")]), &mut r);
+            assert_eq!(seen == Seen::Ok, up, "{seen:?}");
+            assert_eq!(*r.1.borrow(), ["https://ci.invalid/api/v1/version"]);
+        }
+        let mut r = Reach1(Reach::Answered(200), Default::default());
+        assert!(matches!(ci_server_seen(&env_of(&[]), &mut r), Seen::NotMeasured(w) if w.contains("GITHUB_SERVER_URL")));
+        assert!(r.1.borrow().is_empty());
+    }
+
+    #[test]
+    fn the_results_service_is_asked_with_the_jobs_token_on_its_own_route_and_the_token_never_reaches_a_message() {
+        let (addr, seen) = fixed("400 Bad Request");
+        let env = env_of(&[
+            ("ACTIONS_RESULTS_URL", &format!("http://{addr}/")),
+            ("ACTIONS_RUNTIME_TOKEN", "tok-one-two"),
+        ]);
+        assert_eq!(
+            results_service_seen(&env),
+            Seen::Ok,
+            "a 4xx to an empty request is the service answering"
+        );
+        let head = seen.lock().unwrap()[0].clone();
+        assert!(
+            head.starts_with("POST /twirp/github.actions.results.api.v1.ArtifactService/ListArtifacts "),
+            "{head}"
+        );
+        assert!(
+            head.contains("Authorization: Bearer tok-one-two"),
+            "the job's own token is sent: {head}"
+        );
+        let (addr, _) = fixed("503 Service Unavailable");
+        let env = env_of(&[
+            ("ACTIONS_RESULTS_URL", &format!("http://{addr}/")),
+            ("ACTIONS_RUNTIME_TOKEN", "tok-one-two"),
+        ]);
+        let Seen::Failed(why) = results_service_seen(&env) else {
+            panic!("a 5xx is the finding")
+        };
+        assert!(why.contains("503") && !why.contains("tok-one-two"), "{why}");
+        let env = env_of(&[
+            ("ACTIONS_RESULTS_URL", "http://127.0.0.1:1/"),
+            ("ACTIONS_RUNTIME_TOKEN", "tok-one-two"),
+        ]);
+        let Seen::Failed(why) = results_service_seen(&env) else {
+            panic!("no answer is the finding")
+        };
+        assert!(why.contains("did not answer") && !why.contains("tok-one-two"), "{why}");
+        assert!(matches!(
+            results_service_seen(&env_of(&[("ACTIONS_RESULTS_URL", "http://x/")])),
+            Seen::NotMeasured(_)
+        ));
+    }
+
+    // The format of /proc/net/dev (proc(5)); the interface names are the ones Docker documents: a container on its own bridge network sees
+    // `lo` and one `eth0`; on the host network (`network_mode: host`) it sees the host's own interfaces plus `docker0`, `br-<id>` and one
+    // `veth<hash>` per other container. Written to that format by hand: no real capture from the runner was available (a capture of each
+    // case is the next positive control, ER-33).
+    const HEAD: &str = "Inter-|   Receive                                                |  Transmit\n face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n";
+    const ROW: &str =
+        "     1234      12    0    0    0     0          0         0     1234      12    0    0    0     0       0          0\n";
+    fn dev(names: &[&str]) -> String {
+        names.iter().fold(HEAD.to_string(), |acc, n| format!("{acc}{n:>16}:{ROW}"))
+    }
 
     #[test]
     fn a_job_container_that_sees_the_hosts_bridges_and_veths_shares_the_hosts_network() {
-        assert_eq!(own_network_seen(Some(true), Some(OWN)), Seen::Ok);
-        let Seen::Failed(why) = own_network_seen(Some(true), Some(HOST)) else {
+        assert_eq!(own_network_seen(Some(true), Some(&dev(&["lo", "eth0"]))), Seen::Ok);
+        let Seen::Failed(why) = own_network_seen(
+            Some(true),
+            Some(&dev(&["lo", "enp3s0", "docker0", "br-1a2b3c4d5e6f", "veth9f8e7d6"])),
+        ) else {
             panic!("host network")
         };
         assert!(
@@ -612,7 +702,8 @@ mod real {
     #[test]
     fn outside_a_linux_container_the_network_check_says_not_applicable_and_an_unreadable_one_is_not_measured() {
         // macOS and Windows host runners have no container network (None); a Linux host runner is not in a container (Some(false)).
-        for (c, n) in [(Some(false), Some(HOST)), (None, None)] {
+        let host = dev(&["docker0"]);
+        for (c, n) in [(Some(false), Some(host.as_str())), (None, None)] {
             assert!(matches!(own_network_seen(c, n), Seen::NotApplicable(_)), "{c:?}");
         }
         assert!(matches!(own_network_seen(Some(true), None), Seen::NotMeasured(_)));

@@ -108,7 +108,6 @@ pub fn choose(inputs: &Inputs<'_>, ports: &dyn Ports) -> Result<Endpoint, String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     /// A fake machine: which ports have a listener.
     struct Fake {

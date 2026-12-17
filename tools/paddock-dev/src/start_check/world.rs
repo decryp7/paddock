@@ -132,8 +132,8 @@ pub struct Real {
     pub os: String,
     /// The architecture (Rust's `std::env::consts::ARCH`).
     pub arch: String,
-    /// The job's temp folder, for the round trip's object.
-    pub temp: PathBuf,
+    /// The job's temp folder, for the round trip's object (none: not measured).
+    pub temp: Option<PathBuf>,
 }
 
 impl Real {
@@ -148,7 +148,7 @@ impl Real {
         let temp = ["TMPDIR", "RUNNER_TEMP", "TEMP"]
             .iter()
             .find_map(|k| env.get(*k).filter(|v| !v.is_empty()))
-            .map_or_else(std::env::temp_dir, PathBuf::from);
+            .map(PathBuf::from);
         Real {
             env,
             os,
@@ -239,7 +239,12 @@ impl World for Real {
 
     fn store_round_trip(&self) -> Seen {
         match S3Ci::from_vars(&EnvMap(&self.env), &self.os, &self.arch) {
-            Ok(s3) => store_round_trip(&s3, &self.temp),
+            Ok(s3) => match &self.temp {
+                Some(temp) => store_round_trip(&s3, temp),
+                None => {
+                    Seen::NotMeasured("the job has no temp folder (TMPDIR, RUNNER_TEMP or TEMP) for the round trip's object".to_string())
+                }
+            },
             Err(off) => Seen::NotMeasured(off.why),
         }
     }
