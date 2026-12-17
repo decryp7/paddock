@@ -74,6 +74,12 @@ pub struct RowKind {
     /// A developer's push reports this row's not-measured and goes on (it never stops the push, though the row is still not proven, never a
     /// pass, ER-33): the `rule54` row asks for a trial of the pushed head, which cannot exist before the push, so a blocking row would deadlock (the trial needs the pushed branch, the push would need the trial; user decision 340). `merge ready-check` and the member gate stay strict.
     pub advisory_at_push: bool,
+    /// A cheap static row that decides first (speed lever 4, 2026-12-17): no heavy row of the push starts before every such row has
+    /// ended, and none starts once one of them is red (the heavy rows are then reported skipped, never passed). 12.2 % of
+    /// `conformance`, 8.6 % of `fmt` and 4.7 % of `gates-register` rows were red, and each red push still ran the compiles and the host
+    /// tests beside them. Only a row that takes no `throttle` slot and runs in seconds belongs here (a row that waits for a slot cannot
+    /// decide first, ER-43).
+    pub static_first: bool,
     /// Where the row may run besides the Mac ([`Remote`]); read through [`remote_of`].
     pub remote: Remote,
 }
@@ -90,6 +96,7 @@ const fn fixed(name: &'static str) -> RowKind {
         lint: false,
         inactive: Inactive::Runs,
         advisory_at_push: false,
+        static_first: false,
         remote: Remote::No,
     }
 }
@@ -107,17 +114,20 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         sync: Sync::Selected,
         lint: true,
+        static_first: true,
         ..per_workspace("fmt")
     },
     RowKind {
         reads: Reads::Base,
         sync: Sync::Required,
         join: true,
+        static_first: true,
         ..fixed("conformance")
     },
     RowKind {
         reads: Reads::Base,
         sync: Sync::Required,
+        static_first: true,
         ..fixed("gates-register")
     },
     // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
@@ -146,6 +156,7 @@ pub const ROWS: &[RowKind] = &[
     },
     RowKind {
         inactive: Inactive::Runs,
+        static_first: true,
         ..per_workspace("lockfile")
     },
     RowKind {
@@ -153,11 +164,18 @@ pub const ROWS: &[RowKind] = &[
         remote: Remote::Split,
         ..per_workspace("tests")
     },
-    fixed("commit-lint"),
-    fixed("port-claims"),
+    RowKind {
+        static_first: true,
+        ..fixed("commit-lint")
+    },
+    RowKind {
+        static_first: true,
+        ..fixed("port-claims")
+    },
     // Decision 400: C175 and C178 and the declaration table's order, read together, first in the plan and in seconds.
     RowKind {
         reads: Reads::Tree,
+        static_first: true,
         ..fixed("registrations")
     },
     // Decision 270 (2026-12-05): an inactive app's tests that read outside files as text run here (CI runs nothing of that app).
@@ -173,7 +191,10 @@ pub const ROWS: &[RowKind] = &[
     },
     fixed("dyno-wire-fixtures"),
     fixed("job-model"),
-    fixed("locks-guard"),
+    RowKind {
+        static_first: true,
+        ..fixed("locks-guard")
+    },
     RowKind {
         scratch_skipped: true,
         reads: Reads::Base,
@@ -185,7 +206,10 @@ pub const ROWS: &[RowKind] = &[
         advisory_at_push: true,
         ..fixed("rule54")
     },
-    fixed("moved-paths"),
+    RowKind {
+        static_first: true,
+        ..fixed("moved-paths")
+    },
     fixed("pitwall-deny"),
     RowKind {
         reads: Reads::Tree,
@@ -225,6 +249,11 @@ pub fn is_slow(id: &str) -> bool {
 /// Whether a push to a scratch ref leaves the row `id` to the train's member gate: the slow rows and the rows marked `scratch_skipped`.
 pub fn scratch_leaves(id: &str) -> bool {
     kind_of(id).is_some_and(|k| k.slow || k.scratch_skipped)
+}
+
+/// Whether the row `id` is a cheap static row that decides before any heavy row starts ([`RowKind::static_first`]).
+pub fn is_static_first(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.static_first)
 }
 
 /// Whether a developer's push goes on when the row `id` is not measured ([`RowKind::advisory_at_push`]).
