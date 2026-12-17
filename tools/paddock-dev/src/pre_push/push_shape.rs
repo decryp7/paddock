@@ -30,6 +30,11 @@ use crate::gate_rows as rows;
 /// The remote refs `./dev merge sync-member` creates for the integrator's trial: the sync tip and the trial of it.
 pub const SCRATCH_PREFIXES: &[&str] = &["refs/heads/sync/", "refs/heads/trial/sync/"];
 
+/// The refs of remote gate rows (user decision 481a): `gate/<branch>/<short sha>`, pushed by the tool from inside a gate run, carrying a
+/// commit whose rows that run already judges. A push of nothing else runs no gate (a nested gate would queue behind its own parent); a
+/// gate ref beside any other ref is the full gate (fail closed, ER-33). Such a ref never lands: the main guard and landing-held read none.
+pub const GATE_PREFIX: &str = "refs/heads/gate/";
+
 /// The prefixes of the reservation refs (blobs, no commit): the check ids of `check new-id` and the port claims of `port claim`, both taken
 /// with a push that only one builder can make ([`crate::check_ids::take_ref`]).
 const RESERVATION_PREFIXES: &[&str] = &["refs/paddock/check-ids/", "refs/paddock/ports/"];
@@ -45,6 +50,8 @@ pub enum Shape {
     Main,
     /// Sends commits only to scratch refs ([`SCRATCH_PREFIXES`]).
     Scratch,
+    /// Sends commits only to `gate/*` refs ([`GATE_PREFIX`]): the tool's own push for a remote gate job; no gate runs.
+    Gate,
     /// Sends commits only to `refs/heads/*` branches that are neither `main` nor scratch: the fast rows now, the slow rows detached.
     Developer,
     /// Every other push.
@@ -75,7 +82,7 @@ impl Shape {
     /// The shape's rule: the one table.
     pub fn rule(&self) -> Rule {
         let (gate, main_guard, skip_slow, detach_slow) = match self {
-            Shape::Reservation | Shape::DeleteOnly(_) => (false, false, false, false),
+            Shape::Reservation | Shape::DeleteOnly(_) | Shape::Gate => (false, false, false, false),
             Shape::Main => (true, true, false, false),
             Shape::Scratch => (true, false, true, false),
             Shape::Developer => (true, false, true, true),
@@ -123,6 +130,9 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     if lines.iter().all(|(_, _, del)| *del) {
         return Shape::DeleteOnly(lines.iter().map(|(_, r, _)| r.to_string()).collect());
     }
+    if lines.iter().filter(|(_, _, del)| !*del).all(|(_, r, _)| r.starts_with(GATE_PREFIX)) {
+        return Shape::Gate;
+    }
     if lines
         .iter()
         .filter(|(_, _, del)| !*del)
@@ -136,7 +146,7 @@ pub fn classify(input: &str, is_blob: &dyn Fn(&str) -> bool) -> Shape {
     if !sends.is_empty()
         && sends
             .iter()
-            .all(|r| r.starts_with("refs/heads/") && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
+            .all(|r| r.starts_with("refs/heads/") && !r.starts_with(GATE_PREFIX) && !SCRATCH_PREFIXES.iter().any(|p| r.starts_with(p)))
     {
         return Shape::Developer;
     }
@@ -281,6 +291,17 @@ mod tests {
                 },
             ),
             (
+                // Remote gate rows (decision 481a): the tool's own `gate/<branch>/<sha>` ref carries a commit the push gate already judged.
+                line("refs/heads/gate/feat/x/abcdef123456", &sha()),
+                Shape::Gate,
+                Rule {
+                    gate: false,
+                    main_guard: false,
+                    skip_slow: false,
+                    detach_slow: false,
+                },
+            ),
+            (
                 line("refs/heads/feat/x", &sha()),
                 Shape::Developer,
                 Rule {
@@ -342,6 +363,11 @@ mod tests {
             Shape::Branch,
             "a tag beside a branch is the full gate"
         );
+        // A gate ref beside any other ref is the full gate; a gate ref and a delete is still a gate ref.
+        let gate = line("refs/heads/gate/feat/x/abcdef123456", &sha());
+        assert_eq!(classify(&(gate.clone() + &branch), &blob), Shape::Branch);
+        assert_eq!(classify(&(gate.clone() + &scratch), &blob), Shape::Branch);
+        assert_eq!(classify(&(gate + &del), &blob), Shape::Gate);
         assert_eq!(classify(&(scratch + &line(MAIN_REF, &sha())), &blob), Shape::Main);
         assert_eq!(classify(&line("refs/paddock/check-ids/C9", &sha()), &blob), Shape::Branch);
         assert_eq!(classify("refs/heads/x only three\n", &blob), Shape::Branch);

@@ -169,6 +169,22 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   member's line with both commits and the fix (`git branch -f <name> origin/<name>`, or delete it); a name with no pushed copy is not measured.
   Trains bh and bi had a false `conflict` from the main checkout's stale local `chore/gates-review-deletions`. Run `git fetch origin` first.
 - `./dev gates due [--days 7] [--json]` lists every gate-register entry whose `review_by` is within the window or past (exit 5 when it lists any; user decision 324): the integrator runs it as step 0 of the land-train skill before a train starts and, when it lists anything, stops and reports to the coordinator, who takes the moves to the user; integrators never move a date.
+- **Heavy push rows on idle runners (user decision 481a, 2026-12-16, phase 1; docs/plans/remote-gate-rows.md).** The detached slow run of a developer's push
+  (`--set slow`) sends its host-test rows (`tests <ws>`, `overlap-tests <ws>`) to `.gitea/workflows/gate-rows.yml` on an idle Linux runner when `remote = true` in
+  [docs/gate-rows.toml](docs/gate-rows.toml) (read only through `ci_runs/gate_config.rs`); it was switched on on 2026-12-17 after a live run of the shipped path (a real
+  `./dev check --pre-push` of a proof branch: nested push, held dispatch, log read, record; run 10466, `tests crates` passed in 94 s and matched a local run)
+  and `docs/benchmarks.md` ("Remote gate rows, live proof") records what it found: a root runner cannot make the "unreadable file" of 11 paddock-dev tests, so
+  `tests tools/paddock-dev` ends not measured there and runs on the Mac too. The Mac keeps the OS-specific packages (`ci_runs/remote_split.rs`, from the derived placement) and every row the runner did not measure. The driver
+  (`ci_runs/remote_driver.rs`) pushes `gate/<branch>/<short sha>` (a scratch push), dispatches through the held dispatch, reads each row's `gate-row-verdict` line (it carries the run's dispatch id, which `parse_log` requires) from the
+  job log and falls back to the Mac with one logged reason when the switch is off, no Linux runner is online, a train, a landing or the nightly is unfinished
+  (`remote_rows::outranks`), another gate job is unfinished (Gitea's `concurrency` cancels the older pending run of a group, so a second job is never queued) or the
+  token or API is unreadable. The rows are split between the Mac and the runner only after that decision says remote; the Mac half is always ANDed with the row's own
+  reached filter. A stop (SIGINT, SIGTERM), a timeout or a dispatch found late cancels the run the driver itself dispatched, by its own run id. The push of a `gate/*` ref
+  runs no gate only while a slow run is under way for that commit (`slow_record::started`); otherwise it is the full gate. `./dev ci gate-yield` and `./dev ci gate-run` are the job's own commands (a run that goes first stops
+  the running row through its handle: `not measured`, never a pass). **No agent and no tool run by an agent deletes a remote ref (user decision 484):** a CI prune
+  workflow, built apart, removes stale `gate/*` refs; until it lands the push only lists them. The first-week log is `<state>/remote-rows.tsv` and `row-timings.tsv` has
+  `where` and `run` columns; a remote verdict that disagrees with a later local one for the same tree (`remote_log::disagreements`) is a P1 that sets `remote = false`.
+  `text-audits <ws>` rows are remote (`Remote::Split`) like `tests` and `overlap-tests`. Not yet remote: `clippy` rows (phase 2, decision 486), `merge ready-check` and `merge sync-member` (they still run every row on the Mac).
 - **Train merges are made by `./dev merge member` (user decision 100, 2026-11-27).** In the train's worktree: `./dev merge member <member-branch-or-sync-ref> [--reland <revert>]...`
   does the `git merge --no-ff` itself with the fixed subject `Merge <member> into <train>` and the trailers `Paddock-Member`, `Paddock-Sync-Ref` (a
   `sync/<member>/<sha>` ref was given), `Paddock-Sync-Sha`, the `Reverted:` lines `merge check --write-reverted` would write and `Paddock-Reland`

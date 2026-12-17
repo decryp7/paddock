@@ -89,6 +89,46 @@ impl Clock for SystemClock {
     }
 }
 
+/// A clock that ends every wait when `stop` is set (SIGINT or SIGTERM of the caller): `elapsed` then reads as past any bound, so the wait
+/// and the dispatch loops that compare it with their maximum end at once, and `sleep` goes on in slices of a second so a stop is seen
+/// within one (the Cancel of a long operation reaches the driver, ER-18).
+pub struct StopClock<'a> {
+    inner: &'a mut dyn Clock,
+    stop: &'a std::sync::atomic::AtomicBool,
+}
+
+impl<'a> StopClock<'a> {
+    /// `inner` that also ends when `stop` is set.
+    pub fn new(inner: &'a mut dyn Clock, stop: &'a std::sync::atomic::AtomicBool) -> Self {
+        StopClock { inner, stop }
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Clock for StopClock<'_> {
+    fn elapsed(&self) -> Duration {
+        if self.stopped() {
+            Duration::from_secs(u64::MAX / 8)
+        } else {
+            self.inner.elapsed()
+        }
+    }
+    fn sleep(&mut self, d: Duration) {
+        let slice = Duration::from_secs(1);
+        let mut left = d;
+        while !left.is_zero() && !self.stopped() {
+            let now = left.min(slice);
+            self.inner.sleep(now);
+            left -= now;
+        }
+    }
+    fn now_unix(&self) -> Option<u64> {
+        self.inner.now_unix()
+    }
+}
+
 /// The condition of `--until`: only the clock decides, so the probe always looks "not yet" and [`wait_until`] ends the wait.
 struct UntilProbe {
     text: String,
@@ -1507,6 +1547,37 @@ mod tests {
         fn now_unix(&self) -> Option<u64> {
             self.wall.map(|w| w + self.now.as_secs())
         }
+    }
+
+    struct Never;
+    impl Probe for Never {
+        fn describe(&self) -> String {
+            "nothing".into()
+        }
+        fn poll(&mut self) -> Result<Poll, String> {
+            Ok(Poll::Pending("still".into()))
+        }
+        fn next_step(&self) -> String {
+            "none".into()
+        }
+    }
+
+    #[test]
+    fn a_stop_flag_ends_a_wait_at_once_and_an_unset_one_changes_nothing() {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut inner = FakeClock::default();
+        {
+            let mut c = StopClock::new(&mut inner, &stop);
+            c.sleep(Duration::from_secs(5));
+            assert_eq!(c.elapsed(), Duration::from_secs(5), "an unset flag is the inner clock");
+        }
+        assert_eq!(inner.sleeps.len(), 5, "sleeps go on in slices of a second");
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut c = StopClock::new(&mut inner, &stop);
+        let mut out = Vec::new();
+        // conformance: expiry-under-test — the stop flag must end a wait that would otherwise run for an hour
+        let ended = wait_for(&mut Never, &mut c, Duration::from_secs(3600), Duration::from_secs(15), &mut out);
+        assert!(matches!(ended, Outcome::TimedOut { .. }), "a stopped wait ends: {ended:?}");
     }
 
     /// Files in memory; `on_read` lets a test append to a file as time passes.
