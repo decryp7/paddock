@@ -195,6 +195,9 @@ pub struct WriteArgs {
     /// The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`).
     #[arg(long)]
     pub since_job_start: bool,
+    /// Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder).
+    #[arg(long)]
+    pub runner_reports: bool,
     /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
     #[arg(long)]
     pub job_name: Option<String>,
@@ -233,6 +236,26 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
 
 /// [`write`] with the runner's temp folder given (the marker of `--since-job-start` is below it).
 pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Result<Report, CliError> {
+    // The Playwright reports the job's reporter left in the runner's temp folder, in file-name order.
+    let mut playwright = a.playwright.clone();
+    if a.runner_reports
+        && let Some(folder) = runner_temp.map(crate::ci_build_jobs::test_results_folder)
+    {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        playwright.extend(found);
+    }
     let marker = if a.since_job_start {
         // No runner temp folder is a marker that does not exist: nothing proves the reports.
         Some(crate::ci_build_jobs::job_start_marker(
@@ -250,7 +273,7 @@ pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Resul
     let mut left_out = Vec::new();
     for (tool, files) in [
         (Tool::Nextest, &a.nextest),
-        (Tool::Playwright, &a.playwright),
+        (Tool::Playwright, &playwright),
         (Tool::Vitest, &a.vitest),
     ] {
         let mut mine: Vec<Line> = Vec::new();
@@ -389,6 +412,7 @@ mod tests {
             attempt: None,
             newer_than: marker,
             since_job_start: false,
+            runner_reports: false,
             output: None,
         };
         // Stale: nothing is written, and the report says which file was left out.
@@ -417,6 +441,7 @@ mod tests {
             dir: out.clone(),
             newer_than: None,
             since_job_start: false,
+            runner_reports: false,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -440,6 +465,7 @@ mod tests {
             dir: dir.join("o2"),
             newer_than: None,
             since_job_start: false,
+            runner_reports: false,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -476,6 +502,7 @@ mod tests {
             attempt: None,
             newer_than: None,
             since_job_start: true,
+            runner_reports: false,
             output: None,
         };
         let r = write_with(&args(vec![old.clone(), new.clone()], "both"), Some(&temp)).unwrap();
@@ -540,5 +567,56 @@ mod tests {
             }
         }
         assert!(checked >= 10, "the contract saw {checked} jobs: the reader is broken");
+    }
+
+    /// The reporter writes below the runner's temp folder and the writer reads the same folder (`--runner-reports`): the folder name is the
+    /// one definition, and the TypeScript reporter, the action and `job-tmpdir` agree with it.
+    #[test]
+    fn the_playwright_reporters_folder_is_the_runner_temp_one_in_the_reporter_the_writer_and_the_action() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let folder = crate::ci_build_jobs::test_results_folder(std::path::Path::new("rt"));
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let reporter = std::fs::read_to_string(root.join("ui/projects/paddock-e2e/src/env.ts")).unwrap();
+        assert!(
+            reporter.contains("env['RUNNER_TEMP']") && reporter.contains(&format!("'{name}'")),
+            "the reporter writes to <RUNNER_TEMP>/{name}"
+        );
+        assert!(
+            !reporter.contains("env['PADDOCK_JOB_TEMP']"),
+            "no job temp folder is read by the reporter"
+        );
+        let action = std::fs::read_to_string(root.join(".gitea/actions/job-record/action.yml")).unwrap();
+        assert!(
+            action.contains("--runner-reports") && !action.contains("PADDOCK_JOB_TEMP"),
+            "the action asks the writer, with no path of its own"
+        );
+        let tmpdir = std::fs::read_to_string(root.join("conformance/ci/job-tmpdir.sh")).unwrap();
+        assert!(
+            !tmpdir.contains(".job-start\" ||"),
+            "job-tmpdir makes no marker of its own: the one is ci build-jobs'"
+        );
+        // The behaviour: a report in the folder is read, one elsewhere is not.
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = tmp.path().join("runner-temp");
+        std::fs::create_dir_all(crate::ci_build_jobs::test_results_folder(&runner)).unwrap();
+        crate::ci_build_jobs::mark_job_start(runner.to_str()).unwrap();
+        let report = include_str!("../../tests/ci-runs/playwright-json-list.json");
+        std::fs::write(crate::ci_build_jobs::test_results_folder(&runner).join("playwright-7.json"), report).unwrap();
+        let args = |out: &str, on: bool| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            job_name: None,
+            attempt: None,
+            newer_than: None,
+            since_job_start: true,
+            runner_reports: on,
+            output: None,
+        };
+        write_with(&args("on", true), Some(&runner)).unwrap();
+        assert!(tmp.path().join("on").join(RESULTS_FILE).exists(), "the reporter's file is read");
+        write_with(&args("off", false), Some(&runner)).unwrap();
+        assert!(!tmp.path().join("off").exists());
     }
 }

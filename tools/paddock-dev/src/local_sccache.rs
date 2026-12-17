@@ -730,15 +730,28 @@ fn listener_command(port: u16) -> Option<String> {
     tool_output("ps", &["-o".into(), "command=".into(), "-p".into(), pid]).map(|c| c.trim().to_string())
 }
 
+/// What `pgrep -P <pid>` says about the children of the listener: busy unless it ended by itself with exit code 1 and printed nothing (pgrep's
+/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, or anything else is busy: a server is never
+/// stopped on a guess.
+fn children_busy(exit: Option<i32>, timed_out: bool, stdout: &str) -> bool {
+    !(exit == Some(1) && !timed_out && stdout.trim().is_empty())
+}
+
 /// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
-/// taken as busy (a server is never stopped on a guess).
+/// taken as busy.
 fn listener_has_children(port: u16) -> bool {
     let Some(pid) = listener_pid(port) else { return true };
-    // pgrep exits 1 with no output when there is no child: that is "none", not "could not run"; only a real failure to run is busy.
     let mut cmd = paddock_proc::command("pgrep");
     cmd.args(["-P", &pid]);
     match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
-        Ok(o) => !o.stdout_text().trim().is_empty(),
+        Ok(o) => {
+            let (exit, timed_out) = match o.outcome {
+                paddock_proc::Outcome::Exited(s) => (s.code(), false),
+                paddock_proc::Outcome::TimedOut => (None, true),
+                _ => (None, false),
+            };
+            children_busy(exit, timed_out, &o.stdout_text())
+        }
         Err(_) => true,
     }
 }
@@ -3494,6 +3507,23 @@ mod tests {
         // Nothing listens on a port nobody holds: not measured, so never ours and (for children) taken as busy.
         let free = free_port();
         assert!(listener_command(free).is_none() && listener_has_children(free));
+    }
+
+    #[test]
+    fn no_child_means_pgrep_ended_by_itself_with_exit_1_and_everything_else_is_busy() {
+        assert!(!children_busy(Some(1), false, ""), "pgrep's no match");
+        assert!(!children_busy(Some(1), false, "\n"));
+        for (exit, timed_out, out) in [
+            (Some(0), false, "123\n"),
+            (Some(1), false, "123\n"),
+            (Some(2), false, ""),
+            (Some(3), false, ""),
+            (None, true, ""),
+            (None, false, ""),
+            (Some(1), true, ""),
+        ] {
+            assert!(children_busy(exit, timed_out, out), "{exit:?} {timed_out} {out:?}");
+        }
     }
 
     #[test]

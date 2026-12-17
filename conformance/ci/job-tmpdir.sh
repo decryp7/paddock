@@ -75,10 +75,6 @@ cmd_setup() {
   local t mixed native base
   t="$(job_temp)"
   [ -d "$t" ] || { echo "::error::job-tmpdir: the per-job temp folder $t of the runner does not exist" >&2; exit 1; }
-  # The job's start marker (user decision 398): the `job-record` action takes a test report (nextest's JUnit, vitest's JSON, kept in a build
-  # folder that outlives the job) only when it is newer than this file, so an earlier job's report is never read as this job's. A temp folder
-  # the runner moved (macOS, below) gets the marker again in its new place.
-  : > "$t/.job-start" || { echo "::error::job-tmpdir: cannot write the job start marker in $t" >&2; exit 1; }
   if [ "${RUNNER_OS:-}" = Windows ]; then
     mixed="$t"
     native="$t"
@@ -102,7 +98,6 @@ cmd_setup() {
   elif [ "${RUNNER_OS:-}" = macOS ]; then
     echo "job-tmpdir: temp folder $t is the runner's own: its volume is internal (or diskutil could not tell)" >&2
   fi
-  [ -e "$t/.job-start" ] || : > "$t/.job-start" || { echo "::error::job-tmpdir: cannot write the job start marker in $t" >&2; exit 1; }
   base="${PADDOCK_SOCKET_BASE:-}"
   if [ -n "$base" ]; then
     if ! ours "$base"; then

@@ -58,6 +58,14 @@ pub fn job_start_marker(runner_temp: &std::path::Path) -> std::path::PathBuf {
     runner_temp.join(".job-start")
 }
 
+/// The folder the job's Playwright reporter writes its `playwright-<pid>.json` into and `ci test-results write --runner-reports` reads:
+/// `<runner temp>/test-results`. The runner's own temp folder exists in every job on every OS (the job temp folder only where `job-tmpdir`
+/// made one, and on a Mac it is removed before the record is written). The reporter (`ui/projects/paddock-e2e/src/env.ts`) names it the
+/// same way; a test ties the two.
+pub fn test_results_folder(runner_temp: &std::path::Path) -> std::path::PathBuf {
+    runner_temp.join("test-results")
+}
+
 /// Makes the job's start marker now, replacing an older one (a host's runner temp folder can outlive the job that made it). `None`: no runner
 /// temp folder, nothing to mark.
 pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
