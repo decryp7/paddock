@@ -200,7 +200,7 @@ pub fn judge(all: &BTreeMap<String, Entry>, required: &BTreeSet<String>, running
         .collect();
     if !no_gates.is_empty() {
         return Rule54State::NotHeld(format!(
-            "the rule 54 run of {} had its gates off: only a run with the gates on is held (run it without --no-gates)",
+            "the rule 54 run of {} had its gates off and the counting ci.yml run of this commit did not test them (not green yet, or no leg in its scope): wait for that run, or run rule 54 with --gates",
             no_gates.join(", ")
         ));
     }

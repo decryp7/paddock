@@ -499,7 +499,28 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    assert!(!release["shell-demo"].takes_gates, "the demos have no gates input");
+    // User decision 509: the demos take a `gates` input, so rule 54 builds their bundles only; read from the real workflows (ER-33).
+    for demo in ["shell-demo", "workbench-demo"] {
+        let t = &release[demo];
+        assert!(t.takes_gates, "{demo} takes gates (decision 509)");
+        assert_eq!(
+            dispatch_inputs(t, false),
+            vec![("gates".to_string(), "false".to_string())],
+            "{demo}: a bundles-only dispatch sends gates=false"
+        );
+        assert!(!t.gates_on(false), "{demo}: gates off really skips them");
+        assert_eq!(
+            t.proof.missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(false), false),
+            Vec::<String>::new(),
+            "{demo}: with gates off a bundle job is the whole proof"
+        );
+        assert!(
+            !t.proof
+                .missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(true), false)
+                .is_empty(),
+            "{demo}: with gates on the gates job is still required"
+        );
+    }
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
         ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
@@ -1362,6 +1383,98 @@ fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
     );
     assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
     assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
+}
+
+/// User decision 509: the demos' rule 54 runs beside the counting `ci.yml` run, so the gates default off for the apps that run tests by
+/// construction (active apps and the phase's demos) before the counting run has finished; the landing then needs that run green and its
+/// scope to show the app (ER-49). A product outside the phase and not active keeps its gates.
+#[test]
+fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_gates() {
+    let reg = register();
+    let demos: Vec<Target> = ["shell-demo", "workbench-demo"].iter().map(|a| target(a, true).1).collect();
+    let nothing = required(&[]);
+    let by_construction = landing_tested(&nothing, &nothing, &reg);
+    assert!(
+        !gates_on(&demos, &by_construction, false, false),
+        "no counting run yet: the demos still go bundles-only"
+    );
+    assert!(
+        no_gates_refused(&demos, &nothing, &by_construction).is_empty(),
+        "--no-gates allows the demos"
+    );
+    let dyno = vec![target("dyno", true).1];
+    assert!(
+        gates_on(&dyno, &by_construction, false, false),
+        "an inactive product keeps its gates"
+    );
+    assert_eq!(no_gates_refused(&dyno, &nothing, &by_construction), vec!["dyno".to_string()]);
+    assert!(
+        !gates_on(&dyno, &landing_tested(&nothing, &required(&["dyno"]), &reg), false, false),
+        "an active app is tested by construction"
+    );
+    assert!(
+        !gates_on(&dyno, &landing_tested(&required(&["dyno"]), &nothing, &reg), false, false),
+        "an app the counting run tested (decision 382) stays gates-off"
+    );
+    // Without a phase nothing is a demo by construction.
+    let mut no_phase = reg.clone();
+    no_phase.phase = None;
+    assert!(gates_on(&demos, &landing_tested(&nothing, &nothing, &no_phase), false, false));
+}
+
+/// Decision 509 keeps ER-49: the bundles-only demo record lands only with the counting run green on the same commit and testing the
+/// demo. Either side red refuses; either missing is not held.
+#[test]
+fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record() {
+    use crate::pre_push::train_split::{Ci, Landing, SlowState, landing_with};
+    use record::Rule54State as S;
+    let reg = register();
+    let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
+    let off = |v: Verdict| {
+        let mut r = row("shell-demo", v);
+        r.gates = false;
+        r
+    };
+    let state = |rows: &[Row], tested: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        if !rows.is_empty() {
+            record::finish(dir.path(), TIP, rows).unwrap();
+        }
+        let h = History {
+            tested: required(tested),
+            ..no_history()
+        };
+        landing_state_with(dir.path(), TIP, &release, plan(), &h)
+    };
+    let green = state(&[off(Verdict::Green)], &["shell-demo"]);
+    assert_eq!(green, S::Green);
+    assert_eq!(landing_with(&Ci::Green, &SlowState::Green, &green), Landing::Landable);
+    // CI red, rule 54 green: refused.
+    assert!(matches!(
+        landing_with(&Ci::Red("x".into()), &SlowState::Green, &green),
+        Landing::Refused(_)
+    ));
+    // CI still running (no tested set yet): not held, never a pass.
+    let running = state(&[off(Verdict::Green)], &[]);
+    assert!(matches!(
+        landing_with(&Ci::NotMeasured("running".into()), &SlowState::Green, &running),
+        Landing::NotHeld(_)
+    ));
+    // CI green but its scope did not test the demo: the gates-off record is not held.
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &running), Landing::NotHeld(w) if w.contains("gates off")));
+    // Rule 54 red: refused even with CI green.
+    let red = state(
+        &[off(Verdict::Red {
+            job: "bundle (macos-latest)".into(),
+            error: "x".into(),
+        })],
+        &["shell-demo"],
+    );
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &red), Landing::Refused(w) if w.contains("rule 54")));
+    // Rule 54 missing: not held.
+    let missing = state(&[], &["shell-demo"]);
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &missing), Landing::NotHeld(_)));
 }
 
 // ---- rule 54 for a member (decision 281) ----

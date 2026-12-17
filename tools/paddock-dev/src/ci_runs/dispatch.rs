@@ -270,7 +270,13 @@ impl BusyProbe<'_, '_> {
         let own_train = self.own_train.clone();
         self.joined.clear();
         for run in runs.iter().filter(|r| older_than.is_none_or(|own| r.id < own)) {
-            if own_train.is_some() && train_identity(run) == own_train && run.workflow() != self.own_workflow {
+            let theirs = train_identity(run);
+            let same = theirs == own_train
+                || own_train
+                    .as_ref()
+                    .zip(theirs.as_ref())
+                    .is_some_and(|(o, t)| train_and_its_rule54(o, t));
+            if own_train.is_some() && same && run.workflow() != self.own_workflow {
                 self.joined.push(format!("{} ({})", run.id, run.workflow()));
                 continue;
             }
@@ -784,6 +790,35 @@ pub fn train_identity(r: &RunInfo) -> Option<(String, String)> {
 
 /// The branch prefix of `./dev ci rule54`'s throwaway refs (`throwaway/rule54-<train>-<tip>-<apps>`, [`super::rule54::throwaway_ref`]).
 pub const RULE54_PREFIX: &str = "throwaway/rule54-";
+
+/// The train name (slug, `train/` stripped) and the 9-character tip a rule-54 throwaway ref was made for ([`super::rule54::throwaway_ref`]:
+/// `throwaway/rule54-<train>-<tip9>-<apps>`). `None` for any other ref or a name with no 9-hex tip segment. The last such segment is the
+/// tip: an app name holds no 9 hex digits.
+pub fn rule54_train_of(git_ref: &str) -> Option<(String, String)> {
+    let rest = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref).strip_prefix(RULE54_PREFIX)?;
+    let parts: Vec<&str> = rest.split('-').collect();
+    let at = (1..parts.len().saturating_sub(1))
+        .rev()
+        .find(|&i| parts[i].len() == 9 && parts[i].bytes().all(|b| b.is_ascii_hexdigit()))?;
+    Some((parts[..at].join("-"), parts[at].to_string()))
+}
+
+/// Whether two run identities ([`train_identity`]) are a train at its tip and that tip's rule-54 throwaway (user decision 509: the demos'
+/// bundles-only rule 54 runs beside the train's `ci.yml` run on the same commit, one reservation). Either order.
+pub fn train_and_its_rule54(a: &(String, String), b: &(String, String)) -> bool {
+    let paired = |train: &(String, String), thr: &(String, String)| {
+        let Some(name) = train.0.strip_prefix("train/") else { return false };
+        let Some((slug, tip9)) = rule54_train_of(&thr.0) else {
+            return false;
+        };
+        let own_slug: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
+            .collect();
+        own_slug.trim_matches('-') == slug && train.1.len() >= 9 && train.1[..9].eq_ignore_ascii_case(&tip9)
+    };
+    paired(a, b) || paired(b, a)
+}
 
 /// Whether a ref's runs share one reservation of the runners: a train's (`train/...`) or a rule-54 throwaway's. Only this sharing is
 /// widened; everything else that asks [`is_train`] (yielding to trains, the waiter cap, the train guards) is unchanged.
@@ -2057,6 +2092,51 @@ mod tests {
             !is_train(own),
             "a throwaway is not a train: it still yields to trains and takes no train guard"
         );
+    }
+
+    /// User decision 509: the demos' rule 54 builds bundles only and runs beside the train's `ci.yml` run on the same commit, so a dispatch
+    /// on the throwaway of a train tip does not wait for that train's `ci.yml` run at that tip, and the train's own dispatch does not wait
+    /// for its throwaway's runs. Another tip of the train, another train or a throwaway of another tip still holds it up.
+    #[test]
+    fn a_rule54_throwaway_and_its_trains_run_at_the_same_tip_share_one_reservation() {
+        let tip = "abc123456def";
+        let own = "throwaway/rule54-2026-12-17-bv-abc123456-shell-demo_workbench-demo";
+        let jobs_mac = || vec![jobs(&[("paddock-dev (macos-latest)", "macos-latest", "in_progress")])];
+        let page = |sibling_ref: &str, sha: &str| runs_full(&[(8372, "mac2.yml", sibling_ref, "workflow_dispatch", sha)]);
+        // The throwaway's dispatch beside the train's ci.yml run at the tip.
+        let mut http = Script::new(vec![
+            page("refs/heads/train/2026-12-17-bv", tip),
+            page("refs/heads/train/2026-12-17-bv", tip),
+        ]);
+        http.branch_sha = "fff000111".into();
+        http.jobs = vec![(8372, jobs_mac().into())];
+        let (r, log) = go_ref(&mut http, "mac.yml", own);
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        // And the other way: the train's dispatch beside its throwaway's release run.
+        let thr = |sha: &str| runs_full(&[(8373, "mac2.yml", &format!("refs/heads/{own}"), "workflow_dispatch", sha)]);
+        let mut http = Script::new(vec![thr("fff000111"), thr("fff000111")]);
+        http.branch_sha = tip.into();
+        http.jobs = vec![(8373, vec![jobs(&[("bundle (macos-latest)", "macos-latest", "in_progress")])].into())];
+        let (r, log) = go_ref(&mut http, "mac.yml", "train/2026-12-17-bv");
+        assert_eq!(r.unwrap(), Dispatched::Yes { waited: Duration::ZERO }, "{log}");
+        // Controls: the train at another tip, another train at the same tip, a throwaway of another tip: all wait.
+        for (sibling_ref, sha) in [
+            ("refs/heads/train/2026-12-17-bv", "bbb999888777"),
+            ("refs/heads/train/2026-12-17-bw", tip),
+            ("refs/heads/throwaway/rule54-2026-12-17-bv-def456789-shell-demo", "fff000111"),
+        ] {
+            let mut http = Script::new(vec![page(sibling_ref, sha), page(sibling_ref, sha)]);
+            http.branch_sha = "fff000111".into();
+            http.jobs = vec![(8372, jobs_mac().into())];
+            let (r, log) = go_ref(&mut http, "mac.yml", own);
+            assert!(matches!(r.unwrap(), Dispatched::StillBusy { .. }), "{sibling_ref} {sha}: {log}");
+        }
+        assert_eq!(
+            rule54_train_of("refs/heads/throwaway/rule54-2026-12-17-bv-abc123456-shell-demo_workbench-demo"),
+            Some(("2026-12-17-bv".to_string(), "abc123456".to_string()))
+        );
+        assert_eq!(rule54_train_of("throwaway/rule54-nohex-shell-demo"), None);
+        assert_eq!(rule54_train_of("train/x"), None);
     }
 
     #[test]
