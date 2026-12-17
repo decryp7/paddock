@@ -961,6 +961,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
@@ -968,6 +969,123 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
     );
+}
+
+/// Train bu's `ci.yml` run (10475) and the two release runs of its rule 54 throwaway (10478, 10479), recorded after they finished. They
+/// ran one after the other: the last Windows job of 10475 ended at 01:11:20Z and the first rule 54 run was created at 01:11:32Z.
+const RESERVATION_SHAPE: &str = "rule54-beside-train";
+const BU_TRAIN: &str = "train/2026-12-17-bu";
+const BU_TIP: &str = "397be9cfa925bbedeaac15695e28f9aeada25e9a";
+const BU_THROWAWAY: &str = "throwaway/rule54-2026-12-17-bu-397be9cfa-shell-demo_workbench-demo";
+const BU_THROWAWAY_HEAD: &str = "c6d5523d36acfbd8da772e7004cd26c0eea7a560";
+
+/// The recorded server as it stood at `at`, from the recording's own timestamps: a run created later is not listed yet, and a job is
+/// queued, running or completed by when it started and ended. Run 10475 is read as its first attempt, the one that held the runners.
+/// `branch` has the head `head`. Returns the unfinished runs too, so a test can show the moment really holds them.
+fn server_at(at: &str, branch: &str, head: &str) -> (Fake, Vec<u64>) {
+    let when = |v: &Value, k: &str| super::time::ts(v[k].as_str().unwrap_or_default()).unwrap_or(0.0);
+    let now = super::time::ts(at).unwrap();
+    let api = "https://gitea.invalid/api/v1/repos/example/paddock";
+    let mut f = Fake::from_dir(&dir_of(RESERVATION_SHAPE), "example/paddock");
+    let (mut listed, mut unfinished) = (Vec::new(), Vec::new());
+    for mut run in f.take_runs().into_iter().filter(|r| when(r, "created_at") <= now) {
+        let id = run["id"].as_u64().unwrap();
+        let file = if id == 10475 {
+            "attempt-10475-1.json".to_string()
+        } else {
+            format!("jobs-{id}.json")
+        };
+        let mut jobs: Value = serde_json::from_slice(&std::fs::read(dir_of(RESERVATION_SHAPE).join(file)).unwrap()).unwrap();
+        let mut open = false;
+        for job in jobs["jobs"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|j| j["conclusion"] != "skipped")
+        {
+            if when(job, "completed_at") > now {
+                job["status"] = json!(if when(job, "started_at") <= now { "in_progress" } else { "queued" });
+                job["conclusion"] = json!("");
+                open = true;
+            }
+        }
+        if open {
+            run["status"] = json!("in_progress");
+            run["conclusion"] = json!("");
+            unfinished.push(id);
+        }
+        f.json(&format!("{api}/actions/runs/{id}/jobs?limit=50&page=1"), jobs);
+        listed.push(run);
+    }
+    f.set_runs(listed);
+    f.json(&format!("{api}/branches/{branch}"), json!({"commit": {"id": head}}));
+    (f, unfinished)
+}
+
+/// `ci dispatch` of the repository's own `workflow` on `git_ref` against `f`, with a clock that only moves when it sleeps.
+fn dispatch_on(f: &mut Fake, workflow: &str, git_ref: &str) -> (super::dispatch::Dispatched, String) {
+    struct Steps(std::time::Duration);
+    impl crate::wait::Clock for Steps {
+        fn elapsed(&self) -> std::time::Duration {
+            self.0
+        }
+        fn sleep(&mut self, d: std::time::Duration) {
+            self.0 += d;
+        }
+    }
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/workflows");
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).ok();
+    let req = super::dispatch::parse_request(workflow, git_ref, &[], "10m", Some("15s")).unwrap();
+    let target = super::dispatch::Target {
+        server: "https://gitea.invalid",
+        repo: "example/paddock",
+        token: "t",
+    };
+    let mut log = Vec::new();
+    #[expect(clippy::disallowed_methods, reason = "the replay of the raw dispatch itself")]
+    let r = super::dispatch::run(f, &target, &req, &read, &mut Steps(std::time::Duration::ZERO), &mut log, None);
+    let log = String::from_utf8(log).unwrap();
+    (r.unwrap_or_else(|e| panic!("{e}: {log}")), log)
+}
+
+/// User decision 509 on train bu's real runs: at 01:06Z its `ci.yml` run still had Windows jobs, and the dispatch of its rule 54 release
+/// run goes at once, where the recorded one waited until they ended. The throwaway of another tip of that train still waits for them.
+#[test]
+fn a_recorded_trains_rule54_is_dispatched_beside_its_ci_run_and_another_tips_is_not() {
+    use super::dispatch::Dispatched;
+    let at = "2026-12-17T01:06:00Z";
+    let (mut f, unfinished) = server_at(at, BU_THROWAWAY, BU_THROWAWAY_HEAD);
+    assert_eq!(unfinished, [10475], "the moment holds the train's run and no rule 54 run yet");
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", BU_THROWAWAY);
+    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{r:?}: {log}");
+    assert_eq!(f.posted().len(), 1, "one dispatch was sent");
+    let other = BU_THROWAWAY.replace("397be9cfa", "8a44698a7");
+    let (mut f, _) = server_at(at, &other, BU_THROWAWAY_HEAD);
+    let (r, log) = dispatch_on(&mut f, "shell-demo-release.yml", &other);
+    assert!(
+        matches!(&r, Dispatched::StillBusy { last } if last.contains("10475")),
+        "another tip waits for the train's run: {r:?}: {log}"
+    );
+    assert!(f.posted().is_empty(), "and sends nothing");
+}
+
+/// The other order on the same runs: at 01:26:30Z both release runs had bundle jobs on the Mac and Windows runners. A dispatch of the
+/// train at their tip does not wait for them; the same train at another head does.
+#[test]
+fn a_recorded_train_is_dispatched_beside_its_own_rule54_runs_and_at_another_head_it_waits() {
+    use super::dispatch::Dispatched;
+    let at = "2026-12-17T01:26:30Z";
+    let (mut f, unfinished) = server_at(at, BU_TRAIN, BU_TIP);
+    assert!(unfinished.contains(&10478) && unfinished.contains(&10479), "{unfinished:?}");
+    let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
+    assert!(matches!(r, Dispatched::Yes { waited } if waited.is_zero()), "{r:?}: {log}");
+    let (mut f, _) = server_at(at, BU_TRAIN, BU_THROWAWAY_HEAD);
+    let (r, log) = dispatch_on(&mut f, "ci.yml", BU_TRAIN);
+    assert!(
+        matches!(&r, Dispatched::StillBusy { last } if last.contains("10478") || last.contains("10479")),
+        "a moved train waits for the old tip's rule 54: {r:?}: {log}"
+    );
+    assert!(f.posted().is_empty());
 }
 
 /// The artifact list of a run whose browser legs kept their results (user decision 389): `ci trace` reads it through the one client. The

@@ -1110,8 +1110,8 @@ pub struct Rule54Args {
     #[arg(long)]
     all: bool,
     /// Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one,
-    /// a phase app (the demos, decision 509) or one the landing run switched on (decision 382); otherwise it is refused). Default: gates
-    /// off for those apps, at once and beside the counting run (decision 509), on for the others.
+    /// a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for
+    /// the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too.
     #[arg(long, conflicts_with = "gates")]
     no_gates: bool,
     /// Dispatch with the gates on although the counting `ci.yml` run of the tip tested every app (the default is gates off then, user
@@ -1197,12 +1197,12 @@ pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>, tested: &
         .collect()
 }
 
-/// The apps whose tests the counting `ci.yml` run of the tip runs or ran (user decision 509): the ones it `tested` (decision 382), the
-/// `active` ones and, while the register's phase is set, its apps (the demos, legs of every landing run). Their release runs go
-/// bundles-only and may start beside that run; `landing-held` still needs the run green with the app in its scope (ER-49), so a guess
-/// here can only leave a landing not held, never land one untested.
-pub fn landing_tested(tested: &BTreeSet<String>, active: &BTreeSet<String>, register: &Register) -> BTreeSet<String> {
-    let mut out: BTreeSet<String> = tested.union(active).cloned().collect();
+/// The apps whose release run goes bundles-only by default: the ones the tip's counting `ci.yml` run `tested` (decision 382) and, while
+/// the register's phase is set, its apps (the demos, legs of every landing run), which may start beside that run (user decision 509). A
+/// product is not added for being active: it keeps its gates until that run has tested it. `landing-held` still needs the run green with
+/// the app in its scope (ER-49), so a demo it did not test leaves the landing not held, never landed untested.
+pub fn landing_tested(tested: &BTreeSet<String>, register: &Register) -> BTreeSet<String> {
+    let mut out = tested.clone();
     if let Some(p) = &register.phase {
         out.extend(p.apps.iter().cloned());
     }
@@ -1307,8 +1307,8 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
             .map(|run| super::tested_apps(super::SERVER, crate::ci_server::REPO, "ci.yml", run))
             .unwrap_or_default()
     };
-    // Decision 509: the apps the counting run tests by construction go bundles-only without waiting for it.
-    let tested = landing_tested(&tested, &active, &register);
+    // Decision 509: the demos go bundles-only without waiting for the counting run.
+    let tested = landing_tested(&tested, &register);
     if a.no_gates {
         let inactive = no_gates_refused(&targets, &active, &tested);
         if !inactive.is_empty() {

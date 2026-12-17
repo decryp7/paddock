@@ -1106,6 +1106,50 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
 }
 
+/// User decision 509 through the command itself, at a real commit whose active-apps file names dyno: the demo is planned with its gates
+/// off and the active product with its gates on (no counting run exists for this commit).
+#[test]
+fn at_a_tip_with_an_active_product_the_command_turns_only_the_demos_gates_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
+    for file in [
+        "apps/dyno/paddock.ci.json",
+        "apps/shell-demo/paddock.ci.json",
+        ".gitea/workflows/dyno-release.yml",
+        ".gitea/workflows/shell-demo-release.yml",
+        "docs/ci-rule54.toml",
+    ] {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(repo_root().join(file), work.join(file)).unwrap();
+    }
+    let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
+    std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
+    git_in(&work, &["add", "-A"]);
+    git_in(&work, &["commit", "-q", "-m", "dyno is active"]);
+    let plan = |app: &str| {
+        let args = [
+            "ci",
+            "rule54",
+            "--root",
+            work.to_str().unwrap(),
+            "--train",
+            "HEAD",
+            "--apps",
+            app,
+            "--dry-run",
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::run(&args.map(String::from), &mut out, &mut err);
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        String::from_utf8(out).unwrap()
+    };
+    let demo = plan("shell-demo");
+    assert!(demo.contains("shell-demo-release.yml gates=false"), "{demo}");
+    let product = plan("dyno");
+    assert!(product.contains("dyno-release.yml gates=true"), "{product}");
+}
+
 /// Run 9840: Debrief was dispatched with no inputs, its plan never set `full`, and every bundle job skipped. A declared `bundles` input
 /// is always sent as true (the installers are what rule 54 measures); `gates` only where declared.
 #[test]
@@ -1385,15 +1429,15 @@ fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
     assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
 }
 
-/// User decision 509: the demos' rule 54 runs beside the counting `ci.yml` run, so the gates default off for the apps that run tests by
-/// construction (active apps and the phase's demos) before the counting run has finished; the landing then needs that run green and its
-/// scope to show the app (ER-49). A product outside the phase and not active keeps its gates.
+/// User decision 509: only the demos (the phase's apps) default to gates off before the counting `ci.yml` run has finished; the landing
+/// then needs that run green and its scope to show the app (ER-49). A product keeps its gates, an active one too: being active is not
+/// enough, the counting run must have tested it (decision 382).
 #[test]
 fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_gates() {
     let reg = register();
     let demos: Vec<Target> = ["shell-demo", "workbench-demo"].iter().map(|a| target(a, true).1).collect();
     let nothing = required(&[]);
-    let by_construction = landing_tested(&nothing, &nothing, &reg);
+    let by_construction = landing_tested(&nothing, &reg);
     assert!(
         !gates_on(&demos, &by_construction, false, false),
         "no counting run yet: the demos still go bundles-only"
@@ -1405,21 +1449,22 @@ fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_
     let dyno = vec![target("dyno", true).1];
     assert!(
         gates_on(&dyno, &by_construction, false, false),
-        "an inactive product keeps its gates"
+        "a product keeps its gates until the counting run has tested it, active or not"
     );
     assert_eq!(no_gates_refused(&dyno, &nothing, &by_construction), vec!["dyno".to_string()]);
+    let active = required(&["dyno"]);
     assert!(
-        !gates_on(&dyno, &landing_tested(&nothing, &required(&["dyno"]), &reg), false, false),
-        "an active app is tested by construction"
+        no_gates_refused(&dyno, &active, &by_construction).is_empty(),
+        "an explicit --no-gates is still allowed for an active app"
     );
     assert!(
-        !gates_on(&dyno, &landing_tested(&required(&["dyno"]), &nothing, &reg), false, false),
+        !gates_on(&dyno, &landing_tested(&active, &reg), false, false),
         "an app the counting run tested (decision 382) stays gates-off"
     );
     // Without a phase nothing is a demo by construction.
     let mut no_phase = reg.clone();
     no_phase.phase = None;
-    assert!(gates_on(&demos, &landing_tested(&nothing, &nothing, &no_phase), false, false));
+    assert!(gates_on(&demos, &landing_tested(&nothing, &no_phase), false, false));
 }
 
 /// Decision 509 keeps ER-49: the bundles-only demo record lands only with the counting run green on the same commit and testing the

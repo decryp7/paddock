@@ -1039,7 +1039,7 @@ Options:
       --train <REF>      The train: a branch or ref whose tip is what is built (it must be on origin; the throwaway is made on top of it, and the record is keyed by that tip). A member branch does not run this (user decision 306): it runs one `ci.yml` trial with the apps it reaches switched on, `./dev merge sync-member`
       --apps <APPS>      Only these apps (comma separated), instead of the apps the planner says the train reaches
       --all              Every app that has a release workflow
-      --no-gates         Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit ran: an active one, or one the landing run switched on (decision 382); otherwise it is refused). Default: gates off for the apps the tip's counting run tested, on for the others
+      --no-gates         Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one, a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too
       --gates            Dispatch with the gates on although the counting `ci.yml` run of the tip tested every app (the default is gates off then, user decision 382)
       --max <DURATION>   The longest each wait takes (for a busy runner, and for each run to finish), for example 3h; default 3h. The wait always ends [default: 3h]
       --dry-run          Print the plan (apps, workflows, order, inputs, the throwaway ref) and dispatch nothing; pushes nothing

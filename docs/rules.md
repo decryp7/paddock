@@ -295,8 +295,8 @@ citation and sets the rule field of each check that names it (a check with an un
     before the merge; a P1 cancels the train's run and pulls the member, so a review never delays a green train. (2) The next
     train is assembled during the current train's CI: its integrator merges members on top of the running train's head, runs
     all local gates, and re-merges the running train's final head when it lands, so the next CI starts at once. (3) The
-    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for an app whose
-    tests the counting full `ci.yml` run of that exact commit runs, beside that run; landing needs both green (rule 54 (a3)).
+    train dispatches an app's release gate only when the plan marks it (rule 54 (a2)), and with `gates=false` for a demo
+    (beside the counting full `ci.yml` run of that commit) or an app that run has tested; landing needs both green (rule 54 (a3)).
     (4) A test that fails and then passes on its one retry (FLAKY) blocks the landing only when the train's change touches the test
     itself or the source it exercises (its feature or module: the files it drives, not any file of the same app package or crate;
     ER-12, user, 2026-11-19; decision 95, user, 2026-11-26: the reader judges it by the Cargo package of the test and the planner's Cargo graph,
@@ -401,10 +401,11 @@ citation and sets the rule field of each check that names it (a check with an un
     records the plan output in the landing report. The counting full `ci.yml` run always runs. This is also how rule 50's train
     sequence reads. *Why:* each unaffected release gate cost up to 34 minutes of the single Mac runner per train (train 12:
     runs 8164, 8165, 8167, 8169, about 77 minutes in total).
-    (a3) (user decision 509, 2026-12-17) An app whose tests the counting full `ci.yml` run of the exact commit runs (an active app,
-    a demo while the phase of [docs/ci-rule54.toml](ci-rule54.toml) names it, or an app that run tested, (a4)) gets its release
-    gate with `gates=false`: it builds and checks the installers, which is what rule 54 needs, and does not rerun the tests
-    `ci.yml` runs on that sha. It is dispatched **beside** the counting run, not after it: the dispatcher counts a train's run at
+    (a3) (user decision 509, 2026-12-17) A demo, while the phase of [docs/ci-rule54.toml](ci-rule54.toml) names it, gets its release
+    gate with `gates=false`, and so does any app the counting full `ci.yml` run of the exact commit has tested (a4): it builds and
+    checks the installers, which is what rule 54 needs, and does not rerun the tests `ci.yml` runs on that sha. Only the demos get
+    it before that run has finished; a product keeps `gates=true` until then, an active one too. A demo's gate is dispatched
+    **beside** the counting run, `ci.yml` first and rule 54 second, because they share one runner reservation: the dispatcher counts a train's run at
     its tip and the runs of that tip's rule 54 throwaway as one reservation (`ci_runs::dispatch::rule54_train_of`), and
     `./dev ci landing-held` needs **both** on that exact commit (ER-49): the complete green `ci.yml` run, whose declared scope shows
     the app's legs ran (`verdict::apps_tested_by`), and the green or accepted rule 54 record; either red refuses, either missing or
