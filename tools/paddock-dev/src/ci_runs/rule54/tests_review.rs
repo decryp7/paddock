@@ -9,7 +9,6 @@ use crate::ci_runs::testutil::Fake;
 use crate::queue::real::GitTrain;
 use std::path::Path;
 
-
 // ---- 1. an accepted red is the nextest step's alone ----
 
 /// The act-gate test failing alone, in a job whose one failed step is its nextest step: accepted (decision 226).
@@ -359,8 +358,7 @@ fn a_green_run_is_green_only_when_the_gates_and_an_installer_show_in_its_passed_
             &read_with("success", &["bundle (macos-latest)"]),
             &real_target("shell-demo"),
             false,
-            &register(),
-            TODAY
+            &register()
         ),
         Verdict::Green
     );
