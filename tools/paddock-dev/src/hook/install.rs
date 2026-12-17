@@ -276,6 +276,11 @@ pub const APPEND_DRIVER: (&str, &str) = (crate::git::APPEND_DRIVER_KEY, "./dev m
 /// [`LESSONS_DRIVER`] is.
 pub const LISTS_DRIVER: (&str, &str) = ("merge.lists.driver", "./dev merge lists-driver %O %A %B %P");
 
+/// rerere (user decision 513): a recorded hand resolution is applied again, but `autoupdate=false` leaves it unstaged, so it still has to
+/// be looked at and `git add`ed; `merge member` stops on a conflict whatever rerere did and names the files it replayed
+/// ([`crate::merge_drivers::replayed_note`]). The cache is the clone's, shared by every worktree.
+pub const RERERE: [(&str, &str); 2] = [("rerere.enabled", "true"), ("rerere.autoupdate", "false")];
+
 /// Copies `exe` to the common git folder and writes the stamp beside it, and sets the one git configuration the repository needs,
 /// the merge driver of the lessons file ([`LESSONS_DRIVER`]; a union merge dropped a blank line four times, so a clone without the
 /// driver falls back to git's plain merge, which conflicts, never to a silent drop). Not written: a file of the checkout (the shim is
@@ -322,7 +327,7 @@ pub fn install(exec: &dyn Exec, root: &Path, exe: &Path, origin: &Origin) -> Res
     text.push('\n');
     place_bytes(text.as_bytes(), &stamp_path, false).map_err(|e| fail(&format!("{} could not be written", stamp_path.display()), e))?;
 
-    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER] {
+    for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
         exec.run("git", &["config", "--local", key, value], root, None)
             .map_err(|e| e.with_hint("Run ./dev hooks install inside a git repository whose configuration is writable."))?;
     }
@@ -565,7 +570,7 @@ mod tests {
         );
         assert_eq!(git(&f, &["status", "--porcelain", "--untracked-files=all"]), tracked_before);
         // The merge drivers (lessons and append) are the git settings written.
-        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER] {
+        for (key, value) in [LESSONS_DRIVER, APPEND_DRIVER, LISTS_DRIVER].into_iter().chain(RERERE) {
             assert_eq!(
                 f.exec
                     .run("git", &["config", "--local", "--get", key], &f.root, None)

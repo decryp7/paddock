@@ -183,6 +183,9 @@ pub struct MergeMaker<F> {
     pub how: MessageArg,
     /// Pass `--quiet`.
     pub quiet: bool,
+    /// The `-c` pairs of the merge drivers, put before `merge` ([`crate::merge_drivers::merge_prefix`]: checked, never the clone's own
+    /// configuration).
+    pub drivers: Vec<String>,
 }
 
 impl<F: FnMut(&[&str]) -> Result<Ran, String>> MergeMaker<F> {
@@ -231,7 +234,10 @@ impl<F: FnMut(&[&str]) -> Result<Ran, String>> Maker for MergeMaker<F> {
     fn make(&mut self, message: &str) -> Result<Made, String> {
         let before = self.head()?;
         let sha = self.member_sha.clone();
-        let ran = self.with_message(&["merge", "--no-ff"], message, &[&sha])?;
+        let drivers = self.drivers.clone();
+        let mut lead: Vec<&str> = drivers.iter().map(String::as_str).collect();
+        lead.extend(["merge", "--no-ff"]);
+        let ran = self.with_message(&lead, message, &[&sha])?;
         if !ran.ok {
             return Ok(Made::Refused(ran));
         }

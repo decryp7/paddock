@@ -47,8 +47,43 @@ const BUILDING: &str = "building-";
 /// # Panics
 /// When the folder cannot be made or renamed, or the template is bigger than [`MAX_TEMPLATE_BYTES`] (the test cannot run).
 #[allow(clippy::expect_used)]
-pub fn template(name: &str, recipe: &str, build: impl FnOnce(&Path, &Path)) -> PathBuf {
+pub fn template(name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
     template_in(&ambient().temp_dir.join(ROOT_NAME), name, recipe, build)
+}
+
+/// [`template`] for a builder that puts text from outside `recipe` into the repository: a file read at run time (docs/rules.md), a
+/// constant of another file, a parameter. The key covers `recipe` and the content of every one of `inputs`, so a changed input is a new
+/// template, never the old copy (the stale `docs/rules.md` of `append_merge`'s template made a ready-check red in four trains). A builder
+/// that uses such text and passes it nowhere here is the mistake this exists for: pass it. `build` is a plain function pointer, so a
+/// closure that captures a value does not compile: outside content reaches the builder only as `inputs` (its third argument). Not
+/// covered: a builder that reads a file by itself at run time, or calls a function that does.
+///
+/// Doctests are off in this repository, so the refusal is shown as text; the compiler is the control (a capturing closure fails with
+/// "expected fn pointer, found closure"):
+///
+/// ```text
+/// let text = String::from("outside");
+/// paddock_testkit::git_fixture::template_with("x", "r", &[], |dir, _, _| {
+///     std::fs::write(dir.join("f"), &text).unwrap(); // captures `text`
+/// });
+/// ```
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_with(
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
+    build: fn(&Path, &Path, &[&str]),
+) -> PathBuf {
+    template_in_with(
+        &ambient().temp_dir.join(ROOT_NAME),
+        name,
+        recipe,
+        inputs,
+        build,
+    )
 }
 
 /// [`template`] under `root` (the kit's own tests give it a folder of their own).
@@ -56,14 +91,43 @@ pub fn template(name: &str, recipe: &str, build: impl FnOnce(&Path, &Path)) -> P
 /// # Panics
 /// As [`template`].
 #[allow(clippy::expect_used)]
-pub fn template_in(
+pub fn template_in(root: &Path, name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
+    keyed(root, name, recipe, &[], |scratch, ready| {
+        build(scratch, ready)
+    })
+}
+
+/// [`template_with`] under `root`.
+///
+/// # Panics
+/// As [`template`].
+#[allow(clippy::expect_used)]
+pub fn template_in_with(
     root: &Path,
     name: &str,
     recipe: &str,
+    inputs: &[&str],
+    build: fn(&Path, &Path, &[&str]),
+) -> PathBuf {
+    keyed(root, name, recipe, inputs, |scratch, ready| {
+        build(scratch, ready, inputs)
+    })
+}
+
+fn keyed(
+    root: &Path,
+    name: &str,
+    recipe: &str,
+    inputs: &[&str],
     build: impl FnOnce(&Path, &Path),
 ) -> PathBuf {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     recipe.hash(&mut h);
+    // Each input's length first, so ["ab", "c"] and ["a", "bc"] are two keys.
+    for input in inputs {
+        input.len().hash(&mut h);
+        input.hash(&mut h);
+    }
     let dir_name = format!("{name}-{:016x}", h.finish());
     let ready = root.join(&dir_name);
     if ready.join(READY).is_file() {
@@ -205,7 +269,6 @@ pub fn copy_tree(from: &Path, to: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     /// ER-61: every repository of a template, a working tree and a bare one, checks out with LF; read back through git's own parser.
     #[test]
@@ -238,6 +301,38 @@ mod tests {
         }
     }
 
+    /// An input the recipe does not show: the old copy is reused with `template` (the bug), a changed input is a new template with
+    /// `template_with`, and the same input reuses its template.
+    #[test]
+    fn a_changed_input_is_a_new_template_and_the_same_input_reuses_it() {
+        let root = crate::tempdir();
+        let read = |t: &Path| std::fs::read_to_string(t.join("f")).expect("read");
+        // The control: text that is outside the key (here a different builder, as a file read at run time would be) gives the
+        // first template back.
+        let old = template_in(root.path(), "stale", "recipe", |s, _| {
+            std::fs::write(s.join("f"), "old").expect("write")
+        });
+        let reused = template_in(root.path(), "stale", "recipe", |s, _| {
+            std::fs::write(s.join("f"), "new").expect("write")
+        });
+        assert_eq!((read(&reused), reused == old), ("old".to_string(), true));
+        // With the text as an input the key changes.
+        let write =
+            |s: &Path, _: &Path, i: &[&str]| std::fs::write(s.join("f"), i[0]).expect("write");
+        let a = template_in_with(root.path(), "keyed", "recipe", &["old"], write);
+        let b = template_in_with(root.path(), "keyed", "recipe", &["new"], write);
+        assert_ne!(a, b);
+        assert_eq!(read(&b), "new");
+        let again = template_in_with(root.path(), "keyed", "recipe", &["new"], |_, _, _| {
+            panic!("rebuilt")
+        });
+        assert_eq!(again, b);
+        // Splits of the same bytes are different inputs.
+        let ab = template_in_with(root.path(), "split", "r", &["ab", "c"], write);
+        let a_bc = template_in_with(root.path(), "split", "r", &["a", "bc"], write);
+        assert_ne!(ab, a_bc);
+    }
+
     #[test]
     fn lf_only_writes_the_settings_once() {
         let dir = crate::tempdir();
@@ -253,14 +348,11 @@ mod tests {
     #[test]
     fn a_template_is_built_once_and_a_second_call_reuses_it() {
         let root = crate::tempdir();
-        let built = Cell::new(0);
-        let make = |scratch: &Path, _: &Path| {
-            built.set(built.get() + 1);
+        let a = template_in(root.path(), "t", "recipe", |scratch, _| {
             std::fs::write(scratch.join("f.txt"), "x").unwrap();
-        };
-        let a = template_in(root.path(), "t", "recipe", make);
+        });
         let b = template_in(root.path(), "t", "recipe", |_, _| panic!("built twice"));
-        assert_eq!((built.get(), &a), (1, &b));
+        assert_eq!(a, b);
         assert!(a.join("f.txt").is_file() && a.join(READY).is_file());
     }
 
@@ -287,11 +379,14 @@ mod tests {
     #[test]
     fn the_builder_is_given_the_final_folder_and_the_scratch_folder_is_gone_after() {
         let root = crate::tempdir();
-        let seen = Cell::new(false);
         let ready = template_in(root.path(), "t", "r", |scratch, ready| {
-            seen.set(ready.starts_with(root.path()) && scratch != ready);
+            assert_ne!(scratch, ready);
+            std::fs::write(scratch.join("final"), ready.to_string_lossy().as_bytes()).unwrap();
         });
-        assert!(seen.get());
+        assert_eq!(
+            std::fs::read_to_string(ready.join("final")).unwrap(),
+            ready.to_string_lossy()
+        );
         let left: Vec<_> = std::fs::read_dir(root.path())
             .unwrap()
             .flatten()

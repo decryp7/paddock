@@ -793,8 +793,10 @@ impl Train for GitTrain {
             // The message, the branch's own answers and the check are the one entry's (decision 337).
             let merge_check = self.merge_check;
             let root = self.root.clone();
+            let drivers = crate::merge_drivers::merge_prefix(&root, crate::git::driver_exe().as_deref())?;
             let merged_now = {
                 let mut maker = MergeMaker {
+                    drivers,
                     git: |args: &[&str]| {
                         self.git(args).map(|(ok, out)| Ran {
                             ok,

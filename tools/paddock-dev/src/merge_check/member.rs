@@ -177,7 +177,10 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
         known: reverted.clone(),
         extra: Vec::new(),
     };
+    let drivers = crate::merge_drivers::merge_prefix(&root, crate::git::driver_exe().as_deref())
+        .map_err(|e| step(e, "nothing was merged; add the driver to merge_drivers::DRIVERS"))?;
     let mut maker = MergeMaker {
+        drivers,
         git: |args: &[&str]| {
             let mut cmd = crate::git_env::git();
             cmd.arg("-C").arg(&root).args(args);
@@ -229,8 +232,9 @@ pub fn command_with(root: Option<&Path>, member: &str, opts: &Options, rows: &dy
                     format!(
                         "::error::merge member: {} conflicts with {train}; the merge is in progress and its message is prepared (subject and trailers, in .git/MERGE_MSG). \
 Next step: resolve the conflicts yourself, `git add` the files, `git commit` (the prepared message is used; add `Reverted:` lines to the trailer block if the check asks for them), \
-then run `./dev merge check HEAD`; or `git merge --abort`.\n{}",
+then run `./dev merge check HEAD`; or `git merge --abort`.{}\n{}",
                         who.branch,
+                        crate::merge_drivers::replayed_note(&format!("{}\n{}", ran.out, ran.err)),
                         ran.out.trim_end()
                     ),
                 ));
