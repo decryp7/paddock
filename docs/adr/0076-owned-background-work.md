@@ -12,6 +12,7 @@
 - Rule: **rule 74**, assigned on acceptance (2026-11-09). `docs/rules.md` on `origin/main` ends at rule 71; the open
   rule branches use 56–59, 65 and 66; family ADR 0057's branch claims 72 and ADR 0073 took 73 (`a467cdd2e`); ADRs 0071,
   0072, 0074 and 0075, accepted the same day, assign none. WP-10 adds the text (D9) to `docs/rules.md`.
+- Amendment 2026-12-16 (user decisions 431, 432, 435, 436, 438, 447): the foundation phase builds demo apps per train and the product apps nightly: [amendments/rule-54-foundation-phase-2026-12-16.md](amendments/rule-54-foundation-phase-2026-12-16.md).
 - Date: 2026-11-09
 - Related: ER-21 / rule 40 (recurring bugs mean a missing design rule), ER-22 / rules 42, 43 and 55 (share first, shared
   behaviour tested once, one implementation per mechanism), ER-14 / rule 7 (no processes left behind), ER-12 / rule 5 (no

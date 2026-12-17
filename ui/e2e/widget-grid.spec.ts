@@ -1,4 +1,5 @@
 import { expect, test } from './test';
+import { SHOT } from './shot-tag';
 import { startFrameCost, stopFrameCost, type Locator, type Page, axeViolations } from '@decryp7/paddock-e2e';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -55,8 +56,8 @@ for (const theme of THEMES) {
     for (const scale of [1, 2]) {
       test.describe(`${scale}x`, () => {
         test.use({ deviceScaleFactor: scale });
-        test(`Widget grid: review screenshots (${theme}, ${scale}x)`, async ({ page }) => {
-          test.skip(!SHOTS, 'set WIDGET_GRID_SHOTS to a folder');
+        test(`Widget grid: review screenshots (${theme}, ${scale}x)`, { tag: SHOT }, async ({ page }) => {
+          if (!SHOTS) throw new Error('set WIDGET_GRID_SHOTS to a folder (the capture project)');
           mkdirSync(SHOTS as string, { recursive: true });
           const shot = async (loc: Locator, name: string) => {
             await animationsDone(page);

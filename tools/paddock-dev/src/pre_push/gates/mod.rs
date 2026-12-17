@@ -21,6 +21,7 @@ mod registrations;
 mod rule54;
 mod tests_rows;
 mod text_audits;
+mod whole_tree;
 
 use active_apps::active_apps_row;
 use audits::member_audits;
@@ -43,6 +44,7 @@ pub use tests_rows::test_cache_command;
 pub use tests_rows::with_filter;
 use tests_rows::{member_tests, overlap_tests, tests_gate};
 use text_audits::text_audits;
+pub use whole_tree::{COST_CLASS_WORKSPACES, WHOLE_TREE_INPUTS};
 
 use super::skip::{self, NotHere, NotReachedWhat, ReachProof, SkipReason, Untouched};
 use serde_json::Value;
@@ -220,6 +222,9 @@ pub struct Facts {
     pub priority: crate::priority::Priority,
     /// What rule 54 says of the pushed branch (user decision 340): read only for a developer's push.
     pub rule54: Rule54Fact,
+    /// The declared inputs of `docs/repo-graph.toml`, read through [`crate::repo_inputs`] (ER-42), or why they cannot be: the inputs that
+    /// bring the whole-tree test classes back into a developer's push ([`whole_tree::reaches_whole_tree`]).
+    pub repo_inputs: Result<paddock_repo_graph::model::inputs::Inputs, String>,
 }
 
 /// The `rule54` row's input: the apps the pushed branch reaches through a shared crate or an inactive app and whether a green apps-on trial

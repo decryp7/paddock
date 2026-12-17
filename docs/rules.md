@@ -418,6 +418,13 @@ citation and sets the rule field of each check that names it (a check with an un
     tested, and `--gates` forces them on. WebKit legs run only in the nightly, on a tag and on a manual `ci.yml` run with `webkit`: a release
     workflow's manual dispatch (a rule 54 run) no longer asks for it (`dyno-`, `pitwall-` and `spotter-release.yml` had `webkit: dispatch`), so it
     builds installers and leaves the testing to the train's run (user decision 382, 2026-12-11).
+    (a5) **The foundation phase (user decisions 431 and 432, 2026-12-16).** While `phase = "foundation"` is set in
+    [docs/ci-rule54.toml](ci-rule54.toml) (the one switch; remove its keys to ask the full rule again), a train's and a member's rule 54 builds the demo
+    apps only (`shell-demo`, `workbench-demo`); the five product apps' release builds and gates run once a night on main, and a red one stops the line
+    (decision 410). **A product tag still needs a full rule 54 on its exact commit** (`./dev ci rule54 --apps <app>`). An inactive app's declared
+    security tests run in the push and member gates when a shared input they read changes (user decision 447; BUILT(leg) does not count as built;
+    it widens decision 270's text-audit mechanism). The ADRs that assumed a product release build per train or member are named in
+    [the amendment](adr/amendments/rule-54-foundation-phase-2026-12-16.md); what they decided is unchanged.
     (b) Partly enforced: the ci-actions test (added on fix/dyno-bundle-ui) checks that every release workflow whose app
     imports `@decryp7/paddock-ui` builds the UI.
     (c) Amendment of 2026-11-09 (ADR 0080 D13, accepted by the user): the release workflow dispatched for this rule
@@ -723,7 +730,7 @@ looks like a pass. `ci triage` read a skipped job as a pass (docs/lessons.md, 20
 name for a program is made by `paddock_env::program_file::place`** (user decision 283, 2026-12-06, in chat; ER-21, ER-22, ER-28).
 `place` copies on macOS (a clone on APFS: no bytes written, an inode of its own) and hard-links elsewhere, copying where a link cannot
 be made. A link of a file that is never run (a lock file, a test's data file) takes `// conformance: not-a-program — <why>`; C190
-(report-only) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
+(a gate, first green run FIRST_GREEN_RUN) finds a bare `hard_link` anywhere else. *Why:* syspolicyd scans a provenance-tagged program when it starts, and when the
 path it scans is gone it kills a process that shares the inode: two stand-ins died with signal 9 at their start on 2026-12-05, and a
 reproduction gave 14 kills in 26,000 starts with hard links and 0 with copies ([lessons.md](lessons.md#a-removed-hard-link-of-a-program-gets-its-siblings-killed-on-macos-2026-12-06-fixstand-in-sigkill-er-28-er-21-decision-282);
 <https://developer.apple.com/forums/thread/663456>). The same shape was in `./dev`'s holds, the paddock-shim install and a Debrief

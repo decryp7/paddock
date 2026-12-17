@@ -39,6 +39,7 @@
 //!   ([`debrief_test_setup`], user decision 245).
 //! - `load`: start, hold or stop for new agents, from the load, the free disk and the CI queue ([`load`], ER-24).
 //! - `places`: the machine's dev folders, derived from `paddock.worktreeRoot` for the scripts, `--pinned` for the VM guards ([`places`]).
+//! - `probe`: the diagnostics that read this machine for real, by name, never in CI ([`probe`]).
 //! - `ci triage <run>`: NEW, ALREADY FAILING ON MAIN or FLAKY for each failed test of a run ([`ci_runs::triage`]).
 //! - `worktree add|claim|reassign|release|drop|list|clean`: agent worktrees locked with an owner note and
 //!   bound to their agent ([`worktree`], ADR 0083).
@@ -127,6 +128,7 @@ pub mod pr;
 pub mod pre_push;
 pub mod prerequisites;
 pub mod priority;
+pub mod probe;
 pub mod process_env;
 pub mod queue;
 pub mod registers;

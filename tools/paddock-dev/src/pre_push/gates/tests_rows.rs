@@ -172,16 +172,24 @@ pub(super) fn member_tests(plan: &Value, change: &Change, facts: &Facts) -> Vec<
         return out;
     }
     for ws in &candidates {
-        out.push(dev_run(
+        // Decision 450: a developer's push leaves the whole-tree cost classes out unless the change reaches their inputs (never a pass:
+        // the row's notice names what it left out).
+        let narrowed = super::whole_tree::narrowed(ws, reached_filter(ws, facts), change, facts);
+        let (filter, note) = match &narrowed {
+            Some((f, n)) => (f.as_str(), Some(n.clone())),
+            None => (reached_filter(ws, facts), None),
+        };
+        let mut g = tests_gate(
+            format!("tests {ws}"),
+            ws,
             facts,
-            tests_gate(
-                format!("tests {ws}"),
-                ws,
-                facts,
-                reached_filter(ws, facts),
-                "fix the test it names (its failed tests and first panic are above), then re-run the member gate".into(),
-            ),
-        ));
+            filter,
+            "fix the test it names (its failed tests and first panic are above), then re-run the member gate".into(),
+        );
+        if let Some(n) = note {
+            super::whole_tree::mark(&mut g, n);
+        }
+        out.push(dev_run(facts, g));
     }
     out
 }

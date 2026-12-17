@@ -9,7 +9,7 @@ use serde_json::Value;
 /// per app workspace runs exactly those tests (`package(=p) & test(=t)`) on this host through the one tests builder ([`tests_gate`]). An
 /// active app's audits are left to its CI jobs and the `tests` row; a change that touches no read file skips the row with the reason.
 /// A missing nextest is not measured, never a pass. Blocking from the start: these are the app's own established tests, not a new check; the
-/// completeness of the declarations is C189's, which is report-only (ER-41). Cost measured in docs/benchmarks.md, "text-audits row".
+/// completeness of the declarations is C189's, a gate (ER-41). Cost measured in docs/benchmarks.md, "text-audits row".
 pub(super) fn text_audits(plan: &Value, facts: &Facts) -> Vec<Planned> {
     let mut by_ws: std::collections::BTreeMap<String, Vec<crate::text_audits::Reached>> = std::collections::BTreeMap::new();
     for hit in crate::text_audits::from_plan(plan) {

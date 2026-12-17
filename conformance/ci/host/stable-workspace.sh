@@ -21,6 +21,7 @@ kill_tree() {
   local p="$1" c
   if command -v pgrep >/dev/null 2>&1; then for c in $(pgrep -P "$p" 2>/dev/null || true); do kill_tree "$c"; done; fi
   if [ "$RUNNER_OS" = Windows ] && command -v taskkill >/dev/null 2>&1; then
+    # probe-quiet: a process that has already ended has no row in ps; taskkill is best effort and ends in || true
     taskkill //F //T //PID "$(ps -p "$p" 2>/dev/null | awk 'NR == 2 { print $4 }')" >/dev/null 2>&1 || true
   fi
   kill -9 "$p" 2>/dev/null || true
@@ -32,6 +33,7 @@ bounded() {
   echo "stable-workspace: $label ..."
   "$fn" > "$scratch/out" 2> "$scratch/err" &
   pid=$!
+  # probe-quiet: kill -0 only asks whether the process lives: its status is the whole answer
   while kill -0 "$pid" 2>/dev/null; do
     if [ $((SECONDS - start)) -ge "$limit" ]; then
       kill_tree "$pid"

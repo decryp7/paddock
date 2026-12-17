@@ -93,6 +93,7 @@ layout() {
 # is written to a temporary file and renamed over it.
 cachedir_tag() {
   local sig='Signature: 8a477f597d28d172789f06886806bc55' f="$1/CACHEDIR.TAG" tmp
+  # probe-quiet: a folder with no tag file is not a cache folder: the missing file is the answer
   [ "$(head -c "${#sig}" "$f" 2>/dev/null)" = "$sig" ] && return 0
   tmp="$f.tmp$$"
   printf '%s\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n' "$sig" > "$tmp" \
@@ -115,6 +116,7 @@ cmd_path() {
     old="${old//\{name\}/$name}"
     if [ "$old" != "$rel" ] && [ -d "$home/$old" ] && [ ! -L "$home/$old" ]; then
       mkdir -p "$(dirname "$home/$rel")"
+      # probe-quiet: an old folder name that does not exist needs no move: the status is the answer and the message prints only on a move
       mv "$home/$old" "$home/$rel" 2>/dev/null && echo "job-isolation: moved $old to $rel (kept folders are per slot now)" >&2
     fi
   fi
@@ -164,6 +166,7 @@ max_slots() {
 }
 
 # old <folder> <days>: true when the folder's time stamp is older than <days> days (path renews it on every use).
+# probe-quiet: a missing folder is not old: the empty find is the answer
 old() { [ -n "$(find "$1" -maxdepth 0 -mtime +"$2" 2>/dev/null)" ]; }
 
 # due <home> <n> [all]: the kept folders of slot s<n> (and, for s1, the old layout's) that a sweep removes now, one per line
@@ -235,15 +238,17 @@ sweep() {
 
 # free_gb <folder>: whole gigabytes free on the folder's disk (PADDOCK_DF replaces df in tests).
 free_gb() {
-  "${PADDOCK_DF:-df}" -Pk "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1048576) }'
+  "${PADDOCK_DF:-df}" -Pk "$1" | awk 'NR == 2 { print int($4 / 1048576) }'
 }
 
 cmd_owns() {
   local dir="${1:-}" only="${2:-}" home real rel s kind lay scope glob
   [ -n "$dir" ] && [ -d "$dir" ] && [ ! -L "$dir" ] || return 1
   if command -v cygpath >/dev/null 2>&1; then dir="$(cygpath -u "$dir")"; fi
+  # probe-quiet: a predicate: no slot of this job is the answer no
   s="$(slot 2>/dev/null)" || return 1
   home="$(ci_home)"
+  # probe-quiet: a predicate: a folder that cannot be entered is the answer no
   real="$(cd "$(dirname "$dir")" 2>/dev/null && pwd -P)/$(basename "$dir")" || return 1
   case "$real" in "$home"/*) rel="${real#"$home"/}" ;; *) return 1 ;; esac
   while read -r kind lay scope; do
@@ -297,6 +302,7 @@ cmd_pattern() {
     pat="$(fill "$pat" '{build}' "$(path_regex "$v")")"; scoped=1 ;;
   esac
   case "$pat" in *'{slot}'*)
+    # probe-quiet: a predicate: no slot of this job is the answer no
     v="$(slot 2>/dev/null)" || return 1
     slot_anchored "$pat" || return 1
     # A boundary after the slot: s1 must not match s12.
@@ -322,6 +328,7 @@ holder_matches() {
   for t in "$temp" "$(fill "$temp" / "$bs")"; do
     for h in "$home" "$(fill "$home" / "$bs")"; do
       line="$h/tools/paddock-dev/bin/0/paddock-dev ci slot hold --max 4 --owner $t --root $h --poll-ms 500 --max-hold-secs 12600"
+      # probe-quiet: a pattern that cannot be compiled matches nothing; the patterns are constants of this script
       if grep -Eq -- "$re" <<<"$line" 2>/dev/null; then return 0; fi
     done
   done
@@ -331,7 +338,7 @@ holder_matches() {
 # slot_anchored <pattern>: {slot} occurs once, ends the pattern, and comes right after a slot kept folder's name: the
 # layout's text before {name} (after a separator or at the start), a name, and a dash (e.g. [/\\]test-browser-spotter-{slot}).
 slot_anchored() {
-  local pat="$1" before kind lay scope stem
+  local pat="$1" before kind lay scope stem pre='*@(/|\])' nm='+([A-Za-z0-9._-])-'
   [[ "$pat" == *'{slot}' ]] || return 1
   before="${pat%'{slot}'}"
   [[ "$before" != *'{slot}'* ]] || return 1
@@ -340,7 +347,8 @@ slot_anchored() {
     [ "$scope" = slot ] || continue
     stem="${lay%%'{name}'*}"
     stem="${stem//\//[/\\\\]}"
-    if [[ "$before" == *@(/|\])"$stem"+([A-Za-z0-9._-])- ]] || [[ "$before" == "$stem"+([A-Za-z0-9._-])- ]]; then return 0; fi
+    # The extglob parts are held in variables (an unquoted expansion in a pattern is a pattern) and the test is a case: the bash reader of C191 does not parse them written inline.
+    case "$before" in $pre"$stem"$nm | "$stem"$nm) return 0 ;; esac
   done < <(tr -d '\r' < "$table")
   return 1
 }
@@ -387,7 +395,7 @@ volume_check() {
     err=$(ls -- "$d" 2>&1 >/dev/null) || volume_lost "cannot read $d" "${err##*: }"
     probe="$d/.paddock-volume-access.$$"
     err=$( (: >"$probe") 2>&1) || volume_lost "cannot write in $d" "${err##*: }"
-    rm -f -- "$probe" 2>/dev/null || volume_lost "cannot remove a file in $d" "rm failed"
+    err=$(rm -f -- "$probe" 2>&1) || volume_lost "cannot remove a file in $d" "${err##*: }"
   done
 }
 volume_lost() {
@@ -473,6 +481,7 @@ cmd_acquire() {
 # 2 when paddock-dev could not be asked (its own message is on stderr): that says nothing about the holder.
 held_by_us() {
   local home="$1" slot="$2" token="$3" status
+  # probe-quiet: a missing owner file is not the token: the status is the answer
   [ "$(sed -n 's/^token=//p' "$home/slots/$slot.owner" 2>/dev/null | sed -n 1p)" = "$token" ] || return 1
   status="$(dev_tool ci slot status --max "${slot#s}" --root "$(native "$home")")" || return 2
   [ "$(printf '%s\n' "$status" | awk -v s="$slot" '$1 == s { print $2 }')" = busy ]
@@ -506,7 +515,9 @@ cmd_status() {
   local home max n state owner pid
   home="$(ci_home)"; max="$(max_slots)"
   dev_tool ci slot status --max "$max" --root "$(native "$home")" | while read -r n state; do
+    # probe-quiet: a missing owner file lists no owner: the empty value is shown as such
     owner="$(sed -n 's/^owner=//p' "$home/slots/$n.owner" 2>/dev/null | sed -n 1p)" || owner=""
+    # probe-quiet: a missing owner file lists no pid: the empty value is shown as such
     pid="$(sed -n 's/^pid=//p' "$home/slots/$n.owner" 2>/dev/null | sed -n 1p)" || pid=""
     if [ "$state" = busy ]; then echo "  $n busy: job folder ${owner:-?} (holder pid ${pid:-?})"
     else echo "  $n free"; fi

@@ -1,13 +1,16 @@
 import { test } from './test';
+import { SHOT } from './shot-tag';
 import { mkdirSync } from 'node:fs';
 import { dialogWindowUrl, settleTransitions } from '@decryp7/paddock-e2e';
 
 // The map, the IP lists and the firewall page, light and dark, in their states, for the independent review (rule 22). Only on request:
-// `SCREENSHOTS=1 NETWORK_SHOTS_DIR=<dir> PW_PORT=<port> npx playwright test --project=screenshots e2e/screenshots-network.spec.ts`.
+// `SCREENSHOTS=1 NETWORK_SHOTS_DIR=<dir> PW_PORT=<port> npx playwright test --project=capture e2e/screenshots-network.spec.ts`.
 const OUT = process.env['NETWORK_SHOTS_DIR'] ?? '';
 
-test.describe('Dyno network screenshots', () => {
-  test.skip(!OUT, 'set NETWORK_SHOTS_DIR');
+test.describe('Dyno network screenshots', { tag: SHOT }, () => {
+  test.beforeEach(() => {
+    if (!OUT) throw new Error('set NETWORK_SHOTS_DIR to a folder (the capture project: npm run shots)');
+  });
   for (const scheme of ['light', 'dark'] as const) {
     test.describe(scheme, () => {
       test.use({ colorScheme: scheme });
