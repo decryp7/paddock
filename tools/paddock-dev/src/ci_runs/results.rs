@@ -15,7 +15,7 @@
 use super::client::Client;
 use super::job_record::slug;
 use super::logfind::{self, Findings};
-use crate::escape_ci::artifact::unzip_one;
+use crate::ci_runs::artifact::unzip_one;
 use serde_json::{Value, json};
 
 /// The artifact name's prefix.

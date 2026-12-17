@@ -18,10 +18,6 @@ use std::path::{Path, PathBuf};
 /// The workflow file of the nightly.
 pub const NIGHTLY: &str = "nightly.yml";
 
-/// The workflow file of the escape monitor (user decision 427): its own scheduled workflow, after the night's end. Its red job is read as
-/// one more red job of the nightly it follows, so the hold, the acknowledgements and the fix items need no second reader.
-pub const MONITOR: &str = "escape-monitor.yml";
-
 /// The file whose presence in a nightly's commit says the nightly ran with this rule in the tree.
 pub const RULE_FILE: &str = "tools/paddock-dev/src/ci_runs/nightly_hold.rs";
 
@@ -217,46 +213,13 @@ pub fn latest(client: &mut Client) -> Result<Option<Nightly>, String> {
                 }
                 continue;
             }
-            let mut nightly = of_run(client, r.id, &r.head_sha, &failed_jobs(&jobs))?;
-            add_monitor(client, &mut nightly)?;
-            return Ok(Some(nightly));
+            return Ok(Some(of_run(client, r.id, &r.head_sha, &failed_jobs(&jobs))?));
         }
         if n < 50 {
             break;
         }
     }
     Ok(None)
-}
-
-/// The run of the escape monitor that judged the nightly `nightly` (user decision 427): the newest finished run of [`MONITOR`] on main
-/// with a verdict whose id is above the nightly's (it starts after the night, and runs ids only grow), from `runs`, newest first. A
-/// cancelled or skipped monitor run measured nothing and is passed over.
-pub fn monitor_run_after(runs: &[super::client::RunInfo], nightly: u64) -> Option<&super::client::RunInfo> {
-    runs.iter()
-        .find(|r| r.workflow() == MONITOR && r.id > nightly && r.finished() && !matches!(r.conclusion.as_str(), "cancelled" | "skipped"))
-}
-
-/// Adds the red job of the monitor run that follows `nightly` (none when the monitor has not run since, or it is green): the hold
-/// treats it like any other red job of the night.
-fn add_monitor(client: &mut Client, nightly: &mut Nightly) -> Result<(), String> {
-    use super::dispatch_guards::{PAGES, failed_jobs, on_branch};
-    for page in 1..=PAGES {
-        let p = client.runs_page_where(page, "branch=main")?;
-        let n = p.runs.len();
-        let main: Vec<_> = p.runs.into_iter().filter(|r| on_branch(r, "main")).collect();
-        if let Some(m) = monitor_run_after(&main, nightly.run) {
-            let jobs = client.timed_jobs(m.id)?.ok_or_else(|| format!("run {} has no job list", m.id))?;
-            let failed = failed_jobs(&jobs);
-            if !failed.is_empty() {
-                nightly.red.extend(of_run(client, m.id, &m.head_sha, &failed)?.red);
-            }
-            return Ok(());
-        }
-        if n < 50 || main.last().is_some_and(|r| r.id <= nightly.run) {
-            break;
-        }
-    }
-    Ok(())
 }
 
 /// The nightly `run` on `sha` with its failed jobs (`failed`, as [`super::dispatch_guards::failed_jobs`] names them) and their first

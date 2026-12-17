@@ -5,7 +5,7 @@
 #[cfg(test)]
 use super::Scope;
 use paddock_ci_config::expr::{self, Lookup, Tri, Val};
-use paddock_ci_config::jobs::{self, Declared as ModelDeclared, Job, JobModel, Leg, Legs, PROJECT_OUTPUTS};
+use paddock_ci_config::jobs::{self, Declared as ModelDeclared, Job, JobModel, Leg, Legs};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,23 +21,6 @@ pub struct Expected {
     pub leg: BTreeMap<String, String>,
     /// The projects the job runs for (the job model's `projects`), so a reader maps a job to its projects without a table of its own.
     pub projects: BTreeSet<String>,
-}
-
-impl Expected {
-    /// The project a failure of this job is filed under: the first project of the job model's order ([`PROJECT_OUTPUTS`]) it runs for,
-    /// else the first other one that names a project (not `everything` or `apps`). `None` for a job that runs for none.
-    pub fn primary_project(&self) -> Option<&str> {
-        PROJECT_OUTPUTS
-            .iter()
-            .map(|(_, project, _)| *project)
-            .find(|p| self.projects.contains(*p))
-            .or_else(|| {
-                self.projects
-                    .iter()
-                    .map(String::as_str)
-                    .find(|p| !matches!(*p, "everything" | jobs::APPS_PROJECT))
-            })
-    }
 }
 
 /// The expected jobs of a run by display name.
@@ -278,7 +261,7 @@ pub fn expected_of(model: &JobModel, outputs: &[(String, String)], planned: &Pla
 #[cfg(test)]
 pub fn test_outputs(ran: &Scope) -> Vec<(String, String)> {
     let webkit = ran.jobs.contains("e2e") || ran.jobs.contains("e2e-webkit");
-    let mut out: Vec<(String, String)> = PROJECT_OUTPUTS
+    let mut out: Vec<(String, String)> = jobs::PROJECT_OUTPUTS
         .iter()
         .map(|(output, project, key)| {
             // The reference-app jobs run for a UI.

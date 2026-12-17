@@ -86,8 +86,8 @@ Conventional Commits; one semver tag for the whole repo.
 ### CI: Debrief's Memory budget step is red when nextest broke (user decision 288, 2026-12-06; rule 113)
 - New `./dev ci nextest-exit --code <n> --name <step>`: nextest exit 100 (a test failed) is a warning and exit 0, 4 (no test ran) is exit 6, any other code (build or set-up broke) is exit 7. debrief.yml's "Memory budget" drops `continue-on-error` and hands nextest's exit code to it.
 
-### CI: the escape monitor's exit comes from `Mode::exit` (user decision 288, 2026-12-06; rule 113)
-- `./dev plan --escapes` ends 0 for an escape (a `::warning::`, report-only), 6 when it read no record and 7 when the command broke (was exit 5 for every finding and exit 1 for a crash); nightly.yml's "Escape monitor" drops `continue-on-error`.
+### CI: the escape monitor is removed (user decisions 549 and 567, 2026-12-17)
+- `escape-monitor.yml`, `./dev plan --escapes`, the escape register and the judgement and bisect behind them are deleted: the monitor never found an escape and failed four times on its own faults. The plan record stays: the plan job still saves it as the run's `plan-record` artifact, and the verdict reader reads the plan's scope line from it when the job's log is lost.
 
 ### CI: Dyno's `linux-units` job skips itself without a systemd manager (user decisions 293 and 288, 2026-12-07)
 - New `./dev ci dyno-linux-units --probe` (`manager=true|false` to `$GITHUB_OUTPUT`); the plan job of dyno-release.yml runs it and `linux-units` runs only when it says `true`, so with none the job is skipped (it was a notice with exit 0). With a manager the tool ends 0 for failing tests (a `::warning::`) and 7 when cargo cannot run; a run by hand with no manager is exit 6. The job drops `continue-on-error`.

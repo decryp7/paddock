@@ -1,6 +1,6 @@
-//! Test helpers shared by the escape monitor's tests and the tests of its CI edges ([`crate::escape_ci`]).
+//! Test helpers shared by the plan record's tests and the tests of its CI edges ([`crate::escape_ci`]).
 
-use super::{Failure, Record, Sel};
+use super::{Record, Sel};
 use std::collections::BTreeMap;
 
 /// A commit id for `n`.
@@ -28,12 +28,4 @@ pub(crate) fn rec(n: usize, selected: bool) -> Record {
         );
     }
     r
-}
-
-pub(crate) fn fail_ui() -> Failure {
-    Failure {
-        project: "ui".into(),
-        os: "ubuntu-latest".into(),
-        target: "vitest:ui/a.spec.ts".into(),
-    }
 }

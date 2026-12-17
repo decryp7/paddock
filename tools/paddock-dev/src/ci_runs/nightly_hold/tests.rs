@@ -1,4 +1,3 @@
-// ci-runs-reader: tests of the nightly hold: scripted run records (status, conclusion) to pick the monitor run that follows a night, no verdict of any run
 use super::*;
 
 fn red(run: u64) -> Nightly {
@@ -354,38 +353,5 @@ fn a_fix_that_landed_is_recorded_by_its_commit_after_its_branch_is_deleted() {
     assert!(
         landed_on_main(root, &"9".repeat(40)).is_err(),
         "a commit the checkout lacks is an error, never 'not landed'"
-    );
-}
-
-fn info(id: u64, path: &str, status: &str, conclusion: &str) -> crate::ci_runs::client::RunInfo {
-    crate::ci_runs::client::RunInfo::from_json(&serde_json::json!({
-        "id": id, "path": path, "status": status, "conclusion": conclusion, "event": "schedule", "head_sha": "abc"
-    }))
-}
-
-/// User decision 427: the escape monitor is a workflow of its own, and its red job is read as one more red job of the nightly it follows:
-/// the newest finished monitor run above the nightly's id, never one before it, one still going or one that measured nothing.
-#[test]
-fn the_monitor_run_that_follows_a_nightly_is_found_and_no_other() {
-    let m = "escape-monitor.yml@refs/heads/main";
-    let runs = vec![
-        info(130, m, "in_progress", ""),
-        info(125, m, "completed", "skipped"),
-        info(120, "nightly.yml@refs/heads/main", "completed", "failure"),
-        info(115, m, "completed", "failure"),
-        info(110, m, "completed", "success"),
-    ];
-    // The newest monitor run with a verdict above night 100 is 115: 130 is still going and 125 measured nothing (skipped).
-    assert_eq!(monitor_run_after(&runs, 100).map(|r| r.id), Some(115));
-    // Night 116: 115 is before it, so no monitor run has judged it yet.
-    assert_eq!(monitor_run_after(&runs, 116).map(|r| r.id), None);
-    // Positive control: a finished verdict above the night appears once it exists.
-    let mut later = runs.clone();
-    later.insert(0, info(140, m, "completed", "success"));
-    assert_eq!(monitor_run_after(&later, 116).map(|r| r.id), Some(140));
-    // Another workflow's runs never count.
-    assert_eq!(
-        monitor_run_after(&[info(200, "ci.yml@refs/heads/main", "completed", "failure")], 100).map(|r| r.id),
-        None
     );
 }
