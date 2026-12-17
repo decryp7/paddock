@@ -1652,13 +1652,13 @@ mod tests {
     #[test]
     fn a_running_server_at_nice_0_is_lowered_in_place_and_a_foreign_program_is_not() {
         use paddock_testkit::TestCommand;
+        // conformance: test-env — only a `PATH` for `ToolCall`, which clears the rest; the programs are ps and lsof
+        let path = std::env::var("PATH").unwrap_or_default();
+        let plain = HashMap::from([("PATH".to_string(), path.clone())]);
         let own = parse_ps(
             &ToolCall::new("ps")
                 .args(["-o", "uid=,ni=,comm=", "-p", &std::process::id().to_string()])
-                .run(
-                    &HashMap::from([("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]),
-                    &mut std::io::sink(),
-                )
+                .run(&plain, &mut std::io::sink())
                 .unwrap()
                 .stdout,
         );
@@ -1668,15 +1668,13 @@ mod tests {
                 "run this one test without ./dev throttle"
             );
         }
+        // conformance: freed-port — `nc` must bind it; a collision makes the listener never come up, which fails the test loudly
         let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let mut nc = TestCommand::new("nc")
             .args(["-k", "-l", "127.0.0.1", &port.to_string()])
             .spawn()
             .unwrap();
-        let env = HashMap::from([
-            ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
-            ("SCCACHE_SERVER_PORT".to_string(), port.to_string()),
-        ]);
+        let env = HashMap::from([("PATH".to_string(), path), ("SCCACHE_SERVER_PORT".to_string(), port.to_string())]);
         let up = std::time::Instant::now();
         while !listening(&env) {
             assert!(up.elapsed() < Duration::from_secs(30), "the listener never came up");
