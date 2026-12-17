@@ -87,6 +87,8 @@ pub enum NotHere {
     ScratchPush,
     /// A developer's push leaves the slow rows to the detached run it starts on the pushed commit (user decision 323, 2026-12-08).
     DeveloperPush,
+    /// A push to main leaves out the rows CI runs on the landing commit.
+    CiRunsIt,
     /// The member's own slow-row record (a finished green run of the host tests on its head, `--slow-held-by`) already holds this row.
     SlowHeld(String),
     /// `--only` names a known row kind this change plans no row for.
@@ -156,7 +158,8 @@ impl SkipReason {
                     names.join(", ")
                 ),
                 NotHere::ScratchPush => "a push to a scratch ref (sync/*, trial/sync/*) leaves the slow rows to the train's member gate, which runs them on the merged tree, and to the full green run landing needs (user decision 171, 2026-11-29; ER-49)".into(),
-                NotHere::DeveloperPush => "a developer's push runs only the fast rows; the slow rows (the host tests) run detached on the pushed commit and record their result for it, which the member gate and landing read (user decision 323, 2026-12-08; ER-33)".into(),
+                NotHere::CiRunsIt => "a push to main runs only the rows CI does not run for their reach (`text-audits`, `goldens`, `member-audits` when paddock-dev is not planned, `tests tools/throttle`); this row ran on the branch and the train, and CI runs it on the landing commit (user decision 550)".into(),
+                NotHere::DeveloperPush => "a developer's push runs only the fast rows; CI runs the host tests (`tests <ws>`) on the landing commit and landing reads only that run (user decision 550; ER-33): run them now with `./dev check --pre-push --set slow`".into(),
                 NotHere::SlowHeld(sha) => format!("a finished green slow-row run is recorded for the member's head {}: the host tests of its own change already passed (decision 323); `overlap-tests` still runs on the combined tree", sha.get(..9).unwrap_or(sha)),
                 NotHere::NoRowPlanned(w) => format!("this change plans no `{w}` row: nothing it touches reaches one"),
                 NotHere::NothingToWarm => "no Cargo workspace to warm".into(),

@@ -1463,7 +1463,7 @@ fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_
 /// demo. Either side red refuses; either missing is not held.
 #[test]
 fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record() {
-    use crate::pre_push::train_split::{Ci, Landing, SlowState, landing_with};
+    use crate::pre_push::train_split::{Ci, Landing, landing_with};
     use record::Rule54State as S;
     let reg = register();
     let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
@@ -1486,20 +1486,17 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
     };
     let green = state(&[off(Verdict::Green)], &["shell-demo"]);
     assert_eq!(green, S::Green);
-    assert_eq!(landing_with(&Ci::Green, &SlowState::Green, &green), Landing::Landable);
+    assert_eq!(landing_with(&Ci::Green, &green), Landing::Landable);
     // CI red, rule 54 green: refused.
-    assert!(matches!(
-        landing_with(&Ci::Red("x".into()), &SlowState::Green, &green),
-        Landing::Refused(_)
-    ));
+    assert!(matches!(landing_with(&Ci::Red("x".into()), &green), Landing::Refused(_)));
     // CI still running (no tested set yet): not held, never a pass.
     let running = state(&[off(Verdict::Green)], &[]);
     assert!(matches!(
-        landing_with(&Ci::NotMeasured("running".into()), &SlowState::Green, &running),
+        landing_with(&Ci::NotMeasured("running".into()), &running),
         Landing::NotHeld(_)
     ));
     // CI green but its scope did not test the demo: the gates-off record is not held.
-    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &running), Landing::NotHeld(w) if w.contains("gates off")));
+    assert!(matches!(landing_with(&Ci::Green, &running), Landing::NotHeld(w) if w.contains("gates off")));
     // Rule 54 red: refused even with CI green.
     let red = state(
         &[off(Verdict::Red {
@@ -1508,10 +1505,10 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
         })],
         &["shell-demo"],
     );
-    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &red), Landing::Refused(w) if w.contains("rule 54")));
+    assert!(matches!(landing_with(&Ci::Green, &red), Landing::Refused(w) if w.contains("rule 54")));
     // Rule 54 missing: not held.
     let missing = state(&[], &["shell-demo"]);
-    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &missing), Landing::NotHeld(_)));
+    assert!(matches!(landing_with(&Ci::Green, &missing), Landing::NotHeld(_)));
 }
 
 // ---- rule 54 for a member (decision 281) ----

@@ -444,7 +444,13 @@ fn command_in(
         None if pushes.is_empty() => vec![person_base(&root, args.remote.as_deref(), DEFAULT_BASE, look)],
         None => pushes
             .iter()
-            .map(|p| choose_base(&root, p, args.remote.as_deref(), DEFAULT_BASE, look))
+            .map(|p| {
+                if matches!(shape, push_shape::Shape::Main) {
+                    main_base(&root, p, DEFAULT_BASE)
+                } else {
+                    choose_base(&root, p, args.remote.as_deref(), DEFAULT_BASE, look)
+                }
+            })
             .collect(),
     };
     let (base, base_why) = bases[0].clone();
@@ -644,17 +650,20 @@ fn command_in(
             ));
         }
     }
-    // A scratch push leaves the slow rows to the train's member gate (push_shape.rs, user decision 171); a developer's push leaves the host
-    // tests to the detached run it starts (decision 323); the table says so. The detached run itself (`--set slow`) runs them.
+    // A scratch push leaves the slow rows and member-audits to the train's member gate (push_shape.rs, user decision 171); a developer's
+    // push leaves the host tests to CI (decision 550) and says which ones did not run here, so a green push is not read as tested.
     if rule.skip_slow && args.set != train_split::RowSet::Slow {
-        let left_out;
-        if rule.detach_slow {
-            (planned, left_out) = push_shape::skip_for_developer(planned);
-            notes.push(format!(
-                "developer push: {left_out} slow row(s) (the host tests) run detached on the pushed commit once these rows are green (user decision 323, 2026-12-08); this run leaves no pass record"
-            ));
+        if matches!(shape, push_shape::Shape::Main) {
+            planned = push_shape::skip_for_main(planned, plan["paddockDev"].as_bool().unwrap_or(false));
+            notes.push(
+                "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev, tests tools/throttle), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
+            );
+        } else if matches!(shape, push_shape::Shape::Developer) {
+            (planned, _) = push_shape::skip_for_developer(planned);
+            notes.extend(push_shape::untested_line(&planned));
         } else {
-            (planned, left_out) = push_shape::skip_for_scratch(planned);
+            let (rest, left_out) = push_shape::skip_for_scratch(planned);
+            planned = rest;
             notes.push(format!(
                 "scratch ref push: {left_out} slow row(s) (member-audits, the host tests) are left to the train's member gate (user decision 171, 2026-11-29); this run leaves no pass record"
             ));
@@ -844,12 +853,6 @@ fn command_in(
     );
     report.data["outcome"] = run_outcome.json();
     report.data["outcomes"] = shared.json();
-    // A developer's push whose fast rows are green starts the slow rows detached on the exact pushed commit (decision 323).
-    let starter = given.map_or(Some(&detached_slow::Real as &dyn detached_slow::Starter), |g| g.slow_starter());
-    if let Some(started) = slow_after_fast(rule, args, report.exit, pushes.first(), starter, &root, stdin, &state) {
-        report.text.push_str(&format!("\n{}", started.line));
-        report.data["slow_run"] = json!({"outcome": started.outcome});
-    }
     if let Some(sha) = checked.filter(|_| {
         known::recordable(args, accept.len(), extra.len(), report.exit) && rule.leaves_record() && outcome::leaves_record(&run_outcome)
     }) {
@@ -1016,46 +1019,6 @@ fn remote_scope(work: &Path, graph: &crate::plan::RepoGraph, ws: &str) -> Option
         .ok()
         .flatten()
         .map(|h| h.scope("macos-latest"))
-}
-
-/// Decision 323: after the fast rows of a developer's push, starts (or declines to start) the slow rows detached on the pushed commit.
-/// Only a whole, green push has a commit whose slow rows mean something: the fast rows passed (`exit` is `Ok`, nothing not measured),
-/// no `--only` or `--files` narrowed the run, it is not a dry run, and it is not itself the slow run (`--set slow` runs the rows it
-/// was started for and starts nothing). `None`: nothing to say.
-#[allow(clippy::too_many_arguments)]
-fn slow_after_fast(
-    rule: push_shape::Rule,
-    args: &PrePushArgs,
-    exit: Exit,
-    push: Option<&Pushed>,
-    starter: Option<&dyn detached_slow::Starter>,
-    root: &Path,
-    stdin: &str,
-    state: &Path,
-) -> Option<detached_slow::Started> {
-    if !rule.detach_slow
-        || args.set != train_split::RowSet::All
-        || !args.only.is_empty()
-        || !args.files.is_empty()
-        || args.dry_run
-        || exit != Exit::Ok
-    {
-        return None;
-    }
-    let (push, starter) = (push?, starter?);
-    Some(detached_slow::start_for_push(
-        starter,
-        &detached_slow::Request {
-            root: root.to_path_buf(),
-            remote_ref: push.remote_ref.clone(),
-            sha: push.sha.clone(),
-            stdin: stdin.to_string(),
-            remote: args.remote.clone(),
-            base: args.base.clone(),
-            all_apps: args.all_apps,
-            state: state.to_path_buf(),
-        },
-    ))
 }
 
 /// Files the FLAKY tests outside the change's reach that the host-test rows passed with as fix items in the lessons file of `root`
@@ -1228,6 +1191,20 @@ pub fn parse_push(input: &str) -> Result<Vec<Pushed>, String> {
         }
     }
     Ok(out)
+}
+
+/// The base of a push to main: main's old tip, the commit the remote has (never the nearest branch of the remote: an unproven branch that
+/// holds the same tree would leave 0 changed files and skip the rows the push is due to run, bx's push, ER-33). A new main (the old tip is
+/// zero or not here) is measured from `fallback`.
+fn main_base(root: &Path, p: &Pushed, fallback: &str) -> (String, String) {
+    if p.remote_sha.chars().any(|c| c != '0') && git_text(root, &["cat-file", "-e", &format!("{}^{{commit}}", p.remote_sha)]).is_some() {
+        let why = format!(
+            "a push to main is measured from main's old tip {}",
+            &p.remote_sha[..12.min(p.remote_sha.len())]
+        );
+        return (p.remote_sha.clone(), why);
+    }
+    resolved(root, fallback, "a push to main whose old tip is not here".into())
 }
 
 /// Where a push is measured from, and why (printed at the top of the run, ER-27): one definition, as git's pre-push.sample has it.
@@ -1524,15 +1501,59 @@ fn nearest_base(
             format!("; next nearest: {}", others.join(", "))
         }
     );
+    // A candidate is a base only with evidence (review P1-4, ER-33): a commit of main, a pass record, or a complete green CI run. A branch of
+    // the remote nobody proved says nothing of the commits it holds; with the diff measured from it, rows the push is due to run were
+    // skipped as "nothing changed" (bx's push). The nearest candidate with evidence wins; none: the merge base with `fallback`.
+    let main_tip = git(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("refs/remotes/{tracking_of}/main^{{commit}}"),
+    ])
+    .map(|t| t.trim().to_string());
+    let state = state_dir(root);
+    let mut unproven: Vec<String> = Vec::new();
+    let mut chosen: Option<&Candidate> = None;
+    for c in &cands {
+        let proof = if main_tip
+            .as_deref()
+            .is_some_and(|m| git(&["merge-base", "--is-ancestor", &c.sha, m]).is_some())
+        {
+            Some("a commit of main")
+        } else if known::has_record(root, &state, &c.sha) {
+            Some("it has a pass record")
+        } else if look.ci_green(&c.sha).is_ok() {
+            Some("a complete green CI run tested it")
+        } else {
+            None
+        };
+        match proof {
+            Some(how) => {
+                chosen = Some(c);
+                notes.push(format!("{} is the base: {how}", short(&c.sha)));
+                break;
+            }
+            None => unproven.push(format!("{} ({})", short(&c.sha), c.label)),
+        }
+    }
+    if !unproven.is_empty() {
+        notes.push(format!(
+            "not a base, no evidence for it (no pass record, no complete green CI run, not on main): {}",
+            unproven.join(", ")
+        ));
+    }
     let notes = if notes.is_empty() {
         String::new()
     } else {
         format!("{}; ", notes.join("; "))
     };
-    match cands.first() {
+    match chosen {
         Some(c) => (
             c.sha.clone(),
-            format!("{notes}{} leaves the fewest new commits, {} ({took})", c.label, c.dist),
+            format!(
+                "{notes}{} leaves the fewest new commits, {}, with evidence ({took})",
+                c.label, c.dist
+            ),
         ),
         None => resolved(
             root,

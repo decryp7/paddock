@@ -265,6 +265,40 @@ fn a_docs_only_change_plans_no_per_workspace_test_clippy_or_fmt_row_in_the_membe
     );
 }
 
+/// One changed line in each app's AGENTS.md cost 20 minutes of Clippy (train bw): documentation next to code cannot change what Clippy or
+/// rustfmt say, as the test rows already knew (`touched_workspaces`), so the lint rows read the same "own" workspaces. The controls: an
+/// app `.rs` change plans the app's Clippy, fmt and Windows Clippy, and a doc beside a `.rs` change does not hide it.
+#[test]
+fn a_documentation_change_in_an_app_plans_no_clippy_or_fmt_row_and_a_rust_change_does() {
+    let lint = |files: &[&str]| -> Vec<String> {
+        ids(&plan_gates(&plan(), &change(files), &facts()))
+            .into_iter()
+            .filter(|id| id.starts_with("clippy") || id.starts_with("fmt"))
+            .collect()
+    };
+    let docs = lint(&[
+        "apps/dyno/AGENTS.md",
+        "apps/pitwall/AGENTS.md",
+        "crates/README.md",
+        "apps/dyno/docs/x.txt",
+    ]);
+    assert!(docs.is_empty(), "documentation plans a lint row: {docs:?}");
+    let code = lint(&["apps/dyno/app/src-tauri/src/lib.rs"]);
+    for row in ["clippy apps/dyno", "clippy-windows apps/dyno", "fmt apps/dyno"] {
+        assert!(code.iter().any(|id| id == row), "{row} missing: {code:?}");
+    }
+    // Narrow (review P2-5): a CHANGELOG, a notices file or a .txt can be read by code, so each still plans the rows.
+    for f in [
+        "apps/dyno/CHANGELOG.md",
+        "apps/dyno/THIRD_PARTY_NOTICES.md",
+        "apps/dyno/app/notes.txt",
+    ] {
+        assert!(lint(&[f]).iter().any(|id| id == "clippy apps/dyno"), "{f} must plan the lint rows");
+    }
+    let both = lint(&["apps/dyno/AGENTS.md", "apps/dyno/app/src-tauri/src/lib.rs"]);
+    assert!(both.iter().any(|id| id == "clippy apps/dyno"), "{both:?}");
+}
+
 #[test]
 fn the_conformance_tests_run_in_a_push_only_when_the_change_reaches_conformance_and_always_in_the_member_gate() {
     let always = json!({"conformance": true, "apps": [], "packages": {}, "why": {"conformance": [crate::plan::CONFORMANCE_ALWAYS]}});

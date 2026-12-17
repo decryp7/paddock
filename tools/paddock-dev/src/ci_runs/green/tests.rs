@@ -220,6 +220,11 @@ fn server(runs: &[Run]) -> Fake {
                 json!({"total_count": jobs.len(), "jobs": jobs}),
             );
         }
+        // A job the server marks success shows what ran only through its log or its record (decision 550, P2-1): every job has a plain log
+        // unless the test gives it one or takes it away (`forget_log`).
+        for j in r.jobs.iter().filter(|j| j["conclusion"] == "success") {
+            f.log(j["id"].as_u64().unwrap(), "ok\n");
+        }
         f.log(r.jobs[0]["id"].as_u64().unwrap(), &r.plan);
         for (id, log) in &r.logs {
             f.log(*id, log);
@@ -665,6 +670,23 @@ fn a_run_rerun_in_place_is_graded_on_its_earlier_attempts_too() {
     ));
 }
 
+/// Review P2-1 (decision 550): a job the server marks success with neither a log nor a result record is not measured, never a pass.
+#[test]
+fn a_success_job_with_neither_log_nor_record_is_not_measured() {
+    let bare = Run::train(8901, &sha(9), "success");
+    let mut f = server(std::slice::from_ref(&bare));
+    f.forget_log(890101);
+    assert!(
+        matches!(grade(&mut f, &bare, touched(&[])).result, GradedResult::NotMeasured(w) if w.contains("no log")),
+        "no log, no record"
+    );
+    // The control: the same run with its log is green.
+    let mut logged = Run::train(8901, &sha(9), "success");
+    logged.logs.push((890101, "ok\n".into()));
+    let mut f = server(std::slice::from_ref(&logged));
+    assert_eq!(grade(&mut f, &logged, touched(&[])).result, GradedResult::Green);
+}
+
 #[test]
 fn the_change_of_a_train_is_measured_from_the_last_good_commit_not_from_its_last_member() {
     // P1-4: a train lands by fast-forward, so `sha^1` is only its last member. Two members, m1 touched the spotter app and m2 the
@@ -729,8 +751,8 @@ fn the_search_costs_pages_plus_the_candidate_runs_not_a_call_per_commit() {
     let calls = f.requested().len();
     // The deciding run's jobs that ran each have their log read once more: a job is complete only when its log (or its record) shows the
     // finished run (`job_record::finished`, ER-49), so the budget is the pages, two calls per run that is evidence, and the logs of the
-    // jobs of the one run that decides (3 here).
-    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 3);
+    // jobs of the one run that decides (2 here: the fixture's jobs have a plain log each since decision 550, so none asks for its record).
+    let (pages, evidence, deciding_job_logs) = (3, 20 + 1, 2);
     assert_eq!(
         calls,
         pages + 2 * evidence + deciding_job_logs,

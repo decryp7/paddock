@@ -11,6 +11,17 @@ fn choose_base(root: &Path, remote: Option<&str>, tip: &str, look: &dyn Lookups)
         remote_ref: "refs/heads/w".into(),
         remote_sha: "0".repeat(40),
     };
+    super::super::choose_base(root, &p, remote, "origin/main", &AllProven(look))
+}
+
+/// [`choose_base`] with the evidence rule as the lookups say it (decision 550, review P1-4).
+fn choose_base_strict(root: &Path, remote: Option<&str>, tip: &str, look: &dyn Lookups) -> (String, String) {
+    let p = Pushed {
+        local_ref: "refs/heads/w".into(),
+        sha: tip.into(),
+        remote_ref: "refs/heads/w".into(),
+        remote_sha: "0".repeat(40),
+    };
     super::super::choose_base(root, &p, remote, "origin/main", look)
 }
 
@@ -20,11 +31,42 @@ impl Lookups for Remote {
     fn ls_remote(&self, _: &str) -> Option<String> {
         self.0.clone()
     }
-    fn ci_green(&self, _: &str) -> Result<u64, String> {
-        Err("no run".into())
+    /// A complete green CI run on every branch tip the remote lists (the evidence a base needs, decision 550); none for a remote that cannot
+    /// be read. [`Unproven`] is the same remote with no run on any of them.
+    fn ci_green(&self, sha: &str) -> Result<u64, String> {
+        match &self.0 {
+            Some(listing) if listing.contains(sha) => Ok(1),
+            _ => Err("no run".into()),
+        }
     }
     fn landing(&self, _: &str) -> crate::pre_push::train_split::Landing {
         crate::pre_push::train_split::Landing::NotHeld("no run".into())
+    }
+}
+/// `inner` with a complete green CI run on every commit: the tests of which candidate is nearest do not ask for evidence.
+pub struct AllProven<'a>(pub &'a dyn Lookups);
+impl Lookups for AllProven<'_> {
+    fn ls_remote(&self, remote: &str) -> Option<String> {
+        self.0.ls_remote(remote)
+    }
+    fn ci_green(&self, _: &str) -> Result<u64, String> {
+        Ok(1)
+    }
+    fn landing(&self, sha: &str) -> crate::pre_push::train_split::Landing {
+        self.0.landing(sha)
+    }
+}
+/// A remote whose branches nobody proved: no pass record and no complete green CI run (review P1-4).
+pub struct Unproven<'a>(pub &'a Remote);
+impl Lookups for Unproven<'_> {
+    fn ls_remote(&self, remote: &str) -> Option<String> {
+        self.0.ls_remote(remote)
+    }
+    fn ci_green(&self, _: &str) -> Result<u64, String> {
+        Err("no run".into())
+    }
+    fn landing(&self, sha: &str) -> crate::pre_push::train_split::Landing {
+        self.0.landing(sha)
     }
 }
 /// The remote's branches as `ls-remote` text, from refs/remotes/origin/* of the fixture (the sha each ref points at).
@@ -134,7 +176,7 @@ fn an_unreachable_remote_or_no_remote_uses_the_remote_tracking_refs_and_says_so(
         remote_ref: "refs/heads/w".into(),
         remote_sha: "0".repeat(40),
     };
-    let (base, why) = super::super::choose_base(&r, &p, Some("origin"), "origin/main", &Remote(None));
+    let (base, why) = super::super::choose_base(&r, &p, Some("origin"), "origin/main", &AllProven(&Remote(None)));
     assert_eq!(base, train, "{why}");
     git_text(&r, &["config", "--unset", "branch.train.merge"]).unwrap();
     // A remote-tracking ref the live list no longer has (deleted or force-pushed) is stale: skipped, said so; then origin/main.
@@ -229,4 +271,48 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         Some(&super::Fake::default()),
     );
     assert!(got.as_ref().map_or(true, |rep| !rep.text.contains("nothing to check")), "{got:?}");
+}
+
+/// Review P1-4 (ER-33): a branch of the remote nobody proved is no base. With the diff measured from it, rows the push is due to run were
+/// skipped as "nothing but documentation" (bx's pushes, both measured from `origin/fix/one-merge-path`). The control: the same branch with a
+/// complete green CI run is the base, as before.
+#[test]
+fn an_unproven_branch_on_origin_is_no_base_and_a_proven_one_is() {
+    let (_d, r) = repo();
+    let main = sha(&r, "origin/main");
+    let train = sha(&r, "origin/train/t");
+    // A docs commit on top of the unproven train: the code of t1 and t2 is still new for this push.
+    commit(&r, "docs.md");
+    let tip = sha(&r, "HEAD");
+    let remote = live(&r);
+    let (base, why) = choose_base_strict(&r, Some("origin"), &tip, &Unproven(&remote));
+    assert_eq!(base, main, "{why}");
+    assert!(why.contains("no evidence"), "{why}");
+    // The control: with a complete green CI run on the train's tip it is the base, as before.
+    let (base, why) = choose_base_strict(&r, Some("origin"), &tip, &remote);
+    assert_eq!(base, train, "{why}");
+}
+
+/// The bx shape: the member branch is on origin, and the pushed commit is the same tree under a new merge commit (main merged in with its
+/// tree unchanged). Measured from the member branch it has 0 changed files; unproven, it is measured from main and sees the member's code.
+#[test]
+fn the_same_tree_under_a_new_merge_commit_is_measured_from_main_not_from_the_member_branch() {
+    let (_d, r) = repo();
+    let main = sha(&r, "origin/main");
+    git_text(&r, &["checkout", "-q", "main"]).unwrap();
+    commit(&r, "m2");
+    git_text(&r, &["update-ref", "refs/remotes/origin/main", "HEAD"]).unwrap();
+    git_text(&r, &["checkout", "-q", "train"]).unwrap();
+    git_text(&r, &["merge", "-q", "--no-edit", "-s", "ours", "origin/main"]).unwrap();
+    let tip = sha(&r, "HEAD");
+    assert_eq!(
+        git_text(&r, &["rev-parse", "HEAD^{tree}"]),
+        git_text(&r, &["rev-parse", "origin/train/t^{tree}"]),
+        "the same tree"
+    );
+    let remote = live(&r);
+    let (base, why) = choose_base_strict(&r, Some("origin"), &tip, &Unproven(&remote));
+    let new_main = sha(&r, "origin/main");
+    assert!(base == new_main || base == main, "measured from main, not the member branch: {why}");
+    assert_ne!(base, sha(&r, "origin/train/t"), "{why}");
 }

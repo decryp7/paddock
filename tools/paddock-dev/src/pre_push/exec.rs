@@ -154,11 +154,6 @@ pub trait Exec: Sync {
             .map(|p| p.to_string_lossy().to_string())
             .map_err(|e| e.to_string())
     }
-    /// What starts the detached slow run of a developer's push ([`super::detached_slow`]). `None`: this executor starts none (a test's
-    /// stand-in unless it gives one, so a test never starts a process on the machine, ER-14).
-    fn slow_starter(&self) -> Option<&dyn super::detached_slow::Starter> {
-        None
-    }
     /// What makes the tree ready before the rows ([`crate::prerequisites::before_rows`], decision 356). `Err` says why this executor
     /// prepares nothing: a test's stand-in unless it gives one, and the real one in a CI job or a test run, so a test never installs or
     /// builds on the machine (ER-14, ER-45) and a CI job keeps the preparation its own steps did.
