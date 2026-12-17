@@ -961,12 +961,60 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
+        .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
         .collect();
     named.sort();
     named.dedup();
     assert_eq!(
         folders, named,
         "a recording with no row in SHAPES is never replayed; a row with no recording replays nothing"
+    );
+}
+
+/// The first real gate job (user decision 481a): `gate-rows.yml` run 10457 on `gate/feat/remote-gate-rows/cb294d984c59` (2026-12-16), whose
+/// watcher stopped the row while rule 54's throwaway run 10458 was in progress. The job ended red (exit 6) and printed one verdict line;
+/// the driver reads that line from the log and never a pass from the red job. A passing gate job (run 10462) leaves no log in a recording
+/// (the recorder keeps failed jobs' logs only), so its one line, `gate-row-verdict<TAB>tests crates<TAB>passed<TAB>`, is the unit test's.
+const GATE_YIELDED_SHAPE: &str = "gate-rows-yielded";
+
+#[test]
+fn the_recorded_log_of_the_first_gate_job_has_no_dispatch_id_so_its_line_is_never_a_verdict() {
+    // Run 10457 printed the line before verdict lines carried the dispatch id (review of feat/remote-gate-rows, item 7). Its log is kept as
+    // the control that the reader refuses an unbound line; the shape of a run that prints the new line is recorded by the live proof.
+    let log = std::fs::read_to_string(dir_of(GATE_YIELDED_SHAPE).join("log-73846.txt")).unwrap();
+    assert!(log.contains("gate-row-verdict"), "the recording holds the old line");
+    assert!(super::gate_job::parse_log(&log, "gate-any").is_empty());
+    let passed = super::gate_job::parse_log(
+        &super::gate_job::verdict_line("gate-1", "tests crates", &super::remote_rows::Verdict::Passed),
+        "gate-1",
+    );
+    assert_eq!(passed, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
+    // The fold of a log that reported nothing is not measured, never a pass.
+    let rows = super::remote_rows::fold(&["tests crates".to_string()], &[], 10457);
+    assert_eq!(rows[0]["verdict"], "not measured");
+}
+
+/// The first passing gate job of the shipped path (run 10466, 2026-12-17, a real `./dev check --pre-push` of `proof/rgr-live`: the nested
+/// push, the held dispatch, the log read and the slow-row record). The recorder keeps failed jobs' logs only, so the log holds the one
+/// verdict line captured by hand from the server (its dispatch id `7e1b3a8bd8c176f0.part`). The driver and settle replay of this log is
+/// `pre_push::remote_phase` (`replay_a_real_passing_gate_job_...`): `ci_runs` may not name `pre_push` (C178).
+const GATE_PASSED_SHAPE: &str = "gate-rows-passed";
+
+#[test]
+fn the_recorded_passing_gate_job_reports_its_row_passed_only_to_the_run_that_dispatched_it() {
+    let log = std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("log-73893.txt")).unwrap();
+    let got = super::gate_job::parse_log(&log, "7e1b3a8bd8c176f0.part");
+    assert_eq!(got, vec![("tests crates".to_string(), super::remote_rows::Verdict::Passed)]);
+    assert!(
+        super::gate_job::parse_log(&log, "another.part").is_empty(),
+        "another dispatch's lines are not this run's"
+    );
+    let run: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir_of(GATE_PASSED_SHAPE).join("run-10466.json")).unwrap()).unwrap();
+    assert!(
+        run["display_title"].as_str().unwrap().contains("7e1b3a8bd8c176f0.part"),
+        "the run's title carries the id the lines carry"
     );
 }
 

@@ -1,0 +1,19 @@
+# The switch and bounds of remote gate rows (user decision 481a, 2026-12-16; docs/plans/remote-gate-rows.md). Committed config, so a change
+# is reviewed and needs no Gitea setting (ER-62). Read only through tools/paddock-dev/src/ci_runs/remote_rows.rs (ER-42).
+#
+# `remote = false` is the emergency off: a remote verdict that disagrees with a later local or CI verdict for the same tree is a P1 and
+# turns it off in the fix. Review date 2026-12-23 (ER-41): measured week, then keep or delete.
+
+# Run the host-test rows (tests, overlap-tests, text-audits) of a push on an idle Linux runner, with the local fallback.
+# On since 2026-12-17: a live run of the shipped path (a real `./dev check --pre-push` of a proof branch, gate run 10466) passed and matched a local
+# run of the same package (docs/benchmarks.md, "Remote gate rows, live proof"). `tests tools/paddock-dev` is never a remote pass (open, same section).
+remote = true
+
+# Phase 1: the test rows only. Clippy rows wait for a pinned cargo-xwin in the CI image (ER-26).
+phase = 1
+
+# How often a running gate job asks whether a train, landing or nightly run goes first (seconds; a hang detector, ER-12).
+yield_poll_s = 30
+
+# `gate/*` refs older than this are stale for `./dev ci trial-prune`, landed or not (decision 479: the namespace's bound).
+gate_ref_max_age_days = 7
