@@ -147,7 +147,11 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
         ("GITHUB_REF", "refs/tags/dyno-v1.0.0"),
         ("PADDOCK_DEV", crate::dev_bin::PATH),
     ];
-    assert_eq!(expand(&tag), "", "a tag run stays strict: an advisory blocks the tag (decision 569)");
+    assert_eq!(
+        expand(&tag),
+        "",
+        "a tag run stays strict: an advisory blocks the tag (decision 569)"
+    );
     let nightly = [
         ("GITHUB_WORKSPACE", root),
         ("GITHUB_EVENT_NAME", "schedule"),
