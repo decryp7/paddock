@@ -8,6 +8,7 @@ reason = "covered by a waiver in the file" # a trailing comment
 check = "C53"
 path = "crates/a/src/expired.rs"
 reason = "old"
+expires = "2000-01-01"
 
 [[waiver]]
 check = "C39"
