@@ -109,6 +109,7 @@ pub mod locks;
 pub mod locks_guard;
 pub mod log_text;
 pub mod merge_check;
+pub mod merge_drivers;
 pub mod nextest_log;
 pub mod npm_allow;
 pub mod os_placement;

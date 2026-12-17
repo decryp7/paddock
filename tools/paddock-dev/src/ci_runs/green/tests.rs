@@ -1065,12 +1065,18 @@ struct Shape {
 /// by every test that reads it, ER-20); the commits' ids are in the template's `shas` file.
 fn train_g_shape(revert_flip: bool) -> Shape {
     let name = if revert_flip { "shape-revert" } else { "shape" };
-    let t = paddock_testkit::git_fixture::template(name, include_str!("tests.rs"), |build, _| {
-        let repo = build.join("repo");
-        std::fs::create_dir_all(&repo).unwrap();
-        let [b, x, y] = build_shape(&repo, revert_flip);
-        std::fs::write(build.join("shas"), format!("{b}\n{x}\n{y}\n")).unwrap();
-    });
+    let t = paddock_testkit::git_fixture::template_with(
+        name,
+        include_str!("tests.rs"),
+        &[if revert_flip { "revert-flip" } else { "plain" }],
+        |build, _, inputs| {
+            let revert_flip = inputs == ["revert-flip"];
+            let repo = build.join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            let [b, x, y] = build_shape(&repo, revert_flip);
+            std::fs::write(build.join("shas"), format!("{b}\n{x}\n{y}\n")).unwrap();
+        },
+    );
     let dir = tempfile::tempdir().unwrap();
     paddock_testkit::git_fixture::copy_tree(&t.join("repo"), dir.path());
     let shas = std::fs::read_to_string(t.join("shas")).unwrap();

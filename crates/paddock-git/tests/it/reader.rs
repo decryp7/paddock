@@ -98,11 +98,13 @@ fn big_repo() -> (tempfile::TempDir, String, String) {
 /// (its promisor remote), which no test writes into. A private copy of it: no git start.
 fn partial_clone() -> tempfile::TempDir {
     let origin = two_commits();
-    let t = paddock_testkit::git_fixture::template(
+    let origin_text = origin.display().to_string();
+    let t = paddock_testkit::git_fixture::template_with(
         "git-reader-partial-clone",
         include_str!("reader.rs"),
-        |b, _| {
-            let origin = origin.display().to_string();
+        &[&origin_text],
+        |b, _, inputs| {
+            let [origin] = inputs else { unreachable!() };
             // conformance: path-text — a file:// URL for git clone (URLs use `/`), not a path compared with another
             let url = format!("file://{}", origin.replace('\\', "/"));
             let out = TestCommand::new("git")
