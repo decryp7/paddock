@@ -301,9 +301,7 @@ mod tests {
             Landing::Landable,
             "a train it does not reach"
         );
-        assert!(
-            matches!(landing_with(&ci, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew"))
-        );
+        assert!(matches!(landing_with(&ci, &Rule54State::Failed(vec!["pitcrew".into()])), Landing::Refused(w) if w.contains("pitcrew")));
         assert!(matches!(landing_with(&ci, &Rule54State::NotHeld("no record".into())), Landing::NotHeld(w) if w == "no record"));
         // Red rule 54 refuses even while CI is still running; a refusal of CI stays a refusal.
         assert!(matches!(

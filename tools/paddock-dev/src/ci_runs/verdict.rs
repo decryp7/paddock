@@ -194,7 +194,10 @@ fn landing_rerun(
             run.id, j.name, run.run_attempt
         ))),
         Ok(false) => Ok(None),
-        Err(e) => Err(format!("attempt {n}: job {:?} {what} and the deciding attempt cannot be read: {e}", j.name)),
+        Err(e) => Err(format!(
+            "attempt {n}: job {:?} {what} and the deciding attempt cannot be read: {e}",
+            j.name
+        )),
     }
 }
 

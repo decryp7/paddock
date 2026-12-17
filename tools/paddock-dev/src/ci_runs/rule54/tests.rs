@@ -1488,10 +1488,7 @@ fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record
     assert_eq!(green, S::Green);
     assert_eq!(landing_with(&Ci::Green, &green), Landing::Landable);
     // CI red, rule 54 green: refused.
-    assert!(matches!(
-        landing_with(&Ci::Red("x".into()), &green),
-        Landing::Refused(_)
-    ));
+    assert!(matches!(landing_with(&Ci::Red("x".into()), &green), Landing::Refused(_)));
     // CI still running (no tested set yet): not held, never a pass.
     let running = state(&[off(Verdict::Green)], &[]);
     assert!(matches!(

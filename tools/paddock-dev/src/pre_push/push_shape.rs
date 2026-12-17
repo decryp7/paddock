@@ -350,11 +350,7 @@ mod tests {
             assert_eq!(classify(&input, &blob), shape, "{input:?}");
             assert_eq!(shape.rule(), rule, "{shape:?}");
             // Only a complete run leaves a record: a scratch run skipped rows, a no-gate shape ran none.
-            assert_eq!(
-                shape.rule().leaves_record(),
-                matches!(shape, Shape::Branch),
-                "{shape:?}"
-            );
+            assert_eq!(shape.rule().leaves_record(), matches!(shape, Shape::Branch), "{shape:?}");
         }
     }
 
@@ -409,14 +405,20 @@ mod tests {
         ];
         let (out, n) = skip_for_developer(plan.clone());
         let line = untested_line(&out).unwrap();
-        assert!(line.contains("NOT tested here: tests crates") && line.contains("--only 'tests crates'"), "{line}");
+        assert!(
+            line.contains("NOT tested here: tests crates") && line.contains("--only 'tests crates'"),
+            "{line}"
+        );
         assert_eq!(untested_line(&plan), None, "nothing left out, nothing to say");
         assert_eq!(n, 1, "text-audits has no CI home, so it stays in the push");
         let ran: Vec<&str> = out
             .iter()
             .filter_map(|p| if let Planned::Run(g) = p { Some(g.id.as_str()) } else { None })
             .collect();
-        assert_eq!(ran, ["fmt crates", "text-audits apps/pitwall", "member-audits", "overlap-tests crates"]);
+        assert_eq!(
+            ran,
+            ["fmt crates", "text-audits apps/pitwall", "member-audits", "overlap-tests crates"]
+        );
         assert!(out.iter().any(|p| matches!(
             p,
             Planned::Skip { id, reason: SkipReason::NotHere(NotHere::DeveloperPush) } if id == "tests crates"

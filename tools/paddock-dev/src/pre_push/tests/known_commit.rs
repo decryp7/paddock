@@ -595,8 +595,15 @@ fn a_developer_push_runs_no_slow_row_and_starts_no_detached_run() {
         .unwrap()
     };
     let dev = push("refs/heads/feat/x", &gates);
-    assert!(gates.ran.lock().unwrap().iter().all(|id| !detached_row(id)), "no slow row runs in the push");
-    assert!(dev.data.get("slow_run").is_none() && !dev.text.contains("run detached"), "{}", dev.text);
+    assert!(
+        gates.ran.lock().unwrap().iter().all(|id| !detached_row(id)),
+        "no slow row runs in the push"
+    );
+    assert!(
+        dev.data.get("slow_run").is_none() && !dev.text.contains("run detached"),
+        "{}",
+        dev.text
+    );
     let tag_gates = standin_dev();
     let tag = push("refs/tags/x-v1.0.0", &tag_gates);
     assert!(!tag.text.contains("developer push:"), "{}", tag.text);

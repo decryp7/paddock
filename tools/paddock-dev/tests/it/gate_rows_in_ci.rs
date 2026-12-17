@@ -8,7 +8,11 @@ use yaml_rust2::YamlLoader;
 
 /// ci.yml through the workflow reader the tests already share (`workflow_steps::workflows`: sparse-tree check included).
 fn ci_yml() -> String {
-    crate::workflow_steps::workflows().into_iter().find(|(name, _)| name == "ci.yml").expect("ci.yml").1
+    crate::workflow_steps::workflows()
+        .into_iter()
+        .find(|(name, _)| name == "ci.yml")
+        .expect("ci.yml")
+        .1
 }
 
 /// The homes of `homes` that `workflow` does not hold: a job key with no step named (`name:`) or used (`uses:`) as the home says.
@@ -17,9 +21,11 @@ fn homes_missing(workflow: &str, homes: &[CiHome]) -> Vec<String> {
     homes
         .iter()
         .filter(|h| {
-            !doc["jobs"][h.job]["steps"]
-                .as_vec()
-                .is_some_and(|steps| steps.iter().any(|s| s["name"].as_str() == Some(h.step) || s["uses"].as_str() == Some(h.step)))
+            !doc["jobs"][h.job]["steps"].as_vec().is_some_and(|steps| {
+                steps
+                    .iter()
+                    .any(|s| s["name"].as_str() == Some(h.step) || s["uses"].as_str() == Some(h.step))
+            })
         })
         .map(|h| format!("{} {}: job {:?}, step {:?}", h.kind, h.workspace, h.job, h.step))
         .collect()
@@ -57,6 +63,10 @@ fn a_row_is_slow_only_where_ci_runs_the_same_thing() {
     }
     // A slow kind with no home at all is a row that runs nowhere.
     for k in gate_rows::ROWS.iter().filter(|k| k.slow) {
-        assert!(CI_HOMES.iter().any(|h| h.kind == k.name), "slow row {} names no CI job and step", k.name);
+        assert!(
+            CI_HOMES.iter().any(|h| h.kind == k.name),
+            "slow row {} names no CI job and step",
+            k.name
+        );
     }
 }

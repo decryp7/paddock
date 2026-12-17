@@ -276,7 +276,12 @@ fn a_documentation_change_in_an_app_plans_no_clippy_or_fmt_row_and_a_rust_change
             .filter(|id| id.starts_with("clippy") || id.starts_with("fmt"))
             .collect()
     };
-    let docs = lint(&["apps/dyno/AGENTS.md", "apps/pitwall/AGENTS.md", "crates/README.md", "apps/dyno/docs/x.txt"]);
+    let docs = lint(&[
+        "apps/dyno/AGENTS.md",
+        "apps/pitwall/AGENTS.md",
+        "crates/README.md",
+        "apps/dyno/docs/x.txt",
+    ]);
     assert!(docs.is_empty(), "documentation plans a lint row: {docs:?}");
     let code = lint(&["apps/dyno/app/src-tauri/src/lib.rs"]);
     for row in ["clippy apps/dyno", "clippy-windows apps/dyno", "fmt apps/dyno"] {
