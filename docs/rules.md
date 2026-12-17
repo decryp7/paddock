@@ -61,6 +61,12 @@ citation and sets the rule field of each check that names it (a check with an un
    published. Never tag a `[skip ci]` commit.
     A tag or landing counts only a complete CI run on that exact commit, not a skipped run, a failed-only rerun or an in-place retry; `./dev ci verdict` is the one reader (ER-15; 2026-11-12). One retry is accepted: a job whose first attempt is a proven lost report, i.e. the attempt's own step records all say success, its own log has no `Failure - `/`Job failed` line and ends with the container clean-up, yet the job was marked failed (the runner's final report was lost); the reader reads that proof from the attempt and prints one `::notice::` line per job, and a failing, cancelled or missing step or an unreadable log still blocks (user decision 137, 2026-11-28). A job that failed with its log missing, or with its log and the server's step records both showing every step passed (runs 9502 and 9501: the work finished, the result or log was lost) is read through its own result record, the artifact `job-record-<job>-a<attempt>` that the `job-record` action (the last step of every graded job of ci.yml) uploads: a record whose job status and every recorded step are success counts as a proven lost report (one `::notice::` line; for the deciding run and a trial as well as for an earlier attempt), a record with a failing step is red, a record that is missing, expired or unreadable stays not measured, and a log that shows a failure is never overridden by a record (user decision 172, 2026-11-29; `ci_runs/job_record.rs`).
 
+NEW-finish-before-you-start. **Finish before you start** (user, 2026-12-17; decisions 546 and 547; ER-1). Work on one task. While it waits for
+    tests or CI, start the next one only if it touches different files; if everything left touches the same files, prepare without changing
+    code. A red on the first task pauses the second. A finished branch lands before anything new starts. Never more than two open branches,
+    and never two that touch `tools/paddock-dev`, the CI configuration or a shared register. *Why:* 43% of the branches came back with
+    conflicts in trains bn to bt, and 7 or more builders ran about as many gates an hour as 3 or 4.
+
 ## Long operations and performance
 10. **Every operation runs on a background thread or worker pool,** never on the UI thread, the Tauri main thread or an
     IPC handler's thread; commands return at once and report through job events.
@@ -145,8 +151,8 @@ citation and sets the rule field of each check that names it (a check with an un
 
 ## Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
-    machine busy but not overloaded: start more agents when load stays low, hold or stop starting them when it stays
-    high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
+    machine busy but not overloaded: start another task only as rule NEW-finish-before-you-start allows (at most two open branches), and hold or stop
+    when load stays high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
     Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
     job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
