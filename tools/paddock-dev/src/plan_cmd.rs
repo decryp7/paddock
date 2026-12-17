@@ -755,11 +755,6 @@ fn workflow_text(root: &Path, file: &str) -> Option<String> {
 
 /// Reads a finished run of this repository and decides what of it reruns; its phases go to the log (standard error).
 pub(crate) fn read_since_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64) -> Result<SincePlan, String> {
-    read_run(root, env, id, false)
-}
-
-/// [`read_since_run`]; with `running` a run still going is read (see [`crate::plan_since::since_run_with`]).
-pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u64, running: bool) -> Result<SincePlan, String> {
     let server = crate::ci_server::resolve(None, env)?;
     let repo = env("GITHUB_REPOSITORY").unwrap_or_else(|| crate::ci_server::REPO.into());
     let token = env("PLAN_TOKEN")
@@ -768,13 +763,7 @@ pub(crate) fn read_run(root: &Path, env: &dyn Fn(&str) -> Option<String>, id: u6
         .unwrap_or_default();
     let mut http = CurlHttp;
     let mut runs = GiteaRuns::new(&mut http, &server, &repo, token);
-    crate::plan_since::since_run_with(
-        &mut runs,
-        id,
-        &|f| workflow_text(root, f),
-        &mut |l| crate::log_text::eline(l),
-        running,
-    )
+    crate::plan_since::since_run(&mut runs, id, &|f| workflow_text(root, f), &mut |l| crate::log_text::eline(l))
 }
 
 /// Appends the outputs and the summary of a `--ci` run to the files the workflow names.

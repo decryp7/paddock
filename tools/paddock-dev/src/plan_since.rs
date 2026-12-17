@@ -1235,21 +1235,9 @@ pub fn since_run(
     workflow_text: &dyn Fn(&str) -> Option<String>,
     log: &mut dyn FnMut(&str),
 ) -> Result<SincePlan, String> {
-    since_run_with(runs, id, workflow_text, log, false)
-}
-
-/// [`since_run`], and with `running` a run still going is read too: the escape monitor's job runs inside the nightly it judges, after
-/// the jobs it needs, whose conclusions are final (a job that is not finished is not a failure and is never listed as one).
-pub fn since_run_with(
-    runs: &mut GiteaRuns,
-    id: u64,
-    workflow_text: &dyn Fn(&str) -> Option<String>,
-    log: &mut dyn FnMut(&str),
-    running: bool,
-) -> Result<SincePlan, String> {
     let run = runs.run(id).map_err(|e| format!("run {id} could not be read: {e}"))?;
     let status = run["status"].as_str().unwrap_or("unknown");
-    if !running && !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
+    if !matches!(status, "completed" | "success" | "failure" | "cancelled" | "skipped") {
         return Err(format!(
             "run {id} is {status}: wait until it finishes (`./dev wait --ci-run {id} --max 2h`), then plan its rerun"
         ));
@@ -1259,19 +1247,9 @@ pub fn since_run_with(
     let file = path.split('@').next().unwrap_or("");
     let text = workflow_text(file);
     let templates = text.as_deref().map(name_templates).unwrap_or_default();
-    // A run still going (the escape monitor's own): a job that has not finished is not a failure and is never judged (its own job
-    // is one of them, nightly 10364), so the plan below sees only the jobs with an end.
     let all = jobs.len();
-    let jobs: Vec<RunJob> = if running {
-        jobs.into_iter().filter(|j| j.outcome != JobOutcome::Unfinished).collect()
-    } else {
-        jobs
-    };
     let failed = jobs.iter().filter(|j| j.reruns()).count();
     log(&format!("run {id} ({path}): {all} jobs, {failed} failed"));
-    if jobs.len() < all {
-        log(&format!("{} job(s) not finished: not judged", all - jobs.len()));
-    }
     let started = std::time::Instant::now();
     let plan = SincePlan::new(&run, &jobs, &templates, &mut |job| {
         let text = runs.log(job);
@@ -2407,42 +2385,9 @@ mod tests {
         }
     }
 
-    /// Nightly 10364, job 72387 (decision 410): the escape monitor's own job is in the run it judges. Gitea gives a running job no
-    /// `conclusion`, only `status: "in_progress"`; the reader took that word for an unknown conclusion, counted the monitor's own job as a
-    /// failure and ended `not measured` every night. A job that has not finished is not a failure (the doc of `since_run_with`).
+    /// A run Gitea says is `in_progress` is refused, with the word the server really uses, and its jobs are never read.
     #[test]
-    fn a_job_still_running_in_the_run_being_judged_is_not_a_failure() {
-        let jobs = json!({"total_count": 3, "jobs": [
-            {"id": 1, "name": "crate (linux)", "status": "completed", "conclusion": "success", "steps": []},
-            // The monitor's own job, as the server lists it while it runs: no conclusion at all.
-            {"id": 2, "name": "escapes (did a plan drop a target that fails tonight?)", "status": "in_progress", "steps": []},
-            // A queued job the monitor does not need yet: an empty conclusion.
-            {"id": 3, "name": "later", "status": "queued", "conclusion": "", "steps": []},
-        ]});
-        let mut http = Fake {
-            answers: vec![
-                (
-                    "/runs/10364".into(),
-                    Ok(json!({"id": 10364, "status": "in_progress", "path": "nightly.yml@refs/heads/main"})),
-                ),
-                ("/runs/10364/jobs?limit=50&page=1".into(), Ok(jobs)),
-            ],
-            texts: vec![],
-            urls: vec![],
-        };
-        let mut runs = GiteaRuns::new(&mut http, "https://example.invalid/", "o/r", "secret".into());
-        let mut lines = Vec::new();
-        let plan = since_run_with(&mut runs, 10364, &|_| None, &mut |l| lines.push(l.to_string()), true).unwrap();
-        assert!(plan.reruns.is_empty(), "no job failed, yet reruns: {:?}", plan.reruns);
-        assert!(lines[0].contains("3 jobs, 0 failed"), "{lines:?}");
-        // The same list with the run finished (not `running`): an unfinished job in a finished run is still a rerun (unchanged).
-        assert_eq!(JobOutcome::from_api("in_progress"), JobOutcome::Unfinished);
-    }
-
-    /// Decision 427: the monitor reads a run with `since_run` (not `running`): a run Gitea says is `in_progress` is refused, with the
-    /// word the server really uses, and its jobs are never read.
-    #[test]
-    fn a_run_in_progress_is_refused_by_the_reader_the_monitor_uses() {
+    fn a_run_in_progress_is_refused_and_its_jobs_are_never_read() {
         let mut http = Fake {
             answers: vec![("/runs/7".into(), Ok(json!({"id": 7, "status": "in_progress"})))],
             texts: vec![],
