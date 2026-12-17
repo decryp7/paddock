@@ -12,8 +12,8 @@
 //! Lexical by design: a call inside a macro's tokens or through a renamed import (`use std::fs::hard_link as ln`) is not seen, and
 //! whether the linked file is a program is the waiver's to say, never guessed.
 //!
-//! **Report-only (warnings, mode report-only; ER-41) until its first green run on the real tree**, recorded here and in
-//! docs/gates.toml (`[[report_only]]` C190). No baseline file (ER-46). Rust host only: born in Rust.
+//! **Errors, blocking (mode gate) since its first green run on the real tree** (ER-41, decision 495): FIRST_GREEN_RUN. The four
+//! program sites of decision 283 were its real catch and are fixed. No baseline file (ER-46). Rust host only: born in Rust.
 
 use super::finding::Finding;
 use super::inline_waiver::{CommentView, Kind};
@@ -83,7 +83,7 @@ impl Check for C190 {
     }
 
     fn mode(&self) -> Mode {
-        Mode::ReportOnly
+        Mode::Gate
     }
 
     fn origin(&self) -> super::Origin {
@@ -129,7 +129,7 @@ impl Check for C190 {
             let view = CommentView::of(&text, Kind::Rust);
             for line in lines {
                 let site = || {
-                    Finding::warn(
+                    Finding::error(
                         "C190",
                         RULE,
                         f,
@@ -139,7 +139,7 @@ impl Check for C190 {
                     )
                 };
                 findings.push(view.waiver(line, TAG).apply(site(), || {
-                    Finding::warn(
+                    Finding::error(
                         "C190",
                         RULE,
                         f,

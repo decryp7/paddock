@@ -1114,6 +1114,71 @@ fn a_landing_run_tests_the_inactive_apps_the_train_reaches_and_no_other_run_does
     );
 }
 
+/// User decision 508 (2026-12-17): while the foundation phase of `docs/ci-rule54.toml` is set (decision 431's one switch), a train's
+/// landing run switches on only the phase's apps (the demos) among the inactive apps it reaches; the products stay the nightly's. The
+/// active apps still plan, the nightly still plans every app, and removing the phase brings decision 382's switch back.
+#[test]
+fn a_foundation_phase_landing_run_switches_on_only_the_phase_apps_it_reaches() {
+    let (_keep, root) = fixture_with_origin();
+    let active = root.join("docs/ci-active-apps.toml");
+    let all = std::fs::read_to_string(&active).unwrap();
+    std::fs::write(&active, all.replace("active = [\"x\", \"y\", \"z\"]", "active = [\"y\"]")).unwrap();
+    // The phase register, as the repository's own (the phase's apps stand for the demos).
+    let phase = "policy = \"shrink-only\"\nlast = [\"z\"]\nphase = \"foundation\"\nphase_apps = [\"z\"]\nphase_decision = 431\nphase_decided = \"2026-12-16\"\n";
+    std::fs::write(root.join("docs/ci-rule54.toml"), phase).unwrap();
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "x and y inactive, foundation phase"]);
+    let head = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let base = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    // The train changes apps x (a product) and z (a phase app).
+    std::fs::write(root.join("apps/x/app/src/main.ts"), "export const changed = 1;\n").unwrap();
+    std::fs::write(root.join("apps/z/app/src-tauri/src/main.rs"), "fn main() {}\n// changed\n").unwrap();
+    git(&root, &["commit", "-qam", "touch x and z"]);
+    let run = |env: &[(&str, &str)]| plan_ci_in(&root, env);
+    let landing = [
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/train/t"),
+        ("PLAN_LANDING_BASE", base.as_str()),
+    ];
+    let (out, _, _, stderr) = run(&landing);
+    let legs = app_legs(&out);
+    assert!(
+        legs.iter().any(|l| l.starts_with("z@")),
+        "the phase app the train reaches runs: {legs:?}\n{stderr}"
+    );
+    assert!(
+        !legs.iter().any(|l| l.starts_with("x@")),
+        "a product the train reaches stays the nightly's: {legs:?}\n{stderr}"
+    );
+    assert!(stderr.contains("landing run: z is switched on"), "{stderr}");
+    assert!(
+        stderr.contains("landing run: x is not switched on") && stderr.contains("508"),
+        "the left-out product is named with its reason: {stderr}"
+    );
+    let scope = paddock_dev::run_scope::read(&stderr).unwrap().unwrap();
+    assert!(
+        scope.inactive.contains("x") && !scope.inactive.contains("y") && !scope.inactive.contains("z"),
+        "{}",
+        scope.line()
+    );
+    // The nightly ignores the phase and plans every app.
+    let (out, _, _, _) = run(&[("GITHUB_EVENT_NAME", "schedule"), ("GITHUB_REF", "refs/heads/main")]);
+    assert!(app_legs(&out).iter().any(|l| l.starts_with("x@")), "the nightly plans the products");
+    // Positive control: without the phase, decision 382's switch is back and the landing run tests x.
+    std::fs::write(root.join("docs/ci-rule54.toml"), "policy = \"shrink-only\"\nlast = [\"z\"]\n").unwrap();
+    git(&root, &["commit", "-qam", "phase ends"]);
+    let (out, _, _, stderr) = run(&landing);
+    assert!(
+        app_legs(&out).iter().any(|l| l.starts_with("x@")),
+        "no phase: 382 switches x on\n{stderr}"
+    );
+}
+
 /// The active apps (active_apps, user 2026-11-24): an app the set does not name plans no leg and is named in the log, the summary and
 /// the declared scope (which stays complete for the rest); naming it again plans it (ER-33 positive control), in full when the run's
 /// base did not have it active.

@@ -634,3 +634,31 @@ fn a_free_worker_runs_light_rows_while_a_heavy_step_is_in_flight() {
         "never two heavy steps at once: {beside:?}"
     );
 }
+
+#[test]
+fn a_gate_ref_push_has_its_own_message_and_is_accepted_only_while_a_slow_run_is_under_way_for_its_commit() {
+    use super::super::push_shape::Shape;
+    let zero = "0".repeat(40);
+    let sha = "0123456789abcdef0123456789abcdef01234567";
+    let line = format!("refs/heads/feat/x {sha} refs/heads/gate/feat/x/0123456789ab {zero}\n");
+    let d = tempfile::tempdir().unwrap();
+    // No slow run for the commit: the hook does not accept the push (the caller runs the full gate).
+    assert!(!super::super::gate_push_started(d.path(), &line));
+    crate::ci_runs::slow_record::start(d.path(), sha).unwrap();
+    assert!(super::super::gate_push_started(d.path(), &line));
+    // A second commit with no run, an unreadable line and an empty push are never accepted.
+    let other = "ffffffffffffffffffffffffffffffffffffffff";
+    let two = format!("{line}refs/heads/feat/y {other} refs/heads/gate/feat/y/ffffffffffff {zero}\n");
+    assert!(!super::super::gate_push_started(d.path(), &two));
+    assert!(!super::super::gate_push_started(d.path(), "garbage"));
+    assert!(!super::super::gate_push_started(d.path(), ""));
+    // The message names a gate ref, not a reservation.
+    let gate = super::super::nothing_to_check(&Shape::Gate);
+    assert!(
+        gate.text.contains("gate ref") && !gate.text.contains("reservations"),
+        "{}",
+        gate.text
+    );
+    let reservation = super::super::nothing_to_check(&Shape::Reservation);
+    assert!(reservation.text.contains("reservations"));
+}
