@@ -61,15 +61,14 @@ pub fn plain_cargo_args(args: &[String]) -> Option<Vec<String>> {
     (args.first().is_some_and(|a| a == "xwin")).then(|| args[1..].to_vec())
 }
 
-/// The directories `after` adds in front of or behind `before` in a PATH value (what `cargo xwin env` puts on it for its clang), in order.
-pub fn added_path_dirs(before: &str, after: &str) -> Vec<String> {
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    let have: Vec<&str> = before.split(sep).collect();
-    after
-        .split(sep)
-        .filter(|d| !d.is_empty() && !have.contains(d))
-        .map(str::to_string)
-        .collect()
+/// A PATH value for `after` with the directories `cargo xwin env` added (for its clang) put in front of `before`, the PATH the row has.
+pub fn path_with_added(before: &str, after: &str) -> String {
+    let have: Vec<std::path::PathBuf> = std::env::split_paths(before).collect();
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(after)
+        .filter(|d| !d.as_os_str().is_empty() && !have.contains(d))
+        .collect();
+    dirs.extend(have);
+    std::env::join_paths(dirs).map_or_else(|_| before.to_string(), |p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -101,7 +100,12 @@ mod tests {
         );
         assert_eq!(plain_cargo_args(&v(&["clippy", "xwin"])), None);
         assert_eq!(plain_cargo_args(&[]), None);
-        assert_eq!(added_path_dirs("/a:/b", "/llvm/bin:/a:/b"), ["/llvm/bin"]);
+        let (a, b) = (
+            std::env::join_paths(["a", "b"]).unwrap(),
+            std::env::join_paths(["llvm", "a", "b"]).unwrap(),
+        );
+        let want = std::env::join_paths(["llvm", "a", "b"]).unwrap();
+        assert_eq!(path_with_added(&a.to_string_lossy(), &b.to_string_lossy()), want.to_string_lossy());
     }
 
     /// The shared cache folder of a stand-in `cargo xwin`: its set-up removes and recreates a link, so two set-ups at the same moment fail

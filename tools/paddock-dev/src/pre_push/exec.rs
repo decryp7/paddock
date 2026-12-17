@@ -1222,10 +1222,7 @@ impl RealExec {
             for (k, v) in prepared {
                 if k == "PATH" {
                     let own = self.env.get("PATH").map_or("", String::as_str);
-                    let sep = if cfg!(windows) { ";" } else { ":" };
-                    let mut dirs = super::xwin_env::added_path_dirs(own, &v);
-                    dirs.push(own.to_string());
-                    call_env = call_env.env("PATH", dirs.join(sep));
+                    call_env = call_env.env("PATH", super::xwin_env::path_with_added(own, &v));
                 } else {
                     call_env = call_env.env(k, v);
                 }
