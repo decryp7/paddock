@@ -9,7 +9,7 @@
 use paddock_dev::git::Git;
 use paddock_dev::merge_drivers::{self, DRIVERS};
 use paddock_testkit::TestCommand;
-use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -48,10 +48,12 @@ fn contract(ids: &[&str]) -> String {
 /// `main` with checks C1 to C3, branches `a` (adds C4) and `b` (adds C5), one commit each, and `.gitattributes` giving the contract
 /// `merge=<attribute>`. Neither branch's commit is a conflict alone; together they touch the same lines of the contract.
 fn template_for(attribute: &str) -> PathBuf {
-    template(
+    template_with(
         &format!("merge-one-path-{attribute}"),
         include_str!("merge_one_path.rs"),
-        |build, _ready| {
+        &[attribute],
+        |build, _ready, inputs| {
+            let [attribute] = inputs else { unreachable!() };
             git(build, &["init", "-q", "-b", "main"]);
             lf_only(build);
             std::fs::create_dir_all(build.join("conformance")).unwrap();

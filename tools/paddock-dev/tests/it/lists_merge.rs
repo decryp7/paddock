@@ -9,7 +9,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use paddock_testkit::TestCommand;
-use paddock_testkit::git_fixture::{copy_tree, lf_only, template};
+use paddock_testkit::git_fixture::{copy_tree, lf_only, template_with};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
@@ -71,10 +71,12 @@ fn write(root: &Path, files: &[(&str, String)]) {
 
 /// `main` with all three checks, branches `a` (retired C1) and `b` (retired C3), one commit each; built once per machine.
 fn template_for(attribute: &str) -> PathBuf {
-    template(
+    template_with(
         &format!("lists-merge-{attribute}"),
         include_str!("lists_merge.rs"),
-        |build, _ready| {
+        &[attribute],
+        |build, _ready, inputs| {
+            let [attribute] = inputs else { unreachable!() };
             git(build, &["init", "-q", "-b", "main"]);
             lf_only(build);
             write(build, &files(None));

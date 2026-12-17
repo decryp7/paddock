@@ -65,7 +65,8 @@ fn template_of(file: &str, attr: &str, case: &str, base: &str, a: &str, b: &str)
         &format!("append-merge-{case}"),
         include_str!("append_merge.rs"),
         &[file, attr, base, a, b],
-        |build, _ready| {
+        |build, _ready, inputs| {
+            let [file, attr, base, a, b] = inputs else { unreachable!() };
             std::fs::create_dir_all(build.join(file).parent().unwrap()).unwrap();
             git(build, &["init", "-q", "-b", "main"]);
             lf_only(build);
