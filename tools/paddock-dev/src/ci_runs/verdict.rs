@@ -192,6 +192,23 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         }
                         continue;
                     }
+                    // A job whose failure a rerun settles (a state mismatch, a stopped start check: one table in infra.rs) is accepted when
+                    // that job passed in the deciding attempt; otherwise the rules below decide, as before.
+                    if let Ok(l) = &log
+                        && let Some(what) = super::infra::rerun_accepts(j, l.as_deref())
+                    {
+                        match passed_later(client, run, &j.name, &mut latest) {
+                            Ok(true) => {
+                                accepted.push(format!(
+                                    "run {}: job {:?}, attempt {n}: {what}; its rerun in attempt {} passed",
+                                    run.id, j.name, run.run_attempt
+                                ));
+                                continue;
+                            }
+                            Ok(false) => {}
+                            Err(e) => return Earlier::Unknown(format!("attempt {n}: {what}; the deciding attempt cannot be read: {e}")),
+                        }
+                    }
                     let log = match &log {
                         Ok(l) => l.as_deref(),
                         Err(e) => match &steps {
@@ -211,17 +228,7 @@ pub(super) fn read_earlier(client: &mut Client, run: &RunInfo) -> Earlier {
                         Some(Lost::Failing(why)) => return was(&format!(" ({why})")),
                         // Gitea's state disagreed with the job's log and no record proves it (user decision 388): the rerun of that job
                         // decides. It passed in the deciding attempt: accepted, named once.
-                        Some(Lost::NotMeasured(why)) => match passed_later(client, run, &j.name, &mut latest) {
-                            Ok(true) if super::infra::state_mismatch(j, log) => accepted.push(format!(
-                                "run {}: job {:?}, attempt {n}: {}; its rerun in attempt {} passed",
-                                run.id,
-                                j.name,
-                                super::infra::STATE_MISMATCH_WHAT,
-                                run.run_attempt
-                            )),
-                            Ok(_) => return Earlier::Unknown(format!("attempt {n}: {why}")),
-                            Err(e) => return Earlier::Unknown(format!("attempt {n}: {why}; the deciding attempt cannot be read: {e}")),
-                        },
+                        Some(Lost::NotMeasured(why)) => return Earlier::Unknown(format!("attempt {n}: {why}")),
                         None => return was(&format!(" ({})", steps.err().unwrap_or_else(|| "its log shows a failure".into()))),
                     }
                 }
@@ -1826,6 +1833,37 @@ mod tests {
             .map(|i| json!({"name": format!("step {i}"), "number": i, "conclusion": "failure", "started_at": at, "completed_at": at}))
             .collect();
         json!({"id": id, "name": "ui", "conclusion": "failure", "steps": steps})
+    }
+
+    /// A job the start check stopped: its own step failed, the later ones were skipped.
+    fn start_check_job(id: u64) -> serde_json::Value {
+        let at = "2026-12-18T03:10:01Z";
+        let step = |name: &str, number: u64, conclusion: &str| json!({"name": name, "number": number, "conclusion": conclusion, "started_at": at, "completed_at": at});
+        json!({"id": id, "name": "ui", "conclusion": "failure", "steps": [step("Set up job", 1, "success"), step("Start check", 2, "failure"), step("Build", 3, "skipped")]})
+    }
+
+    const START_CHECK_LOG: &str = "2026-12-18T03:10:01.0Z start-check: net FAILED (0.0 s): shares the host network\n2026-12-18T03:10:01.1Z ::error::infra: start check failed: net: shares the host network. Next step: recreate the containers\n";
+
+    #[test]
+    fn an_earlier_attempts_stopped_start_check_is_accepted_once_that_jobs_rerun_passed_and_not_otherwise() {
+        green::take_notices();
+        let mut f = rerun_of_ui(start_check_job(11), Some(Ok(START_CHECK_LOG)));
+        deciding(&mut f, json!({"id": 12, "name": "ui", "conclusion": "success", "steps": []}));
+        assert_eq!(ask(&mut f), Verdict::Green { run: 5 });
+        let notes = green::take_notices();
+        assert!(
+            notes.iter().any(|n| n.contains("\"ui\"")
+                && n.contains("attempt 1")
+                && n.contains(super::super::infra::START_CHECK_WHAT)
+                && n.contains("attempt 2 passed")),
+            "{notes:?}"
+        );
+        // Positive control (ER-33): without that job passing in the later attempt the run is not green.
+        for later in [json!(null), json!({"id": 12, "name": "ui", "conclusion": "skipped", "steps": []})] {
+            let mut f = rerun_of_ui(start_check_job(11), Some(Ok(START_CHECK_LOG)));
+            deciding(&mut f, later.clone());
+            assert!(!matches!(ask(&mut f), Verdict::Green { .. }), "{later}");
+        }
     }
 
     /// Run 5's own job list (its deciding attempt): the plan and conformance jobs [`server`] serves, and `ui` when it is not null.

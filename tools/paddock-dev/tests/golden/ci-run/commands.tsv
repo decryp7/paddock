@@ -249,7 +249,6 @@ job	conformance			echo "sccache: this job has no lane ($SEEN)"
 job	conformance			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	conformance			echo "setup-rust: compile cache through the $kit implementation"
 job	conformance			else
-job	conformance			exit "$rc"
 job	conformance			exit 0
 job	conformance			exit 1
 job	conformance			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -281,7 +280,6 @@ job	conformance			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" 
 job	conformance			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	conformance			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	conformance			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	conformance			rc=$?
 job	conformance			read -r key value _
 job	conformance			redis
 job	conformance			rm -f "$LANE_ERR"
@@ -465,7 +463,6 @@ job	crates			echo "sccache: this job has no lane ($SEEN)"
 job	crates			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
-job	crates			exit "$rc"
 job	crates			exit 0
 job	crates			exit 1
 job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -495,7 +492,6 @@ job	crates			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --roo
 job	crates			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	crates			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	crates			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	crates			rc=$?
 job	crates			read -r key value _
 job	crates			redis
 job	crates			rm -f "$LANE_ERR"
@@ -695,7 +691,6 @@ job	e2e			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	e2e			echo "setup-rust: compile cache through the $kit implementation"
 job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	e2e			else
-job	e2e			exit "$rc"
 job	e2e			exit 0
 job	e2e			exit 1
 job	e2e			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -727,7 +722,6 @@ job	e2e			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	e2e			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	e2e			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	e2e			r="conformance/ci/cache-report.sh"
-job	e2e			rc=$?
 job	e2e			read -r key value _
 job	e2e			redis
 job	e2e			rm -f "$LANE_ERR"
@@ -923,7 +917,6 @@ job	tools			echo "sccache: this job has no lane ($SEEN)"
 job	tools			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
-job	tools			exit "$rc"
 job	tools			exit 0
 job	tools			exit 1
 job	tools			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -955,7 +948,6 @@ job	tools			out="$("${DEVCMD[@]}" ci slot check --slot "$PADDOCK_CI_SLOT" --root
 job	tools			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	tools			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	tools			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
-job	tools			rc=$?
 job	tools			read -r key value _
 job	tools			redis
 job	tools			rm -f "$LANE_ERR"
@@ -1148,7 +1140,6 @@ job	ui			echo "sccache: this job holds lane $LANE on $MOUNT ($SEEN)"
 job	ui			echo "setup-rust: compile cache through the $kit implementation"
 job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_OUTPUT"
 job	ui			else
-job	ui			exit "$rc"
 job	ui			exit 0
 job	ui			exit 1
 job	ui			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
@@ -1181,7 +1172,6 @@ job	ui			pin="${GITHUB_WORKSPACE:-.}/rust-toolchain.toml"
 job	ui			powershell -NoProfile -Command "Expand-Archive -Path '$(cygpath -w "$dl/$NAME.$EXT")' -DestinationPath '$(cygpath -w "$dl")'"
 job	ui			printf 'server_startup_timeout_ms = 30000\n' > "$CONF" 2>/dev/null
 job	ui			r="conformance/ci/cache-report.sh"
-job	ui			rc=$?
 job	ui			read -r key value _
 job	ui			redis
 job	ui			rm -f "$LANE_ERR"

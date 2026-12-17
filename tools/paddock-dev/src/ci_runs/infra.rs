@@ -283,25 +283,47 @@ pub fn follows(job: &TimedJob, log: Option<&str>) -> bool {
             .all(|e| e.starts_with(VERDICT_FAILED_LINE) || e.starts_with("Process completed with exit code"))
 }
 
-/// A failed start check: a step failed AND the log has the verdict line `./dev start-check` ends with, as an error annotation at the start
-/// of a line. Either alone is not enough. The step's name is not read: the server lists a composite action (setup-rust, plan) as one step
-/// named after the action, not after the step inside it.
+/// The steps that run `./dev start-check`: the plan job's own step, and the setup-rust action (the server lists a composite action as one
+/// step named after the action's path, not after the step inside it).
+const START_CHECK_STEPS: [&str; 2] = ["start check", ".gitea/actions/setup-rust"];
+
+/// A failed start check: every failed step is one that runs the check ([`START_CHECK_STEPS`]) AND the log has the verdict line `./dev
+/// start-check` ends with, as an error annotation at the start of a line, after the runner's own timestamp and nothing else: a panic or a
+/// test that prints the text is indented by its tool (nextest) and is not the verdict. Either alone is not enough.
 pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
+    let known = |s: &String| {
+        let s = s.to_ascii_lowercase();
+        START_CHECK_STEPS.iter().any(|k| s.contains(k))
+    };
     !job.failed_steps.is_empty()
+        && job.failed_steps.iter().all(known)
         && log.is_some_and(|l| {
             l.lines().any(|line| {
                 let line = plain(line);
-                let line = line.trim_start();
-                // The runner's own timestamp may precede the annotation.
-                let line = line
+                let rest = line
                     .split_once(' ')
                     .filter(|(t, _)| t.ends_with('Z'))
-                    .map_or(line, |(_, rest)| rest);
-                line.strip_prefix("::error::")
-                    .or_else(|| line.strip_prefix("##[error]"))
+                    .map_or(line.as_str(), |(_, rest)| rest);
+                rest.strip_prefix("::error::")
+                    .or_else(|| rest.strip_prefix("##[error]"))
                     .is_some_and(|e| e.starts_with(crate::start_check::VERDICT))
             })
         })
+}
+
+/// The shapes of a failed job that a rerun of that job settles: a job of these that passed in the deciding attempt is accepted, named once.
+/// One table, read by the verdict reader's earlier attempts ([`rerun_accepts`]) and by [`classify`]'s names (ER-22).
+/// A shape of a failed job: its record and log say whether it is this one.
+type Shape = fn(&TimedJob, Option<&str>) -> bool;
+
+const ACCEPTED_AFTER_RERUN: [(Shape, &str); 2] = [(state_mismatch, STATE_MISMATCH_WHAT), (start_check_failed, START_CHECK_WHAT)];
+
+/// What `job`'s failure is called when a passed rerun settles it ([`ACCEPTED_AFTER_RERUN`]), or `None`.
+pub fn rerun_accepts(job: &TimedJob, log: Option<&str>) -> Option<&'static str> {
+    ACCEPTED_AFTER_RERUN
+        .iter()
+        .find(|(shape, _)| shape(job, log))
+        .map(|(_, what)| *what)
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows
@@ -546,7 +568,7 @@ mod tests {
     #[test]
     fn a_failed_start_check_is_infra_when_a_step_failed_and_its_verdict_is_in_the_log() {
         let log = format!("{BODY}{START_VERDICT_LINE}\n2026-12-18T03:10:01.6Z ##[error]Process completed with exit code 1.\n");
-        let j = job(&["Set up job", "Start check", "Build"], &["Start check", "Build"]);
+        let j = job(&["Set up job", "Start check", "Build"], &["Start check"]);
         assert_eq!(classify(&j, Some(&log)), Fault::Infra(START_CHECK_WHAT));
         assert!(
             Fault::Infra(START_CHECK_WHAT)
@@ -555,6 +577,40 @@ mod tests {
                 .contains("rerun the run's failed jobs once")
         );
         assert!(!Fault::Infra(START_CHECK_WHAT).reruns_alone());
+    }
+
+    #[test]
+    fn a_panic_that_prints_the_verdict_line_is_not_a_start_check_failure_and_a_stray_failed_step_stops_it() {
+        // nextest indents what a test prints, after the runner's own timestamp: the shape of a panic that carries the text.
+        let panic = format!("{BODY}2026-12-18T03:10:01.5Z     ::error::infra: start check failed: x\n");
+        assert_eq!(classify(&job(&["Run tests"], &["Run tests"]), Some(&panic)), Fault::Real);
+        assert_eq!(
+            classify(&job(&["Start check"], &["Start check"]), Some(&panic)),
+            Fault::Real,
+            "indented, so not the verdict"
+        );
+        // A job whose start check failed AND another step failed is not only the start check.
+        let log = format!("{BODY}{START_VERDICT_LINE}\n");
+        assert_eq!(
+            classify(&job(&["Start check", "Build"], &["Start check", "Build"]), Some(&log)),
+            Fault::Real
+        );
+        // The setup-rust action's own step, as the server names a composite action.
+        let composite = "Run ./.gitea/actions/setup-rust";
+        assert_eq!(
+            classify(&job(&[composite], &[composite]), Some(&log)),
+            Fault::Infra(START_CHECK_WHAT)
+        );
+    }
+
+    #[test]
+    fn the_rerun_table_names_both_shapes() {
+        let log = format!("{BODY}{START_VERDICT_LINE}\n");
+        assert_eq!(
+            rerun_accepts(&job(&["Start check"], &["Start check"]), Some(&log)),
+            Some(START_CHECK_WHAT)
+        );
+        assert_eq!(rerun_accepts(&job(&["Run tests"], &["Run tests"]), Some(BODY)), None);
     }
 
     #[test]

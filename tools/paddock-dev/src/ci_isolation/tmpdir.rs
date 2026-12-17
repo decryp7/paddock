@@ -241,6 +241,28 @@ pub fn setup(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     Ok(())
 }
 
+/// Stops the sccache server that listens on the socket a job left in its socket folder (`paddock-sccache.sock`, user decision 677), before the
+/// folder is deleted: a server whose socket is gone keeps running and cannot be reached again. Best effort and bounded; the pinned copy of the
+/// tool cache first, else the one on `PATH`. A folder without that file has nothing to stop.
+fn stop_sccache_in(ctx: &Ctx, folder: &str) {
+    let socket = Path::new(folder).join(crate::sccache_endpoint::SOCKET_FILE);
+    if !socket.exists() {
+        return;
+    }
+    let pinned = ctx
+        .get("RUNNER_TOOL_CACHE")
+        .map(|t| {
+            Path::new(t)
+                .join("sccache")
+                .join(crate::ci_setup_rust::SCCACHE_VERSION)
+                .join("sccache")
+        })
+        .filter(|p| p.is_file());
+    let mut cmd = paddock_proc::command(pinned.as_deref().unwrap_or(Path::new("sccache")));
+    cmd.arg("--stop-server").env(crate::sccache_endpoint::SOCKET_ENV, &socket);
+    let _ = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(std::time::Duration::from_secs(10)));
+}
+
 /// `remove`: the socket folder (after the folder check) and the internal job folder.
 pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
     if ctx.get("RUNNER_OS") == Some("Windows") {
@@ -272,6 +294,7 @@ pub fn remove(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             socket_root(ctx)
         )));
     }
+    stop_sccache_in(ctx, base);
     std::fs::remove_dir_all(base).map_err(|e| die(format!("cannot remove {base}: {e}")))
 }
 
@@ -329,6 +352,7 @@ pub fn sweep(ctx: &Ctx, io: &mut Sinks<'_>) -> R<()> {
             }
             let owner = first_line(&owner_file);
             if !owner.is_empty() && !Path::new(&owner).exists() {
+                stop_sccache_in(ctx, &b);
                 let _ = std::fs::remove_dir_all(&b);
                 io.say(format!("job-tmpdir: removed {b} (the job folder {owner} is gone)"));
             }
@@ -447,6 +471,83 @@ mod tests {
         let (code, _, err) = go(&c, &["tmpdir", "sweep"]);
         assert_eq!(code, 0, "{err}");
         assert!(!Path::new(&dead).exists() && Path::new(&live).exists() && Path::new(&no_owner).exists());
+    }
+
+    /// A fake pinned sccache that records the socket it was told to stop the server of.
+    #[cfg(unix)]
+    fn fake_sccache(d: &Path) -> (String, std::path::PathBuf) {
+        use paddock_testkit::{Actions, StandIn};
+        let tools = d.join("tools");
+        let dir = tools.join("sccache").join(crate::ci_setup_rust::SCCACHE_VERSION);
+        std::fs::create_dir_all(&dir).unwrap();
+        let calls = d.join("sccache-calls");
+        StandIn::new(&dir, "sccache")
+            .exact_name()
+            .answers(Actions::new().appends_with(&calls.display().to_string(), "{args} uds={env:SCCACHE_SERVER_UDS}\n"))
+            .install()
+            .unwrap();
+        (tools.display().to_string(), calls)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_server_is_stopped_through_its_socket_before_its_folder_is_deleted_by_sweep_and_by_remove() {
+        let d = tempfile::tempdir().unwrap();
+        let (temp, env_file, sockets) = job(d.path());
+        let (tools, calls) = fake_sccache(d.path());
+        // Sweep: a killed job's folder with its socket file; a folder without one is deleted with no call.
+        let dead = format!("{sockets}/pd-killedjb");
+        std::fs::create_dir(&dead).unwrap();
+        std::fs::write(format!("{dead}/.owner"), format!("{}\n", d.path().join("long-gone").display())).unwrap();
+        std::fs::write(format!("{dead}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        let bare = format!("{sockets}/pd-nosocket");
+        std::fs::create_dir(&bare).unwrap();
+        std::fs::write(format!("{bare}/.owner"), format!("{}\n", d.path().join("also-gone").display())).unwrap();
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("RUNNER_TOOL_CACHE", &tools),
+        ]);
+        assert_eq!(go(&c, &["tmpdir", "sweep"]).0, 0);
+        assert!(!Path::new(&dead).exists() && !Path::new(&bare).exists());
+        assert_eq!(
+            std::fs::read_to_string(&calls).unwrap(),
+            format!("--stop-server uds={dead}/{}\n", crate::sccache_endpoint::SOCKET_FILE),
+            "one stop, for the folder that had a socket"
+        );
+        // Remove: the job's own folder, made by setup.
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("GITHUB_ENV", &env_file),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("RUNNER_TOOL_CACHE", &tools),
+        ]);
+        assert_eq!(go(&c, &["tmpdir", "setup"]).0, 0);
+        let base = std::fs::read_to_string(&env_file)
+            .unwrap()
+            .lines()
+            .find_map(|l| l.strip_prefix("PADDOCK_SOCKET_BASE=").map(str::to_string))
+            .unwrap();
+        std::fs::write(format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE), "").unwrap();
+        let c = ctx(&[
+            ("RUNNER_OS", "Linux"),
+            ("RUNNER_TEMP", &temp),
+            ("PADDOCK_SOCKET_ROOT", &sockets),
+            ("PADDOCK_SOCKET_BASE", &base),
+            ("RUNNER_TOOL_CACHE", &tools),
+        ]);
+        assert_eq!(go(&c, &["tmpdir", "remove"]).0, 0);
+        assert!(!Path::new(&base).exists());
+        assert!(
+            std::fs::read_to_string(&calls)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap()
+                .ends_with(&format!("{base}/{}", crate::sccache_endpoint::SOCKET_FILE))
+        );
     }
 
     #[test]

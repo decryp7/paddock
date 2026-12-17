@@ -41,30 +41,15 @@ pub enum Cost {
 /// The fixed set of start checks, each one function in `start_check` (no mini-language: the register names a kind, the code decides how).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// The CI server the job reports to (`GITHUB_SERVER_URL`) answers over HTTP, from the job's own environment.
-    ServerAnswers,
     /// The results service the job uploads its artifacts through answers a request that carries the job's own token.
-    RoundTrip,
-    /// The compile-cache store's address (from settings) answers its health look.
-    StoreAnswers,
-    /// A small signed upload, download and delete of one object in the store (needs its key).
-    StoreRoundTrip,
-    /// The Actions cache service the runner hands the job answers.
-    ActionsCache,
+    ResultsService,
     /// The job has a network of its own: no host network, no other job's interfaces.
     OwnNetwork,
 }
 
 impl Kind {
     /// The words the register uses for each kind.
-    pub const ALL: [(&'static str, Kind); 6] = [
-        ("server-answers", Kind::ServerAnswers),
-        ("round-trip", Kind::RoundTrip),
-        ("store-answers", Kind::StoreAnswers),
-        ("store-round-trip", Kind::StoreRoundTrip),
-        ("actions-cache", Kind::ActionsCache),
-        ("own-network", Kind::OwnNetwork),
-    ];
+    pub const ALL: [(&'static str, Kind); 2] = [("results-service", Kind::ResultsService), ("own-network", Kind::OwnNetwork)];
 }
 
 /// What a failed start check does to the run (a `start` entry declares it).
@@ -288,10 +273,8 @@ impl Registry {
             }
             match scope {
                 Scope::Start => {
-                    if !matches!(check, Check::Start(_) | Check::Command { .. }) {
-                        errors.push(format!(
-                            "{at}: a start entry is checked by one of the start kinds or a program command"
-                        ));
+                    if !matches!(check, Check::Start(_)) {
+                        errors.push(format!("{at}: a start entry is checked by one of the start kinds"));
                     }
                     if when == When::Eager {
                         errors.push(format!(
