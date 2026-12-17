@@ -26,6 +26,9 @@ use std::path::PathBuf;
 pub const ARTIFACT_PREFIX: &str = "job-record";
 /// The file inside the artifact.
 pub const RECORD_FILE: &str = "record.json";
+/// The folder (below the runner's temp folder) the `job-record` action writes the record into, and `./dev start-check` keeps its findings in
+/// (`--dir "$RUNNER_TEMP/job-record"` in .gitea/actions/job-record/action.yml).
+pub const RECORD_FOLDER: &str = "job-record";
 /// The record's schema version.
 pub const VERSION: u64 = 1;
 /// The largest record the reader takes: a record is a few KiB; this bounds a wrong or hostile artifact.
@@ -439,7 +442,18 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             .to_string(),
     };
     let file = a.dir.join(RECORD_FILE);
-    let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
+    let mut json_record = record.to_json();
+    // What `./dev start-check` found that was not ok (a warning counted, or the failure that stopped the job): kept in the record too, so a
+    // log whose end is cut still has it. A file that cannot be read is no findings; the reader ignores the key it does not know.
+    let findings: Vec<Value> = std::fs::read_to_string(a.dir.join(crate::start_check::FINDINGS_FILE))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    if !findings.is_empty() {
+        json_record["start_check"] = Value::Array(findings);
+    }
+    let text = serde_json::to_string(&json_record).map_err(|e| fail(e.to_string()))?;
     std::fs::create_dir_all(&a.dir)
         .and_then(|()| std::fs::write(&file, text))
         .map_err(|e| fail(format!("{}: {e}", file.display())))?;

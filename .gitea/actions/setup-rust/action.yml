@@ -13,6 +13,9 @@ inputs:
   tauri-linux-deps:
     description: "Install the Linux libraries Tauri needs (webkit2gtk, gtk, rsvg, appindicator); ignored on other systems."
     default: "false"
+  start-needs:
+    description: "The start checks this job declares (`./dev start-check --needs`, entries with scope = \"start\" in docs/prerequisites.toml), comma-separated; empty: none. Linux only (a job container's own network). The plan job asked for the machine-wide ones once; a job asks only for what differs for itself (user decision 688)."
+    default: "own-network"
   sccache-backend:
     description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
     default: ${{ github.event.inputs.sccache_backend || 's3' }}
@@ -132,6 +135,17 @@ runs:
           if bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" no-download; then export PADDOCK_DEV_DOWNLOAD=0; fi
           bash "${{ github.action_path }}/../../../dev" ci setup-rust --help >/dev/null
         fi
+    # The machine is asked before the job spends time on it (user decision 688; tools/paddock-dev/src/start_check): one command, the needs
+    # declared here, one line per need. A failed need ends the job with `::error::infra: start check failed`, which the verdict reader
+    # classifies as an infrastructure fault (only the failed jobs are rerun); exit 6 (a need that cannot be told here) is a warning, never a pass.
+    - name: Start check
+      if: steps.kit.outputs.kit == 'dev' && runner.os == 'Linux' && inputs.start-needs != ''
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.start-needs }}
+      run: |
+        if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "${{ github.action_path }}/../../../dev"); fi
+        "${DEVCMD[@]}" start-check --needs "$NEEDS" || { rc=$?; [ "$rc" -eq 6 ] && exit 0; exit "$rc"; }
     - name: Compile cache and Tauri libraries
       if: steps.kit.outputs.kit == 'dev'
       shell: bash

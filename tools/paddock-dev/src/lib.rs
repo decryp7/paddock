@@ -142,6 +142,7 @@ pub mod scaffold;
 pub mod sccache_endpoint;
 pub mod setup;
 pub mod slots;
+pub mod start_check;
 pub mod stop_signals;
 pub mod subject;
 pub mod svg_drift;

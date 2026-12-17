@@ -8,13 +8,16 @@ use std::path::Path;
 /// Where the register lives, relative to the repository root.
 pub const PATH: &str = "docs/prerequisites.toml";
 
-/// Whose it is to make: a worktree's own, or a tool of the machine that is named and never installed (ER-14).
+/// Whose it is to make: a worktree's own, a tool of the machine that is named and never installed (ER-14), or a start check that only looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     /// Made by a `./dev` command into the worktree (or a cache that has its own entry in docs/kept-folders.toml).
     Worktree,
     /// A tool outside the repository (cargo-about): checked, and its setup command printed as the next step, never run.
     MachineTool,
+    /// What a job needs of its machine before it starts (user decision 688): looked at by `./dev start-check`, never made. Its `setup` is
+    /// the next step a person takes when the look fails.
+    Start,
 }
 
 /// When `./dev worktree add` and `merge sync-member` make it.
@@ -35,9 +38,49 @@ pub enum Cost {
     Heavy,
 }
 
+/// The fixed set of start checks, each one function in `start_check` (no mini-language: the register names a kind, the code decides how).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The CI server the job reports to (`GITHUB_SERVER_URL`) answers over HTTP, from the job's own environment.
+    ServerAnswers,
+    /// The results service the job uploads its artifacts through answers a request that carries the job's own token.
+    RoundTrip,
+    /// The compile-cache store's address (from settings) answers its health look.
+    StoreAnswers,
+    /// A small signed upload, download and delete of one object in the store (needs its key).
+    StoreRoundTrip,
+    /// The Actions cache service the runner hands the job answers.
+    ActionsCache,
+    /// The job has a network of its own: no host network, no other job's interfaces.
+    OwnNetwork,
+}
+
+impl Kind {
+    /// The words the register uses for each kind.
+    pub const ALL: [(&'static str, Kind); 6] = [
+        ("server-answers", Kind::ServerAnswers),
+        ("round-trip", Kind::RoundTrip),
+        ("store-answers", Kind::StoreAnswers),
+        ("store-round-trip", Kind::StoreRoundTrip),
+        ("actions-cache", Kind::ActionsCache),
+        ("own-network", Kind::OwnNetwork),
+    ];
+}
+
+/// What a failed start check does to the run (a `start` entry declares it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnFailure {
+    /// The job stops with the typed infrastructure verdict: it cannot do its work without it.
+    Stop,
+    /// A warning that is counted: the job goes on without it (a build falls back to the local disk cache).
+    Warn,
+}
+
 /// How to tell the prerequisite is there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
+    /// A start check of a fixed kind ([`Kind`]); only a `start` entry has one.
+    Start(Kind),
     /// Every `provides` file exists and, when `keys` are named, their content is the one the last good setup saw.
     Files,
     /// The setup command is its own check: idempotent and cheap when nothing changed, so it always runs.
@@ -72,6 +115,8 @@ pub struct Prerequisite {
     pub check: Check,
     /// Ids that must be ready first (each declared earlier in the file).
     pub requires: Vec<String>,
+    /// What a failed start check does ([`OnFailure`]); `Stop` for every other scope.
+    pub on_failure: OnFailure,
     /// The command that makes it: a `./dev` command (or an `npm run` script) for a worktree entry, the printed next step for a
     /// machine tool.
     pub setup: String,
@@ -104,8 +149,33 @@ fn relative_path(p: &str) -> bool {
     !p.is_empty() && !p.starts_with('/') && !p.contains('\\') && !p.contains(':') && !p.split('/').any(|s| s == ".." || s.is_empty())
 }
 
-const KNOWN: [&str; 13] = [
-    "id", "what", "scope", "when", "cost", "provides", "keys", "check", "expect", "requires", "setup", "lock", "owner",
+/// Whether `text` holds a URL or an IPv4 address: what a start entry must never carry.
+fn names_a_place(text: &str) -> bool {
+    text.contains("://")
+        || text.split(|c: char| !(c.is_ascii_digit() || c == '.')).any(|w| {
+            let parts: Vec<&str> = w.split('.').collect();
+            parts.len() == 4
+                && parts
+                    .iter()
+                    .all(|p| !p.is_empty() && p.len() <= 3 && p.chars().all(|c| c.is_ascii_digit()))
+        })
+}
+
+const KNOWN: [&str; 14] = [
+    "id",
+    "what",
+    "scope",
+    "when",
+    "cost",
+    "provides",
+    "keys",
+    "check",
+    "expect",
+    "requires",
+    "setup",
+    "lock",
+    "owner",
+    "on_failure",
 ];
 
 impl Registry {
@@ -143,8 +213,11 @@ impl Registry {
             let scope = match text_of(t, "scope").as_str() {
                 "worktree" => Scope::Worktree,
                 "machine-tool" => Scope::MachineTool,
+                "start" => Scope::Start,
                 other => {
-                    errors.push(format!("{at}: `scope` must be \"worktree\" or \"machine-tool\", not {other:?}"));
+                    errors.push(format!(
+                        "{at}: `scope` must be \"worktree\", \"machine-tool\" or \"start\", not {other:?}"
+                    ));
                     Scope::Worktree
                 }
             };
@@ -172,6 +245,9 @@ impl Registry {
             let check = match t.get("check") {
                 Some(toml::Value::String(s)) if s == "files" => Check::Files,
                 Some(toml::Value::String(s)) if s == "setup" => Check::Setup,
+                Some(toml::Value::String(s)) if Kind::ALL.iter().any(|(w, _)| w == s) => {
+                    Check::Start(Kind::ALL.iter().find(|(w, _)| w == s).map_or(Kind::OwnNetwork, |(_, k)| *k))
+                }
                 Some(toml::Value::Array(a)) if !a.is_empty() => {
                     let expect = text_of(t, "expect");
                     if expect.is_empty() {
@@ -184,9 +260,24 @@ impl Registry {
                 }
                 _ => {
                     errors.push(format!(
-                        "{at}: `check` must be \"files\", \"setup\" or a command array (with `expect`)"
+                        "{at}: `check` must be \"files\", \"setup\", a start kind ({}) or a command array (with `expect`)",
+                        Kind::ALL.map(|(w, _)| w).join(", ")
                     ));
                     Check::Setup
+                }
+            };
+            let on_failure = match (text_of(t, "on_failure").as_str(), scope) {
+                ("stop", Scope::Start) | ("", Scope::Worktree | Scope::MachineTool) => OnFailure::Stop,
+                ("warn", Scope::Start) => OnFailure::Warn,
+                (other, Scope::Start) => {
+                    errors.push(format!(
+                        "{at}: a start entry declares `on_failure` as \"stop\" or \"warn\", not {other:?}"
+                    ));
+                    OnFailure::Stop
+                }
+                (_, _) => {
+                    errors.push(format!("{at}: `on_failure` belongs to a start entry"));
+                    OnFailure::Stop
                 }
             };
             let setup = text_of(t, "setup");
@@ -196,13 +287,28 @@ impl Registry {
                 ));
             }
             match scope {
+                Scope::Start => {
+                    if !matches!(check, Check::Start(_) | Check::Command { .. }) {
+                        errors.push(format!(
+                            "{at}: a start entry is checked by one of the start kinds or a program command"
+                        ));
+                    }
+                    if when == When::Eager {
+                        errors.push(format!(
+                            "{at}: a start entry is `when = \"on-demand\"`: `./dev start-check` asks for it by id"
+                        ));
+                    }
+                    if !provides.is_empty() || !keys.is_empty() || !strings_of(t, "requires").is_empty() {
+                        errors.push(format!("{at}: a start entry provides, keys and requires nothing: it only looks"));
+                    }
+                }
                 Scope::Worktree => {
                     if !(setup.starts_with("./dev ") || setup.starts_with("npm run ")) {
                         errors.push(format!(
                             "{at}: a worktree entry's `setup` is a `./dev` command (the one shared mechanism, ER-22) or an `npm run` script of the repository, never `npm ci` or `npm install` (they bypass the shared cache); not {setup:?}"
                         ));
                     }
-                    if matches!(check, Check::Command { .. }) {
+                    if matches!(check, Check::Command { .. } | Check::Start(_)) {
                         errors.push(format!("{at}: a worktree entry is checked by \"files\" or \"setup\""));
                     }
                 }
@@ -234,6 +340,15 @@ impl Registry {
                     errors.push(format!("{at}: `requires` names {r:?}, which is not declared earlier in the file"));
                 }
             }
+            if scope == Scope::Start {
+                for key in ["what", "setup", "lock", "owner"] {
+                    if names_a_place(&text_of(t, key)) {
+                        errors.push(format!(
+                            "{at}: `{key}` names an address (ER-62): addresses and keys come from the machine's settings and the job's environment, never from this file"
+                        ));
+                    }
+                }
+            }
             for key in ["what", "lock", "owner"] {
                 if text_of(t, key).is_empty() {
                     errors.push(format!("{at}: `{key}` is required (ER-51: who owns it, what lock it takes)"));
@@ -249,6 +364,7 @@ impl Registry {
                 keys,
                 check,
                 requires,
+                on_failure,
                 setup,
                 lock: text_of(t, "lock"),
                 owner: text_of(t, "owner"),

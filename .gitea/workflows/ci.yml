@@ -149,6 +149,16 @@ jobs:
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
           producer: "true"
 
+      # User decision 688: the machine is asked once for the whole run, before any other job starts (./dev start-check; the needs are
+      # entries of docs/prerequisites.toml with scope = "start"). A failed one ends this job with one typed infrastructure verdict
+      # (ci_runs/infra.rs), so the run stops here and only its failed jobs are rerun. The store's key is not in this job (C141): the
+      # write round trip runs in every setup-rust job, which holds it. Exit 6 (a need that cannot be told) is a warning, never a pass.
+      - name: Start check
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_SCCACHE_S3_ENDPOINT: ${{ vars.PADDOCK_SCCACHE_S3_ENDPOINT }}
+        run: ./dev start-check --needs ci-server,results-upload,actions-cache,own-network,compile-cache-server || { rc=$?; [ "$rc" -eq 6 ] && exit 0; exit "$rc"; }
+
       # ADR 0060: C100 cannot be the only guard of its own wiring (a change that deletes the line deletes the check too), so a plain
       # grep on every event checks that the conformance job and the nightly still run it.
       - name: C100 stays wired

@@ -60,6 +60,7 @@ mod rules;
 mod sccache;
 mod self_;
 mod setup;
+mod start_check;
 mod svg_drift;
 mod throttle;
 mod throttle_install;

@@ -11,7 +11,7 @@
 //!    `${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/<version>` and add that folder to `$GITHUB_PATH`, unless the `sccache` on
 //!    `PATH` is exactly that version. A failed download is a warning (the job builds without the cache); a checksum mismatch
 //!    fails the step.
-//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), where the server listens (a unix socket in the job's own folder, a free
+//! 2. **Configure** it: the backend (`local`, `auto` or `redis`), where the server listens (a unix socket in the job's own folder, the slot's
 //!    port on Windows: [`crate::sccache_endpoint`], user decision 677), the local folder and size (the slot's kept folder on a host; in a container the job's lane folder
 //!    `<mount>/sccache-<lane>`, never the mount itself: ADR 0111, a fixed [`LANE_SCCACHE_SIZE`]; on a host the budget divided between its slots), a fresh server for this job, and `RUSTC_WRAPPER=sccache` with the settings in
 //!    `$GITHUB_ENV`. A server that does not start leaves the wrapper unset: the cache may slow a build, never fail it.
@@ -287,6 +287,18 @@ pub fn s3_write_probe_config(object_url: &str, key: (&str, &str), body: Option<&
     c
 }
 
+/// The curl config of the round trip's read: a signed GET of `object_url` into `out`, answering `<status> <bytes downloaded>` on one line
+/// (the key is on standard input like the write's, never an argument).
+pub fn s3_read_probe_config(object_url: &str, key: (&str, &str), out: &Path) -> String {
+    use crate::curl_config::line;
+    let mut c = line("url", object_url);
+    c.push_str("aws-sigv4 = \"aws:amz:auto:s3\"\n");
+    c.push_str(&line("user", &format!("{}:{}", key.0, key.1)));
+    c.push_str(&line("output", &out.display().to_string()));
+    c.push_str("silent\nshow-error\nconnect-timeout = 3\nmax-time = 20\nwrite-out = \"\\n%{http_code} %{size_download}\"\n");
+    c
+}
+
 /// What the probe's PUT answered: `Ok` for a 2xx, else one sentence with the store's own reason (its S3 `Code` and `Message`, never the key).
 pub fn s3_write_probe_verdict(curl_stdout: &str) -> Result<(), String> {
     let (body, status) = curl_stdout.trim_end().rsplit_once('\n').unwrap_or(("", curl_stdout.trim()));
@@ -522,13 +534,28 @@ impl Step<'_> {
     }
 
     /// Where this job's sccache server listens ([`crate::sccache_endpoint::choose`]), or why it has no address.
-    fn endpoint(&self) -> Result<Endpoint, String> {
+    fn endpoint(&mut self) -> Result<Endpoint, String> {
         let base = self.path_var(PADDOCK_SOCKET_BASE.name).map(PathBuf::from);
         let temp = self.temp_base();
+        let unix = self.os() != "Windows";
+        // The slot's port is read only when no socket can be used (Windows, or a path too long): the slot table is the host jobs' own.
+        let slot = if sccache_endpoint::socket_for(unix, base.as_deref(), &temp).is_some() {
+            Err(String::new())
+        } else {
+            self.isolation(&["port", "sccache"])
+                .map_err(|code| format!("the slot's sccache port cannot be read (ci isolation port ended {code})"))
+                .and_then(|p| {
+                    p.trim()
+                        .parse::<u16>()
+                        .map_err(|e| format!("the slot's sccache port {p:?} is not a number ({e})"))
+                })
+        };
+        let slot_port = move || slot.clone();
         let inputs = sccache_endpoint::Inputs {
-            unix: self.os() != "Windows",
+            unix,
             socket_base: base.as_deref(),
             temp: &temp,
+            slot_port: &slot_port,
         };
         sccache_endpoint::choose(&inputs, &sccache_endpoint::LocalPorts)
     }
@@ -956,54 +983,24 @@ impl Step<'_> {
         self.append("GITHUB_ENV", &env_lines(&listen, &settings, windows))
     }
 
-    /// The S3 store's health check: an HTTP GET that answers 2xx within curl's own limits ([`S3_HEALTH_CONNECT`], [`S3_HEALTH_MAX`]).
-    /// A store that accepts a connection and then hangs (or answers an error) is not used: this job runs on its local disk alone.
+    /// The S3 store's start checks, the same two `./dev start-check` asks (`start_check::world`, one way to look at the store, ER-22): its
+    /// health path answers 2xx within curl's own limits, then a small object is put, read back and deleted under this job's prefix. A store
+    /// that accepts a connection and then hangs (or answers an error) is not used: this job runs on its local disk alone. A refused write is
+    /// a warning, never a stop: reads still help, and `sccache-stats` says the same at the end (ER-27).
     fn health(&mut self, s3: &S3Ci) -> Result<(), S3Off> {
-        let url = s3_health_url(s3.ssl, &s3.endpoint);
-        let ran = self.run(&s3_health_call(&url));
-        s3_health_verdict(&url, ran).map_err(|why| S3Off { warn: true, why })?;
-        self.write_probe(s3);
-        Ok(())
-    }
-
-    /// A signed PUT of [`S3_WRITE_PROBE_BYTES`] under the job's prefix, then its DELETE: sccache's own startup check puts 13 bytes, which a
-    /// store over its quota still accepts, so this is where a refusal of real writes shows at the start (ER-27). A refusal is a warning,
-    /// never a stop: reads still help, and `sccache-stats` says the same at the end. The key goes to curl's standard input only.
-    fn write_probe(&mut self, s3: &S3Ci) {
-        use paddock_proc::{Limits, run_bounded_with_input};
-        let scheme = if s3.ssl { "https" } else { "http" };
-        let url = format!(
-            "{scheme}://{}/{}/{}/.paddock-write-probe-{}",
-            s3.endpoint,
-            s3.bucket,
-            s3.prefix,
-            std::process::id()
-        );
-        let body = self.temp_base().join(format!("s3-write-probe-{}", std::process::id()));
-        if std::fs::write(&body, vec![0u8; S3_WRITE_PROBE_BYTES]).is_err() {
-            return;
+        use crate::start_check::{Seen, world};
+        let env = self.ctx.env_snapshot();
+        if let Seen::Failed(why) = world::store_answers(&env, s3.ssl, &s3.endpoint) {
+            return Err(S3Off { warn: true, why });
         }
-        let key = (s3.key.0.expose(), s3.key.1.expose());
-        let curl = |config: String| {
-            let mut cmd = paddock_proc::command("curl");
-            cmd.args(["-q", "-K", "-"]);
-            run_bounded_with_input(cmd, config.into_bytes(), Limits::new(Duration::from_secs(30)))
-        };
-        let verdict = match curl(s3_write_probe_config(&url, key, Some(&body))) {
-            Ok(out) => s3_write_probe_verdict(&out.stdout_text()),
-            Err(e) => Err(format!("the write probe could not run curl: {e}")),
-        };
-        let _ = std::fs::remove_file(&body);
-        match verdict {
-            Ok(()) => {
-                let _ = curl(s3_write_probe_config(&url, key, None));
-                self.say(format!("sccache: S3 write probe ok ({} KiB put and removed)", S3_WRITE_PROBE_BYTES / 1024));
-            }
-            Err(why) => self.say(format!(
+        match world::store_round_trip(s3, &self.temp_base()) {
+            Seen::Ok => self.say(format!("sccache: S3 round trip ok ({} KiB put, read back and removed)", S3_WRITE_PROBE_BYTES / 1024)),
+            Seen::Failed(why) | Seen::NotMeasured(why) | Seen::NotApplicable(why) => self.say(format!(
                 "::warning::sccache: S3 writes refused: {why}; this job reads from S3 but its writes will fail. Free space or raise the quota on the bucket {}.",
                 s3.bucket
             )),
         }
+        Ok(())
     }
 
     /// Starts the timeout guard in front of the store ([`crate::ci_s3_guard`]): detached, so it outlives this step; its port comes on
@@ -1564,7 +1561,7 @@ mod tests {
     #[test]
     fn the_environment_lines_are_the_wrapper_then_the_settings() {
         let lines = env_lines(
-            &Endpoint::Socket("/s/pd-1/paddock-sccache.sock".into()),
+            &Endpoint::Socket(Path::new("s/pd-1").join("paddock-sccache.sock")),
             &[("SCCACHE_DIR".into(), "/d".into()), ("SCCACHE_CACHE_SIZE".into(), "10G".into())],
             false,
         );
@@ -1575,7 +1572,7 @@ mod tests {
                 "CARGO_INCREMENTAL=0",
                 "CARGO_TERM_COLOR=always",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR=1",
-                "SCCACHE_SERVER_UDS=/s/pd-1/paddock-sccache.sock",
+                "SCCACHE_SERVER_UDS=s/pd-1/paddock-sccache.sock",
                 "SCCACHE_DIR=/d",
                 "SCCACHE_CACHE_SIZE=10G"
             ]

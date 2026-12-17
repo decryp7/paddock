@@ -11,6 +11,9 @@
 //!   replay shapes `lost-report-ui-failed` and `teardown-stall`. A green-steps job whose log ends otherwise (`Job succeeded`, the network
 //!   clean-up, a step) is not this shape.
 //!
+//! - **A start check failed** ([`start_check_failed`], user decision 688): a step failed and the log has the one verdict line `./dev start-check`
+//!   ends with (`::error::infra: start check failed: <need>: <cause>. Next step: ...`).
+//!
 //! - **Gitea's state disagrees with the log** ([`state_mismatch`], user decision 388, 2026-12-12): the job is marked failed, but its log
 //!   ends `Job succeeded` with no failed step (run 10149), or it has no log and no step that ran (runs 10144 and 9502). The readers keep
 //!   decision 172: a result record that shows every step passed proves the job green, with no rerun. Without one they report
@@ -64,6 +67,10 @@ pub const STATE_MISMATCH_WHAT: &str = "infra: Gitea state disagrees with the log
 /// What a runner that lost its access to the disk is called in a report (user decision 421, run 10366): the macOS job's own files under the
 /// runner's work root answered `Operation not permitted`.
 pub const DISK_ACCESS_WHAT: &str = "infra: runner lost disk access";
+
+/// What a job whose start check failed is called in a report (user decision 688): `./dev start-check` found the machine unhealthy before
+/// the job's own work began, and said so in one verdict line ([`crate::start_check::VERDICT`], the one producer).
+pub const START_CHECK_WHAT: &str = "infra: start check failed (the machine was not healthy when the job started)";
 
 /// The runner's last line when it finished a job and reported it green.
 pub const SUCCEEDED_LINE: &str = "Job succeeded";
@@ -175,7 +182,9 @@ impl std::fmt::Display for Fault {
 
 /// The one classification of a failed `job` from its `log` (`None`: the server has none).
 pub fn classify(job: &TimedJob, log: Option<&str>) -> Fault {
-    if upload_timeout(&job.failed_steps, log) {
+    if start_check_failed(job, log) {
+        Fault::Infra(START_CHECK_WHAT)
+    } else if upload_timeout(&job.failed_steps, log) {
         Fault::Infra(UPLOAD_TIMEOUT_WHAT)
     } else if teardown_stall(job, log) {
         Fault::Infra(TEARDOWN_STALL_WHAT)
@@ -272,6 +281,27 @@ pub fn follows(job: &TimedJob, log: Option<&str>) -> bool {
         && errors
             .iter()
             .all(|e| e.starts_with(VERDICT_FAILED_LINE) || e.starts_with("Process completed with exit code"))
+}
+
+/// A failed start check: a step failed AND the log has the verdict line `./dev start-check` ends with, as an error annotation at the start
+/// of a line. Either alone is not enough. The step's name is not read: the server lists a composite action (setup-rust, plan) as one step
+/// named after the action, not after the step inside it.
+pub fn start_check_failed(job: &TimedJob, log: Option<&str>) -> bool {
+    !job.failed_steps.is_empty()
+        && log.is_some_and(|l| {
+            l.lines().any(|line| {
+                let line = plain(line);
+                let line = line.trim_start();
+                // The runner's own timestamp may precede the annotation.
+                let line = line
+                    .split_once(' ')
+                    .filter(|(t, _)| t.ends_with('Z'))
+                    .map_or(line, |(_, rest)| rest);
+                line.strip_prefix("::error::")
+                    .or_else(|| line.strip_prefix("##[error]"))
+                    .is_some_and(|e| e.starts_with(crate::start_check::VERDICT))
+            })
+        })
 }
 
 /// An upload timeout: the log shows both parts of it AND every failed step is an upload step (there is at least one). A log that shows
@@ -508,6 +538,38 @@ mod tests {
             assert!(f.next_step().unwrap().contains("rerun that job alone once"), "{f}");
         }
         assert!(stall.next_step().unwrap().contains("rerun the run's failed jobs once"));
+    }
+
+    /// What `./dev start-check` ends a failed start with (src/start_check/mod.rs, the one producer).
+    const START_VERDICT_LINE: &str = "2026-12-18T03:10:01.5Z ::error::infra: start check failed: own-network: this job container sees the host's network interfaces (docker0). Next step: recreate the runner's job containers without the host network";
+
+    #[test]
+    fn a_failed_start_check_is_infra_when_a_step_failed_and_its_verdict_is_in_the_log() {
+        let log = format!("{BODY}{START_VERDICT_LINE}\n2026-12-18T03:10:01.6Z ##[error]Process completed with exit code 1.\n");
+        let j = job(&["Set up job", "Start check", "Build"], &["Start check", "Build"]);
+        assert_eq!(classify(&j, Some(&log)), Fault::Infra(START_CHECK_WHAT));
+        assert!(
+            Fault::Infra(START_CHECK_WHAT)
+                .next_step()
+                .unwrap()
+                .contains("rerun the run's failed jobs once")
+        );
+        assert!(!Fault::Infra(START_CHECK_WHAT).reruns_alone());
+    }
+
+    #[test]
+    fn the_verdict_text_alone_is_not_a_start_check_failure() {
+        // The verdict with no failed step (the job passed), a failed step with no verdict line, no log, and the text inside a line of
+        // other output all stay what they were (ER-33).
+        let printed = format!("{BODY}{START_VERDICT_LINE}\n");
+        assert_eq!(classify(&job(&["Run tests"], &[]), Some(&printed)), Fault::Real);
+        assert_eq!(classify(&job(&["Start check"], &["Start check"]), Some(BODY)), Fault::Real);
+        assert_eq!(classify(&job(&["Start check"], &["Start check"]), None), Fault::Real);
+        let inside = format!("{BODY}2026-12-18T03:10:01.5Z test output: ::error::infra: start check failed: x\n");
+        assert_eq!(classify(&job(&["Run tests"], &["Run tests"]), Some(&inside)), Fault::Real);
+        // The check was only warned about (not measured): no verdict line, and a later step failed.
+        let warned = format!("{BODY}2026-12-18T03:10:01.5Z ::warning::start-check: own-network NOT MEASURED: not a container\n");
+        assert_eq!(classify(&job(&["Start check", "Build"], &["Build"]), Some(&warned)), Fault::Real);
     }
 
     #[test]

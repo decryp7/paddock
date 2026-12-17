@@ -8,9 +8,10 @@
 //!
 //! - **Unix** (Linux, macOS): `<socket folder>/paddock-sccache.sock`. The socket folder is `PADDOCK_SOCKET_BASE` (job-tmpdir's short
 //!   private folder) when the job has one, else the job's temp folder. A path longer than [`MAX_SOCKET_PATH`] bytes cannot be bound
-//!   (`sun_path` is 104 bytes on macOS and 108 on Linux), so it takes a free port, as below.
-//! - **Windows** (sccache has no unix sockets there): a free port the operating system chose (bound and released just before the server
-//!   starts, so it is free by construction), never a number typed in the code or a table. One clear error when none can be had.
+//!   (`sun_path` is 104 bytes on macOS and 108 on Linux), so it takes the slot's port, as below.
+//! - **Windows** (sccache has no unix sockets there), and a socket path that is too long: the job slot's own port (`ci isolation port
+//!   sccache`, the slot table every host job already has), checked free before the server starts: nothing may answer on it. No new
+//!   listener is opened to find a number (docs/ipc-endpoints.toml lists every listen site).
 //!
 //! The choice is one [`Endpoint`], handed to the later steps as one environment variable ([`Endpoint::env`]); nothing downstream reads a
 //! port number or a path of its own.
@@ -51,21 +52,22 @@ impl Endpoint {
     }
 }
 
-/// What the choice asks of the machine: a free port. A test gives a fake; [`LocalPorts`] is the real one.
+/// What the choice asks of the machine: whether a port is free. A test gives a fake; [`LocalPorts`] is the real one.
 pub trait Ports {
-    /// A free port of 127.0.0.1 the operating system chose.
-    fn free(&self) -> Result<u16, String>;
+    /// `Ok` when nothing answers on 127.0.0.1:`port`.
+    fn verify(&self, port: u16) -> Result<(), String>;
 }
 
-/// The real look: a bind on 127.0.0.1, released at once.
+/// The real look: a connect to 127.0.0.1 that must be refused.
 pub struct LocalPorts;
 
 impl Ports for LocalPorts {
-    fn free(&self) -> Result<u16, String> {
-        std::net::TcpListener::bind(("127.0.0.1", 0))
-            .and_then(|l| l.local_addr())
-            .map(|a| a.port())
-            .map_err(|e| format!("no free port on 127.0.0.1 ({e})"))
+    fn verify(&self, port: u16) -> Result<(), String> {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        match std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(2)) {
+            Ok(_) => Err(format!("port {port} on 127.0.0.1 already has a listener")),
+            Err(_) => Ok(()),
+        }
     }
 }
 
@@ -77,6 +79,8 @@ pub struct Inputs<'a> {
     pub socket_base: Option<&'a Path>,
     /// The job's own temp folder.
     pub temp: &'a Path,
+    /// The job slot's own port, asked only when no socket can be used.
+    pub slot_port: &'a dyn Fn() -> Result<u16, String>,
 }
 
 /// The one clear error: no way to give the server an address.
@@ -86,15 +90,19 @@ fn no_address(why: &str) -> String {
     )
 }
 
+/// The socket path the job would use, when a socket can be used at all: a unix runner and a path that fits.
+pub fn socket_for(unix: bool, socket_base: Option<&Path>, temp: &Path) -> Option<PathBuf> {
+    let socket = socket_base.unwrap_or(temp).join(SOCKET_FILE);
+    (unix && socket.as_os_str().len() <= MAX_SOCKET_PATH).then_some(socket)
+}
+
 /// The job's server endpoint, by the rules in the module text.
 pub fn choose(inputs: &Inputs<'_>, ports: &dyn Ports) -> Result<Endpoint, String> {
-    if inputs.unix {
-        let socket = inputs.socket_base.unwrap_or(inputs.temp).join(SOCKET_FILE);
-        if socket.as_os_str().len() <= MAX_SOCKET_PATH {
-            return Ok(Endpoint::Socket(socket));
-        }
+    if let Some(socket) = socket_for(inputs.unix, inputs.socket_base, inputs.temp) {
+        return Ok(Endpoint::Socket(socket));
     }
-    ports.free().map(Endpoint::Port).map_err(|why| no_address(&why))
+    let port = (inputs.slot_port)().map_err(|why| no_address(&why))?;
+    ports.verify(port).map(|()| Endpoint::Port(port)).map_err(|why| no_address(&why))
 }
 
 #[cfg(test)]
@@ -102,84 +110,101 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    /// A fake machine: the port it hands out, and how often it was asked.
+    /// A fake machine: which ports have a listener.
     struct Fake {
-        next: Option<u16>,
-        asked: Cell<u32>,
-    }
-
-    impl Fake {
-        fn new(next: Option<u16>) -> Fake {
-            Fake { next, asked: Cell::new(0) }
-        }
+        busy: Vec<u16>,
     }
 
     impl Ports for Fake {
-        fn free(&self) -> Result<u16, String> {
-            self.asked.set(self.asked.get() + 1);
-            self.next.ok_or_else(|| "no free port on 127.0.0.1 (fake)".to_string())
+        fn verify(&self, port: u16) -> Result<(), String> {
+            if self.busy.contains(&port) {
+                Err(format!("port {port} on 127.0.0.1 already has a listener"))
+            } else {
+                Ok(())
+            }
         }
     }
 
-    fn inputs<'a>(unix: bool, base: Option<&'a Path>, temp: &'a Path) -> Inputs<'a> {
+    fn fake(busy: &[u16]) -> Fake {
+        Fake { busy: busy.to_vec() }
+    }
+
+    fn slot_4229() -> Result<u16, String> {
+        Ok(4229)
+    }
+
+    fn no_slot() -> Result<u16, String> {
+        Err("the slot table has no sccache port".to_string())
+    }
+
+    fn inputs<'a>(unix: bool, base: Option<&'a Path>, temp: &'a Path, slot: &'a dyn Fn() -> Result<u16, String>) -> Inputs<'a> {
         Inputs {
             unix,
             socket_base: base,
             temp,
+            slot_port: slot,
         }
     }
 
     #[test]
-    fn a_unix_job_listens_on_a_socket_in_its_own_socket_folder_and_asks_for_no_port() {
-        let fake = Fake::new(Some(5000));
-        let e = choose(&inputs(true, Some(Path::new("/s/pd-1")), Path::new("/t")), &fake).unwrap();
-        assert_eq!(e, Endpoint::Socket(PathBuf::from("/s/pd-1/paddock-sccache.sock")));
-        assert_eq!(e.env_line(), "SCCACHE_SERVER_UDS=/s/pd-1/paddock-sccache.sock");
-        assert_eq!(fake.asked.get(), 0, "a socket needs no number");
+    fn a_unix_job_listens_on_a_socket_in_its_own_socket_folder_and_asks_for_no_slot() {
+        let e = choose(&inputs(true, Some(Path::new("s/pd-1")), Path::new("t"), &no_slot), &fake(&[])).unwrap();
+        assert_eq!(e, Endpoint::Socket(Path::new("s/pd-1").join(SOCKET_FILE)));
+        assert_eq!(
+            e.env_line(),
+            format!("SCCACHE_SERVER_UDS={}", Path::new("s/pd-1").join(SOCKET_FILE).display())
+        );
     }
 
     #[test]
     fn without_a_socket_folder_the_jobs_temp_folder_holds_the_socket() {
-        let e = choose(&inputs(true, None, Path::new("/tmp/job")), &Fake::new(None)).unwrap();
-        assert_eq!(e, Endpoint::Socket(PathBuf::from("/tmp/job/paddock-sccache.sock")));
+        let e = choose(&inputs(true, None, Path::new("tmp/job"), &no_slot), &fake(&[])).unwrap();
+        assert_eq!(e, Endpoint::Socket(Path::new("tmp/job").join(SOCKET_FILE)));
     }
 
     #[test]
-    fn a_path_too_long_for_a_socket_takes_a_free_port_instead() {
-        let long = PathBuf::from(format!("/{}", "a".repeat(90)));
-        let e = choose(&inputs(true, None, &long), &Fake::new(Some(5123))).unwrap();
-        assert_eq!(e, Endpoint::Port(5123));
-        assert_eq!(e.env_line(), "SCCACHE_SERVER_PORT=5123");
+    fn a_path_too_long_for_a_socket_takes_the_slots_port_instead() {
+        let long = PathBuf::from("a".repeat(90));
+        let e = choose(&inputs(true, None, &long, &slot_4229), &fake(&[])).unwrap();
+        assert_eq!(e, Endpoint::Port(4229));
+        assert_eq!(e.env_line(), "SCCACHE_SERVER_PORT=4229");
         // The longest path that still fits keeps the socket.
-        let fits = PathBuf::from(format!("/{}", "a".repeat(MAX_SOCKET_PATH - SOCKET_FILE.len() - 2)));
+        let fits = PathBuf::from("a".repeat(MAX_SOCKET_PATH - SOCKET_FILE.len() - 1));
         assert!(matches!(
-            choose(&inputs(true, None, &fits), &Fake::new(Some(1))).unwrap(),
+            choose(&inputs(true, None, &fits, &no_slot), &fake(&[])).unwrap(),
             Endpoint::Socket(_)
         ));
     }
 
     #[test]
-    fn windows_takes_a_free_port_even_when_a_short_socket_folder_exists() {
-        let fake = Fake::new(Some(5321));
-        let e = choose(&inputs(false, Some(Path::new("C:/s")), Path::new("C:/t")), &fake).unwrap();
-        assert_eq!(e, Endpoint::Port(5321));
+    fn windows_takes_the_slots_port_even_when_a_short_socket_folder_exists() {
+        let e = choose(&inputs(false, Some(Path::new("s")), Path::new("t"), &slot_4229), &fake(&[])).unwrap();
+        assert_eq!(e, Endpoint::Port(4229));
     }
 
     #[test]
-    fn a_machine_with_no_free_port_is_the_same_one_clear_error() {
-        let err = choose(&inputs(false, None, Path::new("C:/t")), &Fake::new(None)).unwrap_err();
+    fn a_busy_slot_port_is_one_clear_error_that_names_the_port_and_the_next_step() {
+        let err = choose(&inputs(false, None, Path::new("t"), &slot_4229), &fake(&[4229])).unwrap_err();
         assert!(
-            err.starts_with("no address for the job's sccache server") && err.contains("Next step"),
+            err.starts_with("no address for the job's sccache server") && err.contains("4229") && err.contains("Next step"),
             "{err}"
         );
     }
 
     #[test]
-    fn the_real_ports_hand_out_a_bindable_port() {
-        let free = LocalPorts.free().unwrap();
+    fn a_slot_table_without_a_port_is_the_same_one_clear_error() {
+        let err = choose(&inputs(false, None, Path::new("t"), &no_slot), &fake(&[])).unwrap_err();
         assert!(
-            std::net::TcpListener::bind(("127.0.0.1", free)).is_ok(),
-            "port {free} was handed out as free"
+            err.starts_with("no address for the job's sccache server") && err.contains("slot table"),
+            "{err}"
         );
+    }
+
+    #[test]
+    fn the_real_ports_see_a_listener_and_a_free_port() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy = held.local_addr().unwrap().port();
+        assert!(LocalPorts.verify(busy).unwrap_err().contains("listener"));
+        assert!(LocalPorts.verify(1).is_ok(), "port 1 is privileged and unused");
     }
 }
