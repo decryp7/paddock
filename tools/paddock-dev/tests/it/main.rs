@@ -93,6 +93,7 @@ mod merge_check;
 mod merge_one_path;
 mod merge_reland;
 mod merged_intake;
+mod old_versions;
 mod os_scoped;
 mod os_watch_class;
 mod packages;
