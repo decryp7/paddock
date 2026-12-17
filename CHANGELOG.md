@@ -4,6 +4,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### No limits about a machine in our tooling (user decisions 605 to 607, 612, 613, 624, 625, 648, 652)
+- No job, thread or worker number is set by our tooling in any environment, local or CI: `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`,
+  `RUST_TEST_THREADS` and the Vitest and Playwright worker variables are left to each tool's own default, the operating system shares
+  the machine, and the runner's own capacity is the only number of jobs. A variable the caller sets still reaches the command.
+- Gone: `docs/ci-fleet.toml`, `./dev ci fleet`, the arithmetic of `./dev ci build-jobs` and `conformance/ci/build-jobs.sh` (they log the
+  load at the start of the job now; `sccache-stats` logs the load, the job's peak and its lowest free memory at the end), the runner variables
+  `PADDOCK_CI_JOBS_PER_HOST`, `PADDOCK_CI_RESERVED_*`, `PADDOCK_CI_RUSTC_MB`, `PADDOCK_CI_BUILD_JOBS`, `PADDOCK_CI_TEST_THREADS`,
+  `PADDOCK_CI_TEST_WORKERS`, `PADDOCK_CI_CORES`, `PADDOCK_CI_RAM_MB`, `PADDOCK_E2E_WORKERS` and `PADDOCK_HEAVY_AT_ONCE`, `gate::fixed_threads` and
+  `step_threads` of throttle, `e2eWorkers` of `@decryp7/paddock-e2e`, the `test-threads` lines of every nextest profile, `CARGO_BUILD_JOBS=2`
+  of the gate rows, the generators and the throttle build, the push gate's number of rows at once, and the `max-parallel: 2` of the fuzz and
+  mutation workflows. To go back: revert this change.
+
 ### C190 blocks; Dyno's by-hand measurements are probes (ER-41, decisions 446, 476 and 495)
 - C190 (a program is placed with `paddock_env::program_file::place`, never a bare `hard_link`) is a gate; the live tree has no finding.
 - Ten Dyno 1.1.1 `[[ignored]]` entries are gone. The thirteen by-hand benchmarks and measurements they listed are rows of `./dev probe list` (`dyno-bench-*`), run with `./dev probe run <name>` in release mode, and the three systemd unit checks of `bench_units.rs` stay in the `linux-units` job.

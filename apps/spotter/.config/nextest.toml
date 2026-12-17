@@ -6,8 +6,6 @@
 [profile.default]
 # Bounded: a test still running after two minutes (four periods) is stopped and fails (ER-21, conformance C114); a test
 # that needs longer is a named override with a `# waiver:` line, not a longer default.
-# One test per core but one (rules.md 13), so a full run leaves the machine usable.
-test-threads = -1
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # waiver: the real-browser tests wait up to the 120 s START_GUARD of tests/real_browser.rs, then the page (the ci profile's waiver
@@ -26,9 +24,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# Every core, where a CI job has its host to itself. On a shared host (three macOS runners on one Mac) build-jobs.sh
-# sets NEXTEST_TEST_THREADS to the job's core share, which overrides this (conformance/ci/build-jobs.sh).
-test-threads = "num-cpus"
 # The time budget of one test (rule 40): reported SLOW after 30 s and stopped, failing the run, after 60 s. A test that
 # needs longer is a waiver below: an override with a `# waiver:` line saying why (conformance/test/ci-actions.test.mjs).
 slow-timeout = { period = "30s", terminate-after = 2 }

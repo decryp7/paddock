@@ -8,7 +8,6 @@ use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_cpu_
 use paddock_throttle::boot::{self, env_get};
 use paddock_throttle::clock::{Clock, SystemClock};
 use paddock_throttle::exit::{self, describe_exit};
-use paddock_throttle::gate::{env_for, fixed_threads};
 use paddock_throttle::hang::{HangWatch, Verdict};
 use paddock_throttle::lock::{Request, Throttle, WaitNote};
 use paddock_throttle::procs::OsProcs;
@@ -205,14 +204,6 @@ fn supervised(
         Arc::clone(&h.log),
     )));
 
-    // Without a queue (user decision 584) the tool starts at once with the fixed threads; a run that got no slot keeps the old share of one.
-    let threads = match admitted.as_ref() {
-        Some(a) => a.acq.as_ref().map_or_else(
-            || fixed_threads(h.cfg.cpus),
-            |q| paddock_throttle::gate::step_threads(h.cfg.cpus, q.share()),
-        ),
-        None => paddock_throttle::gate::step_threads(h.cfg.cpus, 1),
-    };
     let mut cmd = command(real);
     cmd.args(args);
     cmd.env("DEVKIT_RUN_ID", &run_id);
@@ -220,10 +211,7 @@ fn supervised(
         let held = format!("{run_id}:{}", h.pid);
         cmd.env(HELD_VAR, &held).env("HEAVY_HELD", &held);
     }
-    // ER-48: the tool's threads are its share of the cores; a variable the caller set wins (ER-47).
-    cmd.envs(env_for(threads, &|k| {
-        std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
-    }));
+    // No thread or job number is set: the tool uses its own default and the caller's variables reach it unchanged (ER-47).
     cmd.stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());

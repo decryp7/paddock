@@ -2069,286 +2069,90 @@ test('every release workflow whose app imports @decryp7/paddock-ui builds the sh
   }
 });
 
-// Build parallelism (docs/benchmarks.md, 2026-10-30): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
-// the Mac and Windows legs each spelled their own number. CI sets CARGO_BUILD_JOBS in one place, conformance/ci/build-jobs.sh:
-// the runner's share of its host's cores and memory.
-// The script reads each class's layout from docs/ci-fleet.toml (build-jobs.sh fleet_read, user decision 175; tests/it/ci_fleet.rs holds it equal to
-// the Rust reader), with no tool at all; this test holds no copy of the numbers.
+// No machine numbers (user decisions 605 to 607, 612, 613, 652): the agents' local cap of two rustc (ER-24) once leaked into CI scripts, and
+// each runner class spelled its own number. Now no job, thread or worker number is set by our tooling in any environment: each tool
+// uses its own default, the operating system shares the machine, and the runner's own capacity is the only number of jobs.
+// conformance/ci/build-jobs.sh (and `./dev ci build-jobs`, held equal by tools/paddock-dev/tests/it/build_jobs.rs) only logs the load.
 const buildJobs = (env, args = []) =>
   spawnSync('bash', [join(PADDOCK, 'conformance/ci/build-jobs.sh'), ...args], {
     encoding: 'utf8',
     env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
   });
-const jobsOf = (r) => /^CARGO_BUILD_JOBS=(\d+)$/m.exec(r.stdout)?.[1];
-// The hosts of 2026-10-30 (the RAM a host reports is a little under its nominal size).
-const MAC = { RUNNER_OS: 'macOS', PADDOCK_CI_CORES: '14', PADDOCK_CI_RAM_MB: '65536' };
-const WINDOWS = { RUNNER_OS: 'Windows', PADDOCK_CI_CORES: '8', PADDOCK_CI_RAM_MB: '16316' };
-const LINUX = { RUNNER_OS: 'Linux', PADDOCK_CI_CORES: '30', PADDOCK_CI_RAM_MB: '65536' };
 
-test('build-jobs gives each runner class its share of the host, never the agents\' cap of two', () => {
-  // The Mac runs four jobs (ADR 0120 D8: one runner, d7-mac-mini, capacity 4) and keeps 2 of its 14 cores for the agents and the
-  // system: 3 each.
-  assert.equal(jobsOf(buildJobs(MAC)), '3');
-  assert.equal(jobsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '1' })), '13');
-  // Windows, which runs two jobs at once, gets its share once the runner says so.
-  assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_JOBS_PER_HOST: '2' })), '4');
-  // A runner's own settings win: the jobs its host runs at once, or an exact number.
-  assert.equal(jobsOf(buildJobs({ ...LINUX, PADDOCK_CI_JOBS_PER_HOST: '4' })), '7');
-  assert.equal(jobsOf(buildJobs({ ...LINUX, PADDOCK_CI_BUILD_JOBS: '12' })), '12');
-  assert.equal(jobsOf(buildJobs({ ...WINDOWS, PADDOCK_CI_CORES: '2', PADDOCK_CI_JOBS_PER_HOST: '4' })), '1', 'never below one');
-});
-
-test('build-jobs gives the Linux layout (6 jobs on 30 cores) and names a host with other cores', () => {
-  // d-gtr9 since 2026-11-20: 30 CPUs, 64 GiB, runner capacity 6: min(30 / 6, (65536 - 2048) / (6 x 1536)) = 5, 5 test threads
-  // (docs/benchmarks.md, "CI job cost, step by step": without a share the jobs ran 1.2 to 1.7 times slower).
-  const r = buildJobs(LINUX);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(jobsOf(r), '5');
-  assert.equal(threadsOf(r), '5');
-  assert.match(r.stderr, /30 cores/);
-  assert.doesNotMatch(r.stdout, /::warning::/);
-  // Positive control: another core count is a warning that names both and the next step, never a silent fallback.
-  const other = buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16' });
-  assert.match(other.stdout, /::warning::build-jobs: the Linux layout documents 30 cores, this host has 16;.*update the Linux class in docs\/ci-fleet\.toml/);
-  assert.equal(jobsOf(other), '2');
-  // A runner that states its own share is not second-guessed.
-  assert.doesNotMatch(buildJobs({ ...LINUX, PADDOCK_CI_CORES: '16', PADDOCK_CI_JOBS_PER_HOST: '4' }).stdout, /::warning::/);
-});
-
-test('build-jobs gives Windows 3 jobs per host from its class, which a runner env still overrides', () => {
-  // The Windows runner (a Proxmox VM) runs capacity 3; the repo declares that, not the runner's runner.envs.
-  // 16 cores, 32 GB: min((16 - 0) / 3 = 5, (32768 - 2048) / (3 x 1536) = 6) = 5 build jobs; tests: 5 test threads (the core share: 3 jobs x 8 threads oversubscribed the 16 cores, 8335 vs 8359).
-  const big = { RUNNER_OS: 'Windows', PADDOCK_CI_CORES: '16', PADDOCK_CI_RAM_MB: '32768' };
-  const r = buildJobs(big);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(jobsOf(r), '5');
-  assert.equal(threadsOf(r), '5');
-  assert.match(r.stdout, /::notice::.*Windows runner's capacity is 3/);
-  assert.match(r.stderr, /CARGO_BUILD_JOBS=5 \(\(16 cores - 0 kept\) \/ 3 jobs per host.*the Windows class default/);
-  // 8 cores, 16 GB: min(8 / 3 = 2, (16316 - 2048) / 4608 = 3) = 2.
-  const small = buildJobs({ ...WINDOWS });
-  assert.equal(jobsOf(small), '2');
-  assert.equal(threadsOf(small), '2');
-  // The runner's own number still wins.
-  assert.equal(jobsOf(buildJobs({ ...big, PADDOCK_CI_JOBS_PER_HOST: '2' })), '8');
-  assert.match(buildJobs({ ...big, PADDOCK_CI_JOBS_PER_HOST: '2' }).stderr, /runner's PADDOCK_CI_JOBS_PER_HOST/);
-});
-
-test('build-jobs caps the share by memory: (RAM - kept) / (jobs per host x MB per rustc)', () => {
-  const W2 = { ...WINDOWS, PADDOCK_CI_CORES: '16', PADDOCK_CI_RAM_MB: '32600', PADDOCK_CI_JOBS_PER_HOST: '2' };
-  assert.equal(jobsOf(buildJobs(W2)), '8');
-  assert.equal(jobsOf(buildJobs({ ...W2, PADDOCK_CI_RAM_MB: '16384' })), '4'); // (16384 - 2048) / (2 x 1536)
-  assert.equal(jobsOf(buildJobs({ ...W2, PADDOCK_CI_RUSTC_MB: '4096' })), '3'); // (32600 - 2048) / (2 x 4096)
-  assert.equal(jobsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '0', PADDOCK_CI_RESERVED_RAM_MB: '49152' })), '10');
-  // Without a RAM figure the cores decide.
-  const probeless = buildJobs({ ...W2, PADDOCK_CI_RAM_MB: 'x' });
-  assert.equal(jobsOf(probeless), '8');
-  assert.match(probeless.stderr, /no memory ceiling/);
-});
-
-test('build-jobs splits the share between the builds a job runs at once (cargo mutants --jobs N)', () => {
-  assert.equal(jobsOf(buildJobs(LINUX, ['2'])), '2');
-  assert.equal(jobsOf(buildJobs(MAC, ['2'])), '1');
-  assert.equal(jobsOf(buildJobs({ ...LINUX, PADDOCK_CI_BUILD_JOBS: '12' }, ['3'])), '4');
-  assert.equal(jobsOf(buildJobs(MAC, ['8'])), '1');
-  assert.notEqual(buildJobs(MAC, ['0']).status, 0);
-});
-
-test('build-jobs rejects nonsense and leading zeros (bash would read 010 as 8 and fail on 08), and warns when no core is left', () => {
-  for (const env of [
-    { PADDOCK_CI_BUILD_JOBS: '0' },
-    { PADDOCK_CI_JOBS_PER_HOST: 'two' },
-    { PADDOCK_CI_RESERVED_CORES: '-1' },
-    { PADDOCK_CI_RESERVED_CORES: '010' },
-    { PADDOCK_CI_RESERVED_CORES: '08' },
-    { PADDOCK_CI_RESERVED_RAM_MB: '01' },
-    { PADDOCK_CI_RUSTC_MB: '0' },
-  ]) {
-    const r = buildJobs({ ...MAC, ...env });
-    assert.notEqual(r.status, 0, JSON.stringify(env));
-    assert.match(r.stdout, /::error::PADDOCK_CI_(BUILD_JOBS|JOBS_PER_HOST|RESERVED_CORES|RESERVED_RAM_MB|RUSTC_MB) must be a whole number/);
+test('build-jobs sets no job, thread or worker number for any runner class, split or caller variable', () => {
+  const cases = [
+    {},
+    { RUNNER_OS: 'Linux' },
+    { RUNNER_OS: 'macOS' },
+    { RUNNER_OS: 'Windows' },
+    { RUNNER_OS: 'Linux', CARGO_BUILD_JOBS: '3' },
+    { PADDOCK_CI_BUILD_JOBS: '9', PADDOCK_CI_TEST_THREADS: '9', PADDOCK_CI_TEST_WORKERS: '9' },
+  ];
+  for (const env of cases) {
+    for (const args of [[], ['3']]) {
+      const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
+      const envFile = join(dir, 'github-env');
+      const r = buildJobs({ ...env, GITHUB_ENV: envFile }, args);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.stdout, '', `no assignment is printed: ${JSON.stringify(env)}`);
+      assert.equal(existsSync(envFile) ? read(envFile) : '', '', `nothing is appended to GITHUB_ENV: ${JSON.stringify(env)}`);
+      assert.match(r.stderr, /^build-jobs: host at the start of the job: .*No job, thread or worker number is set/, r.stderr);
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
-  assert.equal(jobsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '0' })), '14');
-  const all = buildJobs({ ...MAC, PADDOCK_CI_CORES: '2' });
-  assert.equal(jobsOf(all), '1');
-  assert.match(all.stdout, /::warning::PADDOCK_CI_RESERVED_CORES \(2\) keeps all of this host's 2 cores/);
-  // Without a count of cores the variable stays unset (cargo's own default), and the step stays green.
-  const unknown = buildJobs({ ...MAC, PADDOCK_CI_CORES: 'many' });
-  assert.equal(unknown.status, 0);
-  assert.equal(jobsOf(unknown), undefined);
 });
 
-test('build-jobs logs on stderr, prints only the assignments, appends it to GITHUB_ENV, and probes this machine', () => {
-  const r = buildJobs(MAC);
-  assert.equal(r.stdout, 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
-  assert.match(r.stderr, /^build-jobs: this host: 14 cores, 65536 MB of RAM/m);
-  const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
-  const envFile = join(dir, 'env');
-  writeFileSync(envFile, '');
-  assert.equal(buildJobs({ ...MAC, GITHUB_ENV: envFile }).status, 0);
-  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
-  rmSync(dir, { recursive: true, force: true });
-  // The real probes count something on this machine.
-  const real = buildJobs({ RUNNER_OS: 'macOS', PADDOCK_CI_RESERVED_CORES: '0' });
-  assert.match(real.stderr, /this host: [1-9]\d* cores, [1-9]\d* MB of RAM/);
-  assert.match(real.stdout, /^CARGO_BUILD_JOBS=[1-9]\d*$/m);
-});
-
-// Three macOS runners share one 14-core Mac, but every job's nextest ran num-cpus (14) tests at once, as if it had the
-// host to itself. NEXTEST_TEST_THREADS (which overrides the profile's test-threads) is the runner's number, else the job's
-// core share, the share that sets CARGO_BUILD_JOBS. No class has a fixed number: macOS had 8 until 2026-11-24 (3 jobs x 8 on
-// 12 usable cores, ER-48; one dyno lib run alone, not three lanes at once, docs/benchmarks.md, "CI share on the shared Mac").
-const threadsOf = (r) => /^NEXTEST_TEST_THREADS=(\d+)$/m.exec(r.stdout)?.[1];
-test('build-jobs gives nextest the job\'s core share on every class, the runner\'s number winning', () => {
-  const r = buildJobs(MAC);
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(jobsOf(r), '3', '(14 cores - 2 kept) / 4 jobs per host');
-  assert.equal(threadsOf(r), '3', '(14 cores - 2 kept) / 4 jobs per host, no fixed class number');
-  assert.match(r.stderr, /NEXTEST_TEST_THREADS=3 \(\(14 cores - 2 kept\) \/ 4 jobs per host/);
-  assert.equal(threadsOf(buildJobs({ ...MAC, PADDOCK_CI_JOBS_PER_HOST: '1', PADDOCK_CI_RESERVED_CORES: '0' })), '14');
-  // ER-48: lanes x threads fit the usable cores on every class (positive control: 3 x 8 on the Mac's 12 would not).
-  for (const [env, lanes, usable] of [[MAC, 4, 12], [LINUX, 6, 30], [{ ...LINUX, RUNNER_OS: 'Windows', PADDOCK_CI_CORES: '16', PADDOCK_CI_RAM_MB: '32768' }, 3, 16]]) {
-    assert.ok(lanes * Number(threadsOf(buildJobs(env))) <= usable, `${env.RUNNER_OS}: lanes x threads within ${usable} cores`);
-  }
-  assert.ok(3 * 8 > 12, 'control: the former macOS layout oversubscribed');
-  // A split job (cargo mutants --jobs N) runs N test runs at once: each gets 1/N.
-  assert.equal(threadsOf(buildJobs(MAC, ['2'])), '1');
-  assert.equal(threadsOf(buildJobs(MAC, ['16'])), '1', 'never below one');
-  // Elsewhere the job's core share: (8 cores - 0 kept) / 2 jobs per host.
-  const shared = { ...LINUX, PADDOCK_CI_CORES: '8', PADDOCK_CI_RAM_MB: '16316', PADDOCK_CI_JOBS_PER_HOST: '2' };
-  assert.equal(threadsOf(buildJobs(shared)), '4');
-  assert.match(buildJobs(shared).stderr, /NEXTEST_TEST_THREADS=4 \(\(8 cores - 0 kept\) \/ 2 jobs per host/);
-  // The memory ceiling is for rustc, not for tests: a share capped by RAM still runs the tests on the job's cores.
-  assert.equal(jobsOf(buildJobs({ ...shared, PADDOCK_CI_RUSTC_MB: '16384' })), '1');
-  assert.equal(threadsOf(buildJobs({ ...shared, PADDOCK_CI_RUSTC_MB: '16384' })), '4');
-  assert.equal(threadsOf(buildJobs(shared, ['2'])), '2');
-  // A runner's exact numbers win: its build jobs are its test threads unless it names those too.
-  assert.equal(threadsOf(buildJobs({ ...LINUX, PADDOCK_CI_BUILD_JOBS: '12' })), '12');
-  assert.equal(threadsOf(buildJobs({ ...LINUX, PADDOCK_CI_BUILD_JOBS: '12', PADDOCK_CI_TEST_THREADS: '6' })), '6');
-  assert.equal(threadsOf(buildJobs({ ...MAC, PADDOCK_CI_TEST_THREADS: '6' })), '6');
-  assert.notEqual(buildJobs({ ...MAC, PADDOCK_CI_TEST_THREADS: '0' }).status, 0);
-  // Linux: the job's core share (no measured number for the class).
-  assert.equal(threadsOf(buildJobs(LINUX)), '5', 'Linux');
-  const dir = mkdtempSync(join(tmpdir(), 'build-jobs-'));
-  const envFile = join(dir, 'env');
-  writeFileSync(envFile, '');
-  assert.equal(buildJobs({ ...MAC, GITHUB_ENV: envFile }).status, 0);
-  assert.equal(read(envFile), 'CARGO_BUILD_JOBS=3\nNEXTEST_TEST_THREADS=3\nPADDOCK_E2E_WORKERS=3\nVITEST_MAX_WORKERS=3\n');
-  rmSync(dir, { recursive: true, force: true });
-});
-
-// ER-48: Playwright's and Vitest's workers each use a core, so lanes x workers stay within the host's cores. PADDOCK_E2E_WORKERS is
-// read by e2eWorkers (ui/projects/paddock-e2e/src/env.ts); Vitest reads VITEST_MAX_WORKERS itself. No class exception.
-const workersOf = (r, name) => new RegExp(`^${name}=(\\d+)$`, 'm').exec(r.stdout)?.[1];
-test('build-jobs gives the e2e and unit-test workers the job\'s core share, the runner\'s number winning, and warns when lanes x workers exceed the cores', () => {
-  const r = buildJobs(MAC);
-  assert.equal(workersOf(r, 'PADDOCK_E2E_WORKERS'), '3', '(14 - 2) / 4');
-  assert.equal(workersOf(r, 'VITEST_MAX_WORKERS'), '3');
-  assert.equal(workersOf(buildJobs(LINUX), 'VITEST_MAX_WORKERS'), '5');
-  assert.equal(workersOf(buildJobs(MAC, ['2']), 'PADDOCK_E2E_WORKERS'), '1', 'a split job halves it');
-  assert.equal(workersOf(buildJobs(MAC, ['16']), 'PADDOCK_E2E_WORKERS'), '1', 'never below one');
-  assert.equal(workersOf(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '3' }), 'PADDOCK_E2E_WORKERS'), '3');
-  assert.doesNotMatch(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '3' }).stdout, /::warning::/);
-  // Positive control: 6 jobs x 8 workers on 30 cores.
-  const over = buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '8' });
-  assert.match(over.stdout, /::warning::build-jobs: PADDOCK_CI_TEST_WORKERS is 8 and the host runs 6 jobs at once: 48 workers on 30 cores/);
-  assert.notEqual(buildJobs({ ...LINUX, PADDOCK_CI_TEST_WORKERS: '0' }).status, 0);
-});
-
-test('no nextest profile says a CI job has its host to itself: the job\'s share comes from build-jobs', () => {
+test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
   const configs = ['crates', 'tools/paddock-dev', ...readdirSync(join(PADDOCK, 'apps')).map((a) => `apps/${a}`)]
     .map((d) => join(PADDOCK, d, '.config', 'nextest.toml'))
     .filter((f) => existsSync(f));
   assert.ok(configs.length >= 7, configs.join(', '));
   for (const f of configs) {
-    const text = read(f);
-    assert.doesNotMatch(text, /has its runner to itself/, f);
-    if (/test-threads = "num-cpus"/.test(text)) assert.match(text, /NEXTEST_TEST_THREADS/, `${f}: say that build-jobs overrides num-cpus on a shared host`);
+    const code = read(f).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    assert.doesNotMatch(code, /^\s*test-threads\s*=/m, `${f}: test-threads is a machine number; a test group names the resource it protects instead`);
   }
 });
 
 const workflowFiles = () => readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x));
 const uncommented = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-// The worker share above only reaches a job that runs build-jobs (or setup-rust, which runs it when no step did). A job that starts
-// a Vitest or Playwright worker pool without it gets Vitest's default of cores - 1 workers: debrief.yml's frontend job ran 29 on
-// d-gtr9's 30 cores beside five other lanes, and two multi-mount specs ran past the 20 s test timeout (run 8753, job 46355: 20.8 s
-// and 21.9 s; 7.8 s each in the green run 8695 on the same tree). Read with the yaml package (ER-42).
-// `./dev ci run <project> <phase>` is the gate executor: it runs a project's paddock.ci.json commands (`ng test`, Playwright, cargo).
-const POOL = /\bng test\b|\bvitest\b|\bplaywright test\b|\bnpm (?:run )?test\b|\bdev ci run\b/;
-const SHARE = /^\.\/(?:\.?paddock\/)?\.gitea\/actions\/(?:build-jobs|setup-rust)\/?$/;
-const POOL_ACTION = /^\.\/(?:\.?paddock\/)?\.gitea\/actions\/app-gates\/?$/;
-
-/** `file job` of every job that starts a test worker pool before an unconditional build-jobs or setup-rust step; `seen` counts the pool jobs. */
-export function poolJobsWithoutShare(workflows) {
-  const missing = [];
-  let seen = 0;
-  for (const [file, text] of Object.entries(workflows)) {
-    const wf = parseYamlPackage(text) ?? {};
-    for (const [id, j] of Object.entries(wf.jobs ?? {})) {
-      // A caller of a reusable workflow: the called workflow's jobs are checked themselves.
-      if (j?.uses) continue;
-      const steps = j?.steps ?? [];
-      const first = steps.findIndex((s) => POOL.test(uncommented(String(s?.run ?? ''))) || POOL_ACTION.test(String(s?.uses ?? '')));
-      if (first < 0) continue;
-      seen++;
-      const share = steps.findIndex((s) => SHARE.test(String(s?.uses ?? '')) && s.if === undefined);
-      if (share < 0 || share > first) missing.push(`${file} ${id}`);
-    }
+// A lint on the NAMES, not on digits: no CI file assigns one of the variables that size a machine's work.
+const SIZING = /\b(CARGO_BUILD_JOBS|NEXTEST_TEST_THREADS|RUST_TEST_THREADS|VITEST_MAX_WORKERS|PADDOCK_E2E_WORKERS|PADDOCK_CI_(?:BUILD_JOBS|TEST_THREADS|TEST_WORKERS|JOBS_PER_HOST|RESERVED_CORES|RESERVED_RAM_MB|RUSTC_MB|CORES|RAM_MB))\b/;
+/** `file:line` of every line that sets a sizing variable (`NAME=`, `NAME:`, `echo NAME=`) or passes a fixed `-j N` to cargo. */
+export function sizingAssignments(files) {
+  const offenders = [];
+  for (const [f, text] of Object.entries(files)) {
+    text.split('\n').forEach((line, i) => {
+      const code = line.replace(/^\s*(#|\/\/|rem\b).*$/i, '');
+      const m = SIZING.exec(code);
+      if (m && new RegExp(`${m[1]}["']?\\s*(=|:)\\s*["']?[^\\s"'$]`).test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+      else if (/\bcargo\b(?!\s+mutants)[^\n]*\s(-j\s*|--jobs[ =])\d/.test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+    });
   }
-  return { missing, seen };
+  return offenders;
 }
 
-test('every job that starts a Vitest or Playwright worker pool takes the job\'s core share first (build-jobs or setup-rust, ER-48)', () => {
-  // Positive control (ER-33), in memory: a pool without the share, one with the share after it, one with a conditional share.
-  const wf = (steps) => `on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n${steps}`;
-  const probe = poolJobsWithoutShare({
-    'none.yml': wf('      - run: npx ng test --watch=false\n'),
-    'late.yml': wf('      - run: npx playwright test\n      - uses: ./.gitea/actions/build-jobs\n'),
-    'cond.yml': wf("      - uses: ./.gitea/actions/build-jobs\n        if: runner.os == 'Linux'\n      - run: npm test\n"),
-    'ok.yml': wf('      - uses: ./.gitea/actions/setup-rust\n      - run: |\n          # vitest in a comment is not a pool\n          npx vitest run\n'),
-    'comment.yml': wf('      - run: |\n          # npx vitest is run by the next job\n          echo none\n'),
-  });
-  assert.deepEqual(probe, { missing: ['none.yml a', 'late.yml a', 'cond.yml a'], seen: 4 });
-
-  const real = Object.fromEntries(workflowFiles().map((f) => [f, read(join(WORKFLOWS, f))]));
-  const { missing, seen } = poolJobsWithoutShare(real);
-  assert.ok(seen >= 10, `the test jobs are found (${seen})`);
-  assert.deepEqual(missing, [], 'these jobs start Vitest or Playwright workers without build-jobs or setup-rust before them (VITEST_MAX_WORKERS, PADDOCK_E2E_WORKERS)');
-});
-
-test('CI never pins the build jobs: only build-jobs sets CARGO_BUILD_JOBS, and no cargo command passes a fixed -j', () => {
-  const files = [];
+test('CI sets no job, thread or worker variable and no cargo command passes a fixed -j', () => {
+  // Positive control (ER-33): each way of setting one is seen; a caller's own variable passed on is not.
+  assert.equal(sizingAssignments({ 'a.yml': 'env:\n  CARGO_BUILD_JOBS: 4\n' }).length, 1);
+  assert.equal(sizingAssignments({ 'a.sh': 'echo "NEXTEST_TEST_THREADS=2" >> "$GITHUB_ENV"\n' }).length, 1);
+  assert.equal(sizingAssignments({ 'a.sh': 'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"\n' }).length, 1);
+  assert.equal(sizingAssignments({ 'a.sh': 'cargo build -j 2\n' }).length, 1);
+  assert.equal(sizingAssignments({ 'a.sh': 'echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier)"\n# CARGO_BUILD_JOBS=4 in a comment\n' }).length, 0);
+  const files = {};
   const walk = (dir) => {
     for (const e of readdirSync(join(PADDOCK, dir), { withFileTypes: true })) {
       const p = `${dir}/${e.name}`;
       if (e.isDirectory()) walk(p);
-      else if (/\.(ya?ml|sh|mjs)$/.test(e.name)) files.push(p);
+      else if (/\.(ya?ml|sh|mjs)$/.test(e.name)) files[p] = read(join(PADDOCK, p));
     }
   };
   walk('.gitea');
   walk('conformance/ci');
-  // The repo scripts the workflows run.
   for (const f of workflowFiles()) {
-    for (const m of read(join(WORKFLOWS, f)).matchAll(/\b(scripts\/[\w./-]+\.(?:sh|mjs))\b/g)) if (existsSync(join(PADDOCK, m[1]))) files.push(m[1]);
+    for (const m of read(join(WORKFLOWS, f)).matchAll(/\b(scripts\/[\w./-]+\.(?:sh|mjs))\b/g)) if (existsSync(join(PADDOCK, m[1]))) files[m[1]] = read(join(PADDOCK, m[1]));
   }
-  const offenders = [];
-  for (const f of [...new Set(files)]) {
-    if (f === 'conformance/ci/build-jobs.sh') continue;
-    read(join(PADDOCK, f)).split('\n').forEach((line, i) => {
-      let code = line.replace(/^\s*(#|\/\/|rem\b).*$/i, '');
-      // The shim's one default for the tool's own first build (docs/plans/ci-in-rust.md section 5): only that exact line.
-      if (f === 'conformance/ci/kit.sh' && line.trim() === 'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"') code = '';
-      // A number (or a number as the fallback) for CARGO_BUILD_JOBS, in bash, cmd or YAML.
-      if (/CARGO_BUILD_JOBS["']?\s*(=|:)\s*["']?\d|CARGO_BUILD_JOBS:-\d/.test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
-      // A fixed -j/--jobs on a cargo build or test. `cargo mutants --jobs N` is the number of mutants built at once; each
-      // build runs CARGO_BUILD_JOBS rustc, so the job runs N x that: the next test checks build-jobs splits the share by N.
-      if (/\bcargo\b(?!\s+mutants)[^\n]*\s(-j\s*|--jobs[ =])\d/.test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
-    });
-  }
-  const kit = read(join(PADDOCK, 'conformance/ci/kit.sh'));
-  assert.equal(kit.split('\n').filter((l) => /CARGO_BUILD_JOBS="\$\{CARGO_BUILD_JOBS:-\d+\}"/.test(l)).length, 1, 'kit.sh has the one default for the tool\'s own first build, before ./dev ci build-jobs sets the real value');
-  assert.deepEqual(offenders, [], 'set build jobs with the build-jobs action (conformance/ci/build-jobs.sh) only');
+  assert.deepEqual(sizingAssignments(files), [], 'no machine number in CI: every tool uses its own default');
 });
 
 test('a job that builds several mutants at once splits its build jobs between them first', () => {
@@ -2389,7 +2193,7 @@ test('every job that runs cargo sets its build jobs (build-jobs or setup-rust); 
   }
   assert.deepEqual(missing, [], 'these jobs run cargo without build-jobs or setup-rust');
   const setup = read(join(ACTIONS, 'setup-rust', 'action.yml'));
-  assert.match(setup, /if \[ -z "\$\{CARGO_BUILD_JOBS:-\}" \]; then bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/conformance\/ci\/kit\.sh" build-jobs;/);
+  assert.match(setup, /bash "\$\{\{ github\.action_path \}\}\/\.\.\/\.\.\/\.\.\/conformance\/ci\/kit\.sh" build-jobs/);
   // ./dev ci build-jobs needs rustc: it comes after the toolchain step (kit.sh falls back to the script where there is none).
   assert.ok(setup.indexOf('- name: Rust toolchain') < setup.indexOf('- name: Build jobs for this runner'), 'build-jobs after the toolchain');
   assert.match(read(join(ACTIONS, 'build-jobs', 'action.yml')), /conformance\/ci\/kit\.sh" build-jobs "\$SPLIT"/, 'the build-jobs action runs ./dev ci build-jobs through the kit shim');
@@ -2929,51 +2733,3 @@ test('the unreported-step finder sees a cache step with no report after it (posi
   assert.deepEqual(unreportedCacheSteps([['x', ok]]), []);
 });
 
-// The build-jobs step runs on every release and tag leg of the hosts, where the tool may not be built. It once read the layout
-// through `bash ./dev ci fleet` with the error stream discarded, which built the tool from source in the step (+60 s on the Mac, +160 s on
-// Windows, run 10233 against 10219) and logged nothing about it (ER-27). The layout is now read by conformance/ci/build-jobs.sh (fleet_read) from the
-// file itself; this fixture's `dev` is a trap that records any start, and the step must never start it, with or without a rustc.
-function fleetFixture(t, { fleet = true, fleetText } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'paddock-fleet-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, 'conformance', 'ci'), { recursive: true });
-  copyFileSync(join(PADDOCK, 'conformance', 'ci', 'build-jobs.sh'), join(root, 'conformance', 'ci', 'build-jobs.sh'));
-  if (fleet) {
-    mkdirSync(join(root, 'docs'));
-    if (fleetText === undefined) copyFileSync(join(PADDOCK, 'docs', 'ci-fleet.toml'), join(root, 'docs', 'ci-fleet.toml'));
-    else writeFileSync(join(root, 'docs', 'ci-fleet.toml'), fleetText);
-  }
-  const marker = join(root, 'dev-was-started');
-  writeFileSync(join(root, 'dev'), `#!/bin/sh\necho "$@" >> "${marker}"\nexit 1\n`);
-  chmodSync(join(root, 'dev'), 0o755);
-  mkdirSync(join(root, 'bin'));
-  writeFileSync(join(root, 'bin', 'rustc'), '#!/bin/sh\nexit 0\n');
-  chmodSync(join(root, 'bin', 'rustc'), 0o755);
-  const run = (env) =>
-    spawnSync('bash', [join(root, 'conformance', 'ci', 'build-jobs.sh')], {
-      encoding: 'utf8',
-      env: { PATH: `${join(root, 'bin')}:${process.env.PATH}`, HOME: process.env.HOME, ...env },
-    });
-  return { root, marker, run };
-}
-
-test('build-jobs reads docs/ci-fleet.toml itself and never starts ./dev, so a release leg builds no tool in that step', (t) => {
-  const f = fleetFixture(t);
-  const r = f.run(MAC);
-  assert.equal(existsSync(f.marker), false, `build-jobs started ./dev (it builds the tool from source on a host without one): ${existsSync(f.marker) ? read(f.marker) : ''}`);
-  assert.equal(jobsOf(r), '3', `the Mac share comes from the file: ${r.stderr}`);
-  // ER-27: what was read, from where, and how long it took.
-  assert.match(r.stderr, /build-jobs: fleet layout of class macOS read from \S*docs\/ci-fleet\.toml in \d+ s/, r.stderr);
-});
-
-test('build-jobs says why the layout is not held: an unreadable file or a line it cannot read, never silence', (t) => {
-  const missing = fleetFixture(t, { fleet: false });
-  const a = missing.run(MAC);
-  assert.equal(existsSync(missing.marker), false, 'no ./dev start for a missing file either');
-  assert.equal(jobsOf(a), undefined, 'CARGO_BUILD_JOBS stays unset (ER-33)');
-  assert.match(a.stdout + a.stderr, /::warning::build-jobs: the fleet layout is not held \(.*docs\/ci-fleet\.toml cannot be read/, a.stdout + a.stderr);
-  const bad = fleetFixture(t, { fleetText: '[default]\njobs_per_host = 1\nreserved_cores = two\n' });
-  const b = bad.run(MAC);
-  assert.equal(jobsOf(b), undefined);
-  assert.match(b.stdout + b.stderr, /::warning::build-jobs: the fleet layout is not held \(.*ci-fleet\.toml:3: .*reserved_cores = two/, b.stdout + b.stderr);
-});

@@ -12,7 +12,7 @@
 #           mutants the diff has; at most MAX_PER_LANDING (60) of them are chosen, round-robin over the changed functions (user decision
 #           2026-11-28), the rest NOT MEASURED; the chosen are split in slices (one more for each SHARD_TARGET mutants up to MAX_SHARDS, then as
 #           many as keep each within MAX_PER_SHARD). Every shard makes the same choice from its own listing of the same diff.
-#   shards  one leg per started slice, TWO AT A TIME (`max-parallel: 2`, user decision 2026-11-28), each `./dev mutants gate --shard k/n`; each prints one
+#   shards  one leg per started slice, as the runners' capacity allows (no `max-parallel`, user decision 652), each `./dev mutants gate --shard k/n`; each prints one
 #           `mutants shard result:` line. A mutant's tests stop at the first failure and its build is incremental (mutants_gate.rs,
 #           NEXTEST_EXTRA and MUTANTS_ENV; docs/benchmarks.md, "Mutation testing: the per-mutant cost").
 #   record  per shard, measured, in part or NOT MEASURED (`./dev mutants record`: the result lines, read through the Actions API).
@@ -149,12 +149,11 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3
-    # Two shards at once (user decision 2026-11-28): at most two Linux slots, so a train finds another, and each shard
+    # Every shard starts when the runners have capacity (user decision 652: no number of shards at once); each shard
     # yields at its start while a train is queued or running. A shard is about SHARD_TARGET mutants, at most MAX_PER_SHARD.
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 2
       matrix:
         shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     env:

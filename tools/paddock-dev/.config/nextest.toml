@@ -6,7 +6,6 @@
 [profile.default]
 # Bounded: a test still running after two minutes (four periods) is stopped and fails (ER-21, conformance C114); a test
 # that needs longer is in a cost class below, or a named override with a `# waiver:` line, not a longer default.
-test-threads = -1
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 # ---- Test cost classes (ADR 0121): the one place for the concurrency and the time budget of whole-repository tests ----
@@ -86,9 +85,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# Every core, where a CI job has its host to itself. On a shared host (three macOS runners on one Mac) build-jobs.sh
-# sets NEXTEST_TEST_THREADS to the job's core share, which overrides this (conformance/ci/build-jobs.sh).
-test-threads = "num-cpus"
 # The moderate tier (the time tiers above): reported SLOW every 60 s and stopped, failing the run, after 300 s, the backstop for a test
 # that hangs. A hang is found sooner by `./dev test-guard` (no CPU time and no output); a test that needs longer is in a cost class
 # (the class table above, which this profile inherits) or a named override with a `# waiver:` line saying why.

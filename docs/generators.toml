@@ -485,17 +485,16 @@ drift_marker = ["test result: FAILED"]
 
 [[generator]]
 id = "ci-host-golden"
-what = "the literal answers of `dev ci build-jobs` and the host steps of `dev ci` (tools/paddock-dev/tests/it/build_jobs_golden.rs and host_steps_golden.rs, the Windows twins of the parity tests); a change to the code of either leaves a literal stale"
-check = ["cargo", "test", "--test", "it", "build_jobs_golden", "--", "host_steps_golden::"]
+what = "the literal answers of the host steps of `dev ci` (tools/paddock-dev/tests/it/host_steps_golden.rs, the Windows twin of the parity tests); a change to the code of either leaves a literal stale"
+check = ["cargo", "test", "--test", "it", "host_steps_golden"]
 build = ["cargo", "test", "--no-run", "--test", "it"]
-regenerate = "none: the answers are literals in the two test files; read the diff of the failing case and edit the literal when the new answer is the intended one (the parity cases in build_jobs.rs and host_steps.rs show the script's answer)"
+regenerate = "none: the answers are literals in the two test files; read the diff of the failing case and edit the literal when the new answer is the intended one (the parity cases in host_steps.rs show the script's answer)"
 cwd = "tools/paddock-dev"
 golden = true
 paths = [
   "tools/paddock-dev/src/ci_build_jobs.rs",
   "tools/paddock-dev/src/ci_build_env.rs",
   "tools/paddock-dev/src/ci_host/**",
-  "tools/paddock-dev/tests/it/build_jobs_golden.rs",
   "tools/paddock-dev/tests/it/host_steps_golden.rs",
 ]
 outputs = []

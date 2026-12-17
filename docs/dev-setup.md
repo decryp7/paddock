@@ -140,7 +140,6 @@ Put these in the shell profile (`~/.zshenv` on macOS):
 ```sh
 export SCCACHE_DIR=<dev-targets>/sccache   # on the dev disk ("Where things live" below), not the system disk
 export SCCACHE_CACHE_SIZE=60G       # the default 10G is too small for several apps
-export CARGO_BUILD_JOBS=2           # per job; several run at once (Mac mini: about five heavy jobs at most)
 ```
 
 Do not export `RUSTC_WRAPPER` in the profile: `eval "$(./dev sccache env)"` sets it per shell (a shim, below), and a profile value of `sccache` makes `./dev` decline its own. The shared compile cache's hit rate is `sccache --show-stats`.

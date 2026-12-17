@@ -647,10 +647,10 @@ fn the_binary_reads_the_rows_expected_time_from_the_history_and_logs_the_admissi
     );
 }
 
+/// With the queue on and one slot, a step is still given no thread or job number: tools use their own defaults and the caller's own
+/// variable passes through.
 #[test]
-fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
-    // One slot (THROTTLE_SLOTS=1), so the share does not depend on this machine's load: the step gets every core's test thread and the
-    // family's build-job cap. The share for several slots is `share.rs`'s, on a fake load.
+fn a_queued_step_is_given_no_thread_or_job_number_and_the_callers_own_pass_through() {
     let w = World::new();
     let probe = [
         "run",
@@ -670,8 +670,7 @@ fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
     ];
     let (code, o, e) = heavy_out(&w, &probe, &unset);
     assert_eq!(code, 0, "{e}");
-    assert!(o.contains("jobs=2 nextest=14 rust=14"), "{o}");
-    // The caller's own values win (ER-47).
+    assert!(o.contains("jobs=unset nextest=unset rust=unset"), "{o}");
     let (_c, o, _e) = heavy_out(
         &w,
         &probe,
@@ -683,7 +682,7 @@ fn the_step_gets_its_share_of_the_cores_unless_the_caller_set_one() {
             ("THROTTLE_SLOTS", "1"),
         ],
     );
-    assert!(o.contains("jobs=7 nextest=3 rust=14"), "{o}");
+    assert!(o.contains("jobs=7 nextest=3 rust=unset"), "{o}");
 }
 
 /// A throttle run inside a throttle run does not queue for the slot its own parent holds (ER-43; `./dev throttle -- ./dev gen check` held the

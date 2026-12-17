@@ -13,7 +13,7 @@
 #   sudo bash tools/mac-runner-move.sh rollback --user <name> --daemon <lane>... [--retire <lane>...] [--dry-run]
 #        bash tools/mac-runner-move.sh status   --user <name> --daemon <lane>... [--retire <lane>...]
 #
-# Options: --jobs-per-host N (PADDOCK_CI_JOBS_PER_HOST, default 4: the one runner's capacity), --verify-max SECONDS (how long a
+# Options: --verify-max SECONDS (how long a
 # started lane may take to declare itself to Gitea, default 90), --wait-max SECONDS (how long install and rollback wait for a running
 # job, default 3600), --label-prefix P (default net.decryptology.gitea-runner.).
 #
@@ -59,7 +59,7 @@ PARKED='.before-adr0120'
 
 cmd="${1:-}"
 [ $# -gt 0 ] && shift
-user=""; jobs=4; prefix="net.decryptology.gitea-runner."; dry=0; verify_max=90; sign=1; wait_max=3600
+user=""; prefix="net.decryptology.gitea-runner."; dry=0; verify_max=90; sign=1; wait_max=3600
 RUNNER_ID='net.decryptology.gitea-runner'
 daemons=(); retire=()
 while [ $# -gt 0 ]; do
@@ -67,7 +67,6 @@ while [ $# -gt 0 ]; do
     --user) user="${2:?--user needs a value}"; shift ;;
     --daemon) daemons+=("${2:?--daemon needs a lane name}"); shift ;;
     --retire) retire+=("${2:?--retire needs a lane name}"); shift ;;
-    --jobs-per-host) jobs="${2:?}"; shift ;;
     --verify-max) verify_max="${2:?}"; shift ;;
     --wait-max) wait_max="${2:?}"; shift ;;
     --label-prefix) prefix="${2:?}"; shift ;;
@@ -82,7 +81,6 @@ fail() { echo "error: $1" >&2; [ -n "${2:-}" ] && echo "  next: $2" >&2; exit "$
 case "$cmd" in install | rollback | uninstall | status) ;; *) fail "the command must be install, rollback or status, not '${cmd}'" "see the header of $0" 2 ;; esac
 [ "$cmd" = uninstall ] && cmd=rollback
 [ ${#daemons[@]} -gt 0 ] || [ ${#retire[@]} -gt 0 ] || fail "no lanes named" "pass --daemon (and --retire) with the runner names" 2
-case "$jobs" in '' | *[!0-9]*) fail "--jobs-per-host must be a whole number, not '$jobs'" "" 2 ;; esac
 case "$verify_max" in '' | *[!0-9]*) fail "--verify-max must be seconds, not '$verify_max'" "" 2 ;; esac
 case "$wait_max" in '' | *[!0-9]*) fail "--wait-max must be seconds, not '$wait_max'" "" 2 ;; esac
 poll="${PADDOCK_RUNNER_MOVE_POLL:-5}"; report="${PADDOCK_RUNNER_MOVE_REPORT:-30}" # tests make both small
@@ -150,8 +148,7 @@ render() {
     plutil -replace ProgramArguments -xml "$(plutil -extract ProgramArguments xml1 -o - "$src")" "$out" &&
     plutil -replace WorkingDirectory -string "$workdir" "$out" &&
     plutil -replace EnvironmentVariables -xml "$env_xml" "$out" &&
-    plutil -replace EnvironmentVariables.HOME -string "$home" "$out" &&
-    plutil -replace EnvironmentVariables.PADDOCK_CI_JOBS_PER_HOST -string "$jobs" "$out" || { echo "plutil could not fill $out"; return 1; }
+    plutil -replace EnvironmentVariables.HOME -string "$home" "$out" || { echo "plutil could not fill $out"; return 1; }
   # A daemon gets no per-user launchd environment, so USER, LOGNAME and the user's own temp folder are set here.
   local user_tmp
   if [ "$(id -u)" = "$uid" ]; then user_tmp=$(getconf DARWIN_USER_TEMP_DIR); else user_tmp=$(sudo -u "$user" getconf DARWIN_USER_TEMP_DIR); fi
@@ -252,7 +249,7 @@ status() {
 # ---- preflight: everything is read and rendered before anything changes -----------------------------------------------
 preflight() {
   local name problems=0 why
-  echo "Preflight ($cmd, user $user, uid $uid, group $group, PADDOCK_CI_JOBS_PER_HOST=$jobs)"
+  echo "Preflight ($cmd, user $user, uid $uid, group $group)"
   for name in $(all_lanes); do
     local live; live=$(live_agent "$name")
     if [ -f "$live" ] && [ -f "$live$PARKED" ] && [ "$cmd" = install ]; then

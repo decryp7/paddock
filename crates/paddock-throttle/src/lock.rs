@@ -1043,8 +1043,8 @@ pub struct Acquirer<'a> {
     ticket: PathBuf,
     marker: Option<PathBuf>,
     held: Option<(u32, Box<dyn SlotLock>)>,
-    /// How many steps the rule allowed at once when this run took its slot: its share of the cores is `1/share`
-    /// (`gate::step_threads`). 1 until it holds a slot.
+    /// How many steps the rule allowed at once when this run took its slot: no thread number is set from it.
+    /// 1 until it holds a slot.
     share: u32,
     epoch: u64,
     fails: u32,

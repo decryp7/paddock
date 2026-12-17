@@ -4,8 +4,8 @@ use crate::cmd::{Flow, Io};
 #[allow(dead_code)]
 pub const ORDER: u32 = 130;
 
-/// CARGO_BUILD_JOBS and NEXTEST_TEST_THREADS for the job: the runner's share of the host (the port of
-/// conformance/ci/build-jobs.sh). Assignments to $GITHUB_ENV (or standard output without it), the reason on standard error.
+/// The host's load at the start of the job, logged (the port of conformance/ci/build-jobs.sh). It sets no job, thread or worker
+/// number: every tool uses its own default and the runner's capacity is the only limit.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     #[command(flatten)]

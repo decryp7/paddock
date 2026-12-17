@@ -129,7 +129,6 @@ fn build(root: &Path, env: &HashMap<String, String>, target: &Path, key: &str, l
         .cwd(root.join("tools/throttle"))
         .without("CARGO_TARGET_DIR")
         .without("CARGO_BUILD_TARGET_DIR")
-        .env("CARGO_BUILD_JOBS", "2")
         .timeout(limit);
     let ran = call.run(env, &mut std::io::sink()).map_err(|e| {
         format!("throttle ({key}) could not be built: {e}. Next: run `cargo build --release --locked` in tools/throttle to see why")

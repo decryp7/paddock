@@ -85,7 +85,6 @@ pub const MODE: Mode = Mode::ReportOnly;
 pub const PINS_FILE: &str = "docs/shared-crate-features.toml";
 
 const LIMIT: Duration = Duration::from_secs(600);
-const PARALLEL: usize = 4;
 
 /// The watch list and the features pinned for each watched crate in each workspace.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -369,7 +368,7 @@ pub fn measure(runner: &dyn Runner, meta: &dyn Metadata, root: &Path, tracked: &
     let next = AtomicUsize::new(0);
     let results: Mutex<Vec<(usize, Result<Value, String>)>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(cargo.len().max(1)) {
+        for _ in 0..cargo.len().max(1) {
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);

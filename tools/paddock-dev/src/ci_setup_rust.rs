@@ -1,6 +1,6 @@
 //! `dev ci setup-rust`: the compile cache and the Tauri Linux libraries of a CI job, the port of the shell steps "Install
 //! sccache", "sccache" and "Linux dependencies for Tauri" of `.gitea/actions/setup-rust/action.yml` (docs/plans/ci-in-rust.md,
-//! step 1). The action keeps two steps in YAML, on purpose: CARGO_BUILD_JOBS (the build-jobs script) and the Rust toolchain.
+//! step 1). The action keeps two steps in YAML, on purpose: the host-load line (the build-jobs script) and the Rust toolchain.
 //! `./dev` needs `rustc` to compute its input hash and to build itself, and every later `./dev` of the job must see the same
 //! compiler, so the toolchain is installed and made the default before the first `./dev` of the action runs.
 //!

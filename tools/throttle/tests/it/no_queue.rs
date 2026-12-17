@@ -92,7 +92,7 @@ fn the_lines_say_no_queue_and_the_status_file_keeps_its_events() {
 }
 
 #[test]
-fn the_step_gets_the_fixed_threads_of_its_cores_when_the_queue_is_off() {
+fn a_step_is_given_no_thread_or_job_number_whatever_the_cores_and_the_caller_keeps_its_own() {
     let w = World::new();
     let probe = [
         "run",
@@ -103,11 +103,7 @@ fn the_step_gets_the_fixed_threads_of_its_cores_when_the_queue_is_off() {
         "-c",
         "echo jobs=${CARGO_BUILD_JOBS-unset} nextest=${NEXTEST_TEST_THREADS-unset} rust=${RUST_TEST_THREADS-unset}",
     ];
-    for (cpus, want) in [
-        ("4", "jobs=2 nextest=2 rust=2"),
-        ("14", "jobs=2 nextest=7 rust=7"),
-        ("64", "jobs=2 nextest=32 rust=32"),
-    ] {
+    for cpus in ["4", "14", "64"] {
         let (code, o, e) = heavy_out(
             &w,
             &probe,
@@ -120,8 +116,21 @@ fn the_step_gets_the_fixed_threads_of_its_cores_when_the_queue_is_off() {
             ],
         );
         assert_eq!(code, 0, "{e}");
-        assert!(o.contains(want), "{cpus} cores: {o}");
+        assert!(o.contains("jobs=unset nextest=unset rust=unset"), "{cpus} cores: {o}");
     }
+    // The caller's own variable still reaches the command (ER-47).
+    let (code, o, e) = heavy_out(
+        &w,
+        &probe,
+        &[
+            ("THROTTLE_QUEUE", "0"),
+            ("CARGO_BUILD_JOBS", "7"),
+            ("NEXTEST_TEST_THREADS", UNSET),
+            ("RUST_TEST_THREADS", UNSET),
+        ],
+    );
+    assert_eq!(code, 0, "{e}");
+    assert!(o.contains("jobs=7 nextest=unset rust=unset"), "{o}");
 }
 
 #[test]

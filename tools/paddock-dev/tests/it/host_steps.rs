@@ -109,6 +109,9 @@ fn norm(text: &str, fx: &Fx) -> String {
     // The Rust phase says how many programs of an abandoned phase it ended and how long that took (ER-27); the shell's `bounded` ends
     // the function's tree and says nothing.
     let ended_line = regex::Regex::new(r": ended \d+ program\(s\) of the abandoned phase in \d+ ms$").unwrap();
+    // The host's load at the job's end is a reading of the moment: the two runs cannot see the same one (ER-27).
+    let load_line = regex::Regex::new(r"host at the end of the job: load [0-9.]+ [0-9.]+ ").unwrap();
+    let text = load_line.replace_all(text, "host at the end of the job: load N N ").into_owned();
     text.replace(&root, "<ROOT>")
         .lines()
         // The wrapper contract's lines, and the one line per pattern the Rust clean-up adds (ER-27).
@@ -593,6 +596,7 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
                 &[
                     ("memory.peak", "3145728000\n"),
                     ("memory.current", "1048576000\n"),
+                    ("memory.max", "4194304000\n"),
                     ("memory.events", "oom 0\noom_kill 0\n"),
                 ],
             );
@@ -600,6 +604,8 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(Some("4501")),
     );
     assert!(ok.stdout.contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
+    assert!(ok.stdout.contains("lowest free memory of this job: 1000 MB (memory.max 4000 MB less peak 3000 MB)"), "{ok:?}");
+    assert!(ok.stdout.contains("host at the end of the job: load "), "the load line is logged: {ok:?}");
     assert!(!ok.stdout.contains("::error::"), "{ok:?}");
     let killed = same(
         &|fx| {
@@ -609,6 +615,7 @@ fn sccache_stats_ends_with_the_jobs_own_memory_in_both_and_says_a_kill_in_words(
         &sccache_stats(Some("4501")),
     );
     assert!(killed.stdout.contains("peak 2 MB, current unknown, oom_kill 1"), "{killed:?}");
+    assert!(killed.stdout.contains("lowest free memory of this job: not measured (the cgroup has no memory limit"), "no memory.max: {killed:?}");
     assert!(
         killed
             .stdout

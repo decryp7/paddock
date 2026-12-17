@@ -941,35 +941,8 @@ fn exec(
         // A binary of the earlier name (`heavy`) inside this command still finds its parent's slot.
         cmd.env("HEAVY_HELD", &held);
     }
-    // ER-48: the threads a step may use are its share of the cores: a step admitted while `n` may run gets `1/n` of them, so steps at
-    // once times threads stay within the cores. The caller's own values win (ER-47: children inherit the environment; a caller that set
-    // one chose it).
-    // A nested run (no slot of its own) inherits its holder's share: the variables its parent set stay as they are.
-    // Without a queue every step gets the fixed threads (`gate::fixed_threads`).
-    let (share, threads) = match acq.as_ref() {
-        Some(a) => (a.share(), crate::gate::step_threads(h.cfg.cpus, a.share())),
-        None if nested => (1, crate::gate::step_threads(h.cfg.cpus, 1)),
-        None => (
-            crate::gate::MAX_AUTO_SLOTS,
-            crate::gate::fixed_threads(h.cfg.cpus),
-        ),
-    };
-    let env = crate::gate::env_for(threads, &|k| {
-        std::env::var_os(k).map(|v| v.to_string_lossy().into_owned())
-    });
-    if !env.is_empty() {
-        let set: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        h.log.info(
-            "throttle.run",
-            "threads set for the step",
-            &[
-                ("Share", json!(share)),
-                ("Cpus", json!(h.cfg.cpus)),
-                ("Set", json!(set)),
-            ],
-        );
-    }
-    cmd.envs(env);
+    // No thread or job number is set for the step (user decisions 605 to 607, 613, 652): every tool uses its own default, the operating
+    // system shares the machine, and a variable the caller set reaches the command as it is (ER-47).
     // The prompt policy (ER-47, named: paddock_env::command::no_prompts): no standard input and no toolchain auto-install, so a
     // tool that asks "install X? [Y/n]" cannot hold the slot for hours (cargo llvm-cov did, 2026-11-20). THROTTLE_STDIN=inherit opts in.
     paddock_env::command::no_prompts(&mut cmd);

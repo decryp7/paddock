@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { appBuildGuard } from '../../../ui/projects/paddock-e2e/src/build-guard.ts';
 import { paddockTrace } from '../../../ui/projects/paddock-e2e/src/trace.ts';
 import { paddockServers } from '../../../ui/projects/paddock-e2e/src/servers.ts';
-import { e2ePortOrCiDefault, e2eWorkers, resultsReporters } from '../../../ui/projects/paddock-e2e/src/env.ts';
+import { e2ePortOrCiDefault, resultsReporters } from '../../../ui/projects/paddock-e2e/src/env.ts';
 import { E2E_EXPECT_LIMIT_MS } from '../../../ui/projects/paddock-e2e/src/limits.ts';
 
 // Fails fast, before any server starts, when what the app consumes of ui (ui/dist, the css) is stale (build-guard.ts).
@@ -43,7 +43,7 @@ export default defineConfig({
   // The shared hang-detector limit of every expect (ui/projects/paddock-e2e/src/limits.ts).
   expect: { timeout: E2E_EXPECT_LIMIT_MS },
   // Two on CI: each shard's container shares a runner host with other jobs; three made WebKit tests time out.
-  workers: e2eWorkers(CI ? 2 : undefined),
+  workers: CI ? 2 : undefined,
   reporter: [['html', { open: 'never' }], ['list'], ['./e2e/retried-reporter.mjs'], ...resultsReporters()],
   use: {
     baseURL: `http://localhost:${PORT}`,

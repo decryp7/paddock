@@ -60,7 +60,6 @@ modules = [
     "ci_dev_tool_store",
     "ci_dyno_linux_units",
     "ci_setup_windows_tests",
-    "ci_fleet",
     "ci_host",
     "ci_isolation",
     "ci_nextest_exit",

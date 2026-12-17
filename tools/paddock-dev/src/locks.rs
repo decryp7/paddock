@@ -17,8 +17,6 @@ use std::time::Duration;
 
 /// The longest any one command may run (a cold `cargo metadata` fetches the registry index).
 const LIMIT: Duration = Duration::from_secs(600);
-/// Checks that run at once: they read the network and the cargo package cache, not the CPU.
-const PARALLEL: usize = 4;
 
 /// What a lockfile is, and so which tool regenerates it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,7 +226,7 @@ pub fn check_all(runner: &dyn Runner, root: &Path, targets: &[Target]) -> Vec<St
     let next = AtomicUsize::new(0);
     let found: Mutex<Vec<(usize, Stale)>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
-        for _ in 0..PARALLEL.min(targets.len().max(1)) {
+        for _ in 0..targets.len().max(1) {
             s.spawn(|| {
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);

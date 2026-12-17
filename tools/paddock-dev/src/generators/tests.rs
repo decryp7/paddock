@@ -384,7 +384,7 @@ mod real {
     }
 
     #[test]
-    fn a_heavy_entry_takes_the_slot_and_builds_in_its_workspaces_kept_folder_with_two_jobs() {
+    fn a_heavy_entry_takes_the_slot_and_builds_in_its_workspaces_kept_folder_with_no_job_number_of_ours() {
         let f = fixture(pass_through());
         let real = Real::with(&f.repo, env(&f), Vec::new());
         let ran = real.run(
@@ -404,7 +404,7 @@ mod real {
             want.starts_with(f.builds.join("gen-check")) && want.ends_with("apps-dyno-app-src-tauri"),
             "{want:?}"
         );
-        assert!(c.contains("jobs=2"), "{c}");
+        assert!(c.contains("jobs= env_target"), "no job number is set for cargo: {c}");
         // The folder goes in as cargo configuration after the subcommand, and never as the variable sccache would hash.
         assert!(
             c.contains(&format!("args=metadata --config build.target-dir='{}'", want.display())),
