@@ -48,7 +48,7 @@ test('workflow reader: jobs with needs in all three spellings, steps with env an
 });
 
 test('waivers: parse, match by prefix, suppress a finding', () => {
-  const { waivers, problems } = parseWaivers('# c\n[[waiver]]\ncheck = "C16"\npath = "app/mock/*"\nreason = "parser registry"\nexpires = "2099-01-01"\n');
+  const { waivers, problems } = parseWaivers('# c\n[[waiver]]\ncheck = "C16"\npath = "app/mock/*"\nreason = "parser registry"\n');
   assert.deepEqual(problems, []);
   const finding = { check: 'C16', severity: 'error', file: 'app/mock/a.ts', message: 'm' };
   const r = applyWaivers({ findings: [finding, { ...finding, file: 'app/other.ts' }], waivers, pathMatches });
@@ -59,13 +59,13 @@ test('waivers: parse, match by prefix, suppress a finding', () => {
   assert.equal(pathMatches('a/b', 'a/bc'), false);
 });
 
-test('waivers: an expired waiver fails the build and waives nothing; a missing reason fails too', () => {
+test('waivers: a waiver with a date fails the build and waives nothing (user decision 526); a missing reason fails too', () => {
   const finding = { check: 'C16', severity: 'error', file: 'a.ts', message: 'm' };
-  const old = parseWaivers('[[waiver]]\ncheck = "C16"\npath = "a.ts"\nreason = "later"\nexpires = "2026-01-01"\n');
-  const r = applyWaivers({ findings: [finding], ...old, now: new Date('2026-10-24T00:00:00Z'), pathMatches });
-  assert.deepEqual(r.findings.map((f) => f.check).sort(), ['C16', 'W001']);
+  const old = parseWaivers('[[waiver]]\ncheck = "C16"\npath = "a.ts"\nreason = "later"\nexpires = "2099-01-01"\n');
+  const r = applyWaivers({ findings: [finding], ...old, pathMatches });
+  assert.deepEqual(r.findings.map((f) => f.check).sort(), ['C16', 'W002']);
   assert.equal(r.waived.length, 0);
-  const noReason = parseWaivers('[[waiver]]\ncheck = "C16"\npath = "a.ts"\nreason = ""\nexpires = "2099-01-01"\n');
+  const noReason = parseWaivers('[[waiver]]\ncheck = "C16"\npath = "a.ts"\nreason = ""\n');
   assert.deepEqual(applyWaivers({ findings: [finding], ...noReason, pathMatches }).findings.map((f) => f.check).sort(), ['C16', 'W002']);
   const junk = parseWaivers('check = "C16"\n');
   assert.equal(applyWaivers({ findings: [], ...junk, pathMatches }).findings[0].check, 'W002');
@@ -77,14 +77,14 @@ const app = {
 };
 const registry = [STAND_IN];
 
-test('runner: a waiver in the app removes the finding; an expired one brings it back with W001', async () => {
-  const live = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\nexpires = "2099-01-01"\n' });
+test('runner: a waiver in the app removes the finding; one that still has a date brings it back with W002', async () => {
+  const live = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\n' });
   const r = await runChecks({ root: live, app: 'demo', only: ['C998'], registry });
   assert.equal(r.errors, 0);
   assert.equal(r.waived.length, 1);
-  const dead = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\nexpires = "2020-01-01"\n' });
+  const dead = makeApp({ ...app, 'paddock.waivers.toml': '[[waiver]]\ncheck = "C998"\npath = "app/src/*"\nreason = "known"\nexpires = "2099-01-01"\n' });
   const d = await runChecks({ root: dead, app: 'demo', only: ['C998'], registry });
-  assert.deepEqual(d.findings.map((f) => f.check).sort(), ['C998', 'W001']);
+  assert.deepEqual(d.findings.map((f) => f.check).sort(), ['C998', 'W002']);
 });
 
 test('runner: a check that throws is an error finding, unknown ids are refused, the app name is required', async () => {
@@ -96,7 +96,7 @@ test('runner: a check that throws is an error finding, unknown ids are refused, 
 });
 
 test('runner: a crash or an incomplete result is never waived, even by a path "*" waiver (ER-33, ADR 0089 D8)', async () => {
-  const waiver = '[[waiver]]\ncheck = "C00"\npath = "*"\nreason = "plant"\nexpires = "2099-01-01"\n';
+  const waiver = '[[waiver]]\ncheck = "C00"\npath = "*"\nreason = "plant"\n';
   const root = makeApp({ a: 'x', 'paddock.waivers.toml': waiver });
   const boom = { id: 'C00', title: 't', rule: 1, run() { throw new Error('kaput'); } };
   const half = { id: 'C00', title: 't', rule: 1, run() { return undefined; } };

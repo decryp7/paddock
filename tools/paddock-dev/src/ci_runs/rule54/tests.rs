@@ -7,8 +7,6 @@ use crate::queue::real::GitTrain;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
-const TODAY: &str = "2026-12-05";
-
 pub(super) fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -69,7 +67,6 @@ binary = "endings"
 test_prefix = "the_act_gate_sees_"
 decision = 226
 decided = "2026-12-03"
-review = "2026-12-19"
 ends = "ends when the fix lands"
 reason = "accepted for the test"
 "#,
@@ -104,15 +101,15 @@ last = ["pitcrew"]
         ("policy = \"p\"\n", "last"),
         ("policy = \"p\"\nlast = [\"a\"]\nextra = 1\n", "unknown key"),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecision = 1\ndecided = \"soon\"\nends = \"e\"\nreason = \"r\"\n",
             "not a day",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nends = \"e\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\nbinary = \"b\"\ntest_prefix = \"t\"\ndecided = \"2026-12-01\"\nends = \"e\"\nreason = \"r\"\n",
             "decision",
         ),
         (
-            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreview = \"2026-12-19\"\nreason = \"r\"\n",
+            "policy = \"p\"\nlast = [\"a\"]\n[[accepted]]\napp = \"a\"\njob = []\ndecision = 1\ndecided = \"2026-12-01\"\nreason = \"r\"\n",
             "unknown key",
         ),
     ] {
@@ -152,7 +149,7 @@ fn an_entry_accepts_only_its_app_and_exactly_one_failing_test_of_its_binary_and_
 #[test]
 fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
     let (read, urls) = read_shape("green", 7001);
-    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Green);
+    assert_eq!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Green);
     // Budget (rule 85): the run and its jobs, no log of a green run.
     assert_eq!(urls.len(), 2, "{urls:?}");
 }
@@ -160,7 +157,7 @@ fn a_green_run_with_a_passed_bundle_job_is_green_and_costs_two_calls() {
 #[test]
 fn a_real_red_names_the_job_and_its_first_error_and_costs_one_log() {
     let (read, urls) = read_shape("real-red", 7002);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "bundle (windows-latest)");
             assert_eq!(error, "cannot find module 'paddock-ui'");
@@ -206,7 +203,7 @@ fn span(name: &str, from: &str, to: &str) -> crate::ci_runs::step_log::StepSpan 
 #[test]
 fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
     let (read, _) = read_shape("compile-error-after-script-line", 9846);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { job, error } => {
             assert_eq!(job, "app pitcrew (windows-latest)");
             assert!(error.starts_with("error[E0433]") && !error.contains("rustup"), "{error}");
@@ -220,7 +217,7 @@ fn a_recorded_windows_compile_error_is_the_first_error_of_the_red() {
 #[test]
 fn a_recorded_debrief_run_whose_bundle_jobs_skipped_is_not_measured() {
     let (read, _) = read_shape("debrief-bundles-skipped", 9840);
-    match judge(&read, &real_target("debrief"), true, &register(), TODAY) {
+    match judge(&read, &real_target("debrief"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -231,7 +228,7 @@ fn an_upload_timeout_in_an_upload_step_is_an_infra_fault_that_is_rerunnable() {
     let (read, _) = read_shape("infra-upload-timeout", 7003);
     assert!(matches!(read.failed[0].fault, Fault::Infra(_)), "{:?}", read.failed);
     assert!(
-        matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
         "until it is rerun it is red"
     );
     assert!(infra_only(&read, "pitcrew", &register()));
@@ -244,7 +241,7 @@ fn an_unclassified_red_is_never_infra_never_rerun_and_never_green() {
     let (read, _) = read_shape("upload-step-without-timeout", 7004);
     assert_eq!(read.failed[0].fault, Fault::Real);
     assert!(!infra_only(&read, "pitcrew", &register()));
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Red { error, .. } => assert!(error.contains("the bundle is empty"), "{error}"),
         other => panic!("{other:?}"),
     }
@@ -369,7 +366,7 @@ fn a_recorded_gitea_state_mismatch_is_infra_and_a_real_failure_is_not() {
 #[test]
 fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
     let (read, _) = read_shape("green-without-bundle", 7005);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::NotMeasured(why) => assert!(why.contains("no installer was built"), "{why}"),
         other => panic!("{other:?}"),
     }
@@ -379,7 +376,7 @@ fn a_green_run_that_built_no_bundle_is_not_measured_never_green() {
 fn a_cancelled_run_is_not_measured() {
     let (read, _) = read_shape("cancelled", 7006);
     assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &register(), TODAY),
+        judge(&read, &real_target("pitcrew"), true, &register()),
         Verdict::NotMeasured(_)
     ));
 }
@@ -388,21 +385,19 @@ fn a_cancelled_run_is_not_measured() {
 fn a_red_on_the_one_act_gate_test_reads_accepted_with_its_decision_and_when_it_ends() {
     let (read, _) = read_shape("accepted-red", 7007);
     assert_eq!(read.failed[0].tests.as_ref().map(Vec::len), Some(1), "{:?}", read.failed);
-    match judge(&read, &real_target("pitcrew"), true, &register(), TODAY) {
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
         Verdict::Accepted(why) => assert!(why.contains("decision 226") && why.contains("Pitcrew pipe train"), "{why}"),
         other => panic!("{other:?}"),
     }
     let empty = Register::parse("policy = \"p\"\nlast = [\"pitcrew\"]\n").unwrap();
-    assert!(matches!(
-        judge(&read, &real_target("pitcrew"), true, &empty, TODAY),
-        Verdict::Red { .. }
-    ));
+    assert!(matches!(judge(&read, &real_target("pitcrew"), true, &empty), Verdict::Red { .. }));
     assert!(
-        matches!(judge(&read, &real_target("dyno"), true, &register(), TODAY), Verdict::Red { .. }),
+        matches!(judge(&read, &real_target("dyno"), true, &register()), Verdict::Red { .. }),
         "another app"
     );
-    match judge(&read, &real_target("pitcrew"), true, &register(), "2027-01-01") {
-        Verdict::Accepted(why) => assert!(why.contains("OVERDUE"), "{why}"),
+    // user decision 526: an accepted red has no review date, so it never reads OVERDUE however old it is
+    match judge(&read, &real_target("pitcrew"), true, &register()) {
+        Verdict::Accepted(why) => assert!(!why.contains("OVERDUE") && !why.contains("review"), "{why}"),
         other => panic!("{other:?}"),
     }
 }
@@ -418,7 +413,7 @@ fn a_red_that_is_not_only_the_act_gate_test_stays_red() {
     ] {
         let (read, _) = read_shape(shape, run);
         assert!(
-            matches!(judge(&read, &real_target("pitcrew"), true, &register(), TODAY), Verdict::Red { .. }),
+            matches!(judge(&read, &real_target("pitcrew"), true, &register()), Verdict::Red { .. }),
             "{shape}: {:?}",
             read.failed
         );
@@ -499,7 +494,28 @@ fn the_release_workflows_come_from_each_apps_declared_contract_and_the_seven_gat
         release["debrief"].takes_bundles && !release["debrief"].takes_gates,
         "debrief.yml takes bundles, not gates"
     );
-    assert!(!release["shell-demo"].takes_gates, "the demos have no gates input");
+    // User decision 509: the demos take a `gates` input, so rule 54 builds their bundles only; read from the real workflows (ER-33).
+    for demo in ["shell-demo", "workbench-demo"] {
+        let t = &release[demo];
+        assert!(t.takes_gates, "{demo} takes gates (decision 509)");
+        assert_eq!(
+            dispatch_inputs(t, false),
+            vec![("gates".to_string(), "false".to_string())],
+            "{demo}: a bundles-only dispatch sends gates=false"
+        );
+        assert!(!t.gates_on(false), "{demo}: gates off really skips them");
+        assert_eq!(
+            t.proof.missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(false), false),
+            Vec::<String>::new(),
+            "{demo}: with gates off a bundle job is the whole proof"
+        );
+        assert!(
+            !t.proof
+                .missing(&["bundle (ubuntu-latest)".to_string()], t.gates_on(true), false)
+                .is_empty(),
+            "{demo}: with gates on the gates job is still required"
+        );
+    }
     assert_eq!(
         release.keys().map(String::as_str).collect::<Vec<_>>(),
         ["debrief", "dyno", "pitcrew", "pitwall", "shell-demo", "spotter", "workbench-demo"]
@@ -747,16 +763,7 @@ fn targets(apps: &[&str]) -> Vec<Target> {
 
 fn go(script: &mut Script, apps: &[&str]) -> Vec<Row> {
     let mut log = Vec::new();
-    execute(
-        &targets(apps),
-        "throwaway/rule54-x-abc",
-        true,
-        MAX,
-        script,
-        &register(),
-        TODAY,
-        &mut log,
-    )
+    execute(&targets(apps), "throwaway/rule54-x-abc", true, MAX, script, &register(), &mut log)
 }
 
 #[test]
@@ -856,7 +863,7 @@ fn an_app_without_a_gates_input_is_dispatched_without_gates() {
         proof: bundle_only(),
         own_workflow: false,
     }];
-    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), TODAY, &mut Vec::new());
+    execute(&t, "throwaway/x", true, MAX, &mut s, &register(), &mut Vec::new());
     assert_eq!(s.dispatched, [("shell-demo".to_string(), false)]);
 }
 
@@ -1089,6 +1096,50 @@ fn the_dry_run_prints_the_plan_in_order_pushes_and_dispatches_nothing_and_needs_
     );
     assert!(out.contains("gates=true"), "{out}");
     assert!(out.contains("dry run: nothing was pushed or dispatched"), "{out}");
+}
+
+/// User decision 509 through the command itself, at a real commit whose active-apps file names dyno: the demo is planned with its gates
+/// off and the active product with its gates on (no counting run exists for this commit).
+#[test]
+fn at_a_tip_with_an_active_product_the_command_turns_only_the_demos_gates_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    paddock_testkit::git_fixture::copy_tree(&template().join("work"), &work);
+    for file in [
+        "apps/dyno/paddock.ci.json",
+        "apps/shell-demo/paddock.ci.json",
+        ".gitea/workflows/dyno-release.yml",
+        ".gitea/workflows/shell-demo-release.yml",
+        "docs/ci-rule54.toml",
+    ] {
+        std::fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        std::fs::copy(repo_root().join(file), work.join(file)).unwrap();
+    }
+    let active = active_text(crate::active_apps::TEST_FIXTURE, &["dyno".to_string()]).unwrap();
+    std::fs::write(work.join(crate::active_apps::FILE), active).unwrap();
+    git_in(&work, &["add", "-A"]);
+    git_in(&work, &["commit", "-q", "-m", "dyno is active"]);
+    let plan = |app: &str| {
+        let args = [
+            "ci",
+            "rule54",
+            "--root",
+            work.to_str().unwrap(),
+            "--train",
+            "HEAD",
+            "--apps",
+            app,
+            "--dry-run",
+        ];
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = crate::run(&args.map(String::from), &mut out, &mut err);
+        assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        String::from_utf8(out).unwrap()
+    };
+    let demo = plan("shell-demo");
+    assert!(demo.contains("shell-demo-release.yml gates=false"), "{demo}");
+    let product = plan("dyno");
+    assert!(product.contains("dyno-release.yml gates=true"), "{product}");
 }
 
 /// Run 9840: Debrief was dispatched with no inputs, its plan never set `full`, and every bundle job skipped. A declared `bundles` input
@@ -1368,6 +1419,99 @@ fn the_gates_default_off_only_when_the_counting_run_tested_every_target() {
     );
     assert!(!gates_on(&targets, &tested(&[]), false, true), "--no-gates forces them off");
     assert!(gates_on(&[], &tested(&["dyno"]), false, false), "no target: unchanged default");
+}
+
+/// User decision 509: only the demos (the phase's apps) default to gates off before the counting `ci.yml` run has finished; the landing
+/// then needs that run green and its scope to show the app (ER-49). A product keeps its gates, an active one too: being active is not
+/// enough, the counting run must have tested it (decision 382).
+#[test]
+fn the_demos_build_bundles_only_beside_the_counting_run_and_a_product_keeps_its_gates() {
+    let reg = register();
+    let demos: Vec<Target> = ["shell-demo", "workbench-demo"].iter().map(|a| target(a, true).1).collect();
+    let nothing = required(&[]);
+    let by_construction = landing_tested(&nothing, &reg);
+    assert!(
+        !gates_on(&demos, &by_construction, false, false),
+        "no counting run yet: the demos still go bundles-only"
+    );
+    assert!(
+        no_gates_refused(&demos, &nothing, &by_construction).is_empty(),
+        "--no-gates allows the demos"
+    );
+    let dyno = vec![target("dyno", true).1];
+    assert!(
+        gates_on(&dyno, &by_construction, false, false),
+        "a product keeps its gates until the counting run has tested it, active or not"
+    );
+    assert_eq!(no_gates_refused(&dyno, &nothing, &by_construction), vec!["dyno".to_string()]);
+    let active = required(&["dyno"]);
+    assert!(
+        no_gates_refused(&dyno, &active, &by_construction).is_empty(),
+        "an explicit --no-gates is still allowed for an active app"
+    );
+    assert!(
+        !gates_on(&dyno, &landing_tested(&active, &reg), false, false),
+        "an app the counting run tested (decision 382) stays gates-off"
+    );
+    // Without a phase nothing is a demo by construction.
+    let mut no_phase = reg.clone();
+    no_phase.phase = None;
+    assert!(gates_on(&demos, &landing_tested(&nothing, &no_phase), false, false));
+}
+
+/// Decision 509 keeps ER-49: the bundles-only demo record lands only with the counting run green on the same commit and testing the
+/// demo. Either side red refuses; either missing is not held.
+#[test]
+fn a_landing_needs_both_the_green_counting_run_and_the_green_bundles_only_record() {
+    use crate::pre_push::train_split::{Ci, Landing, SlowState, landing_with};
+    use record::Rule54State as S;
+    let reg = register();
+    let release = reg.release_in_phase(["dyno", "shell-demo"].iter().map(|a| target(a, true)).collect());
+    let plan = || Ok(json!({"all": false, "apps": ["shell-demo"]}));
+    let off = |v: Verdict| {
+        let mut r = row("shell-demo", v);
+        r.gates = false;
+        r
+    };
+    let state = |rows: &[Row], tested: &[&str]| {
+        let dir = tempfile::tempdir().unwrap();
+        if !rows.is_empty() {
+            record::finish(dir.path(), TIP, rows).unwrap();
+        }
+        let h = History {
+            tested: required(tested),
+            ..no_history()
+        };
+        landing_state_with(dir.path(), TIP, &release, plan(), &h)
+    };
+    let green = state(&[off(Verdict::Green)], &["shell-demo"]);
+    assert_eq!(green, S::Green);
+    assert_eq!(landing_with(&Ci::Green, &SlowState::Green, &green), Landing::Landable);
+    // CI red, rule 54 green: refused.
+    assert!(matches!(
+        landing_with(&Ci::Red("x".into()), &SlowState::Green, &green),
+        Landing::Refused(_)
+    ));
+    // CI still running (no tested set yet): not held, never a pass.
+    let running = state(&[off(Verdict::Green)], &[]);
+    assert!(matches!(
+        landing_with(&Ci::NotMeasured("running".into()), &SlowState::Green, &running),
+        Landing::NotHeld(_)
+    ));
+    // CI green but its scope did not test the demo: the gates-off record is not held.
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &running), Landing::NotHeld(w) if w.contains("gates off")));
+    // Rule 54 red: refused even with CI green.
+    let red = state(
+        &[off(Verdict::Red {
+            job: "bundle (macos-latest)".into(),
+            error: "x".into(),
+        })],
+        &["shell-demo"],
+    );
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &red), Landing::Refused(w) if w.contains("rule 54")));
+    // Rule 54 missing: not held.
+    let missing = state(&[], &["shell-demo"]);
+    assert!(matches!(landing_with(&Ci::Green, &SlowState::Green, &missing), Landing::NotHeld(_)));
 }
 
 // ---- rule 54 for a member (decision 281) ----

@@ -1,6 +1,5 @@
 {
-  "$comment": "C173 (ADR 0022 section 3.7 a and b). One entry per tracked non-Rust tooling file that may stay. Permanent entries say why they cannot be Rust; every other entry is the baseline of 2026-11-26 and may only shrink: delete the entry in the change that ports or deletes the file. Growth needs the user (ER-46). Review date: 2026-12-26 (ER-41).",
-  "review_by": "2026-12-26",
+  "$comment": "C173 (ADR 0022 section 3.7 a and b). One entry per tracked non-Rust tooling file that may stay. Permanent entries say why they cannot be Rust; every other entry is the baseline of 2026-11-26 and may only shrink: delete the entry in the change that ports or deletes the file. Growth needs the user (ER-46).",
   "allow": [
     {
       "path": "apps/debrief/scripts/build-plugins.sh",

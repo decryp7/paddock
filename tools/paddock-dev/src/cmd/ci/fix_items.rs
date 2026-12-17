@@ -72,8 +72,7 @@ fn execute(a: &Args) -> Result<Report, CliError> {
 }
 
 /// What `ci fix-items` records for the landing verdict `v` of `sha`, in the checkout at `root`: the fix items of a green one with fix
-/// items, and nothing else (user decision 406: the gates-register review dates are `./dev gates review-ahead --file`, a land-train step
-/// of its own; ER-45).
+/// items, and nothing else (the register has no review dates any more, user decision 526; ER-45).
 fn record_landing(root: &std::path::Path, workflow: &str, sha: &str, v: verdict::Verdict) -> Result<Report, CliError> {
     match v {
         verdict::Verdict::GreenWithFixItems { run, items } => {
@@ -155,9 +154,7 @@ mod tests {
     use super::*;
     use crate::ci_runs::{green, verdict};
 
-    /// `ci fix-items` records only the FLAKY fix items of a green landing (user decision 406, ER-45): never the gates-register review
-    /// dates, which `./dev gates review-ahead --file` files as a land-train step of its own, and nothing for a red or not-measured
-    /// verdict. Each case starts from a register with a date near its end, so a filing would show.
+    /// `ci fix-items` records only the FLAKY fix items of a green landing (ER-45), and nothing for a red or not-measured verdict.
     #[test]
     fn fix_items_writes_only_the_fix_items_of_a_green_landing() {
         let sha = "b3c254a2d0000000000000000000000000000000";
@@ -165,11 +162,6 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             std::fs::create_dir_all(dir.path().join("docs")).unwrap();
             std::fs::write(dir.path().join(crate::registers::LESSONS), "# Lessons\n").unwrap();
-            std::fs::write(
-                dir.path().join(crate::gates::review_ahead::REGISTER),
-                crate::gates::review_ahead::NEAR_REGISTER,
-            )
-            .unwrap();
             dir
         };
         let lessons = |dir: &tempfile::TempDir| std::fs::read_to_string(dir.path().join(crate::registers::LESSONS)).unwrap();
@@ -206,6 +198,5 @@ mod tests {
         .unwrap();
         let text = lessons(&dir);
         assert!(text.contains("real_browser::a_test"), "the fix item is recorded: {text}");
-        assert!(!text.contains("review_by"), "a review date was filed: {text}");
     }
 }

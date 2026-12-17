@@ -3,7 +3,7 @@
 //! findings is kept: main's findings are measured again on the merge base's lockfiles each time, so no list can grow silently (ER-46).
 
 use super::allow::Exception;
-use super::parse::{Finding, Measure};
+use super::parse::{Finding, Fix, Measure};
 use std::collections::BTreeSet;
 
 /// The judgement of one lockfile's audit.
@@ -15,10 +15,11 @@ pub struct Verdict {
     pub existing: Vec<Finding>,
     /// `(source, why)` of an audit that did not look, on the change or on the merge base.
     pub not_measured: Vec<(String, String)>,
-    /// Findings an approved, unexpired exception covers: they warn and do not fail.
+    /// Findings an approved exception covers: they warn and do not fail.
     pub allowed: Vec<(Finding, Exception)>,
-    /// Exceptions whose review day has come, for a finding that is still there: it fails again.
-    pub expired: Vec<Exception>,
+    /// Exceptions whose CONDITION has come (user decision 526: they have no date): a fixed version is available in the allowed range,
+    /// or the advisory no longer applies. Each with the reason; it fails until the entry is removed.
+    pub ended: Vec<(Exception, String)>,
 }
 
 impl Verdict {
@@ -74,19 +75,38 @@ impl Verdict {
         self.not_measured.extend(other.not_measured);
     }
 
-    /// Applies the approved npm exceptions (scripts/npm-audit-allow.json) on `today`: a finding of an npm lockfile that a live exception
-    /// names moves to `allowed` (it warns); one that an expired exception names stays a failure and says so.
-    pub fn apply_exceptions(&mut self, allow: &[Exception], today: &str) {
+    /// Applies the approved npm exceptions (scripts/npm-audit-allow.json): a finding of an npm lockfile that an exception names moves to
+    /// `allowed` (it warns) while no fixed version is available inside the allowed range. When one is (`Fix::InRange`) the exception
+    /// has ended: the finding stays a failure and the exception is named in `ended`. When the report does not say (`Fix::Unknown`) the
+    /// finding stays a failure and the run is not measured for it, never a pass (ER-33).
+    pub fn apply_exceptions(&mut self, allow: &[Exception]) {
         let covering = |f: &Finding| allow.iter().find(|e| f.source.starts_with("npm ") && e.id == f.id);
-        let sort = |findings: Vec<Finding>, allowed: &mut Vec<(Finding, Exception)>, expired: &mut Vec<Exception>| {
+        let mut not_measured = Vec::new();
+        let sort = |findings: Vec<Finding>,
+                    allowed: &mut Vec<(Finding, Exception)>,
+                    ended: &mut Vec<(Exception, String)>,
+                    not_measured: &mut Vec<(String, String)>| {
             let mut keep = Vec::new();
             for f in findings {
                 match covering(&f) {
-                    Some(e) if e.live(today) => allowed.push((f, e.clone())),
-                    Some(e) => {
-                        if !expired.contains(e) {
-                            expired.push(e.clone());
+                    Some(e) if f.fix == Fix::NotInRange => allowed.push((f, e.clone())),
+                    Some(e) if f.fix == Fix::InRange => {
+                        if !ended.iter().any(|(x, _)| x == e) {
+                            ended.push((
+                                e.clone(),
+                                format!("npm audit shows a fixed version of {} inside the allowed range", f.package),
+                            ));
                         }
+                        keep.push(f);
+                    }
+                    Some(_) => {
+                        not_measured.push((
+                            f.source.clone(),
+                            format!(
+                                "npm audit does not say whether a fix exists for {} ({}): fixAvailable is missing or unreadable",
+                                f.package, f.id
+                            ),
+                        ));
                         keep.push(f);
                     }
                     None => keep.push(f),
@@ -94,14 +114,39 @@ impl Verdict {
             }
             keep
         };
-        self.new = sort(std::mem::take(&mut self.new), &mut self.allowed, &mut self.expired);
-        self.existing = sort(std::mem::take(&mut self.existing), &mut self.allowed, &mut self.expired);
+        self.new = sort(std::mem::take(&mut self.new), &mut self.allowed, &mut self.ended, &mut not_measured);
+        self.existing = sort(
+            std::mem::take(&mut self.existing),
+            &mut self.allowed,
+            &mut self.ended,
+            &mut not_measured,
+        );
+        self.not_measured.extend(not_measured);
     }
 
-    /// Whether the run passes when it is enforced: nothing new, everything measured, and no exception expired. An expired exception
-    /// counts whether the finding it covered is new or one main has too: nobody renewed or removed it, so the gate does not pass.
+    /// The nightly's second condition (user decision 526): an exception that no finding of any npm lockfile uses any more is ended,
+    /// the advisory no longer applies. Only judged when every lockfile was measured; otherwise nothing is claimed.
+    pub fn end_unused(&mut self, allow: &[Exception]) {
+        if !self.not_measured.is_empty() {
+            return;
+        }
+        let used =
+            |e: &Exception| self.new.iter().chain(&self.existing).any(|f| f.id == e.id) || self.allowed.iter().any(|(f, _)| f.id == e.id);
+        let gone: Vec<Exception> = allow
+            .iter()
+            .filter(|e| !used(e) && !self.ended.iter().any(|(x, _)| x == *e))
+            .cloned()
+            .collect();
+        for e in gone {
+            self.ended
+                .push((e, "no lockfile reports the advisory any more, so it no longer applies".to_string()));
+        }
+    }
+
+    /// Whether the run passes when it is enforced: nothing new, everything measured, and no exception ended. An ended exception
+    /// counts whether the finding it covered is new or one main has too: nobody removed it, so the gate does not pass.
     pub fn clean(&self) -> bool {
-        self.new.is_empty() && self.not_measured.is_empty() && self.expired.is_empty()
+        self.new.is_empty() && self.not_measured.is_empty() && self.ended.is_empty()
     }
 }
 
@@ -118,12 +163,12 @@ fn exception_step(f: &Finding) -> String {
     if f.source.starts_with("cargo ") {
         let dir = f.source.rsplit_once('/').map_or(".", |(d, _)| d.trim_start_matches("cargo "));
         format!(
-            "decide it: add {} to `ignore` in {dir}/deny.toml with a reason and a review date (needs the user's approval, ER-46), or fix it with `cargo update -p {}` in {dir}",
+            "decide it: add {} to `ignore` in {dir}/deny.toml with a reason and no date (needs the user's approval, ER-46), or fix it with `cargo update -p {}` in {dir}",
             f.id, f.package
         )
     } else {
         format!(
-            "decide it: add {} to scripts/npm-audit-allow.json (id, reason, approvedBy, approved, reviewBy; the family's npm audit exceptions, needs the user's approval, ER-46), or fix it by updating {} in package-lock.json",
+            "decide it: add {} to scripts/npm-audit-allow.json (id, reason, approvedBy, approved; no date, it ends when a fix exists or the advisory is gone; the family's npm audit exceptions, needs the user's approval, ER-46), or fix it by updating {} in package-lock.json",
             f.id, f.package
         )
     }
@@ -158,18 +203,17 @@ pub fn lines(v: &Verdict, mode: Mode, enforce: bool) -> Vec<String> {
             exception_step(f)
         ));
     }
-    // One line per expired exception, whether its finding is new or main has it too: nobody renewed or removed it (ER-46).
-    for e in &v.expired {
+    // One line per ended exception, whether its finding is new or main has it too: nobody removed it (ER-46).
+    for (e, why) in &v.ended {
         out.push(format!(
-            "::{level}::{tag}the exception for {} in scripts/npm-audit-allow.json expired on {}. Next step: renew it with the user's approval (ER-46), or remove it and fix the dependency.",
-            e.id, e.review_by
+            "::{level}::{tag}the exception for {} in scripts/npm-audit-allow.json has ended: {why}. Next step: remove the entry and fix the dependency (it has no date: it ends by this condition).",
+            e.id
         ));
     }
     for (f, e) in &v.allowed {
         out.push(format!(
-            "::warning::{}; allowed until {} in scripts/npm-audit-allow.json ({}; approved by {}, {}), so it does not fail.",
+            "::warning::{}; allowed by scripts/npm-audit-allow.json ({}; approved by {}, {}) while no fix is available in range, so it does not fail.",
             describe(f),
-            e.review_by,
             e.reason,
             e.approved_by,
             e.approved

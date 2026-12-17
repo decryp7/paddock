@@ -105,7 +105,7 @@ fn every_shape_gives_the_same_findings_in_both_hosts() {
     );
     assert_eq!(waived("crates/a/tests/c120_tests_dir.rs").len(), 1);
     assert!(at("crates/a/tests/c120_tests_dir.rs").is_empty());
-    assert!(a["waived"].as_array().unwrap().iter().all(|w| w["waiver"]["expires"] == "inline"));
+    assert!(a["waived"].as_array().unwrap().iter().all(|w| w["waiver"]["inline"] == true));
     assert_eq!(
         at("crates/a/src/c120_bare_file_waiver.rs"),
         [3],
@@ -192,10 +192,7 @@ fn an_unwaivable_finding_is_never_waived_by_a_comment_and_an_inline_waived_one_c
     };
     let r = run_checks(&opts, &[Box::new(Fake)]).unwrap();
     assert_eq!(r.waived.len(), 1);
-    assert_eq!(
-        (r.waived[0].reason.as_str(), r.waived[0].expires.as_str()),
-        ("a reason here", "inline")
-    );
+    assert_eq!((r.waived[0].reason.as_str(), r.waived[0].inline), ("a reason here", true));
     assert_eq!(r.findings.len(), 1);
     assert_eq!(r.findings[0].line, 2, "the unwaivable finding stays a finding");
     assert_eq!(r.errors(), 1);

@@ -36,11 +36,10 @@ pub fn format_text(r: &RunResult) -> String {
     }
     for w in &r.waived {
         out.push(format!(
-            "waived {} {}  {} (until {}: {})",
+            "waived {} {}  {} ({})",
             w.finding.check,
             where_(&w.finding),
             w.finding.message,
-            w.expires,
             w.reason
         ));
     }
@@ -92,19 +91,11 @@ pub fn format_markdown(r: &RunResult) -> String {
         rows.join("\n")
     );
     if !r.waived.is_empty() {
-        md.push_str("\n### Waived\n\n| Check | Where | Reason | Expires |\n|---|---|---|---|\n");
+        md.push_str("\n### Waived\n\n| Check | Where | Reason |\n|---|---|---|\n");
         let rows: Vec<String> = r
             .waived
             .iter()
-            .map(|w| {
-                format!(
-                    "| {} | `{}` | {} | {} |",
-                    w.finding.check,
-                    esc(&where_(&w.finding)),
-                    esc(&w.reason),
-                    w.expires
-                )
-            })
+            .map(|w| format!("| {} | `{}` | {} |", w.finding.check, esc(&where_(&w.finding)), esc(&w.reason)))
             .collect();
         md.push_str(&format!("{}\n", rows.join("\n")));
     }

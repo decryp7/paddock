@@ -695,7 +695,7 @@
       "rule": 5,
       "file": "paddock.waivers.toml",
       "line": 1,
-      "message": "waiver file: line 46: cannot read \"reason = \"has # a hash inside\"\" (expected [[waiver]] and key = \"value\")",
+      "message": "waiver file: line 40: cannot read \"reason = \"has # a hash inside\"\" (expected [[waiver]] and key = \"value\")",
       "fix": "Fix the line."
     },
     {
@@ -704,7 +704,7 @@
       "rule": 5,
       "file": "paddock.waivers.toml",
       "line": 1,
-      "message": "waiver file: line 61: cannot read \"garbage line\" (expected [[waiver]] and key = \"value\")",
+      "message": "waiver file: line 53: cannot read \"garbage line\" (expected [[waiver]] and key = \"value\")",
       "fix": "Fix the line."
     },
     {
@@ -713,32 +713,32 @@
       "rule": 5,
       "file": "paddock.waivers.toml",
       "line": 1,
-      "message": "waiver file: line 25: a commit waiver needs path = \"commit <10 or 40 hex digits>\" (no pattern), not \"commit abc\"; it waives nothing",
+      "message": "waiver file: line 22: a commit waiver needs path = \"commit <10 or 40 hex digits>\" (no pattern), not \"commit abc\"; it waives nothing",
       "fix": "Fix the line."
-    },
-    {
-      "check": "W001",
-      "severity": "error",
-      "file": "paddock.waivers.toml",
-      "line": 8,
-      "rule": 5,
-      "message": "waiver for C53 crates/a/src/expired.rs expired on 2000-01-01",
-      "fix": "Fix the finding, or renew the waiver with a new date and a reason."
     },
     {
       "check": "W002",
       "severity": "error",
       "file": "paddock.waivers.toml",
-      "line": 20,
+      "line": 7,
       "rule": 5,
-      "message": "a waiver needs check, path, reason and expires (YYYY-MM-DD)",
-      "fix": "Fill in all four keys, or delete the waiver."
+      "message": "a waiver has no date (user decision 526); it has an expires key",
+      "fix": "Remove the expires line. A waiver stays until its finding is fixed (W003 says when)."
+    },
+    {
+      "check": "W002",
+      "severity": "error",
+      "file": "paddock.waivers.toml",
+      "line": 18,
+      "rule": 5,
+      "message": "a waiver needs check, path and reason",
+      "fix": "Fill in all three keys, or delete the waiver."
     },
     {
       "check": "W004",
       "severity": "error",
       "file": "paddock.waivers.toml",
-      "line": 37,
+      "line": 32,
       "rule": 5,
       "message": "waiver for C99 Cargo.lock#* uses a glob; a C99 waiver names one exact path",
       "fix": "Name the exact path of each finding (for C99: Cargo.lock#<key> as the finding prints it)."
@@ -747,25 +747,25 @@
       "check": "W002",
       "severity": "error",
       "file": "paddock.waivers.toml",
-      "line": 43,
+      "line": 37,
       "rule": 5,
-      "message": "a waiver needs check, path, reason and expires (YYYY-MM-DD)",
-      "fix": "Fill in all four keys, or delete the waiver."
+      "message": "a waiver needs check, path and reason",
+      "fix": "Fill in all three keys, or delete the waiver."
     },
     {
       "check": "W002",
       "severity": "error",
       "file": "paddock.waivers.toml",
-      "line": 55,
+      "line": 47,
       "rule": 5,
-      "message": "a waiver needs check, path, reason and expires (YYYY-MM-DD)",
-      "fix": "Fill in all four keys, or delete the waiver."
+      "message": "a waiver has no date (user decision 526); it has an expires key",
+      "fix": "Remove the expires line. A waiver stays until its finding is fixed (W003 says when)."
     },
     {
       "check": "W003",
       "severity": "warn",
       "file": "paddock.waivers.toml",
-      "line": 14,
+      "line": 13,
       "rule": 5,
       "message": "waiver for C39 crates/zzz/* waives nothing",
       "fix": "The finding is gone: delete the waiver."
@@ -774,7 +774,7 @@
       "check": "W003",
       "severity": "warn",
       "file": "paddock.waivers.toml",
-      "line": 49,
+      "line": 42,
       "rule": 5,
       "message": "waiver for C53 apps/* waives nothing",
       "fix": "The finding is gone: delete the waiver."
@@ -791,7 +791,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -804,7 +804,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -817,7 +817,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "covered by a waiver in the file",
-        "expires": "2099-01-01"
+        "inline": false
       }
     },
     {
@@ -830,7 +830,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "the child process binds it and the start retries on a taken port",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -843,7 +843,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "handed to a child",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -856,7 +856,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "reason with CRLF",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -869,7 +869,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "- a",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -882,7 +882,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "abc",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -895,7 +895,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "😀a",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -908,7 +908,7 @@
       "fix": "Keep the port taken: `paddock_testkit::net::HeldPort::hang_up()` / `::reset()`; for \"refused\", inject a connector or test the error mapping (ADR 0023). A justified case carries `// conformance: freed-port — <reason>`.",
       "waiver": {
         "reason": "é😀",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -921,7 +921,7 @@
       "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
       "waiver": {
         "reason": "a handle we own",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -934,7 +934,7 @@
       "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
       "waiver": {
         "reason": "😀b",
-        "expires": "inline"
+        "inline": true
       }
     },
     {
@@ -947,7 +947,7 @@
       "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
       "waiver": {
         "reason": "the pid came from a child handle this process owns",
-        "expires": "inline"
+        "inline": true
       }
     }
   ],

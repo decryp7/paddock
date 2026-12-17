@@ -10,7 +10,7 @@
 // tools/linux-container.sh itself) are not in scope. A site that is fine carries `// conformance: no-local-vm — <why>` on its line or
 // the line above.
 // Positive control (ER-33): the detector first runs on a built-in sample that must be flagged; if it is not, the check is broken.
-// ER-41: blocking (mode gate) since its first green run on the real tree: FIRST_GREEN_RUN.
+// ER-41: blocking (mode gate) from day one (user decision 530).
 import { error, unwaivable } from '../finding.mjs';
 
 const WAIVER = /conformance:\s*no-local-vm\s*[—–-]+\s*\S.{2,}/;

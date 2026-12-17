@@ -21,11 +21,6 @@ const INTERVAL: Duration = Duration::from_secs(30);
 /// How long a rerun may take to show its next attempt: the server answers within seconds, so this only ends a hang.
 const RERUN_START_MAX: Duration = Duration::from_secs(120);
 
-/// Today as `YYYY-MM-DD` (UTC), what a register's review date is compared with.
-pub fn today(clock: &dyn paddock_env::clock::Clock) -> String {
-    crate::ci_runs::time::date_of(i64::try_from(clock.unix_secs()).unwrap_or(0))
-}
-
 /// The text of `docs/ci-active-apps.toml` with `apps` active, everything else as `original` has it. Written whole from the parsed
 /// fields (JSON strings are valid TOML basic strings) and read back through the one accessor before it is used (ER-42, ER-33).
 pub fn active_text(original: &str, apps: &[String]) -> Result<String, String> {
@@ -362,16 +357,7 @@ pub fn run(
         now: window::now_utc,
         started: std::time::Instant::now(),
     };
-    let mut rows = execute(
-        targets,
-        git_ref,
-        gates,
-        max,
-        &mut ports,
-        register,
-        &today(&paddock_env::clock::SystemClock),
-        &mut std::io::stderr(),
-    );
+    let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &mut std::io::stderr());
     rows.extend(skipped);
     if let Err(e) = super::record::finish(&state, tip, &rows) {
         eprintln!("::warning::rule54: the result could not be recorded for ci landing-held ({e}); landing reads it as not held");

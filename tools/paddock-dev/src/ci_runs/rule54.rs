@@ -58,7 +58,7 @@ pub const MAX_LOGS: usize = 5;
 
 // ---- the register ----
 
-/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision and a review date). It is matched on
+/// A red the user accepted (ER-46: the register only shrinks; each entry names its user decision; no review date, user decision 526). It is matched on
 /// the failing TEST read from the job's log, never on job or step words: the job must have exactly one failing test, that test must be
 /// in a binary whose id holds `binary` and its name must start with `test_prefix`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,8 +73,6 @@ pub struct Accepted {
     pub decision: u32,
     /// The day it was decided.
     pub decided: String,
-    /// The day it is reviewed again (ER-41): past it, the line says so.
-    pub review: String,
     /// When the acceptance ends.
     pub ends: String,
     /// Why.
@@ -197,9 +195,16 @@ impl Register {
             let e = entry.as_table().ok_or_else(|| format!("{REGISTER}: {what} is not a table"))?;
             if let Some(k) = e
                 .keys()
-                .find(|k| !["app", "binary", "test_prefix", "decision", "decided", "review", "ends", "reason"].contains(&k.as_str()))
+                .find(|k| !["app", "binary", "test_prefix", "decision", "decided", "ends", "reason"].contains(&k.as_str()))
             {
-                return Err(format!("{REGISTER}: {what}: unknown key {k:?}"));
+                return Err(format!(
+                    "{REGISTER}: {what}: unknown key {k:?}{}",
+                    if k == "review" {
+                        " (an entry has no review date since user decision 526)"
+                    } else {
+                        ""
+                    }
+                ));
             }
             let text_of = |k: &str| {
                 e.get(k)
@@ -221,7 +226,6 @@ impl Register {
                 test_prefix: text_of("test_prefix")?,
                 decision,
                 decided: day(e, "decided", &what)?,
-                review: day(e, "review", &what)?,
                 ends: text_of("ends")?,
                 reason: text_of("reason")?,
             });
@@ -661,7 +665,7 @@ pub enum Verdict {
 /// Judges a finished run of `t`'s app, with `gates` the gates that were asked for. Never green and never accepted unless the run's
 /// declared proof ([`Proof`]) is complete: the gates' jobs passed when the gates were on, an installer was built, and nothing is
 /// unsettled; missing proof is `not measured` (ER-33).
-pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today: &str) -> Verdict {
+pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register) -> Verdict {
     let app = t.app.as_str();
     let unproven = |accepted: bool| t.proof.missing(&read.passed, t.gates_on(gates), accepted);
     match read.conclusion.as_str() {
@@ -692,14 +696,8 @@ pub fn judge(read: &RunRead, t: &Target, gates: bool, register: &Register, today
             for j in &read.failed {
                 match register.accepts_job(app, j) {
                     Some(a) => accepted.push(format!(
-                        "{}: decision {} ({}; review {}{}; {}): {}",
-                        j.name,
-                        a.decision,
-                        a.decided,
-                        a.review,
-                        if a.review.as_str() < today { ", OVERDUE" } else { "" },
-                        a.ends,
-                        a.reason
+                        "{}: decision {} ({}; {}): {}",
+                        j.name, a.decision, a.decided, a.ends, a.reason
                     )),
                     None => {
                         let more = read.failed.len() - 1 + read.unread;
@@ -877,7 +875,6 @@ pub fn execute(
     max: std::time::Duration,
     ports: &mut dyn Ports,
     register: &Register,
-    today: &str,
     log: &mut dyn Write,
 ) -> Vec<Row> {
     let mut rows = Vec::new();
@@ -932,7 +929,7 @@ pub fn execute(
                 Ok(r) => r,
                 Err(e) => break Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
             };
-            let verdict = judge(&read, t, gates, register, today);
+            let verdict = judge(&read, t, gates, register);
             if matches!(verdict, Verdict::Red { .. }) && !rerun_done && infra_only(&read, &t.app, register) {
                 rerun_done = true;
                 let why = read
@@ -1109,9 +1106,9 @@ pub struct Rule54Args {
     /// Every app that has a release workflow.
     #[arg(long)]
     all: bool,
-    /// Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit ran: an active one, or
-    /// one the landing run switched on (decision 382); otherwise it is refused). Default: gates off for the apps the tip's counting run
-    /// tested, on for the others.
+    /// Dispatch with `gates=false` (rule 54 (a3): only for an app whose tests a full `ci.yml` run of that exact commit runs: an active one,
+    /// a phase app (the demos, decision 509) or one the counting run tested (decision 382); otherwise it is refused). Default: gates off for
+    /// the demos, at once and beside the counting run, and for the apps that run has tested; on for the others, an active product too.
     #[arg(long, conflicts_with = "gates")]
     no_gates: bool,
     /// Dispatch with the gates on although the counting `ci.yml` run of the tip tested every app (the default is gates off then, user
@@ -1195,6 +1192,18 @@ pub fn no_gates_refused(targets: &[Target], active: &BTreeSet<String>, tested: &
         .filter(|t| !active.contains(&t.app) && !tested.contains(&t.app))
         .map(|t| t.app.clone())
         .collect()
+}
+
+/// The apps whose release run goes bundles-only by default: the ones the tip's counting `ci.yml` run `tested` (decision 382) and, while
+/// the register's phase is set, its apps (the demos, legs of every landing run), which may start beside that run (user decision 509). A
+/// product is not added for being active: it keeps its gates until that run has tested it. `landing-held` still needs the run green with
+/// the app in its scope (ER-49), so a demo it did not test leaves the landing not held, never landed untested.
+pub fn landing_tested(tested: &BTreeSet<String>, register: &Register) -> BTreeSet<String> {
+    let mut out = tested.clone();
+    if let Some(p) = &register.phase {
+        out.extend(p.apps.iter().cloned());
+    }
+    out
 }
 
 /// Whether the run dispatches with the gates on (user decision 382): `--gates` forces them on, `--no-gates` off; by default they are on
@@ -1295,11 +1304,13 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
             .map(|run| super::tested_apps(super::SERVER, crate::ci_server::REPO, "ci.yml", run))
             .unwrap_or_default()
     };
+    // Decision 509: the demos go bundles-only without waiting for the counting run.
+    let tested = landing_tested(&tested, &register);
     if a.no_gates {
         let inactive = no_gates_refused(&targets, &active, &tested);
         if !inactive.is_empty() {
             return Err(usage(format!(
-                "--no-gates is refused for {}: not active in {} at the tip, so no ci.yml run of it runs their gates (rule 54 (a3)).",
+                "--no-gates is refused for {}: not active in {} at the tip, not a phase app and not tested by the counting run, so no ci.yml run of it runs their gates (rule 54 (a3)).",
                 inactive.join(", "),
                 crate::active_apps::FILE
             ))

@@ -1,7 +1,7 @@
-//! `paddock.waivers.toml`: `[[waiver]]` tables of string values (`check`, `path`, `reason`, `expires = YYYY-MM-DD`), read and
+//! `paddock.waivers.toml`: `[[waiver]]` tables of string values (`check`, `path`, `reason`; no date, user decision 526), read and
 //! applied with the semantics of `conformance/src/util/waivers.mjs` (the oracle test compares them on a fixture of every
-//! outcome). It is the whole TOML subset the file uses; anything else in it is reported rather than guessed at. A waiver past
-//! its date is `W001` and waives nothing, a malformed one `W002`, one that waived nothing `W003` (a warning), a glob where
+//! outcome). It is the whole TOML subset the file uses; anything else in it is reported rather than guessed at. A waiver that still
+//! has a date (`expires`) is `W002` and waives nothing, a malformed one `W002`, one that waived nothing `W003` (a warning), a glob where
 //! one exact path is needed `W004`.
 
 use super::finding::{Finding, Severity, Waived};
@@ -23,8 +23,8 @@ pub struct Waiver {
     pub path: Option<String>,
     /// Why.
     pub reason: Option<String>,
-    /// The last day it holds, `YYYY-MM-DD`.
-    pub expires: Option<String>,
+    /// The waiver still has an `expires` key: refused, so dates cannot creep back (user decision 526).
+    pub dated: bool,
 }
 
 /// Checks whose waivers must name one exact path (no `*`): a glob would cover findings nobody has read.
@@ -36,7 +36,6 @@ static UNESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\\(["\\])"#).u
 static COMMIT_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u)^commit(?-u:\b)").unwrap_or_else(|e| panic!("{e}")));
 static COMMIT_FIXED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^commit ([0-9a-f]{10})(?:[0-9a-f]{30})?$").unwrap_or_else(|e| panic!("{e}")));
-static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$").unwrap_or_else(|e| panic!("{e}")));
 
 /// Parses the waiver file. Returns the waivers and the problems (strings naming the line).
 pub fn parse(text: &str) -> (Vec<Waiver>, Vec<String>) {
@@ -72,7 +71,7 @@ pub fn parse(text: &str) -> (Vec<Waiver>, Vec<String>) {
                 "check" => cur.check = Some(value),
                 "path" => cur.path = Some(value),
                 "reason" => cur.reason = Some(value),
-                "expires" => cur.expires = Some(value),
+                "expires" => cur.dated = true,
                 _ => {}
             }
         }
@@ -122,8 +121,6 @@ pub struct Applying<'a> {
     pub waivers: &'a [Waiver],
     /// Problems the parser reported.
     pub problems: &'a [String],
-    /// Today, `YYYY-MM-DD` (UTC).
-    pub today: &'a str,
     /// The ids of the checks that ran, for `W003`.
     pub checks_run: &'a [String],
     /// A waiver the run could not have used (a scoped run): no `W003` for it.
@@ -141,18 +138,24 @@ pub fn apply(a: Applying<'_>) -> (Vec<Finding>, Vec<Waived>) {
     for w in a.waivers {
         let check = w.check.clone().unwrap_or_default();
         let path = w.path.clone().unwrap_or_default();
-        let complete = !check.is_empty()
-            && !path.is_empty()
-            && w.reason.as_deref().is_some_and(|r| !trim(r).is_empty())
-            && w.expires.as_deref().is_some_and(|e| DATE.is_match(e));
-        if !complete {
+        let complete = !check.is_empty() && !path.is_empty() && w.reason.as_deref().is_some_and(|r| !trim(r).is_empty());
+        if w.dated {
             extra.push(Finding::waiver_problem(
                 "W002",
                 Severity::Error,
                 FILE,
                 w.line,
-                "a waiver needs check, path, reason and expires (YYYY-MM-DD)",
-                "Fill in all four keys, or delete the waiver.",
+                "a waiver has no date (user decision 526); it has an expires key",
+                "Remove the expires line. A waiver stays until its finding is fixed (W003 says when).",
+            ));
+        } else if !complete {
+            extra.push(Finding::waiver_problem(
+                "W002",
+                Severity::Error,
+                FILE,
+                w.line,
+                "a waiver needs check, path and reason",
+                "Fill in all three keys, or delete the waiver.",
             ));
         } else if EXACT_PATH_CHECKS.contains(&check.as_str()) && path.contains('*') {
             extra.push(Finding::waiver_problem(
@@ -162,15 +165,6 @@ pub fn apply(a: Applying<'_>) -> (Vec<Finding>, Vec<Waived>) {
                 w.line,
                 format!("waiver for {check} {path} uses a glob; a {check} waiver names one exact path"),
                 "Name the exact path of each finding (for C99: Cargo.lock#<key> as the finding prints it).",
-            ));
-        } else if w.expires.as_deref().unwrap_or_default() < a.today {
-            extra.push(Finding::waiver_problem(
-                "W001",
-                Severity::Error,
-                FILE,
-                w.line,
-                format!("waiver for {check} {path} expired on {}", w.expires.as_deref().unwrap_or_default()),
-                "Fix the finding, or renew the waiver with a new date and a reason.",
             ));
         } else {
             live.push(w);
@@ -192,7 +186,7 @@ pub fn apply(a: Applying<'_>) -> (Vec<Finding>, Vec<Waived>) {
                 waived.push(Waived {
                     finding: f,
                     reason: live[i].reason.clone().unwrap_or_default(),
-                    expires: live[i].expires.clone().unwrap_or_default(),
+                    inline: false,
                 });
             }
             None => kept.push(f),
@@ -220,22 +214,21 @@ pub fn apply(a: Applying<'_>) -> (Vec<Finding>, Vec<Waived>) {
 mod tests {
     use super::*;
 
-    fn w(check: &str, path: &str, expires: &str) -> Waiver {
+    fn w(check: &str, path: &str) -> Waiver {
         Waiver {
             line: 3,
             check: Some(check.into()),
             path: Some(path.into()),
             reason: Some("r".into()),
-            expires: Some(expires.into()),
+            dated: false,
         }
     }
 
-    fn run(findings: Vec<Finding>, waivers: &[Waiver], today: &str) -> (Vec<Finding>, Vec<Waived>) {
+    fn run(findings: Vec<Finding>, waivers: &[Waiver]) -> (Vec<Finding>, Vec<Waived>) {
         apply(Applying {
             findings,
             waivers,
             problems: &[],
-            today,
             checks_run: &["C39".to_string()],
             skip_unused: &|_| false,
         })
@@ -278,29 +271,29 @@ mod tests {
     }
 
     #[test]
-    fn expired_and_incomplete_waivers_waive_nothing_and_unused_ones_warn() {
+    fn incomplete_and_dated_waivers_waive_nothing_and_unused_ones_warn() {
         let f = Finding::error("C39", 40, "crates/a.rs", 1, "m", "f");
-        let (kept, waived) = run(vec![f.clone()], &[w("C39", "crates/*", "2000-01-01")], "2026-11-10");
-        assert!(waived.is_empty());
-        assert_eq!(kept.iter().map(|k| k.check.as_str()).collect::<Vec<_>>(), ["C39", "W001"]);
-        let (kept, waived) = run(vec![f.clone()], &[w("C39", "crates/*", "2026-11-10")], "2026-11-10");
-        assert_eq!(waived.len(), 1, "the last day still holds");
+        let (kept, waived) = run(vec![f.clone()], &[w("C39", "crates/*")]);
+        assert_eq!(waived.len(), 1, "a waiver with no date waives, however old the finding");
         assert!(kept.is_empty());
-        let (kept, _) = run(vec![], &[w("C39", "crates/*", "2099-01-01")], "2026-11-10");
+        // user decision 526: a waiver that still has `expires` is refused and waives nothing
+        let (ws, _) = parse("[[waiver]]\ncheck = \"C39\"\npath = \"crates/*\"\nreason = \"r\"\nexpires = \"2099-01-01\"\n");
+        assert!(ws[0].dated);
+        let (kept, waived) = run(vec![f.clone()], &ws);
+        assert!(waived.is_empty());
+        assert_eq!(kept.iter().map(|k| k.check.as_str()).collect::<Vec<_>>(), ["C39", "W002"]);
+        let (kept, _) = run(vec![], &[w("C39", "crates/*")]);
         assert_eq!((kept[0].check.as_str(), kept[0].severity), ("W003", Severity::Warn));
-        let mut bad = w("C39", "x", "2099-01-01");
+        let mut bad = w("C39", "x");
         bad.reason = Some("  ".into());
-        assert_eq!(run(vec![], &[bad], "2026-11-10").0[0].check, "W002");
-        assert_eq!(
-            run(vec![], &[w("C99", "Cargo.lock#*", "2099-01-01")], "2026-11-10").0[0].check,
-            "W004"
-        );
+        assert_eq!(run(vec![], &[bad]).0[0].check, "W002");
+        assert_eq!(run(vec![], &[w("C99", "Cargo.lock#*")]).0[0].check, "W004");
     }
 
     #[test]
     fn an_unwaivable_finding_is_never_waived() {
         let f = Finding::error("C39", 40, "a.rs", 1, "check broken", "f").unwaivable();
-        let (kept, waived) = run(vec![f], &[w("C39", "*", "2099-01-01")], "2026-11-10");
+        let (kept, waived) = run(vec![f], &[w("C39", "*")]);
         assert!(waived.is_empty());
         assert_eq!(kept[0].check, "C39");
     }
@@ -309,9 +302,8 @@ mod tests {
     fn a_scoped_run_does_not_report_a_waiver_it_could_not_use() {
         let (kept, _) = apply(Applying {
             findings: vec![],
-            waivers: &[w("C39", "crates/zzz/*", "2099-01-01")],
+            waivers: &[w("C39", "crates/zzz/*")],
             problems: &[],
-            today: "2026-11-10",
             checks_run: &["C39".to_string()],
             skip_unused: &|_| true,
         });

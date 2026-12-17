@@ -133,7 +133,7 @@ fn tree_this_working_tree_gives_a_sound_report() {
     let out: Value = serde_json::from_str(r.out.as_deref().unwrap()).unwrap();
     assert_eq!(out["checks"], json!(["C39", "C53", "C120"]));
     assert!(
-        out["waived"].as_array().unwrap().iter().any(|w| w["waiver"]["expires"] == "inline"),
+        out["waived"].as_array().unwrap().iter().any(|w| w["waiver"]["inline"] == true),
         "the inline waivers of the tree are listed under waived"
     );
 }
@@ -301,7 +301,7 @@ fn inline_waivers_are_listed_under_waived_identically_by_both_hosts() {
     let listed: Vec<(String, String, u64)> = waived
         .iter()
         .map(|w| {
-            assert_eq!(w["waiver"]["expires"], "inline");
+            assert_eq!(w["waiver"]["inline"], true);
             (
                 w["check"].as_str().unwrap().into(),
                 w["file"].as_str().unwrap().into(),
@@ -414,11 +414,8 @@ fn a_new_check_gets_inline_waivers_from_the_engine_without_any_waiver_code() {
     assert_eq!(lines, [1, 4], "the waived TODO is not a finding");
     assert_eq!(r.waived.len(), 1);
     let w = &r.waived[0];
-    assert_eq!(
-        (w.expires.as_str(), w.reason.as_str(), w.finding.line),
-        ("inline", "tracked in the backlog", 3)
-    );
-    assert!(check::report::format_text(&r).contains("waived CX1 a.txt:3  a TODO (until inline: tracked in the backlog)"));
+    assert_eq!((w.inline, w.reason.as_str(), w.finding.line), (true, "tracked in the backlog", 3));
+    assert!(check::report::format_text(&r).contains("waived CX1 a.txt:3  a TODO (tracked in the backlog)"));
 }
 
 /// The Rust check modules on disk (`src/check/c<n>.rs`; helpers such as `c53_liveness.rs` are not checks), as `c<n>`, in id order.

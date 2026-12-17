@@ -1,5 +1,5 @@
 //! C195: the family's approved npm audit exceptions (`scripts/npm-audit-allow.json`) only shrink (ER-46, rule 83). `dev audit npm` honours
-//! the list; this check is the half that keeps it from growing without the user: each entry (its id, approval day and review day, so a renewal
+//! the list; this check is the half that keeps it from growing without the user: each entry (its id and approval day, so a re-approval
 //! counts as growth) is compared with the file at the merge base through `baseline::growth`, the one comparison C53, C115 and C139 use, and an
 //! entry the merge base lacks is one unwaivable finding at the file (a stale or missing user approval is judged by `growth_approval`).
 //!
@@ -18,8 +18,8 @@ use super::{Check, CheckOutput, Control, Ctx};
 use crate::npm_allow::{ALLOW_FILE, growth_key, parse_allow};
 
 const RULE: u32 = 83;
-const FIX_GROW: &str = "Fix the dependency instead of excepting it. An exception is an entry of scripts/npm-audit-allow.json, and the family's list only shrinks: a new entry, a later review day or a changed approval day needs the user's own approval (ER-46).";
-const FIX_BROKEN: &str = "Restore scripts/npm-audit-allow.json: `{ \"allow\": [{ id (GHSA), reason, approvedBy: \"user\", approved, reviewBy }] }`, review day at most 90 days after the approval day; `dev audit npm` names the entry.";
+const FIX_GROW: &str = "Fix the dependency instead of excepting it. An exception is an entry of scripts/npm-audit-allow.json, and the family's list only shrinks: a new entry or a changed approval day needs the user's own approval (ER-46).";
+const FIX_BROKEN: &str = "Restore scripts/npm-audit-allow.json: `{ \"allow\": [{ id (GHSA), reason, approvedBy: \"user\", approved }] }` (no dates: user decision 526); `dev audit npm` names the entry.";
 
 /// The check.
 pub struct C195;

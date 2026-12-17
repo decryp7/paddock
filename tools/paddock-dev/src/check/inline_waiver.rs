@@ -1,6 +1,6 @@
 //! Inline waivers, one mechanism for every check (ER-33): a comment `// conformance: <tag> — <reason>` on a site's line or the line
 //! above waives that site. The engine recognises the comment ([`recognise`]) and lists every waived site in the report's `waived`
-//! with the reason, the file and the line (`expires` is `inline`: there is no date), so suppressions stay visible. A check no
+//! with the reason, the file and the line (there is no date), so suppressions stay visible. A check no
 //! longer carries its own waiver regexes: it passes the lines it considers "near" the site and its tag, and builds its finding
 //! through [`InlineWaiver::apply`]. The JavaScript `inline-waiver.mjs` was retired with the JS checks that used it (pair P3); `tests/it/check_lex.rs` holds this to the language's answers.
 //!

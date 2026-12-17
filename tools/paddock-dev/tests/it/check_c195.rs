@@ -9,8 +9,8 @@ use std::process::Command;
 
 const FILE: &str = "scripts/npm-audit-allow.json";
 
-fn entry(id: &str, approved: &str, review_by: &str) -> String {
-    format!(r#"{{"id":"{id}","reason":"build tool only","approvedBy":"user","approved":"{approved}","reviewBy":"{review_by}"}}"#)
+fn entry(id: &str, approved: &str) -> String {
+    format!(r#"{{"id":"{id}","reason":"build tool only","approvedBy":"user","approved":"{approved}"}}"#)
 }
 
 fn list(es: &[String]) -> String {
@@ -73,22 +73,12 @@ fn run_in(root: &Path, base: &str, ci: bool) -> paddock_dev::check::RunResult {
 }
 
 #[test]
-fn a_new_id_a_later_review_day_and_a_changed_approval_day_are_growth() {
-    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2026-12-18");
+fn a_new_id_and_a_changed_approval_day_are_growth() {
+    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18");
     let base = list(std::slice::from_ref(&a));
     for (what, now) in [
-        (
-            "a new id",
-            list(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18", "2026-12-18")]),
-        ),
-        (
-            "a later review day",
-            list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2027-01-10")]),
-        ),
-        (
-            "a changed approval day",
-            list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19", "2026-12-18")]),
-        ),
+        ("a new id", list(&[a.clone(), entry("GHSA-zzzz-zzzz-zzzz", "2026-11-18")])),
+        ("a changed approval day", list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-19")])),
     ] {
         let d = tree(&base, &now);
         let r = run(d.path(), "main");
@@ -109,7 +99,7 @@ fn a_new_id_a_later_review_day_and_a_changed_approval_day_are_growth() {
 
 #[test]
 fn removing_an_entry_and_rewording_one_are_not_growth() {
-    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2026-12-18");
+    let a = entry("GHSA-aaaa-bbbb-cccc", "2026-11-18");
     let base = list(std::slice::from_ref(&a));
     for now in [list(&[]), list(&[a.replace("build tool only", "other words")]), base.clone()] {
         let d = tree(&base, &now);
@@ -124,7 +114,7 @@ fn removing_an_entry_and_rewording_one_are_not_growth() {
 
 #[test]
 fn a_base_that_cannot_be_found_is_not_measured_never_an_empty_list() {
-    let a = list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18", "2026-12-18")]);
+    let a = list(&[entry("GHSA-aaaa-bbbb-cccc", "2026-11-18")]);
     let d = tree(&a, &a);
     let r = run_in(d.path(), "no-such-branch", true);
     assert_eq!(

@@ -509,7 +509,7 @@
      "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
      "waiver": {
       "reason": "a handle we own",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -602,7 +602,7 @@
      "fix": "End it through `paddock_proc` with a `ProcessId` (`kill_tree`, `end`, `terminate`; `Supervised` for a child), or through a handle or job object this process owns (ADR 0033). A justified case carries `// conformance: pid-kill — <reason>`.",
      "waiver": {
       "reason": "a handle we own",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],
@@ -1273,7 +1273,7 @@
      "fix": "Ask a `paddock_proc::ProcessId` (pid plus start time): `id.presence()` (or `id.has_ended()` to wait for an end, `id.may_be_alive()` before deleting or taking over). A justified case carries `// conformance: pid-liveness — <reason>`.",
      "waiver": {
       "reason": "the pid came from our own child handle",
-      "expires": "inline"
+      "inline": true
      }
     }
    ],

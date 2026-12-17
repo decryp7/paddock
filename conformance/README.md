@@ -221,10 +221,9 @@ the `--check` on the Linux leg of every app with the block.
 check = "C16"
 path = "app/src/app/core/mock/*"   # exact path, or a prefix ending in *
 reason = "mock data of the parser registry, not the app version"
-expires = "2026-12-01"
 ```
 
-A waiver past its date, or without a reason or date, is an error itself (W001, W002); a C99 waiver with a `*` in its path is too (W004: it names one exact path, `Cargo.lock#<key>` as the finding prints it, and never covers "check broken" or "not measured"); a live waiver for a check that ran and waived nothing is a warning (W003: the finding is gone, delete the waiver). No silent skips.
+A waiver without a reason, or with an `expires` date (waivers carry no dates, user decision 526), is an error itself (W002); a C99 waiver with a `*` in its path is too (W004: it names one exact path, `Cargo.lock#<key>` as the finding prints it, and never covers "check broken" or "not measured"); a live waiver for a check that ran and waived nothing is a warning (W003: the finding is gone, delete the waiver). No silent skips.
 
 ## CI scripts (`ci/`) and the shared actions
 

@@ -124,7 +124,7 @@ function waiverRepo(waiver) {
   if (waiver) writeFileSync(join(dir, 'paddock.waivers.toml'), waiver(sha));
   return { dir, sha };
 }
-const W = (path, expires = '2999-01-01') => `[[waiver]]\ncheck = "C23"\npath = "${path}"\nreason = "unshared branch"\nexpires = "${expires}"\n`;
+const W = (path) => `[[waiver]]\ncheck = "C23"\npath = "${path}"\nreason = "unshared branch"\n`;
 const run = (dir, range = 'HEAD') => {
   const log = [];
   return { code: commitLintMain(['--range', range], dir, (l) => log.push(l), new Date('2027-01-01T00:00:00Z')), out: log.join('\n') };
@@ -143,11 +143,11 @@ test('commit-lint: an unwaived bad commit fails, a waived one passes and is prin
   assert.equal(run(other.dir).code, 1, 'a waiver for another commit waives nothing');
 });
 
-test('commit-lint: an expired waiver does not apply and warns; an unused one does not fail', () => {
-  const expired = waiverRepo((sha) => W(`commit ${sha.slice(0, 10)}`, '2026-01-01'));
+test('commit-lint: a waiver with a date does not apply (user decision 526); an unused one does not fail', () => {
+  const expired = waiverRepo((sha) => W(`commit ${sha.slice(0, 10)}`) + 'expires = "2026-01-01"\n');
   const r = run(expired.dir);
   assert.equal(r.code, 1);
-  assert.match(r.out, /expired/);
+  assert.match(r.out, /no date/);
   const unused = waiverRepo((sha) => W(`commit ${sha.slice(0, 10)}`));
   assert.equal(run(unused.dir, 'HEAD~1..HEAD').code, 0, 'the waived commit is outside the range: no failure');
   assert.doesNotMatch(run(unused.dir, 'HEAD~1..HEAD').out, /waives nothing|W003/);
