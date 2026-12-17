@@ -174,8 +174,17 @@ jobs:
       # The About page's commit and date (plan X10): PADDOCK_BUILD_COMMIT and PADDOCK_BUILD_DATE for option_env!.
       - uses: ./.gitea/actions/build-env
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      # The host Windows leg installs the family's one Rust version, the `channel` of rust-toolchain.toml (rule 55), with the pinned
+      # action's `toolchain` input (that revision has no default).
+      - name: Rust version of the family (Windows)
+        id: rust
         if: runner.os == 'Windows'
+        run: echo "toolchain=$(sed -n '/^channel *=/{s/^channel *= *"\([^"]*\)".*/\1/p;q;}' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        if: runner.os == 'Windows'
+        with:
+          toolchain: ${{ steps.rust.outputs.toolchain }}
 
       - name: Toolchain present
         run: rustc --version && cargo --version && node --version
