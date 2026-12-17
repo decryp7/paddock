@@ -686,7 +686,8 @@ fn rerun_run(id: u64, earlier: (&str, &str, &str)) -> (Run, Vec<(u64, String)>) 
             s["name"] = json!(step);
         }
     }
-    r.earlier.push((1, vec![real_job("plan", id, 0), real_job("conformance", id, 1), first]));
+    r.earlier
+        .push((1, vec![real_job("plan", id, 0), real_job("conformance", id, 1), first]));
     // The job's rerun log, and the logs of the other passed jobs (`finished` reads each one).
     r.logs.push((id * 100 + 1, "ok\n".into()));
     (r, vec![(id * 100 + 50, log.to_string())])
@@ -697,7 +698,10 @@ fn grade_rerun(r: &Run, earlier_logs: &[(u64, String)], tag: bool, landing_rerun
     for (id, log) in earlier_logs {
         f.log(*id, log);
     }
-    grade_run_in(&mut client(&mut f), &r.info(), true, tag, landing_rerun, &mut |_| Some(touched(&["debrief"]))).result
+    grade_run_in(&mut client(&mut f), &r.info(), true, tag, landing_rerun, &mut |_| {
+        Some(touched(&["debrief"]))
+    })
+    .result
 }
 
 /// User decision 559 (run 10520): for a LANDING, green jobs plus a rerun of only the job that was cancelled (no failure line in its log)
@@ -705,8 +709,15 @@ fn grade_rerun(r: &Run, earlier_logs: &[(u64, String)], tag: bool, landing_rerun
 /// a tag, never takes the rerun.
 #[test]
 fn a_landing_counts_a_rerun_of_a_cancelled_or_infrastructure_failed_job_and_never_a_test_failure_or_a_tag() {
-    let cancelled = rerun_run(8801, ("cancelled", "Tests", "Run actions/checkout\nCleaning up container for job crate\n"));
-    assert_eq!(grade_rerun(&cancelled.0, &cancelled.1, false, true), GradedResult::Green, "a cancelled job, rerun green");
+    let cancelled = rerun_run(
+        8801,
+        ("cancelled", "Tests", "Run actions/checkout\nCleaning up container for job crate\n"),
+    );
+    assert_eq!(
+        grade_rerun(&cancelled.0, &cancelled.1, false, true),
+        GradedResult::Green,
+        "a cancelled job, rerun green"
+    );
     let upload = rerun_run(
         8802,
         (
@@ -715,21 +726,44 @@ fn a_landing_counts_a_rerun_of_a_cancelled_or_infrastructure_failed_job_and_neve
             "Failed to CreateArtifact: Request timeout\nFailure - Upload results\nCleaning up container for job crate\n",
         ),
     );
-    assert_eq!(grade_rerun(&upload.0, &upload.1, false, true), GradedResult::Green, "an upload timeout, rerun green");
+    assert_eq!(
+        grade_rerun(&upload.0, &upload.1, false, true),
+        GradedResult::Green,
+        "an upload timeout, rerun green"
+    );
     // The controls: each of the same runs is red for the strict reader, and a tag never takes the rerun.
     for (r, logs) in [&cancelled, &upload] {
-        assert!(matches!(grade_rerun(r, logs, false, false), GradedResult::Red(w) if w.contains("attempt 1")), "strict");
-        assert!(matches!(grade_rerun(r, logs, true, true), GradedResult::Red(w) if w.contains("attempt 1")), "a tag");
+        assert!(
+            matches!(grade_rerun(r, logs, false, false), GradedResult::Red(w) if w.contains("attempt 1")),
+            "strict"
+        );
+        assert!(
+            matches!(grade_rerun(r, logs, true, true), GradedResult::Red(w) if w.contains("attempt 1")),
+            "a tag"
+        );
     }
     // A job that failed on a test, rerun green: refused even for a landing.
     let test = rerun_run(
         8803,
-        ("failure", "Tests (workspace, every feature)", "test x ... FAILED\nFailure - Tests\nCleaning up container for job crate\n"),
+        (
+            "failure",
+            "Tests (workspace, every feature)",
+            "test x ... FAILED\nFailure - Tests\nCleaning up container for job crate\n",
+        ),
     );
-    assert!(matches!(grade_rerun(&test.0, &test.1, false, true), GradedResult::Red(w) if w.contains("attempt 1")), "a test failure");
+    assert!(
+        matches!(grade_rerun(&test.0, &test.1, false, true), GradedResult::Red(w) if w.contains("attempt 1")),
+        "a test failure"
+    );
     // A cancelled job whose log shows a failure line is no own cancellation: refused.
-    let cut = rerun_run(8804, ("cancelled", "Tests", "Failure - Tests\nCleaning up container for job crate\n"));
-    assert!(matches!(grade_rerun(&cut.0, &cut.1, false, true), GradedResult::Red(_)), "cancelled after a failure");
+    let cut = rerun_run(
+        8804,
+        ("cancelled", "Tests", "Failure - Tests\nCleaning up container for job crate\n"),
+    );
+    assert!(
+        matches!(grade_rerun(&cut.0, &cut.1, false, true), GradedResult::Red(_)),
+        "cancelled after a failure"
+    );
 }
 
 #[test]
