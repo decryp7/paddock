@@ -439,7 +439,16 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             .to_string(),
     };
     let file = a.dir.join(RECORD_FILE);
-    let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
+    let mut json_record = record.to_json();
+    // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
+    if let Some(m) = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()))
+    {
+        json_record["metrics"] = m;
+    }
+    let text = serde_json::to_string(&json_record).map_err(|e| fail(e.to_string()))?;
     std::fs::create_dir_all(&a.dir)
         .and_then(|()| std::fs::write(&file, text))
         .map_err(|e| fail(format!("{}: {e}", file.display())))?;
@@ -790,5 +799,43 @@ mod tests {
         };
         assert!(write(&bad).is_err());
         assert!(!d.path().join("bad").exists());
+    }
+
+    #[test]
+    fn the_values_the_job_kept_are_in_its_record_and_a_job_with_none_has_no_key() {
+        let d = tempfile::tempdir().unwrap();
+        let args = |dir: &std::path::Path| WriteArgs {
+            job_name: "ui".into(),
+            status: "success".into(),
+            steps: "{}".into(),
+            dir: dir.to_path_buf(),
+            run: 5,
+            attempt: 1,
+            output: None,
+        };
+        write(&args(d.path())).unwrap();
+        let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert!(bare.get("metrics").is_none(), "{bare}");
+        std::fs::write(
+            d.path().join(crate::ci_host::sccache_stats::METRICS_FILE),
+            r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
+        )
+        .unwrap();
+        write(&args(d.path())).unwrap();
+        let with: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            with["metrics"],
+            serde_json::json!({"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12})
+        );
+        // The reader still reads it (an unknown key is ignored).
+        assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
+        // The action writes the record into the folder the metrics are kept in.
+        let action =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/job-record/action.yml"))
+                .unwrap();
+        assert!(
+            action.contains(&format!("\"$RUNNER_TEMP/{}\"", crate::ci_host::sccache_stats::METRICS_DIR)),
+            "the two folders agree"
+        );
     }
 }
