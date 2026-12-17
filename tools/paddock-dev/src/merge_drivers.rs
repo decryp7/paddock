@@ -48,7 +48,10 @@ pub fn config_args(exe: &str) -> Vec<String> {
 
 fn drivers_args(exe: &str, drivers: &[&Driver]) -> Vec<String> {
     let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
-    drivers.iter().flat_map(|d| ["-c".to_string(), format!("{}={quoted} {}", d.key, d.args)]).collect()
+    drivers
+        .iter()
+        .flat_map(|d| ["-c".to_string(), format!("{}={quoted} {}", d.key, d.args)])
+        .collect()
 }
 
 /// The `merge=<name>` values the text of one `.gitattributes` names that `known` does not.
@@ -60,10 +63,11 @@ fn unknown_in(text: &str, known: &[&str]) -> Vec<String> {
             continue;
         }
         for token in line.split_whitespace().skip(1) {
-            if let Some(name) = token.strip_prefix("merge=") {
-                if !known.contains(&name) && !out.iter().any(|o| o == name) {
-                    out.push(name.to_string());
-                }
+            if let Some(name) = token.strip_prefix("merge=")
+                && !known.contains(&name)
+                && !out.iter().any(|o| o == name)
+            {
+                out.push(name.to_string());
             }
         }
     }
@@ -78,7 +82,12 @@ fn check_with(root: &Path, drivers: &[&Driver]) -> Result<(), String> {
     let git = Git::new(root);
     let files = git
         .paths(&["ls-files", "-z", "--", ".gitattributes", ":(glob)**/.gitattributes"])
-        .map_err(|e| format!("::error::merge drivers: the attribute files could not be listed: {e}. Next step: run `git status` in {}.", root.display()))?;
+        .map_err(|e| {
+            format!(
+                "::error::merge drivers: the attribute files could not be listed: {e}. Next step: run `git status` in {}.",
+                root.display()
+            )
+        })?;
     let mut bad: Vec<(String, Vec<String>)> = Vec::new();
     for file in files {
         let text = std::fs::read_to_string(root.join(&file)).unwrap_or_default();
@@ -166,10 +175,16 @@ mod tests {
             let got = check_with(root, &rest);
             if used.contains(&format!("merge={}", hidden.name)) {
                 let e = got.expect_err(hidden.name);
-                assert!(e.starts_with("::error::") && e.contains(hidden.name) && e.contains("Next step"), "{e}");
+                assert!(
+                    e.starts_with("::error::") && e.contains(hidden.name) && e.contains("Next step"),
+                    "{e}"
+                );
             }
         }
-        assert!(DRIVERS.iter().all(|d| used.contains(&format!("merge={}", d.name))), "a driver of the table no attribute uses");
+        assert!(
+            DRIVERS.iter().all(|d| used.contains(&format!("merge={}", d.name))),
+            "a driver of the table no attribute uses"
+        );
     }
 
     #[test]
@@ -183,7 +198,12 @@ mod tests {
         let args = config_args("/x y/dev");
         assert_eq!(args.len(), DRIVERS.len() * 2);
         for d in &DRIVERS {
-            assert_eq!(args.iter().filter(|a| a.starts_with(&format!("{}='/x y/dev' ", d.key))).count(), 1, "{}", d.name);
+            assert_eq!(
+                args.iter().filter(|a| a.starts_with(&format!("{}='/x y/dev' ", d.key))).count(),
+                1,
+                "{}",
+                d.name
+            );
         }
     }
 

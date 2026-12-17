@@ -14,7 +14,14 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 const CONTRACT: &str = "conformance/paddock.ci.json";
-const IDENT: [&str; 6] = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
+const IDENT: [&str; 6] = [
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@example.invalid",
+    "-c",
+    "commit.gpgsign=false",
+];
 
 fn git(cwd: &Path, args: &[&str]) -> Output {
     TestCommand::new("git")
@@ -33,28 +40,33 @@ fn ok(cwd: &Path, args: &[&str]) {
 }
 
 fn contract(ids: &[&str]) -> String {
-    let skip: serde_json::Map<String, serde_json::Value> = ids.iter().map(|i| (i.to_string(), serde_json::json!("see gates.toml"))).collect();
+    let skip: serde_json::Map<String, serde_json::Value> =
+        ids.iter().map(|i| (i.to_string(), serde_json::json!("see gates.toml"))).collect();
     serde_json::to_string_pretty(&serde_json::json!({"conformance": {"skip": skip, "strict": ids}})).unwrap() + "\n"
 }
 
 /// `main` with checks C1 to C3, branches `a` (adds C4) and `b` (adds C5), one commit each, and `.gitattributes` giving the contract
 /// `merge=<attribute>`. Neither branch's commit is a conflict alone; together they touch the same lines of the contract.
 fn template_for(attribute: &str) -> PathBuf {
-    template(&format!("merge-one-path-{attribute}"), include_str!("merge_one_path.rs"), |build, _ready| {
-        git(build, &["init", "-q", "-b", "main"]);
-        lf_only(build);
-        std::fs::create_dir_all(build.join("conformance")).unwrap();
-        std::fs::write(build.join(CONTRACT), contract(&["C1", "C2", "C3"])).unwrap();
-        std::fs::write(build.join(".gitattributes"), format!("/{CONTRACT} merge={attribute}\n")).unwrap();
-        ok(build, &["add", "-A"]);
-        ok(build, &["commit", "-q", "-m", "base"]);
-        for (branch, id) in [("a", "C4"), ("b", "C5")] {
-            ok(build, &["checkout", "-q", "-b", branch, "main"]);
-            std::fs::write(build.join(CONTRACT), contract(&["C1", "C2", "C3", id])).unwrap();
-            ok(build, &["commit", "-q", "-am", branch]);
-        }
-        ok(build, &["checkout", "-q", "main"]);
-    })
+    template(
+        &format!("merge-one-path-{attribute}"),
+        include_str!("merge_one_path.rs"),
+        |build, _ready| {
+            git(build, &["init", "-q", "-b", "main"]);
+            lf_only(build);
+            std::fs::create_dir_all(build.join("conformance")).unwrap();
+            std::fs::write(build.join(CONTRACT), contract(&["C1", "C2", "C3"])).unwrap();
+            std::fs::write(build.join(".gitattributes"), format!("/{CONTRACT} merge={attribute}\n")).unwrap();
+            ok(build, &["add", "-A"]);
+            ok(build, &["commit", "-q", "-m", "base"]);
+            for (branch, id) in [("a", "C4"), ("b", "C5")] {
+                ok(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(CONTRACT), contract(&["C1", "C2", "C3", id])).unwrap();
+                ok(build, &["commit", "-q", "-am", branch]);
+            }
+            ok(build, &["checkout", "-q", "main"]);
+        },
+    )
 }
 
 fn repo(attribute: &str) -> (tempfile::TempDir, PathBuf) {
@@ -90,7 +102,11 @@ fn the_lane_merge_passes_the_drivers_itself_and_the_two_additions_merge() {
     assert!(out.ok, "{}{}", out.stdout, out.stderr);
     let text = std::fs::read_to_string(root.join(CONTRACT)).unwrap();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(json["conformance"]["strict"], serde_json::json!(["C1", "C2", "C3", "C4", "C5"]), "{text}");
+    assert_eq!(
+        json["conformance"]["strict"],
+        serde_json::json!(["C1", "C2", "C3", "C4", "C5"]),
+        "{text}"
+    );
 }
 
 /// Hiding one driver (the tool given no program, as in a test program) conflicts again: the test sees the driver.
@@ -110,10 +126,16 @@ fn an_unknown_driver_in_the_attributes_refuses_and_merges_nothing() {
     let before = sha(&root, "HEAD");
     let b = sha(&root, "b");
     let err = merge_drivers::merge_no_commit(&Git::new(&root), &root, Some(env!("CARGO_BIN_EXE_paddock-dev")), &IDENT, &b).unwrap_err();
-    assert!(err.starts_with("::error::") && err.contains("merge=mystery") && err.contains("Next step"), "{err}");
+    assert!(
+        err.starts_with("::error::") && err.contains("merge=mystery") && err.contains("Next step"),
+        "{err}"
+    );
     assert_eq!(err.lines().count(), 1);
     assert_eq!(sha(&root, "HEAD"), before);
-    assert!(!git(&root, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).status.success(), "a merge was started");
+    assert!(
+        !git(&root, &["rev-parse", "--quiet", "--verify", "MERGE_HEAD"]).status.success(),
+        "a merge was started"
+    );
 }
 
 #[test]
@@ -132,7 +154,10 @@ fn hooks_install_writes_the_table_commands() {
         paddock_dev::hook::install::APPEND_DRIVER,
         paddock_dev::hook::install::LISTS_DRIVER,
     ] {
-        let d = DRIVERS.iter().find(|d| d.key == key).unwrap_or_else(|| panic!("{key} is not in DRIVERS"));
+        let d = DRIVERS
+            .iter()
+            .find(|d| d.key == key)
+            .unwrap_or_else(|| panic!("{key} is not in DRIVERS"));
         assert_eq!(value, format!("./dev {}", d.args));
     }
 }
@@ -155,7 +180,11 @@ fn a_replayed_resolution_is_applied_but_never_staged_and_is_named() {
     ok(&root, &["reset", "-q", "--hard", &before]);
     let again = git(&root, &["merge", "--no-commit", "--no-ff", "b"]);
     assert!(!again.status.success(), "the merge must still stop");
-    let said = format!("{}{}", String::from_utf8_lossy(&again.stdout), String::from_utf8_lossy(&again.stderr));
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&again.stdout),
+        String::from_utf8_lossy(&again.stderr)
+    );
     assert_eq!(merge_drivers::replayed_resolutions(&said), [CONTRACT], "{said}");
     let unmerged = String::from_utf8(git(&root, &["diff", "--name-only", "--diff-filter=U"]).stdout).unwrap();
     assert_eq!(unmerged.trim(), CONTRACT, "the file is still unmerged (not staged)");
