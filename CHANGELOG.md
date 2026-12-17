@@ -9,12 +9,12 @@ Conventional Commits; one semver tag for the whole repo.
   `RUST_TEST_THREADS` and the Vitest and Playwright worker variables are left to each tool's own default, the operating system shares
   the machine, and the runner's own capacity is the only number of jobs. A variable the caller sets still reaches the command.
 - Gone: `docs/ci-fleet.toml`, `./dev ci fleet`, the arithmetic of `./dev ci build-jobs` and `conformance/ci/build-jobs.sh` (they log the
-  load at the start of the job now; `sccache-stats` logs the load, the job's peak and its lowest free memory at the end), the runner variables
+  load and the memory available at the start of the job now; `sccache-stats` logs the same two and the job's own memory peak at the end, on every OS through throttle's reader), the runner variables
   `PADDOCK_CI_JOBS_PER_HOST`, `PADDOCK_CI_RESERVED_*`, `PADDOCK_CI_RUSTC_MB`, `PADDOCK_CI_BUILD_JOBS`, `PADDOCK_CI_TEST_THREADS`,
   `PADDOCK_CI_TEST_WORKERS`, `PADDOCK_CI_CORES`, `PADDOCK_CI_RAM_MB`, `PADDOCK_E2E_WORKERS` and `PADDOCK_HEAVY_AT_ONCE`, `gate::fixed_threads` and
   `step_threads` of throttle, `e2eWorkers` of `@decryp7/paddock-e2e`, the `test-threads` lines of every nextest profile, `CARGO_BUILD_JOBS=2`
   of the gate rows, the generators and the throttle build, the push gate's number of rows at once, and the `max-parallel: 2` of the fuzz and
-  mutation workflows. To go back: revert this change.
+  mutation workflows, `CONFORMANCE_TEST_CONCURRENCY`, the parse workers of 4 and the disk jobs' clamp of 4. The nextest `ci` hang detector of every workspace is 300 s (60 s x 5) with its measured cause beside it (runs 9530 and 9532). To go back: revert this change.
 
 ### C190 blocks; Dyno's by-hand measurements are probes (ER-41, decisions 446, 476 and 495)
 - C190 (a program is placed with `paddock_env::program_file::place`, never a bare `hard_link`) is a gate; the live tree has no finding.

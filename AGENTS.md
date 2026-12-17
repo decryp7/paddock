@@ -358,7 +358,7 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   (`MAX_PER_LANDING`, round-robin over the changed functions, deterministic; user, 2026-11-28) and splits them in slices of about 10 (at most 14
   a shard); the shards run as the runners' capacity allows (no `max-parallel`, user decision 652; `./dev mutants gate --base <rev> --shard k/n`), each mutant's tests
   stop at the first failure and its build is incremental. The plan and each shard first end at once while a train is queued or in CI (`./dev ci
-  schedule-skip --any-event`: nothing waits on a slot, so a train queued meanwhile finds a slot free and waits at most one shard for a second).
+  schedule-skip --any-event`: nothing waits on a slot; a shard that starts after a train was queued ends at once, and a train job waits at most for the shards already running).
   The record job (`./dev mutants record`) names every shard that measured nothing or only part (yielded, cancelled, over a cap, cut short) and
   the mutants over the landing cap as NOT MEASURED, with the base to dispatch again. A MISSED mutant is a
   `::warning::` naming the function and the mutation; timeouts, unviable mutants and a shard that ran out of time are counted apart and never a

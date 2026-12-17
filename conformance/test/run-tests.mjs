@@ -1,6 +1,6 @@
 // `node test/run-tests.mjs --test <patterns>` runs `node --test <patterns>` (the conformance tests' `npm test`), with an optional
-// cap on the test processes: PADDOCK_TEST_CONCURRENCY=<n> puts `--test-concurrency=<n>` right after `--test`. The push gate sets
-// it so these tests do not start one process per core beside its Clippy rows (ER-24). Node refuses the flag in NODE_OPTIONS and
+// cap on the test processes: PADDOCK_TEST_CONCURRENCY=<n> puts `--test-concurrency=<n>` right after `--test`. Nothing of ours sets
+// it (user decision 652); a person's own cap passes through. Node refuses the flag in NODE_OPTIONS and
 // ignores it after the file patterns (measured 2026-11-15), hence this script. The patterns stay in package.json, where
 // test-files-run.test.mjs reads them. Unset (CI's conformance job), node chooses as before.
 import { spawnSync } from 'node:child_process';

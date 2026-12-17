@@ -40,7 +40,7 @@ citation and sets the rule field of each check that names it (a check with an un
    not block the row, it prints `FLAKY (outside this change): <test>` and is filed as a fix item; one inside the reach, a double failure and a reach
    that cannot be told (not measured) still stop it (`pre_push/flaky.rs`; the reach is `Touched::reaches_workspace_test`, the one CI uses).
    A reviewer of a bug fix runs a mutation check on it (user, 2026-10-30), in their own worktree: for Rust,
-   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` with `CARGO_BUILD_JOBS=2` (install once with
+   `cargo mutants --in-diff <diff> -p <crate> --timeout-multiplier 3` (install once with
    `cargo install cargo-mutants --locked`); for TypeScript, revert the fix and run the new test. The review reports whether
    the new test fails without the fix; a test that still passes proves nothing and is sent back. (A `cargo mutants
    --in-diff` CI job on the shared crates comes after the releases; see
@@ -152,7 +152,7 @@ citation and sets the rule field of each check that names it (a check with an un
 ## Throughput (user, 2026-10-24)
 41. **Scale parallel work to the machine.** The coordinator watches load and free disk continuously and keeps the
     machine busy but not overloaded: start another task only as rule 121 allows (at most two open branches), and hold or stop
-    when load stays high (Mac mini, 14 cores: aim for a 1-minute load of about 6–16, at most ~5 heavy jobs, `CARGO_BUILD_JOBS=2` each),
+    when load stays high (log the load, free memory and disk; the operating system shares the machine, and no job or thread number is set by our tools, user decisions 624 and 651),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
     Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
     job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
@@ -270,7 +270,7 @@ citation and sets the rule field of each check that names it (a check with an un
     runs them (AGENTS.md, "A developer's push runs the fast rows"). In the train: `./dev check --pre-push --member-gate --set fast` first, then `./dev ci dispatch`
     (prints `run <id>`); `--set slow --cancel-ci-run <id>` may still run the host tests beside it and cancels that run at once through `./dev ci cancel <id>` (the run's own
     cancel URL, never the newest run). The landing (ER-49) needs the complete green CI run on the same commit alone: `./dev ci landing-held --sha <sha>` (exit 0 landable, 5 refused,
-    6 not held: an unfinished or unreadable run is not held, ER-33). Cap local builds (`CARGO_BUILD_JOBS=2`) while CI runners share the machine. Fix every failure and push once;
+    6 not held: an unfinished or unreadable run is not held, ER-33). Set no job or thread numbers: tools use their own defaults (user decision 652). Fix every failure and push once;
     this cancel needs no further approval. (a) and (b) still hold.
     (i) After a CI run fails, each fix round reruns only what failed in the last run: the failed jobs, and inside them only
     the failed tests (nextest or vitest filter) where the job's runner supports it. Jobs and tests that passed aren't rerun

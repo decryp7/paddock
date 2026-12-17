@@ -1111,7 +1111,7 @@ test('every app workspace has a nextest ci profile that stops a slow test, and e
     const file = join(PADDOCK, 'apps', app, '.config', 'nextest.toml');
     const text = read(file);
     const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
-    assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "30s", terminate-after = 2 \}$/m, `${app}: the 60-second budget`);
+    assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "60s", terminate-after = 5 \}$/m, `${app}: the 300-second hang detector (ER-12), with its measured cause beside it`);
     assert.match(ci, /^retries = 1$/m, `${app}: one retry only (ER-12)`);
     assert.match(ci, /^flaky-result = "fail"$/m, `${app}: a retry must not turn the run green (ER-12)`);
     const lines = text.split('\n');
@@ -1432,7 +1432,7 @@ test('Debrief\'s end-to-end tests run sharded on the image\'s browsers with kept
 test('Debrief\'s nextest ci profile stops a hung test, and every longer budget is a waiver with a reason', () => {
   const text = read(join(PADDOCK, 'apps', 'debrief', '.config', 'nextest.toml'));
   const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
-  assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "30s", terminate-after = [23] \}$/m, 'at most 90 s per test');
+  assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "60s", terminate-after = 5 \}$/m, 'the 300-second hang detector (ER-12)');
   const lines = text.split('\n');
   for (const [at] of lines.entries()) {
     if (lines[at].trim() !== '[[profile.ci.overrides]]') continue;
@@ -2103,12 +2103,11 @@ test('build-jobs sets no job, thread or worker number for any runner class, spli
 });
 
 test('no nextest profile sets test-threads: nextest uses its own default (every core) in every environment', () => {
-  const configs = ['crates', 'tools/paddock-dev', ...readdirSync(join(PADDOCK, 'apps')).map((a) => `apps/${a}`)]
-    .map((d) => join(PADDOCK, d, '.config', 'nextest.toml'))
-    .filter((f) => existsSync(f));
-  assert.ok(configs.length >= 7, configs.join(', '));
+  // Every nextest config of the repository, found through git (tools/throttle and the demos included), never from a hand list.
+  const configs = spawnSync('git', ['ls-files', '--', '*/.config/nextest*.toml', '.config/nextest*.toml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  assert.ok(configs.length >= 9 && configs.some((f) => f.startsWith('tools/throttle/')) && configs.some((f) => f.endsWith('nextest-demos.toml')), configs.join(', '));
   for (const f of configs) {
-    const code = read(f).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+    const code = read(join(PADDOCK, f)).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     assert.doesNotMatch(code, /^\s*test-threads\s*=/m, `${f}: test-threads is a machine number; a test group names the resource it protects instead`);
   }
 });
@@ -2116,29 +2115,72 @@ test('no nextest profile sets test-threads: nextest uses its own default (every 
 const workflowFiles = () => readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x));
 const uncommented = (text) => text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
 
-// A lint on the NAMES, not on digits: no CI file assigns one of the variables that size a machine's work.
-const SIZING = /\b(CARGO_BUILD_JOBS|NEXTEST_TEST_THREADS|RUST_TEST_THREADS|VITEST_MAX_WORKERS|PADDOCK_E2E_WORKERS|PADDOCK_CI_(?:BUILD_JOBS|TEST_THREADS|TEST_WORKERS|JOBS_PER_HOST|RESERVED_CORES|RESERVED_RAM_MB|RUSTC_MB|CORES|RAM_MB))\b/;
-/** `file:line` of every line that sets a sizing variable (`NAME=`, `NAME:`, `echo NAME=`) or passes a fixed `-j N` to cargo. */
+// A lint on the NAMES, not on digits: no CI file assigns ANY value to a variable that sizes a machine's work, whatever the value is
+// (a number, `$jobs`, `$((a/b))`, `$(nproc)`, `${{ inputs.n }}`). Only a plain pass-through (`X="$X"`) and log text (an `echo` that writes to no
+// file) are allowed. `--test-threads`, `max-parallel` and a fixed cargo `-j N` are flagged too, except where a reason stands in SIZING_ALLOWED.
+const SIZING_NAMES = 'CARGO_BUILD_JOBS|NEXTEST_TEST_THREADS|RUST_TEST_THREADS|VITEST_MAX_WORKERS|PADDOCK_E2E_WORKERS|PADDOCK_CI_(?:BUILD_JOBS|TEST_THREADS|TEST_WORKERS|JOBS_PER_HOST|RESERVED_CORES|RESERVED_RAM_MB|RUSTC_MB|CORES|RAM_MB)';
+const SIZING_ALLOWED = {
+  '.gitea/workflows/test-cache-probe.yml': { 'max-parallel': 'the probe measures the object store: three OSes at once would be the load it measures (correctness of the measurement)' },
+  '.gitea/workflows/setup-windows-tests.yml': { '--test-threads': 'the tests of tests/vm start programs and share one registry root: one at a time (a resource shared by tests, not a machine number)' },
+};
+const stripCode = (line) => line.replace(/^\s*(#|\/\/|rem\b).*$/i, '');
+/** `file:line` of every line that sets a sizing variable to anything but itself, or carries a thread, parallel or `-j` number. */
 export function sizingAssignments(files) {
   const offenders = [];
+  const named = new RegExp(`\\b(${SIZING_NAMES})\\b`, 'g');
   for (const [f, text] of Object.entries(files)) {
     text.split('\n').forEach((line, i) => {
-      const code = line.replace(/^\s*(#|\/\/|rem\b).*$/i, '');
-      const m = SIZING.exec(code);
-      if (m && new RegExp(`${m[1]}["']?\\s*(=|:)\\s*["']?[^\\s"'$]`).test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
-      else if (/\bcargo\b(?!\s+mutants)[^\n]*\s(-j\s*|--jobs[ =])\d/.test(code)) offenders.push(`${f}:${i + 1}: ${line.trim()}`);
+      const code = stripCode(line);
+      const at = `${f}:${i + 1}: ${line.trim()}`;
+      const redirects = />>?\s*["']?\$?\{?[\w./"]*/.test(code) && /(>>|[^=!<-]>\s*["']?[$\w./{])/.test(code);
+      const isLog = /^\s*(echo|say|printf|console\.(log|warn|error))\b/.test(code) && !redirects;
+      for (const m of code.matchAll(named)) {
+        const name = m[1];
+        const rest = code.slice(m.index + name.length);
+        const assigns = /^["']?\s*(=|:(?=\s|$))/.test(rest) || new RegExp(`\\b(put|emit|export|set)\\s+["']?${name}\\b(?!["']?\\s*$)`).test(code) || new RegExp(`\\.env\\(\\s*["']${name}["']`).test(code) || new RegExp(`env\\.${name}\\s*=`).test(code);
+        if (!assigns || (isLog && !/GITHUB_ENV/.test(code))) continue;
+        const value = rest.replace(/^["']?\s*[=:]\s*/, '');
+        // The plain pass-through: the value is the variable itself, nothing computed.
+        if (new RegExp(`^["']?\\$\\{?${name}(:-)?\\}?["']?\\s*$`).test(value)) continue;
+        offenders.push(at);
+        break;
+      }
+      const allowed = SIZING_ALLOWED[f] ?? {};
+      for (const [token, re] of [['--test-threads', /--test-threads\b/], ['max-parallel', /\bmax-parallel\b/], ['-j', /\bcargo\b(?!\s+mutants)[^\n]*\s(-j\s*|--jobs[ =])\d/]]) {
+        if (re.test(code) && !allowed[token]) offenders.push(at);
+      }
     });
   }
-  return offenders;
+  return [...new Set(offenders)];
 }
 
 test('CI sets no job, thread or worker variable and no cargo command passes a fixed -j', () => {
   // Positive control (ER-33): each way of setting one is seen; a caller's own variable passed on is not.
-  assert.equal(sizingAssignments({ 'a.yml': 'env:\n  CARGO_BUILD_JOBS: 4\n' }).length, 1);
-  assert.equal(sizingAssignments({ 'a.sh': 'echo "NEXTEST_TEST_THREADS=2" >> "$GITHUB_ENV"\n' }).length, 1);
-  assert.equal(sizingAssignments({ 'a.sh': 'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"\n' }).length, 1);
-  assert.equal(sizingAssignments({ 'a.sh': 'cargo build -j 2\n' }).length, 1);
-  assert.equal(sizingAssignments({ 'a.sh': 'echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier)"\n# CARGO_BUILD_JOBS=4 in a comment\n' }).length, 0);
+  const seen = (text, f = 'a.sh') => sizingAssignments({ [f]: text }).length;
+  for (const bad of [
+    'env:\n  CARGO_BUILD_JOBS: 4\n',
+    'env:\n  NEXTEST_TEST_THREADS: ${{ inputs.threads }}\n',
+    'echo "NEXTEST_TEST_THREADS=2" >> "$GITHUB_ENV"\n',
+    'echo "NEXTEST_TEST_THREADS=$threads" >> "$GITHUB_ENV"\n',
+    'put NEXTEST_TEST_THREADS "$t" why\n',
+    'export CARGO_BUILD_JOBS=$((cores / 2))\n',
+    'CARGO_BUILD_JOBS=$(nproc)\n',
+    'CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"\n',
+    'cmd.env("RUST_TEST_THREADS", n)\n',
+    'process.env.VITEST_MAX_WORKERS = String(w)\n',
+    'cargo build -j 2\n',
+    'cargo nextest run --test-threads 3\n',
+    'strategy:\n  max-parallel: 2\n',
+  ]) assert.equal(seen(bad), 1, bad);
+  // A reason in SIZING_ALLOWED lets exactly its token through in exactly its file.
+  assert.equal(seen('max-parallel: 1\n', '.gitea/workflows/test-cache-probe.yml'), 0);
+  assert.equal(seen('max-parallel: 1\n', '.gitea/workflows/other.yml'), 1);
+  for (const ok of [
+    'CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS"\n',
+    'echo "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS (set earlier)"\n',
+    '# CARGO_BUILD_JOBS=4 in a comment\n',
+    'description: "CARGO_BUILD_JOBS, NEXTEST_TEST_THREADS and PADDOCK_E2E_WORKERS are left to each tool"\n',
+  ]) assert.equal(seen(ok), 0, ok);
   const files = {};
   const walk = (dir) => {
     for (const e of readdirSync(join(PADDOCK, dir), { withFileTypes: true })) {

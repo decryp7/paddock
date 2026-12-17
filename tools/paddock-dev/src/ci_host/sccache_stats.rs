@@ -249,19 +249,6 @@ pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
         show(current, " MB"),
         show(oom_kill, "")
     )];
-    // The lowest free memory the job's own cgroup can truthfully show: its limit less its peak (ER-27, ER-33). No numeric limit, none to show.
-    let limit = mb("memory.max");
-    lines.push(match (limit, peak) {
-        (Some(max), Some(p)) => format!(
-            "sccache-stats: lowest free memory of this job: {} MB (memory.max {max} MB less peak {p} MB)",
-            max.saturating_sub(p)
-        ),
-        (None, _) => {
-            "sccache-stats: lowest free memory of this job: not measured (the cgroup has no memory limit: memory.max is not a number)"
-                .into()
-        }
-        (Some(_), None) => "sccache-stats: lowest free memory of this job: not measured (no peak)".into(),
-    });
     if let Some(n) = oom_kill.filter(|n| *n > 0) {
         lines.push(format!(
             "::error::{n} process(es) of this job were killed for lack of memory (oom_kill in memory.events, peak {}): a failure above with exit 137 or \"Killed\" is this, not a failed test. Next: see what ran at once in this job, or the host's memory.",
@@ -282,7 +269,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     // What the host looked like at the end (the start's twin is `ci build-jobs`): logged, never a limit.
     step.say(format!(
         "sccache-stats: host at the end of the job: {}",
-        crate::ci_build_jobs::load_line()
+        crate::ci_build_jobs::host_reading()
     ));
     if cgroup.is_dir() {
         for line in memory_end_lines(&cgroup) {
@@ -410,20 +397,8 @@ Multi-level cache levels              2
             std::fs::write(d.path().join(f), v).unwrap();
         }
         let ok = memory_end_lines(d.path());
-        assert_eq!(ok.len(), 2, "{ok:?}");
+        assert_eq!(ok.len(), 1, "{ok:?}");
         assert!(ok[0].contains("peak 3000 MB, current 1000 MB, oom_kill 0"), "{ok:?}");
-        assert!(
-            ok[1].contains("lowest free memory of this job: not measured (the cgroup has no memory limit"),
-            "no memory.max: {ok:?}"
-        );
-        // With a limit the lowest free memory is the limit less the peak; `max` (no limit) is not a number.
-        std::fs::write(d.path().join("memory.max"), "4194304000\n").unwrap();
-        assert!(
-            memory_end_lines(d.path())[1].contains("1000 MB (memory.max 4000 MB less peak 3000 MB)"),
-            "{ok:?}"
-        );
-        std::fs::write(d.path().join("memory.max"), "max\n").unwrap();
-        assert!(memory_end_lines(d.path())[1].contains("not measured"), "{ok:?}");
         // Control: the same folder with a kill gets the error line that names it; hiding the count (no events file) never says "killed".
         std::fs::write(d.path().join("memory.events"), "oom 2\noom_kill 2\n").unwrap();
         let killed = memory_end_lines(d.path());

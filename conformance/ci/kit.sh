@@ -291,7 +291,7 @@ case "${1:-}" in
     if [ "$kit" = dev ]; then
       dev_env
       tools_home
-          job_setup bash "$root/dev" ci build-jobs "$@"
+      job_setup bash "$root/dev" ci build-jobs "$@"
     fi
     # The script starts no tool: the Mac and Windows release legs have none built, and a ./dev call here would build it from source in this step.
     job_setup bash "$here/build-jobs.sh" "$@"

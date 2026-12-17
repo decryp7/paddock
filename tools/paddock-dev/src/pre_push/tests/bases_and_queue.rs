@@ -428,6 +428,30 @@ fn a_push_runs_as_many_heavy_steps_at_once_as_it_has_workers_and_measures_it() {
     assert!(crate::pre_push::row_timings::table(&lines).is_some_and(|t| t.contains("clippy d") && t.contains("none is limited")));
 }
 
+/// Every planned row is in flight at once, with no limit of ours (user decisions 606 and 652): the count of workers the push gate takes
+/// is `fan_out::one_per_item` of its rows, and each heavy step returns only when all of them have entered together, which a limit of
+/// fewer than the rows cannot give.
+#[test]
+fn every_planned_row_is_in_flight_together() {
+    use crate::pre_push::exec::run_all_detailed;
+    let rows = 7;
+    let fake = Queued::new(Duration::from_millis(1)).with_batch(rows);
+    let planned: Vec<Planned> = (0..rows).map(|i| heavy_gate(&format!("clippy {i}"), 1)).collect();
+    let detail = run_all_detailed(
+        &planned,
+        &fake,
+        &RunOpts {
+            workers: crate::fan_out::one_per_item(planned.len()),
+            queue_stall: Duration::from_secs(60),
+            stop: &AtomicBool::new(false),
+            subject: &test_subject(),
+            reuse: None,
+        },
+    );
+    assert_eq!(detail.peak_heavy, rows, "fewer rows were in flight than were planned");
+    assert_eq!(fake.most.load(std::sync::atomic::Ordering::SeqCst), rows);
+}
+
 /// The 2026-11-14/15 shape: train 10 is being built locally (partly pushed or not at all), a fix branch is stacked on it. The push
 /// sends train 10's unpushed commits too, so the check covers them: the base is the nearest commit of the remote (origin's train 9,
 /// or train 10 as far as it is pushed), never the local train, whatever a local ref is called (review of c4e32e462, P1-1).

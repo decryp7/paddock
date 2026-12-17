@@ -22,11 +22,10 @@
 #      running, the part ends at once, measures nothing and says so (`::notice::skipped: train ...`). Nothing WAITS, so no job of this
 #      workflow sits on a slot while a train needs it (a waiting job is a held slot: runner-wait's own note). The skipped diff is named in
 #      the record line: dispatch this workflow again with `base` set to it.
-#   2. At most two shards run at once (Gitea Actions has no "parallel only when idle": each shard's own check above is what makes the
-#      second one yield, since it runs that check when it starts), so this workflow holds at most two slots: a train queued
-#      meanwhile starts on another at once, the shards still waiting end at their check, and a train job that needs a second slot waits
-#      for at most one shard (SHARD_TARGET mutants, about 35 minutes expected, `timeout-minutes` below). No job of this workflow waits on a
-#      slot (ER-43).
+#   2. The shards are not capped (user decision 652): every shard starts as soon as the runners have capacity, and each one asks the check
+#      above when it starts, so a shard that starts after a train was queued ends at once and measures nothing. A shard that is already
+#      running is not stopped: a train job that needs its slot waits for it, at most one shard (SHARD_TARGET mutants, about 35 minutes
+#      expected, `timeout-minutes` below). No job of this workflow waits on a slot (ER-43).
 #   3. A newer landing queues behind a running run (`concurrency`, no cancel: cancelling would lose the older diff).
 # A run that cannot read the Actions runs proceeds (fail open, with a warning), as the scheduled runs do.
 

@@ -203,7 +203,7 @@ pub const CHEAP_SECS: f64 = 10.0;
 /// seconds, so the 15-minute load is no reason to hold it, but a CPU with no idle left is.
 pub const CHEAP_MIN_IDLE_PERCENT: f64 = 15.0;
 
-/// The cores one more step is counted to take: the share it gets when two run (ER-48, [`step_threads`]), so a second step opens only
+/// The cores one more step is counted to take: half of the cores (the queue's rule, off by default), so a second step opens only
 /// when half the machine is free for it.
 pub fn extra_step_cores(cpus: u32) -> f64 {
     f64::from(cpus) / f64::from(MAX_AUTO_SLOTS)

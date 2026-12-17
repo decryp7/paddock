@@ -115,21 +115,26 @@ pub fn ensure(root: &Path, env: &HashMap<String, String>, left: Duration) -> Res
     published.map(|()| cached)
 }
 
-/// Builds heavy into `target` and returns the binary's path there.
-fn build(root: &Path, env: &HashMap<String, String>, target: &Path, key: &str, limit: Duration) -> Result<PathBuf, String> {
-    let built = target.join("release").join(exe("throttle"));
-    // The build folder as cargo configuration, never `CARGO_TARGET_DIR` (sccache hashes it: crate::cargo_target).
+/// The cargo call that builds heavy into `target`: the build folder as cargo configuration, never `CARGO_TARGET_DIR` (sccache hashes it:
+/// crate::cargo_target), and no job number of ours (user decision 652): cargo's default applies, a caller's own `CARGO_BUILD_JOBS` passes.
+fn build_call(root: &Path, target: &Path, limit: Duration) -> ToolCall {
     let args = crate::cargo_target::with_target_dir(
         &["build", "--release", "--locked", "--quiet"].map(String::from),
         &target.display().to_string(),
     );
-    let call = ToolCall::new("cargo")
+    ToolCall::new("cargo")
         .args(args)
         .pass(PASS.iter().copied())
         .cwd(root.join("tools/throttle"))
         .without("CARGO_TARGET_DIR")
         .without("CARGO_BUILD_TARGET_DIR")
-        .timeout(limit);
+        .timeout(limit)
+}
+
+/// Builds heavy into `target` and returns the binary's path there.
+fn build(root: &Path, env: &HashMap<String, String>, target: &Path, key: &str, limit: Duration) -> Result<PathBuf, String> {
+    let built = target.join("release").join(exe("throttle"));
+    let call = build_call(root, target, limit);
     let ran = call.run(env, &mut std::io::sink()).map_err(|e| {
         format!("throttle ({key}) could not be built: {e}. Next: run `cargo build --release --locked` in tools/throttle to see why")
     })?;
@@ -259,5 +264,21 @@ mod tests {
             "the entry was marked as used before the probe (age {age:?})"
         );
         assert!(bin.is_file(), "and the binary that failed its probe is not removed");
+    }
+}
+
+#[cfg(test)]
+mod build_env_tests {
+    use super::*;
+
+    #[test]
+    fn the_throttle_build_gets_no_job_number_of_ours_and_keeps_the_callers() {
+        let call = build_call(Path::new("/r"), Path::new("/t"), Duration::from_secs(1));
+        let mut env: HashMap<String, String> = HashMap::from([("PATH".into(), "/usr/bin".into())]);
+        let plain = call.child_env(&env);
+        assert!(plain.iter().all(|(k, _)| k != "CARGO_BUILD_JOBS"), "{plain:?}");
+        env.insert("CARGO_BUILD_JOBS".into(), "3".into());
+        let own = build_call(Path::new("/r"), Path::new("/t"), Duration::from_secs(1)).child_env(&env);
+        assert!(own.contains(&("CARGO_BUILD_JOBS".into(), "3".into())), "{own:?}");
     }
 }

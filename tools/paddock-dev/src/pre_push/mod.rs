@@ -703,7 +703,7 @@ fn command_in(
     }
     let load = ex.load();
     // Every row starts at once (user decisions 606, 652): the operating system shares the machine, the load is logged.
-    let n = planned.len().max(1);
+    let n = crate::fan_out::one_per_item(planned.len());
     let mut overridden = String::new();
     if crate::throttle::throttle_override(&env).map(|v| v.trim()) == Some("off") && !env.contains_key(crate::throttle::TEST_THROTTLE_OFF) {
         overridden =

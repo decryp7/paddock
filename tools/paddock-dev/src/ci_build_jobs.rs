@@ -24,32 +24,31 @@ pub struct BuildJobsArgs {
     pub split: String,
 }
 
-/// The first two numbers of `0.52 0.58 0.59 1/467 12345` (Linux) or `{ 22.26 24.70 23.47 }` (macOS): the 1- and 5-minute load.
-fn parse_loadavg(text: &str) -> Option<(f64, f64)> {
-    let mut numbers = text
-        .split(|c: char| c.is_whitespace() || c == '{' || c == '}')
-        .filter(|t| !t.is_empty());
-    let one: f64 = numbers.next()?.parse().ok()?;
-    let five: f64 = numbers.next()?.parse().ok()?;
-    (one.is_finite() && five.is_finite()).then_some((one, five))
-}
-
-/// The load line both ends of a job log: `load <1 min> <5 min>`, or why it is not measured (ER-33). `/proc/loadavg`, else
-/// `sysctl -n vm.loadavg` (a bounded run); a host with neither (native Windows) says so.
-pub fn load_line() -> String {
-    let text = std::fs::read_to_string("/proc/loadavg").ok().or_else(|| {
-        let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
-        let ran = crate::ci_tool::ToolCall::new("sysctl")
-            .args(["-n", "vm.loadavg"])
-            .timeout(std::time::Duration::from_secs(10))
-            .run(&env, &mut std::io::sink())
-            .ok()?;
-        ran.success.then_some(ran.stdout)
-    });
-    match text.as_deref().and_then(parse_loadavg) {
-        Some((one, five)) => format!("load {one:.2} {five:.2} (1 and 5 minutes)"),
-        None => "load not measured: neither /proc/loadavg nor vm.loadavg could be read".to_string(),
-    }
+/// What the host looks like right now, for the log at the start and the end of a job (ER-27, ER-33): the 1- and 5-minute load and the
+/// memory available, through throttle's one reader ([`paddock_throttle::gate::SysLoad`]), the same on every OS. A figure the OS does not
+/// give (the load on Windows) says `not measured`. On Linux the memory is what the OS reports, which inside a container is the outer
+/// machine's (a container sees its host's `/proc/meminfo`); the job's own peak is logged apart by `ci sccache-stats`.
+pub fn host_reading() -> String {
+    use paddock_throttle::gate::{LoadSource, SysLoad};
+    let src = SysLoad::default();
+    let load = src.load().map_or_else(
+        || "load not measured: this host did not give a load average".to_string(),
+        |l| format!("load {:.2} {:.2} (1 and 5 minutes)", l[0], l[1]),
+    );
+    let memory = src.available_memory_mb().map_or_else(
+        || "memory available not measured: this host did not say".to_string(),
+        |mb| {
+            format!(
+                "memory available {mb} MB{}",
+                if cfg!(target_os = "linux") {
+                    " (as the OS reports it: in a container, the outer machine's)"
+                } else {
+                    ""
+                }
+            )
+        },
+    );
+    format!("{load}, {memory}")
 }
 
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.
@@ -57,7 +56,7 @@ pub fn run(_args: &BuildJobsArgs, _out: &mut dyn Write, err: &mut dyn Write) -> 
     let _ = writeln!(
         err,
         "build-jobs: host at the start of the job: {}. No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit.",
-        load_line()
+        host_reading()
     );
     0
 }
@@ -67,12 +66,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_load_is_read_from_both_spellings_and_garbage_is_not_a_load() {
-        assert_eq!(parse_loadavg("0.52 0.58 0.59 1/467 12345"), Some((0.52, 0.58)));
-        assert_eq!(parse_loadavg("{ 22.26 24.70 23.47 }\n"), Some((22.26, 24.70)));
-        for bad in ["", "garbage", "{ NaN 1 2 }", "1"] {
-            assert_eq!(parse_loadavg(bad), None, "{bad:?}");
-        }
+    fn the_host_reading_names_load_and_memory_and_says_when_one_is_not_measured() {
+        let r = host_reading();
+        assert!(r.contains("load ") && r.contains("memory available "), "{r}");
     }
 
     #[test]

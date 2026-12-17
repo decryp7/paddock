@@ -44,6 +44,7 @@ modules = [
     "stop_signals",
     "test_cost",
     "test_sleeper",
+    "fan_out",
     "throttle",
     "tool_cache",
     "trailers",

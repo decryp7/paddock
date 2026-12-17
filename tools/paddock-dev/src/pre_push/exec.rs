@@ -2702,6 +2702,38 @@ exit $rc
 
         /// The build folder travels as cargo configuration: a `CARGO_TARGET_DIR` in the caller's environment never reaches the
         /// gate (sccache would hash it), and the wrapper's variables reach a compiling gate only when the wrapper is on.
+        /// A heavy row gets no job, thread or worker number from us (user decisions 605 to 607, 652): its tools use their own defaults. A
+        /// variable the caller set passes through as it is.
+        #[test]
+        fn a_heavy_row_gets_no_job_or_thread_number_and_the_callers_own_passes() {
+            const SIZING: [&str; 4] = [
+                "CARGO_BUILD_JOBS",
+                "NEXTEST_TEST_THREADS",
+                "RUST_TEST_THREADS",
+                "VITEST_MAX_WORKERS",
+            ];
+            let d = tempfile::tempdir().unwrap();
+            let mut ex = repo_with_fake_cargo(d.path(), true);
+            let mut g = gate("clippy a", "");
+            g.program = "cargo".into();
+            g.heavy = true;
+            let limits = Limits {
+                stall: Duration::from_secs(60),
+            };
+            let log = d.path().join("g.log");
+            let plain = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                plain.iter().all(|(k, _)| !SIZING.contains(&k.as_str())),
+                "a number of ours reached the row: {plain:?}"
+            );
+            ex.env.insert("CARGO_BUILD_JOBS".into(), "7".into());
+            let own = ex.call(&g, limits, &log, "pre-push-1-1").child_env(&ex.env);
+            assert!(
+                own.contains(&("CARGO_BUILD_JOBS".into(), "7".into())),
+                "the caller's own value passes: {own:?}"
+            );
+        }
+
         #[test]
         fn a_cargo_gate_never_gets_the_build_folder_as_a_variable_and_compiles_through_the_wrapper_when_there_is_one() {
             let d = tempfile::tempdir().unwrap();

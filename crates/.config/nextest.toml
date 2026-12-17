@@ -59,11 +59,13 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# The time budget of one test (rule 40): reported SLOW after 30 s and stopped, failing the run, after 60 s, so a test
+# The time budget of one test (rule 40): reported SLOW every 60 s and stopped, failing the run, after 300 s, so a test
 # that waits on a timeout or a sleep fails CI instead of slowing it down (paddock-mcp's loopback tests waited 120 s on
 # Windows). A test that needs longer is a waiver below: an override with a `# waiver:` line saying why;
 # conformance/test/ci-actions.test.mjs checks both.
-slow-timeout = { period = "30s", terminate-after = 2 }
+# A hang detector, not a speed limit (ER-12): 300 s with a wide margin. Measured cause of the raised limit: runs 9530 and 9532 (Windows, 16
+# threads, 3 jobs at once) took healthy 2-6 s tests up to 60 s, so a 60 s limit failed tests that were not hung.
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 # Written to <target>/nextest/ci/junit.xml.
