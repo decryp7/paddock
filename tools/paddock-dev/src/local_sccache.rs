@@ -3394,13 +3394,13 @@ mod tests {
 
     #[test]
     fn the_listener_is_ours_when_it_runs_our_binary_and_its_stats_are_read_for_the_request_count() {
-        let bin = Path::new("/h/tools/sccache/0.20.1/sccache");
-        assert!(command_runs_binary("/h/tools/sccache/0.20.1/sccache --start-server", bin));
+        let bin = Path::new("h/tools/sccache/0.20.1/sccache");
+        assert!(command_runs_binary("h/tools/sccache/0.20.1/sccache --start-server", bin));
         assert!(
-            !command_runs_binary("/h/tools/sccache/0.20.1/sccache-other", bin),
+            !command_runs_binary("h/tools/sccache/0.20.1/sccache-other", bin),
             "a longer name is another program"
         );
-        assert!(!command_runs_binary("/usr/local/bin/sccache", bin));
+        assert!(!command_runs_binary("usr/local/bin/sccache", bin));
         assert_eq!(
             compile_requests("Compile requests                      12\nCache hits 3\n"),
             Some(12)
