@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 /// The expression every branch-capable step appends: nothing without the tool (strict), the tool's flags with it.
 const EXPRESSION: &str = "${GITHUB_WORKSPACE:+$(\"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}\" ci deny-flags)}";
 
-/// What a branch or nightly run expands the expression to (user decision 569): every advisory lint warns.
-const WARN_ALL: &str = "--warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked";
+/// What a branch or nightly run expands the expression to (user decision 569): every advisory lint warns; the inclusion graph is left
+/// out of the log (35,000 lines of it slowed the server's last log upload).
+const WARN_ALL: &str = "--hide-inclusion-graph --warn vulnerability --warn unmaintained --warn unsound --warn notice --warn yanked";
 
 /// Workflows that run only on a release or tag, where a yanked crate must stay an error, and so keep the plain command.
 const RELEASE_ONLY: &[(&str, &str)] = &[
@@ -150,8 +151,8 @@ fn the_expression_expands_to_the_flags_of_the_runs_kind_and_nothing_without_a_wo
     ];
     assert_eq!(
         expand(&tag),
-        "",
-        "a tag run stays strict: an advisory blocks the tag (decision 569)"
+        "--hide-inclusion-graph",
+        "a tag run stays strict (no --warn): an advisory blocks the tag (decision 569); only the log is shorter"
     );
     let nightly = [
         ("GITHUB_WORKSPACE", root),
