@@ -1616,9 +1616,13 @@ mod tests {
             dir: "/c".into(),
             size: "1G".into(),
         };
+        let (bin_path, run_path) = (
+            paddock_testkit::path::abs(["h", "tools", "sccache", "0.20.1", "sccache"]),
+            paddock_testkit::path::abs(["h", "sccache-run"]),
+        );
         let server = Server {
-            bin: Path::new("/h/tools/sccache/0.20.1/sccache"),
-            run: Path::new("/h/sccache-run"),
+            bin: &bin_path,
+            run: &run_path,
             backend: &local,
             creds: None,
             log_level: "warn".into(),
