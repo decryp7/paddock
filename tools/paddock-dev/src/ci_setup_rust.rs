@@ -1572,6 +1572,7 @@ mod tests {
             &[("SCCACHE_DIR".into(), "/d".into()), ("SCCACHE_CACHE_SIZE".into(), "10G".into())],
             false,
         );
+        let socket = format!("SCCACHE_SERVER_UDS={}", Path::new("s/pd-1").join("paddock-sccache.sock").display());
         assert_eq!(
             lines,
             [
@@ -1579,7 +1580,7 @@ mod tests {
                 "CARGO_INCREMENTAL=0",
                 "CARGO_TERM_COLOR=always",
                 "SCCACHE_IGNORE_SERVER_IO_ERROR=1",
-                "SCCACHE_SERVER_UDS=s/pd-1/paddock-sccache.sock",
+                socket.as_str(),
                 "SCCACHE_DIR=/d",
                 "SCCACHE_CACHE_SIZE=10G"
             ]

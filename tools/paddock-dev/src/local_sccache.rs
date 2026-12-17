@@ -3493,7 +3493,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children() {
-        // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache.
+        // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache. It needs `lsof` and `ps`, which
+        // the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
+        if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
+            paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
+        }
         let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         let command = listener_command(port).expect("lsof and ps see this process");

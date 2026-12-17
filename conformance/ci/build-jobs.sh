@@ -36,6 +36,6 @@ host_reading() {
 if [ "${1:-}" = --reading ]; then host_reading; exit 0; fi
 # The job's start marker (twin: ci_build_jobs::mark_job_start): a report older than it belongs to an earlier job on a kept build folder.
 if [ -n "${RUNNER_TEMP:-}" ]; then
-  { mkdir -p "$RUNNER_TEMP" && : > "$RUNNER_TEMP/.job-start"; } || echo "::warning::build-jobs: the job start marker could not be made; the job's test results cannot be read from its reports" >&2
+  { mkdir -p "$RUNNER_TEMP" && : > "$RUNNER_TEMP/.job-start" && touch "$RUNNER_TEMP/.job-start"; } || echo "::warning::build-jobs: the job start marker could not be made; the job's test results cannot be read from its reports" >&2
 fi
 echo "build-jobs: host at the start of the job: $(host_reading). No job, thread or worker number is set: every tool uses its own default and the runner's capacity is the only limit." >&2

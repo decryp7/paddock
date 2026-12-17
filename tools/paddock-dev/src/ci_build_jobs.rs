@@ -74,7 +74,9 @@ pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
     };
     let marker = job_start_marker(std::path::Path::new(temp));
     std::fs::create_dir_all(temp)?;
-    std::fs::write(marker, "")
+    // The time is set, not left to the write: on NTFS truncating a file that is already empty does not change its modified time (run
+    // 10765, the Windows leg), so an old marker would have stayed old.
+    std::fs::File::create(marker)?.set_modified(std::time::SystemTime::now())
 }
 
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.
