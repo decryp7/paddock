@@ -500,6 +500,25 @@ impl Ports for Real {
         }
     }
 
+    fn quiet_window(&mut self) -> Result<Option<String>, String> {
+        let root = self.root.clone();
+        let ran = self.git("quiet-window", &root, &["config", "--get", super::QUIET_WINDOW_KEY], GIT_MAX)?;
+        let text = match ran.code {
+            Some(0) => ran.text().trim().to_string(),
+            // Exit 1: the key is not set.
+            Some(1) => super::DEFAULT_QUIET_WINDOW_UTC.to_string(),
+            _ => return Err(ran.why(&format!("git config --get {}", super::QUIET_WINDOW_KEY))),
+        };
+        let window = super::parse_window(&text)?;
+        let now = crate::ci_runs::rule54::window::now_utc();
+        let said = super::window_refusal(window, now);
+        eprintln!(
+            "land: quiet window {text} UTC, now minute {now} of the UTC day: {}",
+            if said.is_some() { "inside" } else { "outside" }
+        );
+        Ok(said)
+    }
+
     fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
         let git = crate::git::Git::new(&self.root);
         let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;

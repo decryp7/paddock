@@ -14,7 +14,9 @@ pub const ORDER: u32 = 245;
 /// never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts
 /// with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end
 /// events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or
-/// planned), 4 some skipped and nothing red, 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment.
+/// planned), 4 some skipped or held by the quiet window and nothing red, 5 red or refused, 6 not measured. No branch starts inside the
+/// quiet window (`git config paddock.landQuietWindow`, HH:MM-HH:MM in UTC, default 20:15-22:30): the queue stops between branches.
+/// Needs GITEA_TOKEN (write scope) in the environment.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The branches on origin, landed in this order.
@@ -148,6 +150,8 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
                 ));
                 exit = match kind {
                     StopKind::NotMeasured => Exit::NotMeasured,
+                    // The quiet window: nothing went wrong, the rest waits for a time it may run.
+                    StopKind::Held => Exit::Refused,
                     // A skip is its own `Ended`; a stop never carries the kind (kept for completeness).
                     StopKind::Red | StopKind::Refused | StopKind::Skipped => Exit::Findings,
                 };
