@@ -49,6 +49,9 @@ jobs:
       - id: installers
         name: Installers of the apps in release preparation
         shell: bash
+        env:
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
         run: |
           apps=$(./dev ci installers-plan --ref "$GITHUB_REF")
           key=$(printf '%s' "$apps" | tr -d '[]" ' | tr ',' '+')
