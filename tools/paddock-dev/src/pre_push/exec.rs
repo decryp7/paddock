@@ -1439,6 +1439,18 @@ impl Exec for RealExec {
         };
         let call = self.call(gate, limits, &log, &name);
         let _ = std::fs::File::create(&log);
+        // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
+        // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
+        if let Some(dir) = gate.build_dir.as_deref().filter(|_| gate.heavy) {
+            let _ = std::fs::write(
+                log.with_extension("folder"),
+                format!(
+                    "build folder {dir}; held: {}; waited for it {:.1} s\n",
+                    build_lock.held.is_some(),
+                    lock_wait.as_secs_f64()
+                ),
+            );
+        }
         let _ = std::fs::remove_file(self.end_file(gate));
         // Fresh for this row: no event of an earlier run of it is read.
         let queue = self.queue_file(gate);
@@ -3611,6 +3623,37 @@ exit $rc
             drop(other);
             let r = decide_with(&g, &ex, limits, &test_subject(), &mut |_| {});
             assert_eq!(r.kind(), Kind::Passed, "the control: free folder, same step: {r:?}");
+        }
+
+        /// User decision 756b: two rows of one push that build in one folder take turns through the push's folder lock, and the
+        /// second one's wait, longer than the stall window, is judged by its holder's progress (a row inside its cap), never as a
+        /// hang. The planning side (every building row's key is the folder cargo builds in) is
+        /// `tests::worktrees::every_building_row_locks_the_folder_cargo_builds_in`.
+        #[test]
+        fn two_rows_of_one_folder_take_turns_and_the_waiting_one_is_not_ended() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            // Each row works (prints) for about 3 s, longer than the 2 s stall window, so whichever goes second waits that long.
+            let working = "i=0; while [ $i -lt 3 ]; do echo step $i; sleep 1; i=$((i+1)); done";
+            let mut first = gate("clippy a", working);
+            first.build_dir = Some("tgt/shared".into());
+            let mut second = gate("tests a", working);
+            second.build_dir = Some("tgt/shared".into());
+            let planned = vec![Planned::Run(first), Planned::Run(second)];
+            let stop = AtomicBool::new(false);
+            let opts = RunOpts {
+                queue_stall: Duration::from_secs(2),
+                stop: &stop,
+                subject: &test_subject(),
+                reuse: None,
+            };
+            let (rows, timings) = run_all_timed(&planned, &ex, &opts);
+            for (id, row) in &rows {
+                assert_eq!(row.kind(), Kind::Passed, "{id}: {row:?}");
+            }
+            // The control: the row that went second did wait for the folder, longer than the stall window.
+            let queued = timings.values().map(|t| t.queued).fold(0.0, f64::max);
+            assert!(queued >= 2.0, "the second row waited {queued} s for the folder: {timings:?}");
         }
 
         /// There is no total shared by the rows (2026-11-21): a 6 s step runs to its end and passes, heavy or not, and what ends a step is
