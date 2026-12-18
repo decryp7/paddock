@@ -12,7 +12,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-const CALL: Duration = Duration::from_secs(10);
+/// How a page command's answer is waited for: while the browser makes progress (the default, user decision 763), or within
+/// the caller's own time (a page budget that is shorter than a stall: navigation, readiness looks).
+#[derive(Debug, Clone, Copy)]
+enum Wait {
+    /// For as long as the browser makes progress ([`Connection::call_watched`]).
+    Watched,
+    /// At most this long.
+    Within(Duration),
+}
 /// The least a look is waited for in [`Page::wait_ready`], so that a wait whose time is spent (or zero) still makes its one
 /// look; the look never gets more than the page's remaining time beyond this.
 const LOOK_GRACE: Duration = Duration::from_secs(1);
@@ -209,17 +217,23 @@ impl Page {
     /// request of every page; when it crashes or restarts, Chrome cancels the loads it was carrying with
     /// `net::ERR_ABORTED` (see [`Page::navigate`]).
     pub fn network_service_pid(&self) -> Result<Option<u32>> {
-        self.network_service_within(CALL)
+        self.network_service_within(Wait::Watched)
     }
 
-    fn network_service_within(&self, bound: Duration) -> Result<Option<u32>> {
-        let bound = bound.min(CALL);
-        if bound.is_zero() {
-            return Err(Error::Timeout("the browser's process list"));
-        }
-        let r = self
-            .conn
-            .call(None, "SystemInfo.getProcessInfo", json!({}), bound)?;
+    fn network_service_within(&self, wait: Wait) -> Result<Option<u32>> {
+        let r = match wait {
+            Wait::Within(bound) if bound.is_zero() => {
+                return Err(Error::Timeout("the browser's process list"));
+            }
+            Wait::Within(bound) => {
+                self.conn
+                    .call(None, "SystemInfo.getProcessInfo", json!({}), bound)?
+            }
+            Wait::Watched => {
+                self.conn
+                    .call_watched(None, "SystemInfo.getProcessInfo", json!({}))?
+            }
+        };
         Ok(network_service_in(&r))
     }
 
@@ -252,7 +266,9 @@ impl Page {
         if self.is_closed() {
             return Ok(false);
         }
-        let r = self.conn.call(None, "Target.getTargets", json!({}), CALL)?;
+        let r = self
+            .conn
+            .call_watched(None, "Target.getTargets", json!({}))?;
         Ok(r.get("targetInfos")
             .and_then(Value::as_array)
             .is_some_and(|t| {
@@ -262,15 +278,19 @@ impl Page {
     }
 
     pub(crate) fn call(&self, method: &str, params: Value) -> Result<Value> {
-        self.call_within(method, params, CALL)
+        self.call_within(method, params, Wait::Watched)
     }
 
-    /// A command to the page's session whose answer is waited for at most `wait`.
-    fn call_within(&self, method: &str, params: Value, wait: Duration) -> Result<Value> {
+    /// A command to the page's session whose answer is waited for as `wait` says.
+    fn call_within(&self, method: &str, params: Value, wait: Wait) -> Result<Value> {
         if self.is_closed() {
             return Err(Error::Closed);
         }
-        self.closed_wins(self.conn.call(Some(&self.session), method, params, wait))
+        let reply = match wait {
+            Wait::Watched => self.conn.call_watched(Some(&self.session), method, params),
+            Wait::Within(bound) => self.conn.call(Some(&self.session), method, params, bound),
+        };
+        self.closed_wins(reply)
     }
 
     fn closed_wins<T>(&self, r: Result<T>) -> Result<T> {
@@ -331,7 +351,10 @@ impl Page {
         let left = || timeout.saturating_sub(start.elapsed());
         // Looked up right before this load, never cached: a cached process would blame a restart while the page sat
         // idle on this load (ADR 0030). A failed lookup is unknown.
-        let network = self.network_service_within(left()).ok().flatten();
+        let network = self
+            .network_service_within(Wait::Within(left()))
+            .ok()
+            .flatten();
         let since = self.conn.mark();
         let r = self.call("Page.navigate", json!({"url": url}))?;
         let Some(e) = r.get("errorText").and_then(Value::as_str) else {
@@ -352,7 +375,7 @@ impl Page {
             && newer.is_none()
             && r.get("isDownload").and_then(Value::as_bool) != Some(true);
         if unexplained {
-            let after = self.network_service_within(left());
+            let after = self.network_service_within(Wait::Within(left()));
             if let Some(note) = network_note(
                 network,
                 after,
@@ -384,11 +407,11 @@ impl Page {
 
     /// Evaluates a JavaScript expression in the page and returns its value.
     pub fn evaluate(&self, expression: &str) -> Result<Value> {
-        self.evaluate_within(expression, CALL)
+        self.evaluate_within(expression, Wait::Watched)
     }
 
-    /// [`Page::evaluate`], its answer waited for at most `wait`. A timeout names the script, not "a command".
-    fn evaluate_within(&self, expression: &str, wait: Duration) -> Result<Value> {
+    /// [`Page::evaluate`], its answer waited for as `wait` says. A timeout names the script, not "a command".
+    fn evaluate_within(&self, expression: &str, wait: Wait) -> Result<Value> {
         let r = self
             .call_within(
                 "Runtime.evaluate",
@@ -412,11 +435,10 @@ impl Page {
 
     /// The page's address and title, from the browser (no script in the page).
     pub fn info(&self) -> Result<Info> {
-        let r = self.closed_wins(self.conn.call(
+        let r = self.closed_wins(self.conn.call_watched(
             None,
             "Target.getTargetInfo",
             json!({"targetId": self.target}),
-            CALL,
         ))?;
         let g = |k: &str| {
             r.pointer(&format!("/targetInfo/{k}"))
@@ -445,11 +467,11 @@ impl Page {
 
     /// One observation of the page. `selector` is the element a caller waits for.
     pub fn snapshot(&self, selector: Option<&str>) -> Result<Snapshot> {
-        self.snapshot_within(selector, CALL)
+        self.snapshot_within(selector, Wait::Watched)
     }
 
-    /// [`Page::snapshot`], its answer waited for at most `wait`.
-    fn snapshot_within(&self, selector: Option<&str>, wait: Duration) -> Result<Snapshot> {
+    /// [`Page::snapshot`], its answer waited for as `wait` says.
+    fn snapshot_within(&self, selector: Option<&str>, wait: Wait) -> Result<Snapshot> {
         let sel = match selector {
             // JSON string literals are valid JavaScript string literals.
             Some(s) => format!(
@@ -502,8 +524,8 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
         let mut previous: Option<Readiness> = None;
         loop {
             // At least one look is made, so a spent time still waits [`LOOK_GRACE`] for its answer.
-            let left = end.remaining().map_or(CALL, |r| r.max(LOOK_GRACE));
-            let snap = match (self.snapshot_within(selector, left), previous) {
+            let left = end.remaining().map_or(LOOK_GRACE, |r| r.max(LOOK_GRACE));
+            let snap = match (self.snapshot_within(selector, Wait::Within(left)), previous) {
                 (Err(Error::Timeout(_)), Some(last)) => return Ok(Outcome::TimedOut(last)),
                 (Err(Error::Timeout(_)), None) => return Err(Error::Timeout(READINESS_UNANSWERED)),
                 (r, _) => r?,
@@ -540,7 +562,7 @@ text: document.body ? document.body.innerText.slice(0, {TEXT_EXCERPT}) : ''}})"
     }
 
     /// [`capture`](Self::capture) with the cap as a parameter, so a test can prove the refusal with a few bytes instead of
-    /// moving [`MAX_HTML`] through a debug build on a loaded machine (that took longer than [`CALL`] on a CI runner).
+    /// moving [`MAX_HTML`] through a debug build on a loaded machine (that took longer than the old fixed 10 s command deadline on a CI runner).
     pub(crate) fn capture_within(&self, max: usize) -> Result<(String, String)> {
         let v =
             self.evaluate("({html: document.documentElement.outerHTML, url: location.href})")?;

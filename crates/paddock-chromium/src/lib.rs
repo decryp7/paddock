@@ -51,6 +51,16 @@ pub enum Error {
     Protocol(String),
     /// The browser or the page is gone (closed by the user, crashed, ended by its time or memory limit).
     Closed,
+    /// The browser made no progress on a command for the stall window: no answer, no DevTools message, no CPU time and no
+    /// I/O of its process tree (or it only used CPU for the spin window). Never a slow browser that works (user decision 763).
+    Stalled {
+        /// The command it owed.
+        method: String,
+        /// How long nothing moved.
+        quiet: std::time::Duration,
+        /// CPU without messages or I/O (a loop), rather than nothing at all.
+        spinning: bool,
+    },
     /// Installing the pinned browser failed.
     Runtime(paddock_runtime::RuntimeError),
 }
@@ -66,6 +76,20 @@ impl std::fmt::Display for Error {
             Error::Connection(m) => write!(f, "the browser connection failed: {m}"),
             Error::Protocol(m) => write!(f, "the browser reported an error: {m}"),
             Error::Closed => f.write_str("the browser was closed"),
+            Error::Stalled {
+                method,
+                quiet,
+                spinning,
+            } => write!(
+                f,
+                "the browser {} for {} s while {method} was owed",
+                if *spinning {
+                    "only used CPU (no answer, no message, no I/O)"
+                } else {
+                    "made no progress (no answer, no message, no CPU, no I/O)"
+                },
+                quiet.as_secs()
+            ),
             Error::Runtime(e) => e.fmt(f),
         }
     }

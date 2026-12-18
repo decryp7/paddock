@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)
+- A command after the start (a page's commands, `Target.getTargets`, `Target.getTargetInfo`, a script, a snapshot) is no longer ended by a
+  fixed 10 s (`page.rs` CALL) or 5/10 s (`LATER_LIST`, `LATER_CALL`) deadline: `Connection::call_watched` waits while the browser makes
+  progress (an answer, any DevTools message, CPU time or I/O of its process tree) and ends with the new `Error::Stalled` after
+  `paddock_proc::STALL` without progress, or `SPIN` of CPU alone, on the browser's clock (`paddock_proc::hang`, decision 699). Waits a
+  caller bounds itself (navigation, readiness looks) keep their bound. Breaking (before v1): `LATER_LIST` and `LATER_CALL` are gone; match
+  `Error::Stalled`. Each wait logs its start and end (command id, method, outcome, time, messages), a note while it is long, and what
+  moved before a stall.
+
 ### `paddock-secrets`: one link rule on every OS
 - Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
   opened is read on every OS (its handle holds the whole earlier value).

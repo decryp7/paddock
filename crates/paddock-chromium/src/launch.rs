@@ -611,15 +611,10 @@ pub struct Chromium {
     cpu_sampler: Option<CpuSampler>,
     /// `LaunchOptions::max_lifetime`, for the message when it ended the browser during the start.
     max_lifetime: Duration,
-    /// Set once the first page is open: the start is over, and later commands have fixed deadlines again
-    /// ([`LATER_LIST`], [`LATER_CALL`]).
+    /// Set once the first page is open: the start is over, and later commands are waited for while the browser makes
+    /// progress ([`Connection::call_watched`], user decision 763).
     opened: AtomicBool,
 }
-
-/// After the start, how long `Target.getTargets` may take ([`Chromium::page_count`], a later [`Chromium::start_page`]).
-pub const LATER_LIST: Duration = Duration::from_secs(5);
-/// After the start, how long each command that opens a page may take ([`Chromium::new_page`]).
-pub const LATER_CALL: Duration = Duration::from_secs(10);
 
 impl Chromium {
     /// Starts `exe` and connects to it. The sandbox follows [`Sandbox::from_environment`].
@@ -701,21 +696,32 @@ impl Chromium {
             over_cap_at_start(opts, lock(&process).id()).map_or(Ok(conn), Err)
         });
         match started {
-            Ok(conn) => Ok(Chromium {
-                conn: Arc::new(conn),
-                process,
-                dir,
-                throwaway,
-                stop,
-                timed_out,
-                exe: exe.clone(),
-                clock: opts.clock.clone(),
-                close_answered: None,
-                patience: opts.patience,
-                cpu_sampler: opts.cpu_sampler.clone(),
-                max_lifetime: opts.max_lifetime,
-                opened: AtomicBool::new(false),
-            }),
+            Ok(conn) => {
+                // Every later command is waited for while this browser makes progress (user decision 763): its process
+                // tree (or the test's CPU sampler) and its DevTools messages, on the browser's clock.
+                let id = lock(&process).process();
+                let sampler = opts.cpu_sampler.clone();
+                conn.set_watch(crate::cdp::Watch {
+                    progress: Arc::new(move || browser_progress(id, sampler.as_ref())),
+                    clock: opts.clock.clone(),
+                    ..crate::cdp::Watch::default()
+                });
+                Ok(Chromium {
+                    conn: Arc::new(conn),
+                    process,
+                    dir,
+                    throwaway,
+                    stop,
+                    timed_out,
+                    exe: exe.clone(),
+                    clock: opts.clock.clone(),
+                    close_answered: None,
+                    patience: opts.patience,
+                    cpu_sampler: opts.cpu_sampler.clone(),
+                    max_lifetime: opts.max_lifetime,
+                    opened: AtomicBool::new(false),
+                })
+            }
             Err(e) => {
                 stop.cancel();
                 lock(&process).kill();
@@ -774,7 +780,7 @@ impl Chromium {
     }
 
     /// Opens another page (tab) to drive, beside the ones the browser has. As the browser's first page, its answers are
-    /// waited for while it is alive and working ([`crate::answer`]); later, each within [`LATER_CALL`].
+    /// waited for while it is alive and working ([`crate::answer`]); later, while it makes progress ([`Connection::call_watched`]).
     pub fn new_page(&self) -> Result<Page> {
         let page = Page::attach(
             self.conn.clone(),
@@ -845,9 +851,9 @@ impl Chromium {
 
     /// Sends `method` and waits for its answer. Until the first page is open (the start), while the browser is alive and
     /// working (ADR 0071): judged on its process, its DevTools connection and its CPU time with the launch's patience,
-    /// never a fixed deadline; the time limit ([`LaunchOptions::max_lifetime`]) is the overall bound. After the start,
-    /// within [`LATER_LIST`] or [`LATER_CALL`], so a command later in a long-lived browser's life cannot wait for its
-    /// whole time limit. `phase` names the step in the log.
+    /// never a fixed deadline; the time limit ([`LaunchOptions::max_lifetime`]) is the overall bound. After the start, while
+    /// it makes progress ([`Connection::call_watched`]): a browser that stopped working for the stall window ends the wait,
+    /// a slow one that works does not (user decision 763). `phase` names the step in the log.
     fn ask(
         &self,
         session: Option<&str>,
@@ -856,12 +862,7 @@ impl Chromium {
         phase: &str,
     ) -> Result<Value> {
         if self.opened.load(Ordering::Acquire) {
-            let bound = if method == "Target.getTargets" {
-                LATER_LIST
-            } else {
-                LATER_CALL
-            };
-            return self.call_within(session, method, params, bound);
+            return self.call_watched(session, method, params);
         }
         let pending = self.conn.send(session, method, params)?;
         let mut life = BrowserLife {
@@ -875,33 +876,17 @@ impl Chromium {
         crate::answer::await_answer(&pending, method, phase, &mut life, self.patience)
     }
 
-    /// Sends `method` and waits for its answer up to `bound` on the browser's clock ([`LaunchOptions::clock`], so a test
-    /// runs the bound out without waiting). A browser ended by one of its limits meanwhile is named in the log.
-    fn call_within(
-        &self,
-        session: Option<&str>,
-        method: &str,
-        params: Value,
-        bound: Duration,
-    ) -> Result<Value> {
-        let pending = self.conn.send(session, method, params)?;
-        let end = Deadline::after(self.clock.clone(), bound);
-        loop {
-            // pace: a slice of the wait for the reply, which ends at once when it comes; the browser's clock bounds it
-            if let Some(reply) = pending.wait(POLL) {
-                if matches!(reply, Err(Error::Closed)) && self.timed_out.load(Ordering::Acquire) {
-                    log::warn!(
-                        "The browser was ended by its time limit ({} s) while {method} was owed",
-                        self.max_lifetime.as_secs()
-                    );
-                }
-                return reply;
-            }
-            if end.passed() {
-                log::warn!("The browser did not answer {method} within {bound:?} after its start");
-                return Err(Error::Timeout("a command"));
-            }
+    /// Sends `method` and waits for its answer while the browser makes progress ([`Connection::call_watched`]). A browser
+    /// ended by one of its limits meanwhile is named in the log.
+    fn call_watched(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value> {
+        let reply = self.conn.call_watched(session, method, params);
+        if matches!(reply, Err(Error::Closed)) && self.timed_out.load(Ordering::Acquire) {
+            log::warn!(
+                "The browser was ended by its time limit ({} s) while {method} was owed",
+                self.max_lifetime.as_secs()
+            );
         }
+        reply
     }
 
     fn pages(&self) -> Result<Vec<Value>> {
@@ -1129,6 +1114,22 @@ fn process_liveness(process: &Mutex<Supervised>, dir: &Path) -> Liveness {
 }
 
 /// The CPU time of the tree at `id`, from the caller's sampler or the OS.
+/// The browser tree's progress for a watched command ([`crate::cdp::Watch`]): its CPU time and I/O from the OS, or the
+/// test's CPU sampler (CPU only). `None`: not measured this time (never idle).
+fn browser_progress(
+    id: Option<ProcessId>,
+    cpu: Option<&CpuSampler>,
+) -> Option<paddock_proc::Progress> {
+    let id = id?;
+    match cpu {
+        Some(sample) => sample(id).map(|d| paddock_proc::Progress {
+            cpu_micros: u64::try_from(d.as_micros()).unwrap_or(u64::MAX),
+            io_bytes: 0,
+        }),
+        None => paddock_proc::tree_progress(id),
+    }
+}
+
 fn sample_cpu(id: Option<ProcessId>, cpu: Option<&CpuSampler>) -> Option<Duration> {
     let id = id?;
     match cpu {
