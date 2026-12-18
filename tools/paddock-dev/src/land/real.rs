@@ -7,7 +7,7 @@
 //! integrator starts `./dev land` from a checkout of main). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Faults, Gates, Held, Ports, Rule54};
+use super::{CiState, Faults, Gates, Held, Merge, Ports, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -319,7 +319,7 @@ impl Ports for Real {
         Ok(())
     }
 
-    fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String> {
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
         use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
@@ -369,20 +369,28 @@ impl Ports for Real {
         );
         let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
         match merged {
-            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(head),
+            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
             Merged::Refused(ran) => {
                 let conflicted = self
                     .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
                     .unwrap_or_default();
-                // The merge is undone, so the worktree is left as it was (a stop touches nothing more).
-                if let Err(e) = self.git_ok("merge-abort", &wt, &["merge", "--abort"]) {
-                    eprintln!("::warning::land: `git merge --abort` in {} failed: {e}", wt.display());
+                // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
+                // the next landing uses this worktree again only when it is clean.
+                let aborted = self.git_ok("merge-abort", &wt, &["merge", "--abort"]);
+                let left = left_clean(self, &wt);
+                match (conflicted.is_empty(), aborted, left) {
+                    (_, Err(e), _) => Err(format!(
+                        "git merge refused ({}) and `git merge --abort` failed: {e}; the landing worktree {} needs a look",
+                        ran.err.trim(),
+                        wt.display()
+                    )),
+                    (_, Ok(_), Err(e)) => Err(format!(
+                        "the merge was aborted but the landing worktree {} is not clean: {e}",
+                        wt.display()
+                    )),
+                    (true, Ok(_), Ok(())) => Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display())),
+                    (false, Ok(_), Ok(())) => Ok(Merge::Conflict(conflicted.lines().collect::<Vec<_>>().join(", "))),
                 }
-                Err(if conflicted.is_empty() {
-                    format!("git merge refused: {} (log {})", ran.err.trim(), log.display())
-                } else {
-                    format!("conflict in: {}", conflicted.lines().collect::<Vec<_>>().join(", "))
-                })
             }
         }
     }
@@ -742,6 +750,23 @@ impl Ports for Real {
     }
 }
 
+/// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
+fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
+    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], GIT_MAX)?;
+    if ran.code == Some(0) {
+        return Err("a merge is still in progress (MERGE_HEAD is there)".into());
+    }
+    let status = r.git_ok("status-after-abort", wt, &["status", "--porcelain", "--untracked-files=no"])?;
+    if status.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "uncommitted changes: {}",
+            status.lines().take(5).collect::<Vec<_>>().join("; ")
+        ))
+    }
+}
+
 /// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
 pub const KEEP_RUNS: usize = 20;
 
@@ -826,7 +851,9 @@ mod tests {
         git_in(dir, &["checkout", "-q", "--detach", "fix/x"]);
         let branch_tip = git_in(dir, &["rev-parse", "HEAD"]);
         let mut p = ports_at(dir, logs.path());
-        let head = p.merge_main("fix/x", &main).unwrap();
+        let Merge::Made(head) = p.merge_main("fix/x", &main).unwrap() else {
+            panic!("no merge commit")
+        };
         assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(
             git_in(dir, &["rev-parse", &format!("{head}^1")]),
@@ -840,8 +867,16 @@ mod tests {
         // The conflict: fix/y changed a.txt the other way.
         git_in(dir, &["checkout", "-q", "--detach", "fix/y"]);
         let before = git_in(dir, &["rev-parse", "HEAD"]);
-        let err = p.merge_main("fix/y", &main).unwrap_err();
-        assert!(err.contains("conflict in: a.txt"), "{err}");
+        let got = p.merge_main("fix/y", &main).unwrap();
+        assert_eq!(got, Merge::Conflict("a.txt".into()));
+        assert!(
+            crate::git_env::git()
+                .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+                .current_dir(dir)
+                .output()
+                .is_ok_and(|o| !o.status.success()),
+            "no merge in progress"
+        );
         assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), before, "nothing was committed");
         assert_eq!(
             git_in(dir, &["status", "--porcelain", "--untracked-files=no"]),

@@ -190,6 +190,15 @@ pub enum Rule54 {
     NotMeasured(String),
 }
 
+/// What the merge of main into a branch made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merge {
+    /// The merge commit (the new head).
+    Made(String),
+    /// Main conflicts with the branch in these files; the merge was undone and the landing worktree is clean, with no merge in progress.
+    Conflict(String),
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -200,8 +209,9 @@ pub trait Ports {
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
-    /// Merges `main` into the landing worktree (a merge commit); the new head. `Err` on a conflict, with the paths.
-    fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String>;
+    /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
+    /// could not run or the worktree could not be left clean.
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// The push check of `head` with main's tool binary. `Err` with the failed row.
@@ -274,6 +284,17 @@ pub enum Ended {
         /// The next step for a person.
         next: String,
     },
+    /// The branch conflicts with main (user decision 772 b): only it is skipped, the landing worktree is left clean, and the queue goes on.
+    Skipped {
+        /// The branch.
+        branch: String,
+        /// The step.
+        step: Step,
+        /// The cause, as seen.
+        why: String,
+        /// The next step for a person.
+        next: String,
+    },
     /// The branch's head is already in main (it landed earlier): nothing to do, and the queue goes on.
     AlreadyLanded {
         /// The branch.
@@ -299,6 +320,8 @@ pub enum StopKind {
     Refused,
     /// Nothing could be measured.
     NotMeasured,
+    /// Only this branch is set aside (a conflict with main, user decision 772 b): the queue goes on.
+    Skipped,
 }
 
 impl StopKind {
@@ -308,6 +331,7 @@ impl StopKind {
             StopKind::Red => "red",
             StopKind::Refused => "refused",
             StopKind::NotMeasured => "not measured",
+            StopKind::Skipped => "skipped",
         }
     }
 }
@@ -343,6 +367,7 @@ fn traced<T>(ev: &mut Events, step: Step, branch: &str, what: &str, f: impl FnOn
         Err(s) => {
             let outcome = match s.kind {
                 StopKind::NotMeasured => Outcome::NotMeasured,
+                StopKind::Skipped => Outcome::Skipped,
                 StopKind::Red | StopKind::Refused => Outcome::Failed,
             };
             ev.end(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next));
@@ -351,8 +376,9 @@ fn traced<T>(ev: &mut Events, step: Step, branch: &str, what: &str, f: impl FnOn
     }
 }
 
-/// Lands `branches` one by one, in the given order, each merging the newest main; the first branch that stops ends the queue, and the
-/// branches after it are not touched (they are reported as not started).
+/// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
+/// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
+/// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
     let mut out = Vec::new();
     ev.note(&format!(
@@ -368,6 +394,9 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
             land_one(ports, ev, branch)
         };
         let stopped = matches!(ended, Ended::Stopped { .. });
+        if let Ended::Skipped { why, .. } = &ended {
+            ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));
+        }
         out.push(ended);
         if stopped {
             let rest: Vec<&str> = branches[i + 1..].iter().map(String::as_str).collect();
@@ -384,6 +413,12 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
 pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
     match land_inner(ports, ev, branch) {
         Ok(done) => done,
+        Err(s) if s.kind == StopKind::Skipped => Ended::Skipped {
+            branch: branch.to_string(),
+            step: s.step,
+            why: s.why,
+            next: s.next,
+        },
         Err(s) => Ended::Stopped {
             branch: branch.to_string(),
             step: s.step,
@@ -580,18 +615,22 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         Step::MergeMain,
         branch,
         &format!("merge origin/main {} into {branch}", short(main)),
-        || {
-            ports
-                .merge_main(branch, main)
-                .map(|h| (h.clone(), format!("merge commit {}", short(&h))))
-                .map_err(|e| {
-                    stop(
-                        Step::MergeMain,
-                        StopKind::Red,
-                        e,
-                        "the merge conflicts: the branch's author merges origin/main and pushes; nothing was pushed",
-                    )
-                })
+        || match ports.merge_main(branch, main) {
+            Ok(Merge::Made(h)) => Ok((h.clone(), format!("merge commit {}", short(&h)))),
+            Ok(Merge::Conflict(files)) => Err(stop(
+                Step::MergeMain,
+                StopKind::Skipped,
+                format!("main {} conflicts with it in: {files}", short(main)),
+                format!(
+                    "merge origin/main in its own worktree, resolve the conflict, run its gates, push it, then name {branch} to `./dev land` again; the landing worktree was left clean and nothing was pushed"
+                ),
+            )),
+            Err(e) => Err(stop(
+                Step::MergeMain,
+                StopKind::Red,
+                e,
+                "the merge could not be made: read the step log; nothing was pushed",
+            )),
         },
     )?;
     traced(

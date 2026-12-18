@@ -21,6 +21,8 @@ pub enum Outcome {
     Failed,
     /// Nothing was measured.
     NotMeasured,
+    /// Set aside, and the queue goes on (a conflict with main).
+    Skipped,
 }
 
 impl Outcome {
@@ -29,6 +31,7 @@ impl Outcome {
             Outcome::Ok => "ok",
             Outcome::Failed => "failed",
             Outcome::NotMeasured => "not measured",
+            Outcome::Skipped => "skipped",
         }
     }
 }
@@ -170,7 +173,7 @@ impl Events {
         ));
         let level = match outcome {
             Outcome::Ok => None,
-            Outcome::NotMeasured => Some("Warning"),
+            Outcome::NotMeasured | Outcome::Skipped => Some("Warning"),
             Outcome::Failed => Some("Error"),
         };
         self.write(

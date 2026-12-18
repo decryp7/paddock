@@ -18,7 +18,7 @@ struct Fake {
     heads: VecDeque<String>,
     /// The (head, main) pairs where the head holds main.
     holds: Vec<(String, String)>,
-    merge: Result<String, String>,
+    merge: Result<Merge, String>,
     merge_check: Result<(), String>,
     push_check: Result<(), String>,
     ci: VecDeque<CiState>,
@@ -46,7 +46,7 @@ impl Default for Fake {
                 (MERGED.into(), MAIN.into()),
                 (MERGED.into(), MAIN2.into()),
             ],
-            merge: Ok(MERGED.into()),
+            merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
             push_check: Ok(()),
             ci: VecDeque::from([CiState::Green { run: 7 }]),
@@ -88,7 +88,7 @@ impl Ports for Fake {
         self.calls.push(format!("prepare {branch} {}", &head[..1]));
         Ok(())
     }
-    fn merge_main(&mut self, _: &str, main: &str) -> Result<String, String> {
+    fn merge_main(&mut self, _: &str, main: &str) -> Result<Merge, String> {
         self.calls.push(format!("merge {}", &main[..1]));
         self.merge.clone()
     }
@@ -394,7 +394,7 @@ fn a_conflict_a_merge_finding_or_a_red_push_check_stops_before_anything_is_pushe
     let cases: [(Fake, Step); 3] = [
         (
             Fake {
-                merge: Err("conflict: a.rs".into()),
+                merge: Err("git merge refused: not something we can merge".into()),
                 ..lacks()
             },
             Step::MergeMain,
@@ -610,4 +610,48 @@ fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
     assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
+}
+
+/// User decision 772 b (land-20261218142507-50339: fix/one-held-lock conflicted with main in two files and the six branches after it were
+/// never started): a conflict with main skips only that branch, with its next step, and the queue goes on; a red still stops everything.
+#[test]
+fn a_conflict_with_main_skips_only_that_branch_and_the_queue_goes_on() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        merge: Ok(Merge::Conflict("crates/paddock-env/src/lib.rs".into())),
+        ..Fake::default()
+    };
+    // The second branch already holds main, so it needs no merge.
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert_eq!(out.len(), 2, "{out:?}");
+    match &out[0] {
+        Ended::Skipped { branch, why, next, .. } => {
+            assert_eq!(branch, "a");
+            assert!(why.contains("crates/paddock-env/src/lib.rs"), "{why}");
+            assert!(next.contains("merge origin/main in its own worktree"), "{next}");
+        }
+        e => panic!("not skipped: {e:?}"),
+    }
+    assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "b"), "{out:?}");
+    assert!(
+        !f.calls.iter().any(|c| c == "merge-check" || c.starts_with("push-branch a")),
+        "nothing more for the skipped branch: {:?}",
+        f.calls
+    );
+    let skip_end = ev
+        .lines()
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["Event"] == "end" && v["Step"] == "merge-main")
+        .unwrap();
+    assert_eq!(skip_end["Outcome"], "skipped", "{skip_end}");
+    // Control: a red stops the queue (the second branch is not started).
+    let mut f = Fake {
+        held: Held::Refused("red".into()),
+        ..Fake::default()
+    };
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert_eq!(out.len(), 1);
 }
