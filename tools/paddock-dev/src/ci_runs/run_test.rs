@@ -44,6 +44,9 @@ pub const INPUTS: [&str; 4] = ["os", "workspace", "filter", "stress"];
 /// The artifact the workflow uploads: the nextest log and the JUnit report of the run.
 pub const ARTIFACT: &str = "run-test-results";
 
+/// How often the run is looked at while it runs: a poll interval, not a time limit (the one limit is --max).
+pub const POLL: Duration = Duration::from_secs(15);
+
 /// The most iterations one run takes: a bound on a typed number, not a speed limit (the job's own timeout is the backstop).
 pub const MAX_STRESS: u32 = 1000;
 
@@ -707,7 +710,7 @@ pub fn command(a: &RunTestArgs) -> Result<paddock_cli::Report, paddock_cli::CliE
         &mut probe,
         &mut super::dispatch::system_clock(),
         within,
-        Duration::from_secs(15),
+        POLL,
         &mut std::io::stderr(),
     ) {
         crate::wait::Outcome::Done { .. } | crate::wait::Outcome::Failed { .. } => {}
