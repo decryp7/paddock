@@ -1,3 +1,4 @@
+// ci-runs-reader: tests of the breaking-commit walk of ci triage over recorded runs
 use super::*;
 use crate::ci_runs::client::Client;
 use crate::ci_runs::testutil::Fake;
