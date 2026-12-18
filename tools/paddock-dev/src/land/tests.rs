@@ -30,6 +30,8 @@ struct Fake {
     only_main: bool,
     /// What each look at the quiet window says (`Some`: inside it, why).
     window: VecDeque<Result<Option<String>, String>>,
+    /// The tools the steps ran since the last look (as the real ports name them).
+    tools: Vec<String>,
     /// Whether each failed-only round ended green.
     round_green: VecDeque<bool>,
     gates: Gates,
@@ -59,6 +61,7 @@ impl Default for Fake {
             round_due: None,
             only_main: false,
             window: VecDeque::from([Ok(None)]),
+            tools: Vec::new(),
             round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
@@ -104,6 +107,8 @@ impl Ports for Fake {
     }
     fn push_check(&mut self, _: &str) -> Result<(), String> {
         self.calls.push("push-check".into());
+        self.tools.push("main's tool m1".into());
+        self.tools.push("the merged tree's tool t1".into());
         self.push_check.clone()
     }
     fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String> {
@@ -152,14 +157,17 @@ impl Ports for Fake {
     }
     fn rule54_gates(&mut self, _: &str, _: &str, run: u64) -> Result<Gates, String> {
         self.calls.push(format!("gates {run}"));
+        self.tools.push("the merged tree's tool t1".into());
         Ok(self.gates)
     }
     fn rule54(&mut self, _: &str, _: &str, gates: Gates) -> Rule54 {
         self.calls.push(format!("rule54 {gates:?}"));
+        self.tools.push("the merged tree's tool t1".into());
         self.rule54.clone()
     }
     fn landing_held(&mut self, head: &str) -> Held {
         self.calls.push(format!("landing-held {}", &head[..1]));
+        self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
@@ -181,6 +189,9 @@ impl Ports for Fake {
     }
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
         Ok(vec![format!("refs/heads/{branch}")])
+    }
+    fn take_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools)
     }
 }
 
@@ -790,4 +801,41 @@ fn the_quiet_window_setting_parses_wraps_midnight_and_holds_the_nightly() {
     let (minute, hour): (u32, u32) = (f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap());
     let default = parse_window(DEFAULT_QUIET_WINDOW_UTC).unwrap();
     assert!(window_refusal(default, hour * 60 + minute).is_some(), "cron {cron:?}");
+}
+
+/// Decision 766 a: each step's end event names the tool binaries it ran, with whose they are and their hash, so a log shows which tool
+/// judged which step (land-20261218135240-79296 stopped on a register key main's tool did not know, and its log could not say so).
+#[test]
+fn each_step_names_the_tools_it_ran_in_its_end_event() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let (mut ev, console) = events();
+    assert!(matches!(land_one(&mut f, &mut ev, "fix/x"), Ended::Landed { .. }));
+    let ends: Vec<serde_json::Value> = ev
+        .lines()
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["Event"] == "end")
+        .collect();
+    let tools_of = |step: &str| -> Vec<String> {
+        ends.iter().find(|v| v["Step"] == step).unwrap_or_else(|| panic!("no {step} end"))["Tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(tools_of("push-check"), ["main's tool m1", "the merged tree's tool t1"]);
+    for step in ["rule54-gates", "rule54", "landing-held"] {
+        assert_eq!(tools_of(step), ["the merged tree's tool t1"], "{step}");
+    }
+    assert!(tools_of("merge-main").is_empty(), "a step that ran no tool names none");
+    assert!(
+        console.borrow().iter().any(|l| l.contains("[with main's tool m1")),
+        "{:?}",
+        console.borrow()
+    );
 }

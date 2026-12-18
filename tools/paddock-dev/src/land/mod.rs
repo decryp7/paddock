@@ -5,7 +5,8 @@
 //!
 //! 1. Fetch (bounded, prompts off) and read `origin/main` and `origin/<branch>`.
 //! 2. When the branch lacks main: merge it in a landing worktree of its own (a merge commit), run the merge check against both parents
-//!    and the push check with MAIN's tool binary (never the branch's own `./dev`), and push the branch (a fast-forward of it).
+//!    and the push check with MAIN's tool binary (never the branch's own `./dev`; its self-check rows with the merged tree's own tool,
+//!    decision 766 a), and push the branch (a fast-forward of it). A conflict skips only this branch (decision 772 b).
 //! 3. Reuse the landing verdict of the exact head when it is green; wait on a run of the head that is still going; otherwise dispatch ONE
 //!    full `ci.yml` run and wait on it (one bounded wait). A red run whose failed jobs are all infrastructure faults
 //!    ([`crate::ci_runs::infra`], the one classifier) has its failed jobs rerun once; any other red stops the landing with its job, first
@@ -312,6 +313,9 @@ pub trait Ports {
     fn clean(&mut self, branch: &str) -> Result<String, String>;
     /// The remote refs `branch` left (the branch, its trial and throwaway refs).
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String>;
+    /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
+    /// decision 766 a), for the step's end event; the list is emptied.
+    fn take_tools(&mut self) -> Vec<String>;
 }
 
 /// How one branch ended.
@@ -421,11 +425,25 @@ fn short(sha: &str) -> &str {
 }
 
 /// Runs `f` as `step`: a start event, then an end event with the outcome and the detail `f` returns (`Ok`) or the stop (`Err`).
-fn traced<T>(ev: &mut Events, step: Step, branch: &str, what: &str, f: impl FnOnce() -> Result<(T, String), Stop>) -> Result<T, Stop> {
+fn traced<T>(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    step: Step,
+    branch: &str,
+    what: &str,
+    f: impl FnOnce(&mut dyn Ports) -> Result<(T, String), Stop>,
+) -> Result<T, Stop> {
+    // A tool a step outside this helper started (the fix items, the clean-up) is logged on its own, never charged to this step.
+    let earlier = ports.take_tools();
+    if !earlier.is_empty() {
+        ev.note(&format!("tools used before {step}: {}", earlier.join("; ")));
+    }
     let span = ev.start(step, branch, what);
-    match f() {
+    let r = f(ports);
+    let tools = ports.take_tools();
+    match r {
         Ok((v, detail)) => {
-            ev.end(span, Outcome::Ok, &detail);
+            ev.end_with_tools(span, Outcome::Ok, &detail, &tools);
             Ok(v)
         }
         Err(s) => {
@@ -434,7 +452,7 @@ fn traced<T>(ev: &mut Events, step: Step, branch: &str, what: &str, f: impl FnOn
                 StopKind::Skipped | StopKind::Held => Outcome::Skipped,
                 StopKind::Red | StopKind::Refused => Outcome::Failed,
             };
-            ev.end(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next));
+            ev.end_with_tools(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next), &tools);
             Err(s)
         }
     }
@@ -456,8 +474,13 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
             plan_one(ports, ev, branch, i)
         } else {
             // Between branches, never in the middle of one: inside the quiet window the queue stops here.
-            match traced(ev, Step::QuietWindow, branch, "is it inside the quiet window?", || {
-                match ports.quiet_window() {
+            match traced(
+                ports,
+                ev,
+                Step::QuietWindow,
+                branch,
+                "is it inside the quiet window?",
+                |p| match p.quiet_window() {
                     Ok(None) => Ok(((), "outside: the branch may start".into())),
                     Ok(Some(why)) => Err(stop(
                         Step::QuietWindow,
@@ -476,8 +499,8 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
                             "fix `git config {QUIET_WINDOW_KEY}` (HH:MM-HH:MM in UTC) or unset it for the default {DEFAULT_QUIET_WINDOW_UTC}"
                         ),
                     )),
-                }
-            }) {
+                },
+            ) {
                 Ok(()) => land_one(ports, ev, branch),
                 Err(s) => Ended::Stopped {
                     branch: branch.clone(),
@@ -538,20 +561,20 @@ fn not_measured(step: Step) -> impl Fn(String) -> Stop {
 fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<Ended, Stop> {
     let mut merged_any = false;
     for round in 1..=MAX_ROUNDS {
-        let main = traced(ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", || {
-            ports
-                .fetch()
+        let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
+            p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
                 .map_err(not_measured(Step::Fetch))
         })?;
         let (head, holds) = traced(
+            ports,
             ev,
             Step::Head,
             branch,
             &format!("origin/{branch} and whether it holds main"),
-            || {
-                let head = ports.head(branch).map_err(not_measured(Step::Head))?;
-                let holds = ports.holds(&head, &main).map_err(not_measured(Step::Head))?;
+            |p| {
+                let head = p.head(branch).map_err(not_measured(Step::Head))?;
+                let holds = p.holds(&head, &main).map_err(not_measured(Step::Head))?;
                 let detail = format!(
                     "head {} {} main {}",
                     short(&head),
@@ -572,9 +595,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
                 sha: head,
             });
         }
-        traced(ev, Step::Prepare, branch, "the landing worktree at the head", || {
-            ports
-                .prepare(branch, &head)
+        traced(ports, ev, Step::Prepare, branch, "the landing worktree at the head", |p| {
+            p.prepare(branch, &head)
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
@@ -583,11 +605,12 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
         let run = counting_run(ports, ev, branch, &head)?;
         rule54(ports, ev, branch, &head, run)?;
         traced(
+            ports,
             ev,
             Step::LandingHeld,
             branch,
             &format!("ci landing-held --sha {head}"),
-            || match ports.landing_held(&head) {
+            |p| match p.landing_held(&head) {
                 Held::Landable => Ok(((), "landable".into())),
                 Held::Refused(why) => Err(stop(
                     Step::LandingHeld,
@@ -604,9 +627,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             },
         )?;
         // Main again, right before the push: a main that moved while this branch was tested is merged and tested again.
-        let now = traced(ev, Step::Fetch, branch, "main again before the push", || {
-            ports
-                .fetch()
+        let now = traced(ports, ev, Step::Fetch, branch, "main again before the push", |p| {
+            p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
                 .map_err(not_measured(Step::Fetch))
         })?;
@@ -622,12 +644,13 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             }
         }
         traced(
+            ports,
             ev,
             Step::PushMain,
             branch,
             &format!("push {} to main (fast-forward)", short(&head)),
-            || {
-                ports.push_main(&head, &now).map(|()| ((), String::new())).map_err(|e| {
+            |p| {
+                p.push_main(&head, &now).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushMain,
                     StopKind::Refused,
@@ -637,8 +660,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             })
             },
         )?;
-        traced(ev, Step::Confirm, branch, "git ls-remote origin refs/heads/main", || {
-            let remote = ports.remote_main().map_err(not_measured(Step::Confirm))?;
+        traced(ports, ev, Step::Confirm, branch, "git ls-remote origin refs/heads/main", |p| {
+            let remote = p.remote_main().map_err(not_measured(Step::Confirm))?;
             if remote == head {
                 Ok(((), format!("main is {}", short(&head))))
             } else {
@@ -706,11 +729,12 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
     let head = traced(
+        ports,
         ev,
         Step::MergeMain,
         branch,
         &format!("merge origin/main {} into {branch}", short(main)),
-        || match ports.merge_main(branch, main) {
+        |p| match p.merge_main(branch, main) {
             Ok(Merge::Made(h)) => Ok((h.clone(), format!("merge commit {}", short(&h)))),
             Ok(Merge::Conflict(files)) => Err(stop(
                 Step::MergeMain,
@@ -729,12 +753,13 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         },
     )?;
     traced(
+        ports,
         ev,
         Step::MergeCheck,
         branch,
         &format!("merge check {} against both parents", short(&head)),
-        || {
-            ports.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
+        |p| {
+            p.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
                 stop(
                     Step::MergeCheck,
                     StopKind::Red,
@@ -745,12 +770,13 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         },
     )?;
     traced(
+        ports,
         ev,
         Step::PushCheck,
         branch,
         &format!("push check of {} with main's tool", short(&head)),
-        || {
-            ports.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
+        |p| {
+            p.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
                 stop(
                     Step::PushCheck,
                     StopKind::Red,
@@ -761,12 +787,13 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         },
     )?;
     traced(
+        ports,
         ev,
         Step::PushBranch,
         branch,
         &format!("push {} to {branch} (fast-forward)", short(&head)),
-        || {
-            ports.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
+        |p| {
+            p.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushBranch,
                     StopKind::Refused,
@@ -786,12 +813,13 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
     let mut waited: Vec<u64> = Vec::new();
     for _ in 0..MAX_CI_LOOKS {
         let state = traced(
+            ports,
             ev,
             Step::Verdict,
             branch,
             &format!("the landing verdict of {}", short(head)),
-            || {
-                let s = ports.ci_state(head);
+            |p| {
+                let s = p.ci_state(head);
                 let detail = format!("{s:?}");
                 Ok((s, detail))
             },
@@ -833,12 +861,18 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     "no counting run of {} ({why}): dispatching one full ci.yml run",
                     short(head)
                 ));
-                let run = traced(ev, Step::Dispatch, branch, &format!("ci dispatch ci.yml --ref {branch}"), || {
-                    ports
-                        .dispatch(branch, head)
-                        .map(|r| (r, format!("run {r}")))
-                        .map_err(not_measured(Step::Dispatch))
-                })?;
+                let run = traced(
+                    ports,
+                    ev,
+                    Step::Dispatch,
+                    branch,
+                    &format!("ci dispatch ci.yml --ref {branch}"),
+                    |p| {
+                        p.dispatch(branch, head)
+                            .map(|r| (r, format!("run {r}")))
+                            .map_err(not_measured(Step::Dispatch))
+                    },
+                )?;
                 dispatched = Some(run);
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
@@ -849,9 +883,14 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         "run {run} is red only on infrastructure faults ({}): rerunning its failed jobs once",
                         seen.join("; ")
                     ));
-                    traced(ev, Step::Rerun, branch, &format!("rerun the failed jobs of run {run}"), || {
-                        ports.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun))
-                    })?;
+                    traced(
+                        ports,
+                        ev,
+                        Step::Rerun,
+                        branch,
+                        &format!("rerun the failed jobs of run {run}"),
+                        |p| p.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                    )?;
                     reran = true;
                     wait(ports, ev, branch, run)?;
                     waited.push(run);
@@ -908,13 +947,13 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
 /// own changed, so the full run goes at once (ER-10's failed-first is for a fix).
 fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     let due = traced(
+        ports,
         ev,
         Step::Round,
         branch,
         "is a failed-only round due (the last full run red)?",
-        || {
-            ports
-                .failed_first(branch, head)
+        |p| {
+            p.failed_first(branch, head)
                 .map(|d| {
                     let detail = d.as_ref().map_or("no: the last full run is green, or there is none".into(), |r| {
                         format!("yes: run {} is red (the full red run tested {})", r.run, short(&r.head))
@@ -926,13 +965,13 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
     )?;
     let Some(due) = due else { return Ok(()) };
     let only_main = traced(
+        ports,
         ev,
         Step::Round,
         branch,
         &format!("does {} differ from {} only by merges of main?", short(head), short(&due.head)),
-        || {
-            ports
-                .only_main_merges(&due.head, head)
+        |p| {
+            p.only_main_merges(&due.head, head)
                 .map(|b| {
                     (
                         b,
@@ -958,13 +997,13 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
     let red = due.run;
     window_note(ports, ev, branch);
     let round = traced(
+        ports,
         ev,
         Step::Round,
         branch,
         &format!("ci dispatch ci.yml --ref {branch} --input since_run={red}"),
-        || {
-            ports
-                .dispatch_round(branch, head, red)
+        |p| {
+            p.dispatch_round(branch, head, red)
                 .map(|r| (r, format!("round {r}")))
                 .map_err(not_measured(Step::Round))
         },
@@ -982,9 +1021,14 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                     "round {round} is red only on infrastructure faults ({}): rerunning once",
                     seen.join("; ")
                 ));
-                traced(ev, Step::Rerun, branch, &format!("rerun the failed jobs of round {round}"), || {
-                    ports.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun))
-                })?;
+                traced(
+                    ports,
+                    ev,
+                    Step::Rerun,
+                    branch,
+                    &format!("rerun the failed jobs of round {round}"),
+                    |p| p.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                )?;
                 reran = true;
             }
             Faults::Infra(seen) => {
@@ -1032,9 +1076,8 @@ fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
 }
 
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
-    traced(ev, Step::Wait, branch, &format!("wait --ci-run {run}"), || {
-        ports
-            .wait(run)
+    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run)
             .map(|()| ((), format!("run {run} ended")))
             .map_err(not_measured(Step::Wait))
     })
@@ -1043,23 +1086,24 @@ fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Resul
 /// Step 4: rule 54 once, with its gates decided first.
 fn rule54(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run: u64) -> Result<(), Stop> {
     let gates = traced(
+        ports,
         ev,
         Step::Rule54Gates,
         branch,
         &format!("rule 54's gates from what run {run} tested"),
-        || {
-            ports
-                .rule54_gates(branch, head, run)
+        |p| {
+            p.rule54_gates(branch, head, run)
                 .map(|g| (g, format!("{g:?}")))
                 .map_err(not_measured(Step::Rule54Gates))
         },
     )?;
     traced(
+        ports,
         ev,
         Step::Rule54,
         branch,
         &format!("ci rule54 --train {branch} (gates {gates:?})"),
-        || match ports.rule54(branch, head, gates) {
+        |p| match p.rule54(branch, head, gates) {
             Rule54::Held(lines) => Ok(((), lines)),
             Rule54::Red(lines) => Err(stop(
                 Step::Rule54,

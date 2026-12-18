@@ -192,6 +192,9 @@ pub struct Facts {
     /// This program, for the checks `./dev` runs itself ([`crate::tool_cache::self_exe`]), or why it cannot be started again (a test
     /// program is never started as paddock-dev: its harness would run its tests again).
     pub dev_exe: Result<String, String>,
+    /// The checked tree's own tool (`--tree-tool`, decision 766 a): the self-check rows ([`crate::gate_rows::runs_with_tree_tool`]) run
+    /// with it instead of [`Facts::dev_exe`]. `None`: every row runs with this program.
+    pub tree_exe: Option<String>,
     /// The run is the member gate of `./dev merge check --gates` (`--member-gate`): the repository-wide audits run too.
     pub member_gate: bool,
     /// A kept build folder per workspace (`<it>/<workspace>`), used when the caller sets no `CARGO_TARGET_DIR`: the throw-away
@@ -306,6 +309,12 @@ fn slot_child(facts: &Facts, mut g: Gate) -> Gate {
 /// `g` run by this program ([`Facts::dev_exe`]), or not measured when it cannot be started again: never a guessed `./dev`, never
 /// a test program (whose harness would take the arguments as test filters and run its tests again).
 fn dev_run(facts: &Facts, g: Gate) -> Planned {
+    if let Some(tree) = facts.tree_exe.as_ref().filter(|_| crate::gate_rows::runs_with_tree_tool(&g.id)) {
+        return Planned::Run(Gate {
+            program: tree.clone(),
+            ..g
+        });
+    }
     match &facts.dev_exe {
         Ok(program) => Planned::Run(Gate {
             program: program.clone(),

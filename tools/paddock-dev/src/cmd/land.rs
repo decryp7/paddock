@@ -7,7 +7,8 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 245;
 
 /// Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main
-/// into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green
+/// into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool,
+/// a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green
 /// landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other
 /// red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote;
 /// the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces,

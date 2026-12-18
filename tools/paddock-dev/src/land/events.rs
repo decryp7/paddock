@@ -157,11 +157,21 @@ impl Events {
 
     /// Closes `span` with `outcome` and `detail`: an end event with the duration and a console line.
     pub fn end(&mut self, span: Span, outcome: Outcome, detail: &str) {
+        self.end_with_tools(span, outcome, detail, &[]);
+    }
+
+    /// [`Events::end`], naming the tool binaries the step ran (which tool and its hash, decision 766 a) in a `Tools` field.
+    pub fn end_with_tools(&mut self, span: Span, outcome: Outcome, detail: &str, tools: &[String]) {
         let now = (self.clock)();
         let ms = now.saturating_sub(span.start_us) / 1000;
         let Span { id, step, branch, .. } = span;
+        let with = if tools.is_empty() {
+            String::new()
+        } else {
+            format!(" [with {}]", tools.join("; "))
+        };
         (self.console)(&format!(
-            "land[{id}] {branch} {step} end {}: {} after {:.1} s{}",
+            "land[{id}] {branch} {step} end {}: {} after {:.1} s{}{with}",
             paddock_throttle::timefmt::rfc3339_micros(now),
             outcome.word(),
             ms as f64 / 1000.0,
@@ -187,6 +197,7 @@ impl Events {
                 ("Outcome", json!(outcome.word())),
                 ("DurationMs", json!(ms)),
                 ("Detail", json!(cut(detail))),
+                ("Tools", json!(tools)),
             ],
         );
     }
