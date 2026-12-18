@@ -26,7 +26,8 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, READ_CONTROL,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_STANDARD_INFO, FileStandardInfo,
+    GetFileInformationByHandleEx, READ_CONTROL,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -324,6 +325,28 @@ pub(crate) fn folder_security(dir: &Path) -> io::Result<(Who, Vec<Ace>)> {
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
         .open(dir)?;
     security(folder.as_raw_handle())
+}
+
+/// How many names the open file has (`FILE_STANDARD_INFO::NumberOfLinks`, read from the handle with
+/// `GetFileInformationByHandleEx(FileStandardInfo)`; Microsoft Learn: "FILE_STANDARD_INFO structure (winbase.h)" and
+/// "GetFileInformationByHandleEx function (winbase.h)"). A file renamed over after it was opened keeps at most its one
+/// pending name (`DeletePending`); a hard link made elsewhere is a second name.
+pub(crate) fn link_count(file: &fs::File) -> io::Result<u64> {
+    // SAFETY: `info` is a plain C struct that the call fills; the size passed is its own, and the handle is open for the
+    // whole call (borrowed from `file`).
+    let mut info: FILE_STANDARD_INFO = unsafe { std::mem::zeroed() };
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as HANDLE,
+            FileStandardInfo,
+            (&raw mut info).cast(),
+            u32::try_from(std::mem::size_of::<FILE_STANDARD_INFO>()).unwrap_or(u32::MAX),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(u64::from(info.NumberOfLinks))
 }
 
 /// Opens `path` for reading without following a symbolic link or junction: a reparse point is opened as itself and

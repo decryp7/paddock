@@ -26,6 +26,8 @@ impl Sleeper for NoSleep {
 
 struct World {
     fake: FakePitwall,
+    /// Whether the fake Pitwall's process (pid 42 of its discovery file) is alive, as the locator asks.
+    alive: Arc<std::sync::atomic::AtomicBool>,
     link: Arc<Link>,
     assistant: Arc<Assistant>,
     rx: std::sync::mpsc::Receiver<Envelope>,
@@ -147,9 +149,15 @@ fn world(state: FakeState, store_key: bool, api: u32, tools: Vec<Arc<dyn Assista
     if store_key {
         KeyVault::new(secrets.clone()).set(KEY).unwrap();
     }
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let up = alive.clone();
     let mut cfg = LinkConfig::new(
         AppIdentity::new("demo", "Demo").unwrap(),
-        Locator::in_dir(&disco, None, Arc::new(|p| p == 42)),
+        Locator::in_dir(
+            &disco,
+            None,
+            Arc::new(move |p| p == 42 && up.load(std::sync::atomic::Ordering::SeqCst)),
+        ),
         secrets,
     );
     cfg.sleeper = Arc::new(NoSleep);
@@ -178,6 +186,7 @@ fn world(state: FakeState, store_key: bool, api: u32, tools: Vec<Arc<dyn Assista
     let (sink, rx) = sink();
     World {
         fake,
+        alive,
         link,
         assistant,
         rx,
@@ -189,6 +198,14 @@ fn world(state: FakeState, store_key: bool, api: u32, tools: Vec<Arc<dyn Assista
 }
 
 impl World {
+    /// Pitwall quits: its process ends (the discovery file's pid is gone) and its port closes. The locator sees the process gone,
+    /// so the turn never waits on connections to a closed port (each costs about two seconds on Windows: the 11 s pass and the
+    /// 50 s failure of `pitwall_not_running_and_no_model_are_needs_ai_states`, CI run 10188, job 68517).
+    fn quit(&self) {
+        self.alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.fake.kill();
+    }
+
     fn turn(&self, text: &str) -> (String, Vec<AssistantEvent>) {
         let ack = self.assistant.send(ask(text), self.sink.clone()).unwrap();
         (ack.conversation_id, until_end(&self.rx))
@@ -373,7 +390,7 @@ fn a_pitwall_with_another_connection_version_is_incompatible() {
 #[test]
 fn pitwall_not_running_and_no_model_are_needs_ai_states() {
     let w = world(FakeState::default(), true, 1, vec![]);
-    w.fake.kill();
+    w.quit();
     assert_eq!(needs(&w.turn("hi").1), AiState::NotRunning);
     let w = world(
         FakeState {
