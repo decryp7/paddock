@@ -44,6 +44,7 @@ mod error;
 pub mod file_identity;
 pub mod file_time;
 mod folder;
+pub mod handle_info;
 pub mod hang_guard;
 pub mod held_lock;
 pub mod home_guard;

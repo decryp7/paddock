@@ -219,3 +219,66 @@ fn a_symlink_into_home_a_relative_path_and_a_tilde_are_refused() {
     assert!(refuse_home(&through_link, Some(h)).is_err());
     assert!(!home.join("work/also-never").exists());
 }
+
+/// User decision 756b: rows that build in one folder run one after the other through the push's own folder lock (held for the
+/// whole use, ER-51), so cargo's "Blocking waiting for file lock on build directory" never reaches the hang detector. That needs
+/// every building row's lock key to be the folder cargo really builds in. Two did not: the Windows Clippy, with no folder from
+/// the caller, locked `<ws>/target/xwin` and built in cargo's default `<ws>/target` beside the host Clippy (Debrief's Windows
+/// row hung 900 s behind it, push of fix/one-held-lock, 2026-12-18); the member audits built in `tools/paddock-dev/target`
+/// with no lock at all.
+#[test]
+fn every_building_row_locks_the_folder_cargo_builds_in() {
+    // The folder cargo builds in for `g`: its `build.target-dir` (relative to the row's folder), the test cache's `--build-dir`,
+    // else cargo's default `<the row's folder>/target`.
+    fn cargo_folder(g: &Gate) -> String {
+        let a = &g.args;
+        // A test-cache row names its workspace (`--workspace <ws>`); a cargo row runs in its own folder (`--workspace` is a flag).
+        let ws = if a.starts_with(&["ci".into(), "test-cache".into()]) {
+            a.iter()
+                .position(|x| x == "--workspace")
+                .and_then(|i| a.get(i + 1))
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            g.cwd.clone()
+        };
+        let named = a
+            .iter()
+            .find_map(|x| x.strip_prefix("build.target-dir="))
+            .map(|v| v.trim_matches(['\'', '"']).to_string())
+            .or_else(|| a.iter().position(|x| x == "--build-dir").and_then(|i| a.get(i + 1)).cloned());
+        match named {
+            Some(d) if d.starts_with('/') || d.starts_with(&ws) => d,
+            Some(d) => format!("{ws}/{d}"),
+            None => format!("{ws}/target"),
+        }
+    }
+    let change = change(&["crates/a.rs", "apps/dyno/src/a.rs", "tools/paddock-dev/src/a.rs"]);
+    for (target_dir, kept) in [(None, None), (Some("/t/"), None), (None, Some("/kept/"))] {
+        let mut f = facts();
+        f.target_dir = target_dir.map(String::from);
+        f.kept_targets = kept.map(String::from);
+        let planned = plan_gates(&plan(), &change, &f);
+        let building: Vec<&Gate> = run_gates(&planned)
+            .into_iter()
+            .filter(|g| {
+                g.heavy
+                    && (g.args.iter().any(|a| a == "clippy" || a == "nextest") || g.args.starts_with(&["ci".into(), "test-cache".into()]))
+            })
+            .collect();
+        assert!(
+            building.iter().any(|g| g.id.starts_with("clippy-windows")) && building.iter().any(|g| g.id == "member-audits"),
+            "the rows under test are planned ({target_dir:?}, {kept:?}): {:?}",
+            building.iter().map(|g| &g.id).collect::<Vec<_>>()
+        );
+        for g in building {
+            assert_eq!(
+                g.build_dir.as_deref().map(|d| d.trim_end_matches('/')),
+                Some(cargo_folder(g).trim_end_matches('/')),
+                "{} ({target_dir:?}, {kept:?}) locks another folder than cargo builds in: {:?}",
+                g.id,
+                g.args
+            );
+        }
+    }
+}
