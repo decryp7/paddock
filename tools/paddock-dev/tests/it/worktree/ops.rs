@@ -935,6 +935,37 @@ fn drop_with_kept_in_refuses_a_bundle_that_is_not_one_and_a_path_that_is_not_a_f
 }
 
 #[test]
+fn drop_with_kept_in_takes_a_thin_bundle_only_when_a_remote_holds_its_prerequisites() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    // One commit past main: the thin bundle leaves out main's commit, which origin holds.
+    let thin = bundle_of(&fx, &path, "thin", &["w1", "^origin/main"]);
+    let ok = fx.dev(&[
+        "worktree",
+        "drop",
+        p(&path),
+        "--agent",
+        "agent-A",
+        "--kept-in",
+        p(&thin),
+        "--dry-run",
+    ]);
+    assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
+    // A second local commit: a bundle of only that one leans on the first, which no remote has.
+    fx.commit_in(&path, "g.txt");
+    let leaning = bundle_of(&fx, &path, "leaning", &["w1", "^w1~1"]);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&leaning)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("prerequisite"), "{}", r.err);
+    assert!(path.exists());
+    // The thin bundle that holds both local commits works for the longer branch.
+    let both = bundle_of(&fx, &path, "both", &["w1", "^origin/main"]);
+    let done = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&both)]);
+    assert_eq!(done.code, 0, "{} {}", done.json, done.err);
+    assert_eq!(done.json["kept_in"]["commits"], 2, "{}", done.json);
+}
+
+#[test]
 fn drop_with_kept_in_keeps_every_other_refusal() {
     let fx = Fixture::new();
     let path = local_only_worktree(&fx);

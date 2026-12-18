@@ -1,17 +1,22 @@
 //! `worktree drop --kept-in <bundle>`: commits that no remote has still count as safe when a git bundle holds them (user decision 771,
 //! 2026-12-18; the old worktrees of 2026-12-18 were kept in one bundle before they were dropped).
 //!
-//! How the bundle is judged, with git itself and nothing written to the repository: an empty scratch repository (made here, removed on
-//! every exit) runs `git bundle verify` (which also refuses a bundle that needs commits the scratch repository lacks, so a thin bundle
-//! never counts: it must hold its own history) and fetches the bundle's refs into a namespace of the scratch repository. The worktree's
-//! HEAD must then be reachable from those refs there. Every commit no remote has is an ancestor of HEAD, so a HEAD the bundle holds
-//! means the bundle holds all of them. A fetch into the real repository, or alternates to its objects, would put objects or refs
-//! into a repository this command only reads, and alternates would let a thin bundle borrow the very commits it must hold.
+//! How the bundle is judged, with git itself and nothing written to the repository: a scratch repository (made here, removed on every
+//! exit) borrows the real repository's objects through `objects/info/alternates`, runs `git bundle verify` and fetches the bundle's refs
+//! into a namespace of its own, so the real repository gets no object and no ref. The worktree's HEAD must then be reachable from those
+//! refs. A bundle may be thin (its header lists prerequisites: commits it leaves out because the receiver has them), as `git bundle create
+//! <refs> --not <base>` makes; every prerequisite must be a commit that a remote-tracking branch holds, or the bundle would lean on a
+//! commit that exists only in this folder. With that, every commit no remote has and that is reachable from a bundle ref is in the bundle's
+//! own pack. Every commit no remote has is an ancestor of HEAD, so a HEAD that is reachable means all of them are held.
 
 use super::git::git_at;
 use crate::git::Git;
 use paddock_cli::CliError;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
+
+/// The longest bundle header read (lines): a header is a few dozen lines; more is not a bundle this command takes.
+const MAX_HEADER_LINES: usize = 10_000;
 
 /// The most covered commits a report lists; the count is always the whole number.
 const LISTED: usize = 20;
@@ -62,6 +67,29 @@ pub fn bundle_file(given: &Path) -> Result<PathBuf, CliError> {
     Ok(real)
 }
 
+/// The prerequisite commits of the bundle at `file`: the `-<oid> <comment>` lines of its text header (gitformat-bundle). Bounded; a
+/// file that is not a bundle gives an error (`git bundle verify` has named that already).
+fn prerequisites(file: &Path) -> Result<Vec<String>, String> {
+    let f = std::fs::File::open(file).map_err(|e| format!("it cannot be opened: {e}"))?;
+    let mut lines = std::io::BufReader::new(f).split(b'\n');
+    let first = lines.next().ok_or("it is empty")?.map_err(|e| e.to_string())?;
+    if !first.starts_with(b"# v2 git bundle") && !first.starts_with(b"# v3 git bundle") {
+        return Err("its first line is not a git bundle signature".into());
+    }
+    let mut out = Vec::new();
+    for line in lines.take(MAX_HEADER_LINES) {
+        let line = line.map_err(|e| e.to_string())?;
+        if line.is_empty() {
+            return Ok(out);
+        }
+        if let Some(rest) = line.strip_prefix(b"-") {
+            let oid: Vec<u8> = rest.iter().copied().take_while(|b| b.is_ascii_hexdigit()).collect();
+            out.push(String::from_utf8_lossy(&oid).into_owned());
+        }
+    }
+    Err(format!("its header is longer than {MAX_HEADER_LINES} lines"))
+}
+
 /// Whether `bundle` holds the HEAD of the worktree `dir` (and so every commit no remote has). Err is a refusal that says why.
 pub fn check(dir: &Path, bundle: &Path) -> Result<Covered, CliError> {
     let bundle = bundle_file(bundle)?;
@@ -96,9 +124,40 @@ pub fn check(dir: &Path, bundle: &Path) -> Result<Covered, CliError> {
     let sg = Git::owned(scratch.path());
     sg.text(&["init", "-q", "--bare", &format!("--object-format={format}"), "."])
         .map_err(git_err)?;
+    // The scratch repository sees the real objects (read-only) so that a thin bundle's prerequisites and its connectivity check resolve.
+    let objects = git
+        .text(&["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+        .map_err(git_err)?;
+    let alternates = scratch.path().join("objects").join("info");
+    std::fs::create_dir_all(&alternates)
+        .and_then(|()| std::fs::write(alternates.join("alternates"), format!("{}\n", objects.trim())))
+        .map_err(|e| {
+            CliError::refused(format!(
+                "a scratch repository for --kept-in could not be set up: {e}; nothing was removed."
+            ))
+        })?;
     let verify = sg.output(&["bundle", "verify", &b]).map_err(git_err)?;
     if !verify.ok {
         return Err(not_covered(format!("`git bundle verify` says: {}", verify.stderr.trim())));
+    }
+    // Every prerequisite must be held by a remote: a commit only this folder has is not kept by a bundle that leans on it.
+    let prereqs = prerequisites(&bundle).map_err(|why| not_covered(format!("its header could not be read: {why}")))?;
+    if !prereqs.is_empty() {
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(prereqs.iter().map(String::as_str));
+        args.extend(["--not", "--remotes"]);
+        let leaning = git.output(&args).map_err(git_err)?;
+        if !leaning.ok || leaning.stdout.trim() != "0" {
+            return Err(not_covered(format!(
+                "it needs {} prerequisite commit(s) that no remote branch holds ({} commit(s) would be missing)",
+                prereqs.len(),
+                if leaning.ok {
+                    leaning.stdout.trim()
+                } else {
+                    "an unknown number of"
+                }
+            )));
+        }
     }
     let fetched = sg.output(&["fetch", "-q", &b, "+refs/*:refs/kept/*"]).map_err(git_err)?;
     if !fetched.ok {
