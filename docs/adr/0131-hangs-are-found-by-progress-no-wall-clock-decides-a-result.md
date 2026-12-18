@@ -7,10 +7,12 @@
     with `ci/fair-share` as `8396815f15`. That is the 15-minute wall clock of 707 (a); it is replaced when the run-level test watcher
     (3b) lands;
   - not built yet: Decision 4, the run-level test watcher that judges each test by progress (branch 3b);
-  - held on branch `test/one-wait-value` (`59a94c7e6b`, 3b): the one in-test wait value in `paddock-testkit/src/wait.rs` and C71's
+  - on main (3b-1, `test/one-wait-value`, landed as `d81b630e1b`; C71 runs in CI's conformance line and its errors block): the one in-test
+    wait value `HANG_GUARD` (defined once in `paddock-env`) and C71's
     rule "one wait value": in `crates/` and `tools/`, any `Duration` literal given to a wait and any local timeout constant in test code is
     an error, with no baseline (`apps/` keeps C71's older budget rule until its sweep, branch 3b-2);
-  - not built yet: a lint ban on bare `listen_any` plus `recv_timeout` and on local test clocks (742 (b), branch 3b);
+  - not built yet: a lint ban on bare `listen_any` plus `recv_timeout` (742 (b), branch 3b), and C71's ban on local test clocks in `apps/`
+    (branch 3b-2);
   - not built yet: a step silent in output, CPU and disk for 5 minutes is stopped and a busy slow one is not (positive control: a sleeping
     child); a lock wait whose holder is alive but silent is not stopped by the watch and ends at its bound (package 3d).
 - Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
@@ -19,8 +21,8 @@
   [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md),
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
   ER-12, ER-27, ER-32, ER-33.
-- Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed);
-  `test/one-wait-value` = `59a94c7e6b`. No claim here is about released code.
+- Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed),
+  then `d81b630e1b` (`test/one-wait-value` landed). No claim here is about released code.
 
 ## Context
 
