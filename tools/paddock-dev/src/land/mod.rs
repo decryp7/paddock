@@ -190,6 +190,15 @@ pub enum Rule54 {
     NotMeasured(String),
 }
 
+/// A failed-only round that is due: the red run it reruns, and the commit the branch's last full red run tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// The red run the round reruns (`since_run`).
+    pub run: u64,
+    /// The commit of the last full red run.
+    pub head: String,
+}
+
 /// What the merge of main into a branch made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Merge {
@@ -226,7 +235,10 @@ pub trait Ports {
     fn wait(&mut self, run: u64) -> Result<(), String>;
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String>;
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
+    /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
+    /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
     /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
     fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
     /// Whether finished `run` ended green.
@@ -808,7 +820,8 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
 
 /// User decision 759: when the branch's last full run is red, the new head's failed-only round goes first; only a green round lets the
 /// full run go (ER-8: it stays required). A red round stops with its first error; one whose failed jobs are all infrastructure faults is
-/// rerun once, as a full run is.
+/// rerun once, as a full run is. No round when the head differs from the red run's commit only by merges of main: nothing of the branch's
+/// own changed, so the full run goes at once (ER-10's failed-first is for a fix).
 fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     let due = traced(
         ev,
@@ -819,17 +832,46 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
             ports
                 .failed_first(branch, head)
                 .map(|d| {
+                    let detail = d.as_ref().map_or("no: the last full run is green, or there is none".into(), |r| {
+                        format!("yes: run {} is red (the full red run tested {})", r.run, short(&r.head))
+                    });
+                    (d, detail)
+                })
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let Some(due) = due else { return Ok(()) };
+    let only_main = traced(
+        ev,
+        Step::Round,
+        branch,
+        &format!("does {} differ from {} only by merges of main?", short(head), short(&due.head)),
+        || {
+            ports
+                .only_main_merges(&due.head, head)
+                .map(|b| {
                     (
-                        d,
-                        d.map_or("no: the last full run is green, or there is none".into(), |r| {
-                            format!("yes: run {r} is red")
-                        }),
+                        b,
+                        if b {
+                            "yes".into()
+                        } else {
+                            "no: the branch changed something of its own".into()
+                        },
                     )
                 })
                 .map_err(not_measured(Step::Round))
         },
     )?;
-    let Some(red) = due else { return Ok(()) };
+    if only_main {
+        ev.note(&format!(
+            "{} differs from {} (red run {}) only by merges of main: no failed-only round, the full run goes at once",
+            short(head),
+            short(&due.head),
+            due.run
+        ));
+        return Ok(());
+    }
+    let red = due.run;
     let round = traced(
         ev,
         Step::Round,
@@ -986,8 +1028,13 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                     format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
                 }
                 CiState::NoRun(why) => match ports.failed_first(branch, &head) {
-                    Ok(Some(red)) => format!(
-                        "verdict: none ({why}); the last full run {red} is red: a failed-only round (since_run={red}) first, then one full ci.yml run"
+                    Ok(Some(due)) if ports.only_main_merges(&due.head, &head) == Ok(true) => format!(
+                        "verdict: none ({why}); the last full run {} is red but the head differs from it only by merges of main: one full ci.yml run, no failed-only round",
+                        due.run
+                    ),
+                    Ok(Some(due)) => format!(
+                        "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
+                        due.run, due.run
                     ),
                     _ => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
                 },

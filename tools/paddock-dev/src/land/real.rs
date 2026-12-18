@@ -7,7 +7,7 @@
 //! integrator starts `./dev land` from a checkout of main). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Faults, Gates, Held, Merge, Ports, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Ports, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -484,17 +484,31 @@ impl Ports for Real {
         }
     }
 
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String> {
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String> {
         let token = self.client_token()?;
         let mut http = CurlHttp;
         let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
         // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
         let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
         match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
-            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(_, newest_red)| newest_red)),
+            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
+                run: newest_red,
+                head: full.head.clone(),
+            })),
             dispatch_guards::Finding::NotMeasured(why) => Err(why),
             _ => Ok(None),
         }
+    }
+
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
+        let git = crate::git::Git::new(&self.root);
+        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+        eprintln!(
+            "land: {} and the commits it differs from only by merges of main: {}",
+            &to[..9.min(to.len())],
+            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
+        );
+        Ok(chain.iter().any(|c| c == from))
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {

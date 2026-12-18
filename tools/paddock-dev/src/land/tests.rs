@@ -25,7 +25,9 @@ struct Fake {
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
-    round_due: Option<u64>,
+    round_due: Option<Due>,
+    /// Whether the head differs from the red run's commit only by merges of main.
+    only_main: bool,
     /// Whether each failed-only round ended green.
     round_green: VecDeque<bool>,
     gates: Gates,
@@ -53,6 +55,7 @@ impl Default for Fake {
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
+            only_main: false,
             round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
@@ -116,9 +119,13 @@ impl Ports for Fake {
         self.calls.push(format!("wait {run}"));
         Ok(())
     }
-    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<u64>, String> {
+    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<Due>, String> {
         self.calls.push(format!("failed-first {branch}"));
-        Ok(self.round_due)
+        Ok(self.round_due.clone())
+    }
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
+        self.calls.push(format!("only-main {} {}", &from[..1], &to[..1]));
+        Ok(self.only_main)
     }
     fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, String> {
         self.calls.push(format!("round {branch} since {since}"));
@@ -567,7 +574,7 @@ fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
 fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     let mut f = Fake {
         ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
-        round_due: Some(7),
+        round_due: Some(red7()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -587,7 +594,7 @@ fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     // A red round stops: no full run, nothing pushed.
     let mut f = Fake {
         ci: VecDeque::from([CiState::NoRun("new head".into())]),
-        round_due: Some(7),
+        round_due: Some(red7()),
         round_green: VecDeque::from([false]),
         faults: VecDeque::from([Faults::Real {
             job: "crate (ubuntu-latest)".into(),
@@ -654,4 +661,42 @@ fn a_conflict_with_main_skips_only_that_branch_and_the_queue_goes_on() {
     };
     let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
     assert_eq!(out.len(), 1);
+}
+
+fn red7() -> Due {
+    Due {
+        run: 7,
+        head: MAIN.to_string(),
+    }
+}
+
+/// A failed-only round reruns what failed on a commit with a change of its own. When the head differs from the red run's commit only by
+/// merges of main (the reading rule 54's member records use), the red run's failures are not the branch's to prove fixed again: the full
+/// run goes at once. Any other head keeps ER-10's failed-first round.
+#[test]
+fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a merge of main".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        only_main: true,
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    assert!(has(&f, "only-main a b"), "the red run's commit against the head: {:?}", f.calls);
+    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1);
+    assert!(
+        ev.lines().iter().any(|l| l.contains("only by merges of main")),
+        "the decision is logged"
+    );
+    // Control: a head with a change of its own keeps the round.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
+    assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
 }
