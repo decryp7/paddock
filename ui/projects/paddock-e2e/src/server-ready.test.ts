@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { HANG_GUARD_MS, httpGet } from '../../../../scripts/test-kit.mjs';
+import { httpGet, waitProgressing } from '../../../../scripts/test-kit.mjs';
 import { killGroup, reraisedAs, startServers, ServerNotReady } from './server-ready.ts';
 
 const here = import.meta.dirname;
@@ -18,15 +18,10 @@ const freePort = async (): Promise<number> =>
     });
   });
 const quiet = { log: () => undefined };
-/** Polls `condition` every 25 ms until it holds; fails naming `what` only after the shared hang guard (user decision 711: one value
- * for every wait, `scripts/test-kit.mjs`, the same as Rust's `paddock_testkit::HANG_GUARD`; a slow or stalled host passes). */
+/** Waits until `condition` holds, through the kit's one wait (`waitProgressing`, backing off to 100 ms); it fails naming `what` only
+ * after the shared hang guard (user decision 711: `HANG_GUARD_MS`, the value of Rust's `HANG_GUARD`), so a slow or stalled host passes. */
 async function until(condition: () => boolean, what: string): Promise<void> {
-  const deadline = Date.now() + HANG_GUARD_MS;
-  while (!condition()) {
-    assert.ok(Date.now() < deadline, `timed out after ${HANG_GUARD_MS} ms waiting for ${what}`);
-    // conformance: hang-guard — the shared bound (the deadline above) on a condition that other processes make true
-    await new Promise((r) => setTimeout(r, 25));
-  }
+  await waitProgressing(what, condition);
 }
 
 /** A process's identity: pid plus start time (rule 53), so a reused pid is not mistaken for the original. */
