@@ -93,6 +93,7 @@ expected map lists the e2e legs a train skips), so the reader refuses it as "dec
 | `trial-own-workflow-debrief` | 10255 + 10258 | a member needing debrief and six apps whose legs are ci.yml's: ci.yml trial 10255 has no debrief leg, debrief.yml trial 10258 of the same member is green | green: an app whose `workflow` in `apps/<app>/paddock.ci.json` is not ci.yml has its leg in that workflow's trial of the same member (`verdict::trial_with_own_workflows`) |
 | `rule54-beside-train` | 10475 + 10478, 10479 | train bu's `ci.yml` run and the two release runs of its rule 54 throwaway, which waited for the train's last Windows job (ended 01:11:20Z; the first was created 01:11:32Z). Only the run list, runs and jobs are kept: the dispatcher reads no log or artifact | the runner reservation (`RESERVATION_SHAPE`, decision 509), the recording read as it stood at a moment by its own timestamps: the throwaway of the train's tip is dispatched beside `ci.yml` and the train beside its throwaway; another tip waits |
 | `first-error-compile-error` | 9846 | pitcrew-release on train bb's throwaway ref: a Windows compile error in the app-gates step | the step's compiler line `error[E0433]: ...` (`FIRST_ERROR_SHAPES`) |
+| `run-test-windows-green` | 10824 | the first live `./dev ci run-test` (user decision 753): one paddock-dev test, `--stress 3`, on the Windows runner | green, 3 of 3 passes, the `run-test-results` artifact listed; asked for 4 iterations it is not measured (`run_test::read`) |
 
 ## Test result files (user decision 398, 2026-12-13)
 
