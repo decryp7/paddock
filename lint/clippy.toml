@@ -112,6 +112,13 @@ disallowed-methods = [
     { path = "objc2_security::SecKeychainSetSearchList", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: an app builds objc2-security without its Keychain features, so this item does not exist until someone enables them, when the path resolves and the ban bites" },
     { path = "objc2_security::SecKeychainSetSettings", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: an app builds objc2-security without its Keychain features, so this item does not exist until someone enables them, when the path resolves and the ban bites" },
     { path = "objc2_security::SecPKCS12Import", allow-invalid = true, reason = "the macOS Keychain: no shipped process uses it; keep secrets in an owner-only file through paddock-secrets (ADR 0057, rule 72); allow-invalid: an app builds objc2-security without its Keychain features, so this item does not exist until someone enables them, when the path resolves and the ban bites" },
+    # User decision 747: a file lock is held only through paddock_env::held_lock::HeldLock, which unlocks before it closes. A lock
+    # released by its close stays held while a program being spawned holds a copy of the descriptor (CI runs 7230 and 10812).
+    { path = "std::fs::File::lock", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::try_lock", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::try_lock_shared", reason = "hold a file lock through paddock_env::held_lock::HeldLock: it unlocks before it closes (user decision 747)" },
+    { path = "std::fs::File::unlock", reason = "release a file lock through paddock_env::held_lock::HeldLock (release or drop) (user decision 747)" },
 ]
 
 # ADR 0057 (rule 72, C99): the Keychain types; most of the real API is their inherent methods. keyring's entries need no

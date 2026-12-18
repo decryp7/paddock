@@ -1,4 +1,5 @@
 use super::*;
+use std::fs::File;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 
@@ -276,7 +277,7 @@ fn eviction_never_removes_the_entry_just_used_or_one_that_is_locked() {
         .write(true)
         .open(d.path().join("cache/node-modules-held.lock"))
         .unwrap();
-    holder.try_lock_shared().unwrap(); // another run is cloning it out
+    let holder = HeldLock::try_lock(holder, Mode::Shared).unwrap().expect("free"); // another run is cloning it out
     big_entry(&c, d.path(), "node-modules-fresh", 10);
     assert!(
         d.path().join("cache/node-modules-fresh").is_dir(),
@@ -304,7 +305,7 @@ fn try_hit_never_waits_and_never_builds() {
         .write(true)
         .open(d.path().join("cache/node-modules-k.lock"))
         .unwrap();
-    builder.try_lock().unwrap(); // someone holds it exclusively
+    let builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free"); // someone holds it exclusively
     assert!(!c.try_hit("node-modules-k", MARK, &b).unwrap());
     assert!(!b.join("node_modules").exists());
     drop(builder);
@@ -325,7 +326,7 @@ fn a_waiter_gives_up_with_the_cause_and_the_next_step() {
         .write(true)
         .open(d.path().join("cache/node-modules-k.lock"))
         .unwrap();
-    builder.try_lock().unwrap();
+    let _builder = HeldLock::try_lock(builder, Mode::Exclusive).unwrap().expect("free");
     let e = c.fetch("node-modules-k", MARK, &b, never).unwrap_err();
     assert!(e.contains("did not finish") && e.contains("Next:"), "{e}");
 }

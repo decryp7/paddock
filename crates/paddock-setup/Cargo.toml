@@ -45,6 +45,8 @@ paddock-workspace-hack = { version = "0.1", path = "../paddock-workspace-hack" }
 
 # The native glue (`src/native/`): registry, tokens, handles, security descriptors, the mutex and the process start.
 [target.'cfg(windows)'.dependencies]
+# The family's one reader of an open file's names and size by its handle (`handle_info`).
+paddock-env = { workspace = true }
 paddock-proc = { workspace = true }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

@@ -22,7 +22,8 @@
 use crate::safe_remove;
 use clap::{Args, Subcommand};
 use paddock_ci_config::settings::PADDOCK_DEV_TOOL_STORE;
-use std::fs::{self, File};
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -134,7 +135,7 @@ fn touch(dir: &Path) {
 
 /// The writer lock: the kernel's file lock on `<store>/.lock` plus an owner note beside it. Released when dropped.
 struct WriterLock {
-    file: File,
+    _lock: HeldLock,
 }
 
 impl WriterLock {
@@ -147,10 +148,12 @@ impl WriterLock {
             .open(&path)
             .map_err(|e| format!("cannot open the store lock {}: {e}", path.display()))?;
         let t0 = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => break,
-                Err(fs::TryLockError::WouldBlock) => {
+        let mut file = file;
+        let lock = loop {
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(held)) => break held,
+                Ok(Attempt::Busy(back)) => {
+                    file = back;
                     if t0.elapsed() >= wait {
                         return Err(format!(
                             "another writer held the store lock {} for {} s",
@@ -160,18 +163,12 @@ impl WriterLock {
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                Err(fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+                Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
             }
-        }
+        };
         // The owner note is information for a person who asks who holds the store; the lock itself is the kernel's.
         let _ = fs::write(store.join(".lock-owner"), owner);
-        Ok(WriterLock { file })
-    }
-}
-
-impl Drop for WriterLock {
-    fn drop(&mut self) {
-        let _ = self.file.unlock();
+        Ok(WriterLock { _lock: lock })
     }
 }
 

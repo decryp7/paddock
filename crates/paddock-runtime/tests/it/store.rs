@@ -474,7 +474,10 @@ fn one_install_at_a_time_across_processes() {
         .write(true)
         .open(w.root.join(".lock"))
         .unwrap();
-    lock.try_lock().unwrap();
+    let lock =
+        paddock_env::held_lock::HeldLock::try_lock(lock, paddock_env::held_lock::Mode::Exclusive)
+            .unwrap()
+            .expect("free");
     let p = w.publish("1.0.0", "a");
     let e = w.install(&store, &p, &Tool).unwrap_err();
     assert!(matches!(e, RuntimeError::Busy), "{e}");
@@ -484,7 +487,7 @@ fn one_install_at_a_time_across_processes() {
         0,
         "the clean-up waits for the install"
     );
-    lock.unlock().unwrap();
+    lock.release().unwrap();
     w.install(&store, &p, &Tool).unwrap();
 }
 
