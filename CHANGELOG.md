@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One wait value in tests (user decision 711)
+- `HANG_GUARD` is defined once, in `paddock_env::hang_guard` (`paddock_testkit::HANG_GUARD` re-exports it), and is 300 s, set from the
+  slowest recorded wait (docs/benchmarks.md, "The one wait value"). Every wait in the tests of crates/ and tools/ uses it: the local
+  `Duration`s given to `recv_timeout`, condvar waits, polls, `*_within` helpers and socket timeouts, and the local timeout constants, are gone.
+- C71 refuses a new one with no baseline ("one wait value"): a `Duration` literal given to a test wait, a local `const X: Duration` given to
+  one or named as a bound. apps/ joins after its sweep.
+
 ### Time limits are hang detectors only (user decisions 693, 699, 707; runs 10407, 10759, 10762)
 - Every test of every workspace has one guard, the same for all: nextest reports it SLOW at 60 s and stops it at 15 minutes
   (`[profile.default]`, inherited by every profile). The ci profiles' 300 s, the per-test and per-class overrides (build, graph, tree, the real
