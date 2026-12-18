@@ -195,7 +195,7 @@ pub fn keep(a: &KeepArgs) -> Result<Report, CliError> {
     let mut dirs = a.dirs.clone();
     if dirs.is_empty() {
         dirs.extend(
-            std::env::var_os("PADDOCK_BUILD_FOLDER")
+            std::env::var_os(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name)
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from),
         );
