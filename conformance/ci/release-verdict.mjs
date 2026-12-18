@@ -18,7 +18,8 @@ import { isMain } from '../src/util/is-main.mjs';
  * @param {{app:string, event:string, ref?:string, planRun?:string, skipReason?:string, releaseResult?:string, gatesResult?:string, failedGates?:string[]}} i planRun and releaseResult are the
  *   `needs.*` values ('true'/'false'; 'success'/'skipped'/'failure'/'cancelled'; empty when the job did not exist). skipReason
  *   'train': the gate ended a scheduled run early because a train was in CI (./dev ci schedule-skip); 'inactive': the app is not
- *   in docs/ci-active-apps.toml's `active`, so the plan ran none of its jobs.
+ *   in docs/ci-active-apps.toml's `active`, so the plan ran none of its jobs; 'not-preparing': the app is not in release preparation
+ *   (`./dev ci installers-plan`), so the nightly built no installer for it.
  * @returns {{ok:boolean, level:'notice'|'warning'|'error', line:string, notMeasured?:boolean}} notMeasured: nothing was measured, which is not a pass (ER-33; exit 6)
  */
 export function verdict({ app, event, ref = '', planRun = '', skipReason = '', releaseResult = '', gatesResult = '', failedGates = [] }) {
@@ -32,6 +33,9 @@ export function verdict({ app, event, ref = '', planRun = '', skipReason = '', r
     const names = failedGates.length ? `: ${failedGates.join(', ')}` : '';
     return { ok: false, level: 'error', line: `installers: not built (${app}): the gates were ${gatesResult}${names}, so the tag was not released` };
   }
+  // The app is not in release preparation (docs/ci-rule54.toml through `./dev ci installers-plan`, user decisions 731 and 736): the nightly builds no
+  // installer for it, which a notice says; it is neither green nor red for the app, and its tag still builds them. A tag is never excused.
+  if (skipReason === 'not-preparing' && !isTag) return { ok: true, level: 'notice', line: `installers: not built (${app}): not in release preparation (docs/ci-rule54.toml, user decision 731); not measured here, its release tag builds and checks them` };
   // The app is inactive (docs/ci-active-apps.toml): its plan ran nothing and nothing was asked of it, which a notice says (not green). A
   // tag is never excused: its plan runs the app whatever the set says.
   if (skipReason === 'inactive' && !isTag && asked) return { ok: false, level: 'error', notMeasured: true, line: `installers: NOT MEASURED (${app}): ${app} is inactive (docs/ci-active-apps.toml \`active\` does not name it), so no app job ran and this run proves nothing about the release path; add ${app} to \`active\` on a throwaway branch or let the nightly build them` };

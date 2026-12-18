@@ -14,7 +14,7 @@ pub fn landing_of(server: &str, repo: &str, workflow: &str, sha: &str, root: &st
     let landing = landing_from(
         verdict,
         &|run| crate::ci_runs::tested_apps(server, repo, workflow, run),
-        &|tested| crate::ci_runs::rule54::landing_state(root, sha, tested),
+        &|tested| crate::ci_runs::rule54::landing_state(server, repo, root, sha, tested),
     );
     // A red nightly holds trains (user decision 359): report-only until its first green use is recorded (ER-41).
     let hold = crate::ci_runs::landing_nightly_hold(server, repo, root);

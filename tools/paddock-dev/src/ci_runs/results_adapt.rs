@@ -171,6 +171,80 @@ pub struct TestResultsArgs {
 pub enum TestResultsCommand {
     /// Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it).
     Write(WriteArgs),
+    /// Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes
+    /// over `junit.xml` (run 10803: a job's five runs left only the last one's report).
+    Keep(KeepArgs),
+}
+
+/// Arguments of `dev ci test-results keep`.
+#[derive(Args, Debug)]
+pub struct KeepArgs {
+    /// The name it is kept under: `junit-<label>.xml` (letters, digits, `.`, `_` and `-`).
+    #[arg(long)]
+    pub label: String,
+    /// The nextest profile whose report is kept (`<build folder>/nextest/<profile>/junit.xml`).
+    #[arg(long, default_value = "ci")]
+    pub profile: String,
+    /// The build folders to look in (default: `$PADDOCK_BUILD_FOLDER`, the build-folder action's, and `target` of the current folder).
+    #[arg(long = "in")]
+    pub dirs: Vec<PathBuf>,
+}
+
+/// `dev ci test-results keep`.
+pub fn keep(a: &KeepArgs) -> Result<Report, CliError> {
+    let mut dirs = a.dirs.clone();
+    if dirs.is_empty() {
+        dirs.extend(
+            std::env::var_os(paddock_ci_config::settings::PADDOCK_BUILD_FOLDER.name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from),
+        );
+        dirs.push(PathBuf::from("target"));
+    }
+    keep_in(&dirs, &a.profile, &a.label)
+}
+
+/// [`keep`] over the folders given: each `<dir>/nextest/<profile>/junit.xml` is renamed to `junit-<label>.xml` in the same folder (a
+/// rename keeps its time, so the writer's job-start check still holds). No report is a quiet line (the run wrote none); a rename that
+/// fails is a `::warning::` that names the report the job's results will lack, never a failed step.
+pub fn keep_in(dirs: &[PathBuf], profile: &str, label: &str) -> Result<Report, CliError> {
+    let safe = |t: &str| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !safe(label) || !safe(profile) || label.starts_with('.') {
+        return Err(CliError::usage(format!(
+            "test-results keep: --label {label:?} and --profile {profile:?} must be letters, digits, `.`, `_` and `-`"
+        )));
+    }
+    let mut kept = Vec::new();
+    let mut lines = String::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for dir in dirs {
+        let from = dir.join("nextest").join(profile).join("junit.xml");
+        // One folder named twice (the build folder is `./target`) is kept once.
+        let key = paddock_env::winpath::real(&from).unwrap_or_else(|_| from.clone());
+        if !from.is_file() || !seen.insert(key) {
+            continue;
+        }
+        let to = from.with_file_name(format!("junit-{label}.xml"));
+        match std::fs::rename(&from, &to) {
+            Ok(()) => {
+                lines.push_str(&format!("test-results: kept {} as {}\n", from.display(), to.display()));
+                kept.push(to.display().to_string());
+            }
+            Err(e) => lines.push_str(&format!(
+                "::warning::test-results: {} could not be kept as {} ({e}); the next nextest run writes over it, so this job's results lack that run's tests\n",
+                from.display(),
+                to.display()
+            )),
+        }
+    }
+    if lines.is_empty() {
+        let names: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
+        lines = format!(
+            "test-results: no nextest `{profile}` report to keep in {} (the run wrote none)\n",
+            names.join(", ")
+        );
+    }
+    Ok(Report::new(json!({"kept": kept}), lines))
 }
 
 /// Arguments of `dev ci test-results write`.
@@ -537,36 +611,154 @@ mod tests {
     /// (run 10753: the Linux jobs and the Mac's alike).
     #[test]
     fn tree_every_job_that_writes_test_results_passes_the_step_that_makes_the_start_marker() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let jobs = workflow_jobs();
         let mut checked = 0;
+        for (file, job, body) in jobs.iter().filter(|(_, _, b)| b.contains("actions/job-record")) {
+            checked += 1;
+            assert!(
+                body.contains("actions/build-jobs") || body.contains("actions/setup-rust"),
+                "{file}: job `{job}` writes test results but passes no step that makes the job's start marker (the build-jobs action or setup-rust)"
+            );
+        }
+        assert!(checked >= 10, "the contract saw {checked} jobs: the reader is broken");
+    }
+
+    /// Run 10803's shape, as the crate job now runs it: the first run's report (a test that failed, then passed on its retry) is kept before
+    /// a later run writes `junit.xml`, and the writer reads both, so the results carry the FLAKY test the log names. Control: without the
+    /// keep, the second run's report replaces the first and the flaky test is gone.
+    #[test]
+    fn a_kept_report_of_an_earlier_run_reaches_the_results_with_its_flaky_test() {
+        let flaky_report = include_str!("../../tests/ci-runs/nextest-junit-r1.xml");
+        let quiet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="1" failures="0" errors="0">
+  <testsuite name="paddock-repo-graph" tests="1" disabled="0" errors="0" failures="0">
+    <testcase name="graph::reads" classname="paddock-repo-graph" time="0.1"/>
+  </testsuite>
+</testsuites>
+"#;
+        let flaky_of = |dir: &std::path::Path, keep: bool| {
+            let target = dir.join("target");
+            let ci = target.join("nextest").join("ci");
+            std::fs::create_dir_all(&ci).unwrap();
+            std::fs::write(ci.join("junit.xml"), flaky_report).unwrap();
+            if keep {
+                let r = keep_in(std::slice::from_ref(&target), "ci", "main").unwrap();
+                assert!(r.text.contains("kept"), "{}", r.text);
+                assert!(ci.join("junit-main.xml").is_file());
+            }
+            std::fs::write(ci.join("junit.xml"), quiet).unwrap();
+            let mut reports: Vec<PathBuf> = std::fs::read_dir(&ci)
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("junit") && n.ends_with(".xml"))
+                })
+                .collect();
+            reports.sort();
+            let out = dir.join("out");
+            write_with(
+                &WriteArgs {
+                    nextest: reports,
+                    playwright: vec![],
+                    vitest: vec![],
+                    dir: out.clone(),
+                    job_name: None,
+                    attempt: None,
+                    newer_than: None,
+                    since_job_start: false,
+                    runner_reports: false,
+                    output: None,
+                },
+                None,
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(out.join(RESULTS_FILE)).unwrap();
+            parse_lines(&text)
+                .unwrap()
+                .lines
+                .iter()
+                .filter(|l| {
+                    matches!(
+                        l,
+                        Line::Test {
+                            outcome: Outcome::Flaky,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        };
+        let kept = tempfile::tempdir().unwrap();
+        assert!(flaky_of(kept.path(), true) >= 1, "the kept report's flaky test reaches the results");
+        let lost = tempfile::tempdir().unwrap();
+        assert_eq!(
+            flaky_of(lost.path(), false),
+            0,
+            "control: without the keep the first run's report is gone"
+        );
+        // No report: a quiet line, nothing renamed; a bad label is refused.
+        let none = tempfile::tempdir().unwrap();
+        let r = keep_in(&[none.path().to_path_buf()], "ci", "x").unwrap();
+        assert!(r.text.contains("no nextest `ci` report"), "{}", r.text);
+        assert!(keep_in(&[none.path().to_path_buf()], "ci", "../x").is_err());
+    }
+
+    /// Every job of `.gitea/workflows` as (file, job name, the job's text).
+    fn workflow_jobs() -> Vec<(String, String, String)> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut all = Vec::new();
         for entry in std::fs::read_dir(root.join(".gitea/workflows")).unwrap().flatten() {
             let text = std::fs::read_to_string(entry.path()).unwrap();
             let Some(at) = text.find("\njobs:\n") else { continue };
+            let file = entry.file_name().to_string_lossy().into_owned();
             let mut name = String::new();
             let mut body: Vec<&str> = Vec::new();
-            let mut jobs: Vec<(String, String)> = Vec::new();
             for line in text[at + 7..].lines() {
                 let top = line
                     .strip_prefix("  ")
                     .filter(|r| r.ends_with(':') && !r.starts_with(' ') && !r.starts_with('#'));
                 if let Some(n) = top {
-                    jobs.push((std::mem::replace(&mut name, n.trim_end_matches(':').to_string()), body.join("\n")));
+                    let done = std::mem::replace(&mut name, n.trim_end_matches(':').to_string());
+                    all.push((file.clone(), done, body.join("\n")));
                     body.clear();
                 } else {
                     body.push(line);
                 }
             }
-            jobs.push((name, body.join("\n")));
-            for (job, body) in jobs.iter().filter(|(_, b)| b.contains("actions/job-record")) {
+            all.push((file, name, body.join("\n")));
+        }
+        all
+    }
+
+    /// Run 10803 (job 76051): the crate job ran nextest's `ci` profile five times in one workspace, each run wrote the same
+    /// `<target>/nextest/ci/junit.xml`, and only the last (129 tests) reached the results; the first run's flaky test was lost and the
+    /// reader rightly said not measured. A job that writes test results and runs the `ci` profile more than once keeps each run's report
+    /// (`./dev ci test-results keep --label <l>`) before the next run writes over it: one keep for every run but the last.
+    #[test]
+    fn tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report() {
+        let mut checked = 0;
+        for (file, job, body) in workflow_jobs().iter().filter(|(_, _, b)| b.contains("actions/job-record")) {
+            let code = body.lines().filter(|l| !l.trim_start().starts_with('#'));
+            let runs = code
+                .clone()
+                .filter(|l| l.contains("cargo nextest run") && l.contains("--profile ci"))
+                .count();
+            let keeps = code.filter(|l| l.contains("test-results keep")).count();
+            if runs >= 2 {
                 checked += 1;
                 assert!(
-                    body.contains("actions/build-jobs") || body.contains("actions/setup-rust"),
-                    "{}: job `{job}` writes test results but passes no step that makes the job's start marker (the build-jobs action or setup-rust)",
-                    entry.file_name().to_string_lossy()
+                    keeps + 1 >= runs,
+                    "{file}: job `{job}` runs nextest's ci profile {runs} times but keeps {keeps} report(s): each run writes the same junit.xml, so keep each one with `./dev ci test-results keep --label <l>` before the next run"
                 );
             }
         }
-        assert!(checked >= 10, "the contract saw {checked} jobs: the reader is broken");
+        assert!(
+            checked >= 1,
+            "the contract saw no job with several runs: the reader is broken (the crate job of ci.yml has five)"
+        );
     }
 
     /// The reporter writes below the runner's temp folder and the writer reads the same folder (`--runner-reports`): the folder name is the
