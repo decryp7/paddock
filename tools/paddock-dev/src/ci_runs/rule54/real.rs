@@ -188,9 +188,22 @@ pub struct HttpPorts<'a> {
     pub now: window::NowUtc,
     /// When the command started (monotonic): the wait phase's one deadline is counted from it.
     pub started: std::time::Instant,
+    /// The state folder and the tip whose running record names each dispatched run ([`super::record::dispatched`]).
+    pub record: Option<(&'a Path, &'a str)>,
 }
 
 impl Ports for HttpPorts<'_> {
+    fn sent(&mut self, t: &Target, run: u64, gates: bool) {
+        if let Some((state, tip)) = self.record
+            && let Err(e) = super::record::dispatched(state, tip, &t.app, run, gates)
+        {
+            eprintln!(
+                "::warning::rule54: {}: run {run} could not be added to the running record ({e}); if this command is stopped, landing-held cannot read it",
+                t.app
+            );
+        }
+    }
+
     fn dispatch(&mut self, t: &Target, git_ref: &str, gates: bool) -> Sent {
         self.expected = t.proof.expected();
         let d = HeldDispatch {
@@ -254,30 +267,45 @@ impl Ports for HttpPorts<'_> {
         if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
-        // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
-        let url = super::super::rerun_url(self.server, self.repo, run, job);
-        self.http.post_json(&url, self.token, &json!({}))?;
-        let mut client = Client::new(self.http, self.server, self.repo, self.token);
-        let mut probe = AttemptProbe {
-            client: &mut client,
-            run,
-            after: after_attempt,
-        };
-        match wait_for(
-            &mut probe,
-            &mut dispatch::system_clock(),
-            RERUN_START_MAX,
-            Duration::from_secs(5),
-            &mut std::io::stderr(),
-        ) {
-            Outcome::Done { .. } => Ok(()),
-            Outcome::Failed { detail, .. } => Err(detail),
-            Outcome::TimedOut { last, .. } => Err(format!(
-                "the rerun did not start within {}: {last}",
-                crate::wait::fmt_duration(RERUN_START_MAX)
-            )),
-            Outcome::Broken { error, .. } => Err(error),
-        }
+        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job)
+    }
+}
+
+/// Reruns the failed jobs of `run` (or `job` alone) through the run's own rerun URL, and returns once the server shows the next attempt
+/// (at most [`RERUN_START_MAX`]). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
+/// URL on the configured server is posted to (ER-51: the handle, never "the newest run").
+#[allow(clippy::too_many_arguments)]
+pub fn rerun_failed_jobs(
+    http: &mut dyn Http,
+    server: &str,
+    repo: &str,
+    token: &str,
+    run: u64,
+    after_attempt: u64,
+    job: Option<u64>,
+) -> Result<(), String> {
+    let url = super::super::rerun_url(server, repo, run, job);
+    http.post_json(&url, token, &json!({}))?;
+    let mut client = Client::new(http, server, repo, token);
+    let mut probe = AttemptProbe {
+        client: &mut client,
+        run,
+        after: after_attempt,
+    };
+    match wait_for(
+        &mut probe,
+        &mut dispatch::system_clock(),
+        RERUN_START_MAX,
+        Duration::from_secs(5),
+        &mut std::io::stderr(),
+    ) {
+        Outcome::Done { .. } => Ok(()),
+        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::TimedOut { last, .. } => Err(format!(
+            "the rerun did not start within {}: {last}",
+            crate::wait::fmt_duration(RERUN_START_MAX)
+        )),
+        Outcome::Broken { error, .. } => Err(error),
     }
 }
 
@@ -356,6 +384,7 @@ pub fn run(
         expected: window::DEFAULT_EXPECTED_MINUTES,
         now: window::now_utc,
         started: std::time::Instant::now(),
+        record: Some((&state, tip)),
     };
     let mut rows = execute(targets, git_ref, gates, max, &mut ports, register, &mut std::io::stderr());
     rows.extend(skipped);
@@ -387,4 +416,32 @@ pub fn run(
         );
     }
     Ok(Report::new(data, text).with_exit(exit))
+}
+
+/// The server's result of run `run` of `t`'s app, which a stopped `ci rule54` dispatched (user decision 738): judged as the command would
+/// ([`super::judge`]), with the register of the tip. A run not finished, one that cannot be read, a red that is only an infra fault (the
+/// command would rerun it once) and a missing token or register are `not measured`, never a pass (ER-33). One line says what was read (ER-27).
+pub fn finished(server: &str, repo: &str, register: Result<&Register, &String>, t: &Target, run: u64, gates: bool) -> super::record::Entry {
+    let mut row = Row::new(&t.app, Some(&t.workflow), super::Verdict::NotMeasured(String::new()));
+    row.run = Some(run);
+    row.gates = gates;
+    row.verdict = match (super::super::token_from(std::env::var("GITEA_TOKEN").ok()), register) {
+        (Err(e), _) => super::Verdict::NotMeasured(format!("run {run} not read: {}", e.message)),
+        (_, Err(e)) => super::Verdict::NotMeasured(format!("run {run} not judged: the rule 54 register cannot be read ({e})")),
+        (Ok(token), Ok(register)) => match read_run(&mut Client::new(&mut CurlHttp, server, repo, &token), run) {
+            Err(e) => super::Verdict::NotMeasured(format!("run {run} could not be read: {e}")),
+            Ok(read) => match super::judge(&read, t, gates, register) {
+                super::Verdict::Red { .. } if super::infra_only(&read, &t.app, register) => super::Verdict::NotMeasured(format!(
+                    "run {run} failed only on an infra fault and was never rerun: run `./dev ci rule54` again"
+                )),
+                v => v,
+            },
+        },
+    };
+    eprintln!("rule54: read from the server for a stopped run: {}", row.line());
+    super::record::Entry {
+        verdict: row.word().to_string(),
+        run: Some(run),
+        gates,
+    }
 }

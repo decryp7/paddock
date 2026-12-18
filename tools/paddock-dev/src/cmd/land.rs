@@ -1,0 +1,212 @@
+use crate::cmd::{Flow, Io};
+use crate::land::events::Events;
+use crate::land::{self, Ended, StopKind};
+use paddock_cli::{CliError, Exit, Report};
+/// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
+#[allow(dead_code)]
+pub const ORDER: u32 = 245;
+
+/// Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main
+/// into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green
+/// landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other
+/// red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote;
+/// the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces,
+/// never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start
+/// and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all
+/// landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment.
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    /// The branches on origin, landed in this order.
+    #[arg(required = true, value_name = "BRANCH")]
+    branches: Vec<String>,
+    /// The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows),
+    /// for example 3h. Every wait ends.
+    #[arg(long, value_name = "DURATION", default_value = "3h")]
+    max: String,
+    /// Print what each branch would take (merge or not, a reused verdict or a dispatch) and change nothing on origin or in any
+    /// worktree (it fetches and keeps its step logs).
+    #[arg(long)]
+    dry_run: bool,
+    /// The repository.
+    #[arg(long, default_value = crate::ci_server::REPO)]
+    repo: String,
+    /// The Gitea server.
+    #[arg(long, default_value = crate::ci_runs::SERVER)]
+    server: String,
+}
+
+pub(crate) fn run(args: Args, _io: &mut Io<'_>) -> Flow {
+    Flow::Report(execute(&args))
+}
+
+/// A branch name `./dev land` takes: not main, no option, no range or odd character (git's own rules are checked when it is read).
+fn check_branch(b: &str) -> Result<(), CliError> {
+    let bad = b.is_empty()
+        || b == "main"
+        || b.starts_with(['-', '+', '/'])
+        || b.ends_with('/')
+        || b.contains("..")
+        || b.chars().any(|c| c.is_whitespace() || "~^:?*[\\".contains(c));
+    if bad {
+        return Err(CliError::usage(format!("{b:?} is not a branch `./dev land` lands."))
+            .with_hint("Name branches on origin, other than main, for example `./dev land fix/x`."));
+    }
+    Ok(())
+}
+
+fn execute(a: &Args) -> Result<Report, CliError> {
+    for b in &a.branches {
+        check_branch(b)?;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(dup) = a.branches.iter().find(|b| !seen.insert(b.as_str())) {
+        return Err(CliError::usage(format!("{dup} is named twice.")).with_hint("Name each branch once, in the order to land."));
+    }
+    let max = crate::wait::parse_duration(&a.max).map_err(CliError::usage)?;
+    if max.is_zero() || max > crate::wait::MAX_LIMIT {
+        return Err(CliError::usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
+    }
+    let cwd = std::env::current_dir().map_err(|e| CliError::failure(format!("the current folder cannot be read: {e}")))?;
+    let root = crate::ci_runs::find_root(&cwd)
+        .ok_or_else(|| CliError::usage("not inside a checkout of the repository.").with_hint("Run it in a worktree of paddock."))?;
+    if !a.dry_run {
+        crate::ci_runs::token()
+            .map_err(|e| e.with_hint("`./dev land` dispatches, reruns and pushes: export GITEA_TOKEN with write scope."))?;
+    }
+    let tool = crate::tool_cache::self_exe().map_err(|e| CliError::failure(format!("this tool cannot name its own binary: {e}")))?;
+    let now_us = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
+    };
+    let stamp = paddock_throttle::timefmt::rfc3339_micros(now_us());
+    let id = format!(
+        "land-{}-{}",
+        stamp.chars().filter(char::is_ascii_digit).take(14).collect::<String>(),
+        std::process::id()
+    );
+    let folder = land::real::run_folder(&root, &id);
+    if !a.dry_run {
+        land::real::claim_and_prune(&folder);
+    }
+    let mut ev = Events::new(
+        id.clone(),
+        Box::new(now_us),
+        (!a.dry_run).then(|| folder.join("events.clef")),
+        Box::new(|l: &str| eprintln!("{l}")),
+    );
+    ev.note(&format!(
+        "run {id} from {} with {} (max {} per long step); logs in {}",
+        root.display(),
+        tool.display(),
+        crate::wait::fmt_duration(max),
+        folder.display()
+    ));
+    let mut ports = land::real::Real::new(root, max, folder.clone(), a.server.clone(), a.repo.clone(), tool);
+    let ended = land::land_queue(&mut ports, &mut ev, &a.branches, a.dry_run);
+    Ok(report(&ended, &a.branches, &id, &folder))
+}
+
+/// The answer: one block per branch, the ones not started, and the exit.
+fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path) -> Report {
+    let mut text = Vec::new();
+    let mut exit = Exit::Ok;
+    let mut data = Vec::new();
+    for e in ended {
+        match e {
+            Ended::Landed {
+                branch,
+                sha,
+                run,
+                merged,
+                notes,
+                leftovers,
+            } => {
+                text.push(format!(
+                    "{branch}: landed {sha} on main (counting run {run}{})",
+                    if *merged { ", main merged in" } else { "" }
+                ));
+                text.extend(notes.iter().map(|n| format!("  {n}")));
+                if !leftovers.is_empty() {
+                    text.push("  remote refs left for your delete script (nothing was deleted):".into());
+                    text.extend(leftovers.iter().map(|r| format!("    {r}")));
+                }
+                data.push(serde_json::json!({"branch": branch, "landed": sha, "run": run, "merged": merged, "notes": notes, "leftovers": leftovers}));
+            }
+            Ended::Stopped {
+                branch,
+                step,
+                kind,
+                why,
+                next,
+            } => {
+                text.push(format!(
+                    "::error::{branch}: stopped at {step} ({}): {why}. Next step: {next}",
+                    kind.word()
+                ));
+                exit = match kind {
+                    StopKind::NotMeasured => Exit::NotMeasured,
+                    StopKind::Red | StopKind::Refused => Exit::Findings,
+                };
+                data.push(serde_json::json!({"branch": branch, "stopped": step.name(), "kind": kind.word(), "why": why, "next": next}));
+            }
+            Ended::AlreadyLanded { branch, sha } => {
+                text.push(format!("{branch}: already in main at {sha}: nothing to land"));
+                data.push(serde_json::json!({"branch": branch, "alreadyLanded": sha}));
+            }
+            Ended::Planned { branch, lines } => {
+                text.push(format!("{branch} (dry run):"));
+                text.extend(lines.iter().map(|l| format!("  {l}")));
+                data.push(serde_json::json!({"branch": branch, "plan": lines}));
+            }
+        }
+    }
+    let not_started: Vec<&String> = asked.iter().skip(ended.len()).collect();
+    if !not_started.is_empty() {
+        text.push(format!(
+            "not started: {}",
+            not_started.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    text.push(format!("run {id}: events and step logs in {}", folder.display()));
+    Report::new(
+        serde_json::json!({"run": id, "branches": data, "notStarted": not_started, "folder": folder.display().to_string()}),
+        text.join("\n"),
+    )
+    .with_exit(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_options_forcing_prefixes_ranges_and_odd_names_are_refused_as_branches() {
+        // A leading `+` would make a forcing refspec of it.
+        for bad in ["main", "-f", "--force", "+x", "a..b", "a b", "x:main", "/x", "x/", ""] {
+            assert!(check_branch(bad).is_err(), "{bad:?} accepted");
+        }
+        for good in ["fix/x", "ci/one-command-land", "feat/a_b-2"] {
+            assert!(check_branch(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_stop_is_exit_5_for_a_red_or_refusal_and_6_when_nothing_was_measured_and_the_rest_are_named() {
+        let stopped = |kind| Ended::Stopped {
+            branch: "a".into(),
+            step: land::Step::Verdict,
+            kind,
+            why: "w".into(),
+            next: "n".into(),
+        };
+        let asked = ["a".to_string(), "b".to_string()];
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        for (kind, code) in [(StopKind::Red, 5), (StopKind::Refused, 5), (StopKind::NotMeasured, 6)] {
+            let r = report(&[stopped(kind)], &asked, "id", folder);
+            assert_eq!(r.exit.code(), code);
+            assert!(r.text.contains("not started: b") && r.text.contains("Next step: n"), "{}", r.text);
+        }
+    }
+}

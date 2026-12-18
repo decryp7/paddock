@@ -39,7 +39,7 @@ mod tests_review;
 pub mod window;
 
 pub use proof::Proof;
-pub use real::active_tree;
+pub use real::{active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
 pub use super::step_log::first_error;
@@ -895,6 +895,9 @@ pub trait Ports {
     /// Reruns `run` (after attempt `after_attempt`) and returns once the next attempt has started: the job `job` alone (Gitea's per-job
     /// rerun, which also reruns the jobs that need it and starts the next attempt, user decision 388), or every failed job (`None`).
     fn rerun_failed(&mut self, run: u64, after_attempt: u64, job: Option<u64>) -> Result<(), String>;
+    /// `t`'s run `run` was dispatched (its gates on or off): the real ports add it to the tip's running record, so a landing can read its
+    /// result from the server if this command is stopped before it records ([`record::dispatched`], user decision 738).
+    fn sent(&mut self, _t: &Target, _run: u64, _gates: bool) {}
 }
 
 /// Runs the targets at once (user decision 381): every target is dispatched first, in the declared order (`last`: Pitcrew), and its run
@@ -938,6 +941,7 @@ pub fn execute(
             Sent::Yes { run } => {
                 row.run = Some(run);
                 let _ = writeln!(log, "rule54: {}: run {run}", t.app);
+                ports.sent(t, run, row.gates);
             }
             Sent::Busy(why) => row.verdict = Verdict::NotMeasured(format!("not dispatched: the runner stayed busy ({why})")),
             Sent::Refused { why, .. } => row.verdict = Verdict::NotMeasured(format!("not dispatched: {why}")),
@@ -1016,6 +1020,11 @@ pub struct History<'a> {
     pub tested: BTreeSet<String>,
     /// `plan(from, to)`: the planner's answer for `from..to`.
     pub between: &'a dyn Fn(&str, &str) -> Result<Value, String>,
+    /// Whether a process still runs (pid and start time, rule 53): the owner of the tip's running record.
+    pub presence: &'a dyn Fn(paddock_proc::ProcessId) -> paddock_proc::Presence,
+    /// `finished(target, run, gates)`: the server's result of a run the stopped command dispatched, judged as the command would
+    /// ([`judge`]); a run not finished yet is not measured.
+    pub finished: &'a dyn Fn(&Target, u64, bool) -> record::Entry,
 }
 
 /// Whether the change from `earlier` to the tip reaches nothing of `app`, so `earlier`'s pass for it still holds. Conservative: a plan
@@ -1054,11 +1063,23 @@ pub fn landing_state_with(
     if required.is_empty() {
         return Rule54State::NotApplicable;
     }
-    let running = record::running_path(state, tip).is_file();
+    let run_file = record::running(state, tip);
+    let running = run_file.as_ref().is_some_and(|r| r.going(history.presence));
     let mut all = match record::entries(state, tip) {
         Ok(e) => e.unwrap_or_default(),
         Err(e) => return Rule54State::NotHeld(e),
     };
+    // A running record whose owner is proven gone (a stopped `ci rule54`, user decision 738) is not a run still going: the runs it dispatched
+    // are read from the server, each for an app its finished record does not settle yet. The file itself is left as it is.
+    let stopped = run_file.filter(|_| !running);
+    for (app, run, gates) in stopped.iter().flat_map(|r| r.runs.iter()) {
+        if all.get(app).is_some_and(|e| e.holds() || e.verdict == "red") {
+            continue;
+        }
+        if let Some(t) = release.get(app) {
+            all.insert(app.clone(), (history.finished)(t, *run, *gates));
+        }
+    }
     // An installer-only run (gates off) of an app the counting run tested lacks nothing: its tests are that run's (decision 382).
     for entry in all.iter_mut().filter(|(a, _)| history.tested.contains(*a)).map(|(_, e)| e) {
         if matches!(entry.verdict.as_str(), "green" | "accepted") {
@@ -1084,7 +1105,14 @@ pub fn landing_state_with(
         }
     }
     if all.is_empty() && !running {
-        return record::read(state, tip, &required);
+        let stopped = if stopped.is_some() {
+            " (a `ci rule54` run on it was stopped before it dispatched anything)"
+        } else {
+            ""
+        };
+        return Rule54State::NotHeld(format!(
+            "rule 54 applies and no run of it is recorded for {tip}{stopped}: run `./dev ci rule54 --train <train>` on it"
+        ));
     }
     record::judge(&all, &required, running, tip)
 }
@@ -1108,7 +1136,7 @@ pub const MAX_HISTORY: usize = 200;
 
 /// [`landing_state_with`] for the checkout at `root`: the planner is run for `origin/main..tip`, the workflows are read at `tip`, and
 /// the record read from the state folder. `tested` are the apps the tip's counting `ci.yml` run tested ([`History::tested`]).
-pub fn landing_state(root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
+pub fn landing_state(server: &str, repo: &str, root: &std::path::Path, tip: &str, tested: &BTreeSet<String>) -> record::Rule54State {
     let git = crate::git::Git::new(root);
     let release = match release_workflows_in_phase(&AtRev {
         git: &git,
@@ -1120,10 +1148,17 @@ pub fn landing_state(root: &std::path::Path, tip: &str, tested: &BTreeSet<String
     let plan = crate::queue::real::run_planner(root, "origin/main", tip);
     let state = crate::git::state_dir(root);
     let between = |from: &str, to: &str| crate::queue::real::run_planner(root, from, to);
+    let register = Register::read(&AtRev {
+        git: &git,
+        rev: tip.to_string(),
+    });
+    let finished = |t: &Target, run: u64, gates: bool| real::finished(server, repo, register.as_ref(), t, run, gates);
     let history = History {
         earlier: earlier_tips(root, &state, tip),
         tested: tested.clone(),
         between: &between,
+        presence: &paddock_proc::ProcessId::presence,
+        finished: &finished,
     };
     landing_state_with(&state, tip, &release, plan, &history)
 }

@@ -35,6 +35,7 @@ Commands:
   plan              The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
   merge             Merge checks
   branches          Pushed branches (user decision 423)
+  land              Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment
   gen               Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
   hook              Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
   setup             Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
@@ -89,7 +90,7 @@ Commands:
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
-  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file
+  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
@@ -130,6 +131,7 @@ Commands:
   scope-record         Records the first green run of a scope producer in docs/ci-scope-first-runs.toml, which switches `ci verdict` from the producer's old line to its declared scope (ER-41, ADR 0113). Refuses a run that is not green, complete and run
   reuse                Whether a push to main ends early because a full green run of the workflow, with no FLAKY test, already tested this exact commit (`reuse=true|false` and `run=<id>` to GITHUB_OUTPUT; ER-49). Fails open: anything unreadable lets the run proceed
   rule54               Rule 54 in one command (user decision 271): the apps the train reaches (the planner), a throwaway ref of the train tip with those apps active, each `<app>-release.yml` dispatched on it one at a time (gates on, Pitcrew last), the run ids held, one rerun of an infra fault, and one line per app: green, red, accepted (docs/ci-rule54.toml) or not measured. `--dry-run` prints the plan only
+  run-test             One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
   dispatch             Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued
   runner-wait          The first job of a train run (the runner-wait action): wait, at most --max, until no older run has an unfinished job on this run's single-machine runner (macOS, Windows). Fails open when the runs cannot be read; ends with an `::error::` at --max
   trial-prune          Delete the `trial/*` refs (`ci dispatch --trial`) of branches that are gone or landed on main (ADR 0098 WP-4)
@@ -338,12 +340,13 @@ Options:
   -h, --help                 Print help
 
 === ci test-results
-The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file
+The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
 
 Usage: dev ci test-results [OPTIONS] <COMMAND>
 
 Commands:
   write  Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it)
+  keep   Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -367,6 +370,18 @@ Options:
       --attempt <ATTEMPT>        The run attempt
       --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
   -h, --help                     Print help
+
+=== ci test-results keep
+Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
+
+Usage: dev ci test-results keep [OPTIONS] --label <LABEL>
+
+Options:
+      --json               Write exactly one JSON object to standard output (errors included)
+      --label <LABEL>      The name it is kept under: `junit-<label>.xml` (letters, digits, `.`, `_` and `-`)
+      --profile <PROFILE>  The nextest profile whose report is kept (`<build folder>/nextest/<profile>/junit.xml`) [default: ci]
+      --in <DIRS>          The build folders to look in (default: `$PADDOCK_BUILD_FOLDER`, the build-folder action's, and `target` of the current folder)
+  -h, --help               Print help
 
 === ci dyno-linux-units
 Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
@@ -909,7 +924,7 @@ Options:
       --workflow <WORKFLOW>  The workflow file whose runs are read (`ci.yml`)
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
-      --run <RUN>            With `--nightly`: this nightly run instead of the newest
+      --run <RUN>            With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
       --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
       --repo <REPO>          The repository [default: decryp7/paddock]
       --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
@@ -1054,6 +1069,54 @@ Options:
       --root <ROOT>      The checkout (default: the folder containing .git, found from the current folder)
   -h, --help             Print help
 
+=== ci run-test
+One test run N times on one OS's CI runner (user decision 753): dispatches `run-test.yml` on a pushed branch (never main or a train) through the runner-busy guard of `ci dispatch`, prints `run <id>`, waits once within --max and reports each test's passes and failures, each failure's first error, the job's log and the results artifact. Exit 0 green, 5 red, 6 not measured
+
+Usage: dev ci run-test [OPTIONS] --os <OS> --workspace <WORKSPACE> --filter <FILTER> --stress <STRESS> --ref <BRANCH> --max <DURATION>
+
+Options:
+      --json
+          Write exactly one JSON object to standard output (errors included)
+
+      --os <OS>
+          The OS whose CI runner runs the test
+
+          Possible values:
+          - linux:   The Linux runner (the CI image)
+          - macos:   The Mac runner
+          - windows: The Windows runner
+
+      --workspace <WORKSPACE>
+          The Cargo workspace folder, relative to the repository root: `crates`, `tools/paddock-dev`, `apps/<app>` (it must have a `Cargo.toml` with `[workspace]` and a `.config/nextest.toml` with a `ci` profile at the ref)
+
+      --filter <FILTER>
+          The nextest filterset of the test(s), for example `test(=wait::tests::a_run_that_never_ends_times_out)`
+
+      --stress <STRESS>
+          How many times nextest runs the selection (`--stress-count`), 1 to 1000
+
+      --ref <BRANCH>
+          The pushed branch to run on (never `main` or `train/*`)
+
+      --max <DURATION>
+          The longest the whole command takes (a busy runner, then the run), for example 2h. The wait always ends
+
+      --repo <REPO>
+          The repository
+          
+          [default: decryp7/paddock]
+
+      --server <SERVER>
+          The Gitea server
+          
+          [default: https://dev.decryptology.net]
+
+      --root <ROOT>
+          The checkout whose `.gitea/workflows` and `origin/<ref>` are read (default: the folder containing .git, found from the current folder)
+
+  -h, --help
+          Print help (see a summary with '-h')
+
 === ci dispatch
 Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued
 
@@ -1065,7 +1128,7 @@ Arguments:
 Options:
       --json                      Write exactly one JSON object to standard output (errors included)
       --ref <REF>                 The branch or tag to run it on
-      --trial <BRANCH>            The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha. The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --trial <BRANCH>            The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
       --onto <REF>                With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train
       --trial-dir <DIR>           With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
       --reland <REVERT>           With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
@@ -1076,7 +1139,7 @@ Options:
       --repo <REPO>               The repository [default: decryp7/paddock]
       --server <SERVER>           The Gitea server [default: https://dev.decryptology.net]
       --root <ROOT>               The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
-      --full-anyway <REASON>      Coordinator override of the failed-first guard (ER-10): dispatch a full train run although the last full run is red and no failed-only round is green on the head. The reason is logged
+      --full-anyway <REASON>      Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
       --red-main-anyway <REASON>  Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation or an active app (a train that carries the fix). The reason is logged
       --audits-anyway <REASON>    Coordinator override of the train-audits guard: dispatch a train although the repository-wide audits failed (or could not run) on its head. The reason is logged
   -h, --help                      Print help
@@ -2686,6 +2749,22 @@ Options:
       --base <BASE>  What "in main" means [default: origin/main]
       --trials       Also ask for a green trial of each branch without a pass record (one request per branch; needs the CI server)
   -h, --help         Print help
+
+=== land
+Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment
+
+Usage: dev land [OPTIONS] <BRANCH>...
+
+Arguments:
+  <BRANCH>...  The branches on origin, landed in this order
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --max <DURATION>   The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows), for example 3h. Every wait ends [default: 3h]
+      --dry-run          Print what each branch would take (merge or not, a reused verdict or a dispatch) and change nothing on origin or in any worktree (it fetches and keeps its step logs)
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
 
 === gen
 Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
