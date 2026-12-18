@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-//! A forked child that has not exec'd yet holds a copy of the agent's lock. This test forks on purpose, so it lives in a binary
-//! of its own: in `agent.rs` its child copied the descriptors of every agent the other tests had open at that moment (refusing
-//! their restarts as "already running") and, on macOS, a fork while other threads sit in socket calls is the trigger of the
-//! spurious EBADF on healthy sockets (docs/lessons.md). One test per binary means no neighbour to harm.
+//! A forked child that has not exec'd yet holds a copy of the agent's lock descriptor. This test forks on purpose, so it lives in a
+//! binary of its own: in `agent.rs` its child copied the descriptors of every agent the other tests had open at that moment and,
+//! on macOS, a fork while other threads sit in socket calls is the trigger of the spurious EBADF on healthy sockets
+//! (docs/lessons.md). One test per binary means no neighbour to harm.
 
 // The test forks and execs, so it exists on Unix only; its helper and imports are matched to it (dead code on Windows otherwise).
 #[cfg(unix)]
@@ -21,10 +21,12 @@ fn start_on(dirs: &Dirs) -> Result<Running, String> {
 }
 
 /// A child between its fork and its exec holds a copy of every descriptor open at the fork, the lock's included (it is closed
-/// at the exec, `O_CLOEXEC`). The agent starts programs on background threads (the hardware readers), so the OS can keep the data
-/// folder locked for a while after the agent that held it is gone; a loaded macOS runner showed it (the third start of
-/// `a_second_agent…` was refused). This holds a child in that state on purpose, without a clock: it blocks on a pipe the test
-/// closes.
+/// at the exec, `O_CLOEXEC`). The agent starts programs on background threads (the hardware readers), so such a child can be
+/// alive when the agent stops. The lock is unlocked before its file closes (`paddock_env::held_lock::HeldLock`, user decision
+/// 747), so the child's copy does not keep the data folder locked: the next agent starts at once, while the child still waits.
+/// Before that unlock the copy kept the folder locked and a restart was refused as "already running" (a loaded macOS runner:
+/// the third start of `a_second_agent…`). The child is held in that state on purpose, without a clock: it blocks on a pipe the
+/// test closes, and it says it has forked before the agent stops.
 #[cfg(unix)]
 #[test]
 #[expect(
@@ -32,7 +34,7 @@ fn start_on(dirs: &Dirs) -> Result<Running, String> {
     reason = "pipe(2), read(2) and write(2) in the child between fork and exec, async-signal-safe calls only"
 )]
 #[expect(clippy::disallowed_methods, reason = "the test starts a trivial program to hold a forked child")]
-fn a_child_forked_before_it_execs_keeps_the_folder_locked_until_it_does_and_the_next_start_waits() {
+fn a_child_forked_before_it_execs_does_not_keep_the_folder_locked_and_the_next_start_takes_it() {
     use std::os::unix::process::CommandExt;
     let tmp = paddock_testkit::private_tempdir().unwrap();
     let dirs = Dirs::at(tmp.path().join("data"));
@@ -68,25 +70,22 @@ fn a_child_forked_before_it_execs_keeps_the_folder_locked_until_it_does_and_the_
     assert_eq!(unsafe { libc::read(ready[0], std::ptr::addr_of_mut!(b).cast(), 1) }, 1);
 
     first.stop();
-    paddock_testkit::lock::await_held(
-        "the stopped agent's lock is still held by the forked child's copy of the descriptor",
-        || dyno_agent::instance::is_held(&dirs),
+    // The child still waits before its exec, holding its copy of the descriptor: one look must find the folder free.
+    assert!(
+        !dyno_agent::instance::is_held(&dirs),
+        "the stopped agent's lock is still held by the forked child's copy of the descriptor"
     );
-    match start_on(&dirs) {
-        Ok(r) => {
-            r.stop();
-            panic!("an agent started while a forked child still carried the lock");
-        }
-        Err(refused) => assert!(refused.contains("already running"), "{refused}"),
-    }
+    // The next start takes the lock while the child is still there.
+    let second = start_on(&dirs).expect("an agent could not start while a forked child carried a copy of the old lock");
 
-    // The child execs (the read ends), its copy closes, the lock is free: the waiting start succeeds.
+    // The child execs (the read ends) and is reaped; the second agent still holds the folder.
     // SAFETY: closes our write end of the release pipe, which unblocks the child's read.
     unsafe {
         libc::close(release[1]);
     }
     forker.join().unwrap();
-    start_on(&dirs).unwrap().stop();
+    assert!(dyno_agent::instance::is_held(&dirs), "the second agent's lock reads free");
+    second.stop();
     // SAFETY: closes the remaining ends.
     unsafe {
         libc::close(ready[0]);
