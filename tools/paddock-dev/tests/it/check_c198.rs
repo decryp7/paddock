@@ -153,7 +153,10 @@ fn superseded_by_an_adr_that_exists_passes_and_one_that_does_not_is_red() {
     let sup = |n: &str| reversed().replace("- Status: **Accepted**", &format!("- Status: Accepted, superseded by {n}"));
     let d = tree(
         &[(ADR_0125, ACCEPTED)],
-        &[(ADR_0125, &sup("0140")), ("docs/adr/0140-new.md", "# 0140\n\n- Status: Accepted\n\n## Decision\n\nNew.\n")],
+        &[
+            (ADR_0125, &sup("0140")),
+            ("docs/adr/0140-new.md", "# 0140\n\n- Status: Accepted\n\n## Decision\n\nNew.\n"),
+        ],
     );
     assert!(run(d.path(), "main", true).findings.is_empty());
     let d = tree(&[(ADR_0125, ACCEPTED)], &[(ADR_0125, &sup("0141"))]);
