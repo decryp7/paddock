@@ -7,7 +7,8 @@
 # merge-queue.md, and start no run) are the checks: Rust (Linux and macOS), plugin SDK, licences, frontend and the end-to-end tests in Chromium. A full run adds the real-app smoke tests on three OS, the installers and the end-to-end tests in WebKit
 # (Paddock rule 3: WebKit and the slow legs run on the combined result). Full runs are pushes to main, debrief-v* tags
 # (which also publish the Gitea release and the moving debrief-latest release the app's updater reads), the nightly run and
-# a manual run with `bundles: true` (the plan job's `full` output).
+# a manual run with `bundles: true` (the plan job's `full` output). A full run builds the installers only on a debrief-v* tag, a manual run
+# with `bundles: true`, or while Debrief is in release preparation (docs/ci-rule54.toml, user decisions 731 and 736; the plan's `installers`).
 #
 # Speed (Paddock lessons, "Test and build speed"): Linux jobs run in the paddock-ci image (Rust, nextest, Tauri's libraries,
 # Node, Playwright's browsers, Chrome for Testing and libduckdb baked in); every Rust job compiles through sccache on local
@@ -101,6 +102,10 @@ jobs:
       host_filter_macos: ${{ steps.plan.outputs.host_filter_macos }}
       frontend_include: ${{ steps.plan.outputs.frontend_include }}
       e2e_shards: ${{ steps.plan.outputs.e2e_shards }}
+      # Whether this run builds the installers (user decisions 731 and 736): a full run that is Debrief's release tag, a run while Debrief
+      # is in release preparation (docs/ci-rule54.toml), or a manual run with `bundles: true`. A full run without them still runs the
+      # real-app smoke tests and WebKit.
+      installers: ${{ steps.installers.outputs.build }}
       full: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/debrief-v') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true')) }}
     env:
       PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
@@ -214,6 +219,22 @@ jobs:
           os_scoped=false
           if [ -n "$(sed -n 's/^host_packages_macos=//p' "$GITHUB_OUTPUT")" ]; then os_scoped=true; fi
           ./dev ci scope --workflow debrief.yml --app debrief --full "$PLAN_MODE_FULL" --run "$run" --since-run "$PLAN_SINCE_RUN" --os-scoped "$os_scoped" --full-engines chromium,webkit --legs "e2e_shards=$(sed -n 's/^e2e_shards=//p' "$GITHUB_OUTPUT" | tail -1)"
+
+      # The installers (user decisions 731 and 736): only on Debrief's release tag or while Debrief is in release preparation, read through
+      # the register's one reader (`./dev ci installers-plan`), or when a manual run asks with `bundles: true`. A push to main or a
+      # scheduled run of an app that is not preparing a release builds none.
+      - name: Installers of Debrief?
+        id: installers
+        shell: bash
+        env:
+          BUNDLES: ${{ github.event_name == 'workflow_dispatch' && (inputs.bundles == true || github.event.inputs.bundles == 'true') }}
+          PADDOCK_DEV_TOKEN: ${{ secrets.BUILD_INPUTS_TOKEN }}
+          PADDOCK_DEV_DOWNLOAD: ${{ startsWith(github.ref, 'refs/tags/') && '0' || '' }}
+        run: |
+          apps=$(./dev ci installers-plan --ref "$GITHUB_REF")
+          case "$apps" in *'"debrief"'*) build=true ;; *) build=$BUNDLES ;; esac
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "installers: build=$build (release preparation or tag: $apps; bundles input: $BUNDLES)"
 
       # ADR 0060 3.2: the lint-adoption ratchet of Debrief (docs/gates.toml [[ratchet]] C13) must be empty before the release it names
       # (debrief-v1.2.0) or a later one is tagged. A tag run refuses at once, before anything is built. Only the ratchets of this
@@ -1097,12 +1118,12 @@ jobs:
         with:
           mode: release
 
-  # Installers only on full runs: debrief-v* tags, pushes to main, the nightly run and manual runs with `bundles: true`; never
-  # for branch or pull request runs. They are the slowest jobs and the Windows leg runs on a developer PC.
+  # Installers only on full runs that ask for them (the plan's `installers`): debrief-v* tags, manual runs with `bundles: true`, and pushes
+  # to main and the nightly only while Debrief is in release preparation (user decisions 731 and 736); never for branch or pull request runs. They are the slowest jobs and the Windows leg runs on a developer PC.
   bundle:
     name: bundle (${{ matrix.os }})
     needs: [plan, rust-lint]
-    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle')
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.full == 'true' && needs.plan.outputs.installers == 'true' && contains(fromJSON(needs.plan.outputs.rerun_jobs || '["bundle"]'), 'bundle')
     strategy:
       fail-fast: false
       matrix:
@@ -1500,11 +1521,12 @@ jobs:
 
   # Records a fully green scheduled run for this commit; `plan` skips the next scheduled run while main is unchanged.
   # Never runs when anything failed, so a red commit is retried every night.
-  # A run the plan skipped (main unchanged, or a train in CI) measured nothing and is never marked.
+  # A run the plan skipped (main unchanged, or a train in CI) measured nothing and is never marked. Not success(): the bundle job is skipped
+  # while Debrief is not in release preparation, so each need is read by its own result, and the bundle only when the plan asked for it.
   nightly-mark:
     name: nightly-mark
     needs: [plan, rust-lint, rust-test, rust-test-macos, plugin-sdk, licences, frontend, e2e, tauri-smoke, bundle]
-    if: github.event_name == 'schedule' && success() && needs.plan.outputs.run == 'true'
+    if: github.event_name == 'schedule' && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.run == 'true' && needs.rust-lint.result == 'success' && needs.rust-test.result == 'success' && needs.rust-test-macos.result == 'success' && needs.plugin-sdk.result == 'success' && needs.licences.result == 'success' && needs.frontend.result == 'success' && needs.e2e.result == 'success' && needs.tauri-smoke.result == 'success' && (needs.bundle.result == 'success' || needs.plan.outputs.installers != 'true')
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/paddock-ci:v3

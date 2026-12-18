@@ -1054,6 +1054,7 @@ fn the_rerun_posts_to_that_runs_own_rerun_failed_jobs_url_only() {
         // The clock is set, never read: midday UTC, far from the nightly's window (run 10023 started this test at 21:08 UTC).
         now: || 12 * 60,
         started: std::time::Instant::now(),
+        record: None,
     };
     ports.rerun_failed(77, 1, None).unwrap();
     // One job alone: Gitea's per-job rerun of that run (user decision 388).
@@ -1223,7 +1224,86 @@ pub(super) fn no_history() -> History<'static> {
         earlier: Vec::new(),
         tested: BTreeSet::new(),
         between: &|_, _| Err("no earlier tip".into()),
+        presence: &|_| paddock_proc::Presence::Running,
+        finished: &|_, run, gates| record::Entry {
+            verdict: "not measured".into(),
+            run: Some(run),
+            gates,
+        },
     }
+}
+
+/// User decision 738: a stopped `ci rule54` left `<sha>.running.json` (and its `.lock`), so `landing-held` read the tip as not held for
+/// ever. The running record names its owner (pid and start time, rule 53): while the owner runs it is a run still going; once the owner
+/// is proven gone, the runs it dispatched are read from the server. The file is never deleted by the reader.
+#[test]
+fn a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_live_one_is_still_going() {
+    use paddock_proc::{Presence, ProcessId, StartTime};
+    use record::Rule54State as S;
+    let dir = tempfile::tempdir().unwrap();
+    let release: BTreeMap<String, Target> = ["dyno", "pitcrew"].iter().map(|a| (a.to_string(), real_target(a))).collect();
+    let plan = || Ok(json!({"all": false, "apps": ["dyno", "pitcrew"]}));
+    let owner = ProcessId::new(4242, StartTime::from_micros(7));
+    record::start_owned(dir.path(), TIP, &["dyno".to_string(), "pitcrew".to_string()], owner).unwrap();
+    record::dispatched(dir.path(), TIP, "dyno", 501, true).unwrap();
+    record::dispatched(dir.path(), TIP, "pitcrew", 502, true).unwrap();
+    let asked_cell = std::cell::RefCell::new(Vec::new());
+    let asked = &asked_cell;
+    let server = |verdict: &'static str| {
+        move |t: &Target, run: u64, gates: bool| {
+            asked.borrow_mut().push((t.app.clone(), run));
+            record::Entry {
+                verdict: verdict.into(),
+                run: Some(run),
+                gates,
+            }
+        }
+    };
+    let with = |presence: &dyn Fn(ProcessId) -> Presence, finished: &dyn Fn(&Target, u64, bool) -> record::Entry| {
+        let h = History {
+            presence,
+            finished,
+            ..no_history()
+        };
+        landing_state_with(dir.path(), TIP, &release, plan(), &h)
+    };
+    let green = server("green");
+    let alive = with(&|id| if id == owner { Presence::Running } else { Presence::Gone }, &green);
+    assert!(matches!(&alive, S::NotHeld(w) if w.contains("still going")), "{alive:?}");
+    assert!(asked.borrow().is_empty(), "a live run's runs are its own to read");
+    let unknown = with(&|_| Presence::Unknown, &green);
+    assert!(
+        matches!(&unknown, S::NotHeld(w) if w.contains("still going")),
+        "an owner that cannot be looked at runs: {unknown:?}"
+    );
+    assert_eq!(
+        with(&|_| Presence::Gone, &green),
+        S::Green,
+        "the stopped run's runs, read from the server"
+    );
+    assert_eq!(*asked.borrow(), vec![("dyno".to_string(), 501), ("pitcrew".to_string(), 502)]);
+    let red = server("red");
+    assert!(matches!(with(&|_| Presence::Gone, &red), S::Failed(a) if a.len() == 2));
+    let unfinished = server("not measured");
+    assert!(matches!(with(&|_| Presence::Gone, &unfinished), S::NotHeld(w) if w.contains("did not measure")));
+    assert!(
+        record::running_path(dir.path(), TIP).is_file(),
+        "the reader never deletes the running record"
+    );
+    // A finished record of an app wins over the stopped run's.
+    record::finish(dir.path(), TIP, &[row("pitcrew", Verdict::Green)]).unwrap();
+    record::start_owned(dir.path(), TIP, &["dyno".to_string()], owner).unwrap();
+    asked.borrow_mut().clear();
+    assert!(
+        matches!(with(&|_| Presence::Gone, &green), S::NotHeld(w) if w.contains("dyno")),
+        "no run of dyno dispatched"
+    );
+    assert!(asked.borrow().is_empty());
+    // The real reader: the owner written by `start` is this process, which runs.
+    record::start(dir.path(), TIP, &["dyno".to_string()]).unwrap();
+    let r = record::running(dir.path(), TIP).unwrap();
+    assert_eq!(r.owner.map(|o| o.pid()), Some(std::process::id()));
+    assert!(r.going(&ProcessId::presence));
 }
 
 pub(super) const TIP: &str = "0123456789abcdef0123456789abcdef01234567";

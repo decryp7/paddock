@@ -25,6 +25,12 @@ phase_apps = ["shell-demo", "workbench-demo"]
 phase_decision = 431
 phase_decided = "2026-12-16"
 
+# The apps in release preparation (user decisions 731 and 736, 2026-12-18): the nightly (nightly.yml, and debrief.yml's scheduled and
+# main runs) builds installers only for these apps. A release-path edit builds none either; a release tag `<app>-vX.Y.Z` always builds and
+# checks its app's installers (app-release.yml). Empty: no app prepares a release, so no installer is built outside a tag. An app joins
+# the list before its tag, when the user names it. Read only through `Register::installers_planned` (`./dev ci installers-plan`, ER-22).
+release_preparation = []
+
 [[accepted]]
 app = "pitcrew"
 binary = "endings"

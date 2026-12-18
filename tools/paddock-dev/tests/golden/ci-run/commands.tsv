@@ -200,7 +200,7 @@ job	conformance			dl=$(mktemp -d
 job	conformance			do
 job	conformance			done < /proc/meminfo
 job	conformance			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	conformance			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
+job	conformance			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	conformance			echo "$DEST" >> "$GITHUB_PATH"
 job	conformance			echo "$ENDPOINT"
 job	conformance			echo "$kv"
@@ -411,7 +411,7 @@ job	crates			dl=$(mktemp -d
 job	crates			do
 job	crates			done < /proc/meminfo
 job	crates			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	crates			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
+job	crates			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	crates			echo "$DEST" >> "$GITHUB_PATH"
 job	crates			echo "$ENDPOINT"
 job	crates			echo "$kv"
@@ -633,7 +633,7 @@ job	e2e			dl=$(mktemp -d
 job	e2e			do
 job	e2e			done < /proc/meminfo
 job	e2e			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	e2e			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
+job	e2e			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	e2e			echo "$DEST" >> "$GITHUB_PATH"
 job	e2e			echo "$ENDPOINT"
 job	e2e			echo "$kv"
@@ -854,7 +854,7 @@ job	tools			dl=$(mktemp -d
 job	tools			do
 job	tools			done < /proc/meminfo
 job	tools			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	tools			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
+job	tools			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
 job	tools			echo "$DEST" >> "$GITHUB_PATH"
 job	tools			echo "$ENDPOINT"
@@ -1076,7 +1076,7 @@ job	ui			dl=$(mktemp -d
 job	ui			do
 job	ui			done < /proc/meminfo
 job	ui			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
-job	ui			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
+job	ui			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit*.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit*.xml'; } 2>/dev/null | sort -u
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
 job	ui			echo "$ENDPOINT"
 job	ui			echo "$kv"

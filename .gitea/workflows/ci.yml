@@ -1386,13 +1386,23 @@ jobs:
       - name: Tests with the optional features off
         if: ${{ !cancelled() && env.PADDOCK_JOB_ABORTED != '1' && !matrix.filter && matrix.part_extra != 'false' }}
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/crates
+        # Each nextest run writes the same <build folder>/nextest/ci/junit.xml: the report of the run before is kept under its own name first
+        # (`ci test-results keep`, run 10803: only the last run's report reached the results, and the main run's flaky test was lost). Every
+        # run goes on after a red one, so each report is kept; the step fails if any run failed.
         run: |
-          cargo nextest run -p paddock-shell -p paddock-secrets -p paddock-siblings --profile ci
-          cargo nextest run -p paddock-diag -p paddock-updater --profile ci
-          cargo nextest run -p paddock-download --no-default-features --profile ci
+          dev="${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev"
+          rc=0
+          "$dev" ci test-results keep --label all-features
+          cargo nextest run -p paddock-shell -p paddock-secrets -p paddock-siblings --profile ci || rc=1
+          "$dev" ci test-results keep --label off-shell
+          cargo nextest run -p paddock-diag -p paddock-updater --profile ci || rc=1
+          "$dev" ci test-results keep --label off-diag
+          cargo nextest run -p paddock-download --no-default-features --profile ci || rc=1
+          "$dev" ci test-results keep --label off-download
           # paddock-repo-graph's git and cargo adapters sit behind features that only paddock-dev (its own workspace) turns on;
           # its default build, without them, is the one Pacenotes uses.
-          cargo nextest run -p paddock-repo-graph --profile ci
+          cargo nextest run -p paddock-repo-graph --profile ci || rc=1
+          exit $rc
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()

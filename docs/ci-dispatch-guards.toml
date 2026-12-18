@@ -1,7 +1,7 @@
 # ER-41 for the guards of `./dev ci dispatch` on a train (tools/paddock-dev/src/ci_runs/dispatch_guards.rs; user, 2026-11-24):
 #
-# - failed-first (ER-10): a full dispatch of ci.yml or debrief.yml on a `train/*` ref while the train's last full run of it is red and no
-#   failed-only round is green on the branch head. The refusal prints the exact `--input since_run=<run>` command; the coordinator's
+# - failed-first (ER-10): a full dispatch of ci.yml or debrief.yml on any branch (user decision 759; only `train/*` refs before trains
+#   ended, decision 709) while the branch's last full run of it is red and no failed-only round is green on the branch head. The refusal prints the exact `--input since_run=<run>` command; the coordinator's
 #   override is `--full-anyway "<reason>"`, logged.
 #   Two allowances (user, 2026-11-25), each said in the guard's pass line: the full run goes without a failed-only round when every
 #   commit since the red full run cleanly reverts a member's merge (the same lines out that the merge brought in; a revert with a change
