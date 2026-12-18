@@ -40,6 +40,7 @@ mod rerun_check;
 mod reuse;
 mod rule54;
 mod run;
+mod run_test;
 mod runner_wait;
 mod rust_pin;
 mod s3_guard;
