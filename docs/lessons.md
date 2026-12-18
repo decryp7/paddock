@@ -5152,6 +5152,17 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
+## A newer `./dev wait` ended the running one: "superseded by pid" (2026-12-18, user decision 738, ER-32)
+- **What happened.** Three agents' waits on 2026-12-18 ended `superseded by pid:<n>` (exit 6) when another wait started in the same worktree: the wait each of them
+  relied on measured nothing, and the work behind it stalled.
+- **Cause.** Decision 403 let a newer wait of the same owner (`PADDOCK_AGENT_ID`, often unset, so every agent looked like the coordinator) end the running one and take
+  its slot. One worktree, one owner as far as the tool could tell, so a second wait for the same CI run killed the first.
+- **Fix.** `wait_lock::acquire_worktree_waiting`: a second wait never ends another and is never refused. For the same target it joins the running one and ends with
+  the result the holder shares in `<lock>.result` (keyed by its pid, start time and target; only an event that ended is shared, so a holder that hit its `--max`
+  leaves the joiner to look itself); for another target it waits for the kernel lock. One line names the running wait; the second wait's own `--max` bounds it.
+  Tests: `wait_lock::tests::a_wait_for_*`, `wait::tests::a_second_wait_for_*`, `tests/it/wait_worktree.rs` (real binary: join and share, wait for another target).
+- **Class (ER-21).** A guard that ends work it did not start (here, a newer wait ending an older one) instead of waiting for it or sharing it.
+
 ## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
 
 - **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,

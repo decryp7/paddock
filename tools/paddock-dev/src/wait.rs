@@ -28,7 +28,7 @@ use crate::curl_config;
 use crate::health::{Health, wait_held};
 use crate::http::Http;
 use clap::{ArgGroup, Args};
-use paddock_cli::{CliError, Exit, Report};
+use paddock_cli::{CliError, Report};
 use paddock_proc::{Presence, ProcessId};
 use regex::Regex;
 use serde_json::{Value, json};
@@ -1255,49 +1255,54 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         String::new()
     };
     // One waiter per worktree (ER-32): held for the whole wait, released on every way out (`_worktree` drops, the kernel frees it on a signal).
-    // A running wait of the same owner is superseded (user decision 403): it is asked to end and its slot taken; another owner's is refused.
+    // A second wait never ends the running one and is never refused (user decision 738): for the same target it joins it and shares its
+    // result; for another target it waits for the lock first. Either is bounded by this wait's own --max.
     let _worktree = match env.worktree.as_ref().map(|l| {
-        let taken =
-            crate::wait_lock::acquire_worktree_superseding(l, &target, max.as_secs(), crate::wait_lock::SUPERSEDE_LOOKS, &mut |d| {
-                clock.sleep(d)
-            });
-        (l, taken)
+        let mut pause = |d: Duration| {
+            let now = clock.elapsed();
+            if now >= max {
+                return false;
+            }
+            clock.sleep(d.min(max - now));
+            true
+        };
+        // Said at once: the line is the start event of the waiting (ER-27), read while it goes on.
+        crate::wait_lock::acquire_worktree_waiting(l, &target, max.as_secs(), &mut pause, &mut |s| {
+            let _ = writeln!(log, "{s}");
+        })
     }) {
-        Some((l, Err(crate::wait_lock::WorktreeError::Held { holder, path }))) => {
-            let who = match &holder {
-                Some(h) => format!(
-                    "pid {} (started {}) waits for {} (--max {}, {} left)",
-                    h.id.pid(),
-                    jiff::Timestamp::from_second(i64::try_from(h.began_unix).unwrap_or(0))
-                        .map_or_else(|_| "unknown".into(), |t| t.to_string()),
-                    h.target,
-                    fmt_duration(Duration::from_secs(h.max_secs)),
-                    fmt_duration(Duration::from_secs(h.left_secs(l.now_unix)))
-                ),
-                None => "another waiter in this worktree has just started (its description is not readable yet)".to_string(),
-            };
-            let msg = format!("::error::wait: {who}; a second `./dev wait` from one worktree is refused (ER-32).");
+        Some(Err(crate::wait_lock::WaitingError::GaveUp { holder, path })) => {
+            let who = holder.map_or_else(
+                || "another wait in this worktree".to_string(),
+                |h| format!("pid {} (waiting for {})", h.id.pid(), h.target),
+            );
+            let msg = format!(
+                "::error::wait: gave up after {} (--max) waiting for this worktree's running wait, {who}, to end (ER-32).",
+                fmt_duration(max)
+            );
             // Not also written to the log: the error is printed once by the caller (one `::error::` line, not two).
             return Err(CliError::failure(msg).with_hint(format!(
-                "Next: let it finish (it ends at its own --max), or stop it through the task that started it, then run `./dev wait` again; never start a second waiter. Lock file: {}.",
+                "Next: let it finish (it ends at its own --max) and run `./dev wait` again with a longer --max, or wait for the same target to share its result. Lock file: {}.",
                 path.display()
             )));
         }
-        Some((_, Err(crate::wait_lock::WorktreeError::Io(e)))) => {
+        Some(Err(crate::wait_lock::WaitingError::Io(e))) => {
             let _ = writeln!(log, "wait: no worktree lock ({e}); waiting without one");
             None
         }
-        Some((_, Ok(taken))) => {
-            if let Some(old) = &taken.superseded {
-                let _ = writeln!(
-                    log,
-                    "wait: superseded this worktree's earlier wait for {} (pid {}, same owner)",
-                    old.target,
-                    old.id.pid()
-                );
-            }
-            Some(taken.lock)
+        Some(Ok(crate::wait_lock::Slot::Joined { holder, result })) => {
+            let elapsed = clock.elapsed();
+            let detail = format!("{} (shared by the joined wait, pid {})", result.detail, holder.id.pid());
+            let outcome = if result.ok {
+                let _ = writeln!(log, "wait: done after {}: {detail}", fmt_duration(elapsed));
+                Outcome::Done { detail, elapsed }
+            } else {
+                let _ = writeln!(log, "wait: ended after {}, not well: {detail}", fmt_duration(elapsed));
+                Outcome::Failed { detail, elapsed }
+            };
+            return finish("joined", (outcome, "read the joined wait's log".into()), log);
         }
+        Some(Ok(crate::wait_lock::Slot::Taken { lock, .. })) => Some(lock),
         None => None,
     };
     let _lock = match env
@@ -1340,7 +1345,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             args.include_past,
         )
         .map_err(CliError::failure)?;
-        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+        run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(pid) = args.pid {
         kind = "pid";
         let Some(id) = (env.process)(pid) else {
@@ -1359,7 +1364,7 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             ));
         };
         let mut probe = PidProbe::new(id, env.alive);
-        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+        run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(path) = &args.file {
         kind = "file";
         let text = args.line.as_deref().unwrap_or_default();
@@ -1372,18 +1377,18 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             args.include_past,
         )
         .map_err(CliError::failure)?;
-        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+        run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(log_path) = &args.run {
         kind = "run";
         let mut probe = RunEndProbe::new(env.files, log_path.clone());
-        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+        run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(run) = args.ci_run {
         kind = "ci-run";
         let token = (env.var)("GITEA_TOKEN")
             .filter(|t| !t.trim().is_empty())
             .ok_or_else(|| usage("GITEA_TOKEN is not set; --ci-run needs it to ask the Gitea API (run `source ~/.zshenv`).".into()))?;
         let mut probe = CiRunProbe::new(env.http, &args.server, &args.repo, run, token.trim().to_string());
-        run_probe(&mut probe, _worktree.as_ref(), &mut health, clock, max, interval, log)
+        run_probe(&mut probe, &mut health, clock, max, interval, log)
     } else if let Some(text) = &args.until {
         kind = "until";
         let ms = crate::rfc3339::parse_ms(text).ok_or_else(|| {
@@ -1399,63 +1404,38 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
             "say what to wait for: --plock, --pid, --file with --line, --run, --ci-run, or --until.".into(),
         ));
     };
-    finish(kind, outcome?, log)
-}
-
-/// The probe a wait runs: first asks whether a newer wait of the same owner took its slot (user decision 403), then looks.
-struct Own<'a> {
-    probe: &'a mut dyn Probe,
-    lock: Option<&'a crate::wait_lock::WorktreeLock>,
-    /// The newer wait's target once one took the slot: this wait then ends (as a stop of the probe) and is reported not measured.
-    superseded: Option<String>,
-}
-
-impl Probe for Own<'_> {
-    fn describe(&self) -> String {
-        self.probe.describe()
-    }
-    fn poll(&mut self) -> Result<Poll, String> {
-        if let Some(by) = self.lock.and_then(|l| l.superseded_by()) {
-            let stop = Poll::Failed(format!("superseded by {by}"));
-            self.superseded = Some(by);
-            return Ok(stop);
+    let (outcome, next) = outcome?;
+    // The waits that joined this one share its result (user decision 738); only an event that ended is shared.
+    if let Some(l) = &_worktree {
+        let shared = match &outcome {
+            Outcome::Done { detail, .. } => Some(crate::wait_lock::Shared {
+                ok: true,
+                detail: detail.clone(),
+            }),
+            Outcome::Failed { detail, .. } => Some(crate::wait_lock::Shared {
+                ok: false,
+                detail: detail.clone(),
+            }),
+            Outcome::TimedOut { .. } | Outcome::Broken { .. } => None,
+        };
+        if let Some(r) = shared
+            && let Err(e) = l.share(&r)
+        {
+            let _ = writeln!(log, "wait: the result was not shared with joined waits ({e}); they look themselves");
         }
-        self.probe.poll()
     }
-    fn next_step(&self) -> String {
-        self.probe.next_step()
-    }
-    fn take_notes(&mut self) -> Vec<String> {
-        self.probe.take_notes()
-    }
+    finish(kind, (outcome, next), log)
 }
 
 fn run_probe(
     probe: &mut dyn Probe,
-    lock: Option<&crate::wait_lock::WorktreeLock>,
     health: &mut Option<Health<'_>>,
     clock: &mut dyn Clock,
     max: Duration,
     interval: Duration,
     log: &mut dyn Write,
 ) -> Result<(Outcome, String), CliError> {
-    let mut own = Own {
-        probe,
-        lock,
-        superseded: None,
-    };
-    let outcome = wait_held(&mut own, health.as_mut(), clock, max, interval, log);
-    let superseded = own.superseded.take();
-    drop(own);
-    if let Some(by) = superseded {
-        // A newer wait of the same owner took the slot (user decision 403): this one measured nothing, and never reports a pass.
-        let msg = format!(
-            "wait: superseded by {by} after {}: a newer `./dev wait` from the same owner took this worktree's slot, so this one did not finish and measured nothing.",
-            fmt_duration(clock.elapsed())
-        );
-        let _ = writeln!(log, "{msg}");
-        return Err(CliError::new(Exit::NotMeasured, msg).with_hint(format!("Next: read the newer wait ({by}).")));
-    }
+    let outcome = wait_held(probe, health.as_mut(), clock, max, interval, log);
     // A service that is down at the end names its own next step; otherwise the probe's.
     let next = health.as_ref().and_then(Health::next_step).unwrap_or_else(|| probe.next_step());
     Ok((outcome, next))
@@ -2686,6 +2666,34 @@ mod tests {
 
     /// [`run_in_worktree`] for the owner `owner` (what `PADDOCK_AGENT_ID` says).
     fn run_owned(argv: &[&str], files: &dyn Files, dir: &Path, root: &str, pid: u32, owner: &str) -> (Result<Report, CliError>, String) {
+        run_clocked(argv, files, dir, root, pid, owner, &mut FakeClock::default())
+    }
+
+    /// A fake clock that runs `on_sleep` before each sleep: what another process does while this wait pauses.
+    struct HookClock<'a> {
+        inner: FakeClock,
+        on_sleep: &'a mut dyn FnMut(),
+    }
+    impl Clock for HookClock<'_> {
+        fn elapsed(&self) -> Duration {
+            self.inner.elapsed()
+        }
+        fn sleep(&mut self, d: Duration) {
+            (self.on_sleep)();
+            self.inner.sleep(d);
+        }
+    }
+
+    /// [`run_owned`] with the clock given.
+    fn run_clocked(
+        argv: &[&str],
+        files: &dyn Files,
+        dir: &Path,
+        root: &str,
+        pid: u32,
+        owner: &str,
+        clock: &mut dyn Clock,
+    ) -> (Result<Report, CliError>, String) {
         use crate::wait_lock::WorktreeLocks;
         use paddock_proc::StartTime;
         let a = args(argv);
@@ -2716,113 +2724,134 @@ mod tests {
             health: None,
         };
         let mut log = Vec::new();
-        let r = run_with(&a, env, &mut FakeClock::default(), &mut log);
+        let r = run_with(&a, env, clock, &mut log);
         (r, String::from_utf8(log).unwrap())
     }
 
-    #[test]
-    fn a_second_wait_in_one_worktree_is_refused_with_one_error_line_naming_the_first_and_another_worktree_is_not() {
-        use crate::wait_lock::{WorktreeLocks, acquire_worktree};
+    /// The running wait of a worktree, taken in this test process: pid 4242, waiting for `pid:99`, owner `owner`.
+    fn holder(dir: &Path, root: &str, owner: &str) -> crate::wait_lock::WorktreeLock {
         use paddock_proc::StartTime;
-        let dir = tempfile::tempdir().unwrap();
-        // Real absolute paths of this OS (a literal `/w/one` is not absolute on Windows).
-        let one = dir.path().join("one").display().to_string();
-        let two = dir.path().join("two").display().to_string();
         let running = |_: ProcessId| Presence::Running;
-        let first = acquire_worktree(
-            &WorktreeLocks {
-                dir: dir.path().into(),
-                root: PathBuf::from(&one),
+        crate::wait_lock::acquire_worktree(
+            &crate::wait_lock::WorktreeLocks {
+                dir: dir.into(),
+                root: PathBuf::from(root),
                 me: ProcessId::new(4242, StartTime::from_micros(7)),
                 now_unix: 1_000,
-                owner: "agent-first".into(),
+                owner: owner.into(),
                 presence: &running,
             },
             "pid:99",
             300,
         )
-        .unwrap();
-        let files = FakeFiles::default();
-        files.put("/l", "ready\n");
-        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"];
-        let (r, log) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
-        let e = r.unwrap_err();
-        assert!(
-            e.message
-                .starts_with("::error::wait: pid 4242 (started 1970-01-01T00:16:40Z) waits for pid:99 (--max 5m, 3m20s left)"),
-            "{}",
-            e.message
-        );
-        assert!(
-            e.hint.contains("Next: let it finish") && e.hint.contains("stop it through the task that started it"),
-            "{}",
-            e.hint
-        );
-        assert_eq!(log.matches("::error::").count(), 0, "the caller prints the one error line: {log}");
-        let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
-        assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
-        drop(first);
-        let (again, _) = run_in_worktree(&argv, &files, dir.path(), &one, 5);
-        assert_eq!(again.unwrap().data["result"], "done", "free again once the first ended");
+        .unwrap()
     }
 
-    /// Files whose second look leaves the request a newer wait of the same owner would leave (user decision 403).
-    struct SupersededOnSecondLook<'a> {
-        inner: &'a FakeFiles,
-        looks: std::cell::Cell<u32>,
-        ask: &'a dyn Fn(),
-    }
-    impl Files for SupersededOnSecondLook<'_> {
-        fn len(&self, path: &Path) -> std::io::Result<Option<u64>> {
-            self.looks.set(self.looks.get() + 1);
-            if self.looks.get() == 3 {
-                (self.ask)();
-            }
-            self.inner.len(path)
-        }
-        fn read_from(&self, path: &Path, offset: u64, max: u64) -> std::io::Result<Vec<u8>> {
-            self.inner.read_from(path, offset, max)
-        }
-    }
-
+    /// User decision 738 (2026-12-18: three agents' waits ended "superseded by pid"): a second wait in one worktree for another target
+    /// waits for the running one, says so in one line naming it, then runs its own wait; it is never refused.
     #[test]
-    fn a_wait_superseded_by_a_newer_one_of_its_owner_exits_not_measured_saying_by_what_and_frees_the_slot() {
+    fn a_second_wait_for_another_target_waits_for_the_running_one_naming_it_once_then_runs() {
         let dir = tempfile::tempdir().unwrap();
         let one = dir.path().join("one").display().to_string();
-        let inner = FakeFiles::default();
-        inner.put("/l", "nothing yet\n");
-        let ask = || {
-            // What the newer wait does once it found the older one running: leave its target for it.
-            let request = dir
-                .path()
-                .join("worktrees")
-                .join(crate::wait_lock::file_name(&one))
-                .with_extension("supersede");
-            std::fs::write(request, "file:/new line:ready\n").unwrap();
+        let two = dir.path().join("two").display().to_string();
+        let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+        let files = FakeFiles::default();
+        files.put("/l", "ready\n");
+        let argv = ["--file", "/l", "--line", "ready", "--include-past", "--max", "1h"];
+        let (other, _) = run_in_worktree(&argv, &files, dir.path(), &two, 5);
+        assert_eq!(other.unwrap().data["result"], "done", "a wait in another worktree is unaffected");
+        let mut looks = 0;
+        let mut on_sleep = || {
+            looks += 1;
+            if looks == 3 {
+                first.borrow_mut().take();
+            }
         };
-        let files = SupersededOnSecondLook {
-            inner: &inner,
-            looks: std::cell::Cell::new(0),
-            ask: &ask,
+        let mut clock = HookClock {
+            inner: FakeClock::default(),
+            on_sleep: &mut on_sleep,
         };
-        let argv = ["--file", "/l", "--line", "ready", "--max", "1h"];
+        let (r, log) = run_clocked(&argv, &files, dir.path(), &one, 5, "agent-second", &mut clock);
+        assert_eq!(r.unwrap().data["result"], "done", "{log}");
+        assert_eq!(log.matches("wait: waiting for this worktree's running wait").count(), 1, "{log}");
+        let line = log.lines().find(|l| l.contains("running wait")).unwrap();
+        assert!(
+            line.contains("pid 4242") && line.contains("pid:99") && line.contains("3m20s left"),
+            "{line}"
+        );
+    }
+
+    /// User decision 738: a second wait for the running wait's target joins it and ends with its result, done or failed, without a look
+    /// of its own (the joiner's `--pid 99` here could not even be identified).
+    #[test]
+    fn a_second_wait_for_the_same_target_joins_the_running_one_and_shares_its_result() {
+        for ok in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let one = dir.path().join("one").display().to_string();
+            let first = RefCell::new(Some(holder(dir.path(), &one, "agent-first")));
+            let mut looks = 0;
+            let mut on_sleep = || {
+                looks += 1;
+                if looks == 2
+                    && let Some(f) = first.borrow_mut().take()
+                {
+                    f.share(&crate::wait_lock::Shared {
+                        ok,
+                        detail: "pid 99 exited".into(),
+                    })
+                    .unwrap();
+                }
+            };
+            let mut clock = HookClock {
+                inner: FakeClock::default(),
+                on_sleep: &mut on_sleep,
+            };
+            let files = FakeFiles::default();
+            let (r, log) = run_clocked(
+                &["--pid", "99", "--max", "1h"],
+                &files,
+                dir.path(),
+                &one,
+                5,
+                "agent-first",
+                &mut clock,
+            );
+            assert_eq!(log.matches("wait: joining this worktree's running wait").count(), 1, "{log}");
+            assert!(!log.contains("superseded"), "{log}");
+            if ok {
+                let r = r.unwrap();
+                assert_eq!(r.data["result"], "done", "{log}");
+                assert!(r.data["detail"].as_str().unwrap().contains("pid 99 exited"), "{}", r.data);
+            } else {
+                let e = r.unwrap_err();
+                assert!(
+                    e.message.contains("pid 99 exited") && e.message.contains("pid 4242"),
+                    "{}",
+                    e.message
+                );
+            }
+        }
+    }
+
+    /// User decision 738: a wait never ends the running wait of its own owner (the old "superseded by" broke three agents' waits); with a
+    /// running wait that does not end, the second one gives up at its own --max (ER-32: never unbounded), naming it.
+    #[test]
+    fn a_wait_never_ends_the_running_wait_of_its_owner_and_gives_up_at_its_own_max() {
+        let dir = tempfile::tempdir().unwrap();
+        let one = dir.path().join("one").display().to_string();
+        let first = holder(dir.path(), &one, "agent-a");
+        let files = FakeFiles::default();
+        files.put("/l", "nothing\n");
+        let argv = ["--file", "/l", "--line", "ready", "--max", "10s"];
         let (r, log) = run_owned(&argv, &files, dir.path(), &one, 5, "agent-a");
         let e = r.unwrap_err();
-        assert_eq!(e.exit, Exit::NotMeasured, "superseded is not measured, never a pass: {}", e.message);
-        assert!(e.message.contains("superseded by file:/new line:ready"), "{}", e.message);
-        assert!(log.contains("superseded by file:/new line:ready"), "{log}");
-        assert!(!log.contains("done after"), "{log}");
-        // Its lock went with it: the newer wait takes the slot.
-        inner.put("/l", "ready\n");
-        let (next, _) = run_owned(
-            &["--file", "/l", "--line", "ready", "--include-past", "--max", "5s"],
-            &inner,
-            dir.path(),
-            &one,
-            6,
-            "agent-a",
-        );
-        assert_eq!(next.unwrap().data["result"], "done");
+        assert!(e.message.starts_with("::error::wait: gave up after 10s (--max)"), "{}", e.message);
+        assert!(e.message.contains("pid 4242") && e.message.contains("pid:99"), "{}", e.message);
+        assert!(!log.contains("superseded"), "{log}");
+        let base = dir.path().join("worktrees").join(crate::wait_lock::file_name(&one));
+        assert!(!base.with_extension("supersede").exists(), "the running wait is never asked to end");
+        assert!(std::fs::read_to_string(base.with_extension("info")).unwrap().starts_with("4242 "));
+        drop(first);
     }
 
     #[test]
