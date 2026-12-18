@@ -1,7 +1,7 @@
 # Amendment to ADR 0125 (2026-12-18): paddock-dev leaves the never-cached list once it is tree-keyed (decision 736 (4))
 
 - Status: Accepted (user decision 736 (4), 2026-12-18). It is recorded with ADR [0132](../0132-each-check-runs-once-per-input-reuse-by-strict-key-in-branch-and-landing-runs-only.md),
-  which carries the decision. It supersedes D1 of ADR 0125. The rest of 0125 stands.
+  which carries the decision. D1's permanent exclusion is superseded; (e) and (a) stand.
 - Related: ADR [0116](../0116-a-test-target-whose-inputs-did-not-change-reuses-its-pass.md) (the test-result cache),
   `review/rule54-cheap-2026-12-18.md` (its "Decisions for the user" item 5), `docs/test-cache.toml` (the never-cached list); ER-33, ER-41.
 

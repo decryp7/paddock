@@ -3,15 +3,18 @@
 - Status: **Accepted** (user, 2026-12-18, decisions 693, 699, 700, 707, 711, 742 and 743, and the clock split of the TOML plan review
   accepted in 748; written for decision 760 (a)). 711 replaces 707 (a).
 - Enforcing checks (ER-6):
-  - built on main (`ci/fair-share` landed as `8396815f15` the same day): C114, one guard for all tests (`period = "60s"`,
-    `terminate-after = 15`, no override sets its own), and the tree-progress hang detector `crates/paddock-proc/src/hang.rs`;
+  - on main, interim: C114, one nextest guard for all tests (`period = "60s"`, `terminate-after = 15`, no override sets its own), landed
+    with `ci/fair-share` as `8396815f15`. That is the 15-minute wall clock of 707 (a); it is replaced when the run-level test watcher
+    (3b) lands;
+  - not built yet: Decision 4, the run-level test watcher that judges each test by progress (branch 3b);
   - held on branch `test/one-wait-value` (`59a94c7e6b`, 3b): the one in-test wait value in `paddock-testkit/src/wait.rs` and C71's
     rule "one wait value": in `crates/` and `tools/`, any `Duration` literal given to a wait and any local timeout constant in test code is
     an error, with no baseline (`apps/` keeps C71's older budget rule until its sweep, branch 3b-2);
   - not built yet: a lint ban on bare `listen_any` plus `recv_timeout` and on local test clocks (742 (b), branch 3b);
   - not built yet: a step silent in output, CPU and disk for 5 minutes is stopped and a busy slow one is not (positive control: a sleeping
     child); a lock wait whose holder is alive but silent is not stopped by the watch and ends at its bound (package 3d).
-- Upkeep: this text is not edited after acceptance. A change comes as an amendment in [amendments/](amendments/) or a superseding ADR.
+- Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
+  of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (C198 checks it).
 - Related: ADR [0031](0031-patience-not-wall-clocks.md) and its amendment
   [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md),
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
@@ -42,7 +45,8 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
 7. **Starting never fails for busy** (700): a job waits only while the machine is too busy (cores fully used, or free memory below the
    job's measured need). After the maximum wait it starts anyway with one thread and a warning naming what kept the machine busy, and the
    warning goes into the run's summary.
-8. **Flakes block the branch that surfaces them** (743): branch 3 lands only after every flake its full run shows is root-caused and fixed.
+8. **A record for branch 3** (743): branch 3 landed only after every flake its full run showed was root-caused and fixed. ER-12 and the
+   flake slot (744) stay the general rule.
 
 ## Alternatives
 
@@ -60,7 +64,9 @@ constants (742). A clock is a guess about the slowest machine; progress is a fac
   shows elapsed time (an inference).
 - Bazel's `--test_timeout` overrides the per-size test timeouts in seconds
   ([reference](https://bazel.build/reference/command-line-reference), read 2026-12-18): a wall clock, like most runners.
-- Watching a process tree's CPU and I/O for a stall is less common; build tools such as Gradle and CI systems mostly use wall-clock
+- The nearest practice is a no-output rule: CircleCI's `no_output_timeout` ends a step that printed nothing for 10 minutes by
+  default, and Travis CI ends a job with no log output for 10 minutes (both from knowledge). They watch output only.
+- Watching a process tree's CPU and I/O for a stall is less common; build tools such as Gradle and most CI systems use wall-clock
   timeouts (from knowledge). This design goes beyond common practice on purpose (711: "test should not be red because of slow machines").
 
 ## Consequences

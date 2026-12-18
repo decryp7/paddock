@@ -7,7 +7,8 @@
     cache server, the dev kit branches (DK1, DK3 of ADR 0129) for the rest; the coordinator names them;
   - not built yet: a test that a worktree's `./dev` meeting a cache server of another version or setup warns with the next step and never
     stops or restarts it (723; compile-cache branch).
-- Upkeep: this text is not edited after acceptance. A change comes as an amendment in [amendments/](amendments/) or a superseding ADR.
+- Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
+  of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (C198 checks it).
 - Related: ADR [0111](0111-no-writable-folder-is-shared-between-concurrent-ci-lanes.md) (no shared writable folder between CI lanes),
   [0129](0129-dev-kit-settings-one-typed-reader-in-devkit-settings-and-a-devkit-folder.md) (the machine settings file),
   `docs/kept-folders.toml`, AGENTS.md "The disk cleans itself"; ER-14, ER-51.
@@ -51,8 +52,9 @@ The same class shows for the disk clean: it should be run from a worktree at mai
 ## Common practice
 
 From knowledge (not fetched):
-- sccache: the server is stopped only by an explicit `sccache --stop-server`; clients connect to a running server and start one when
-  none is running.
+- sccache: clients connect to a running server and start one when none is running. The server stops on `sccache --stop-server`, or
+  by itself after `SCCACHE_IDLE_TIMEOUT` seconds without work; Paddock sets that to 0 (`crates/paddock-ci-config/src/settings/sccache.rs`,
+  docs/dev-setup.md), so here only the explicit stop ends it.
 - Gradle: a client that finds an incompatible daemon starts a separate one; it does not kill the running daemon.
 - Cargo holds a lock on its package cache in `CARGO_HOME`; a second cargo waits ("Blocking waiting for file lock") instead of changing it.
 - System services (systemd, launchd, OpenSSH's `sshd`) are restarted by an administrator's explicit command, not by a client.

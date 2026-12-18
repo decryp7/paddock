@@ -1,6 +1,6 @@
 # 0128. CI is a dynamic workflow: the planner decides the units, their order, their shards and their stages
 
-- Status: **Accepted** (user, 2026-12-18, decisions 734, 745, 757 and 759; written for decision 760 (a)).
+- Status: **Accepted** (user, 2026-12-18, decisions 734, 745, 748 A, 757 and 759; written for decision 760 (a)).
 - Enforcing checks (ER-6: built only when its check blocks on main):
   - not built yet: the plan step writes `plan.toml` and a source test fails a job that recomputes a planned value (package B4b of the
     run-once plan);
@@ -10,8 +10,8 @@
     (`feat/plan-orders-by-measured-time`, B6; `feat/measured-shards`, B6b; or their replacement);
   - on main, report-only (so not built under ER-6): the failed-first dispatch guard (`docs/ci-dispatch-guards.toml`, `train/*` refs only;
     `[first_green]` is empty).
-- Upkeep: this text is not edited after acceptance. A change comes as an amendment in [amendments/](amendments/) or a superseding ADR, in
-  the same change that alters the decision.
+- Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
+  of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (C198 checks it).
 - Related: ADR [0113](0113-a-run-declares-its-scope-as-data-and-one-reader-decides-complete.md) (scope as data),
   [0116](0116-a-test-target-whose-inputs-did-not-change-reuses-its-pass.md) (test cache),
   [0117](0117-the-repository-graph-is-the-one-model-and-every-plan-is-a-query.md) (the graph and the planner),
@@ -48,6 +48,11 @@ runs among all the others (decision 757).
 7. **Interim, now** (759): after a red run on any branch, the next CI run is a failed-only round through the existing `since_run`
    mechanism, with the guard opened beyond `train/*`; then the full run. `./dev land` and builder trials use it.
 
+8. **Where it applies** (757): failed-first runs in every test run, the local push check and CI alike. The standing principles are
+   "fail fast, log generously, move failed tests first".
+9. **What `plan.toml` holds** (745 A, 748 A): the jobs, the reach, each job's share (697), cache keys (732), the stage order (734) and
+   which apps' gates run (730), with a format version and a job-centred schema that names no CI provider.
+
 Not decided now: a tracked branch-plan file (745 B) waits until a real merge conflict between the lines shows it is needed.
 
 ## Alternatives
@@ -64,7 +69,7 @@ Not decided now: a tracked branch-plan file (745 B) waits until a real merge con
 - GitHub Actions builds a matrix from an earlier job's output with `fromJSON(needs.<job>.outputs.<name>)`; its `fail-fast` cancels jobs
   in progress or queued when one fails
   ([docs](https://docs.github.com/en/actions/writing-workflows/choosing-what-your-workflow-does/running-variations-of-jobs-in-a-workflow),
-  read 2026-12-18). Whether Gitea indexes into one JSON output the same way is **open**; B4b's first real run settles it, with one output
+  read 2026-12-18). Whether Gitea indexes into one JSON output the same way is **open**; the first real run of B4b or of the dynamic-workflow branch settles it, with one output
   per job id as the fallback.
 - Buildkite dynamic pipelines add steps at run time from a generator's output
   ([docs](https://buildkite.com/docs/pipelines/configure/dynamic-pipelines), read 2026-12-18).
@@ -80,7 +85,7 @@ Not decided now: a tracked branch-plan file (745 B) waits until a real merge con
   skipped when the push check recorded a pass on the same commit (736 (2)).
 - `LINUX_PARTITIONS`, `e2eShards` and Debrief's `/4` are deleted. e2e gets an explicit file list per shard.
 - A skipped later stage is reported `not measured`, never a pass and never its own failure.
-- Open: Gitea's `success()` semantics with skipped `needs` (rule-54 note, unverified).
+- Open: Gitea's `success()` semantics with skipped `needs` (rule-54 note, unverified); the first real run of the stage branch settles it.
 
 ## Planned branches
 

@@ -4,15 +4,17 @@
   settings; written for decision 760 (a)). The plan behind it is `review/toml-inventory-2026-12-18.md` revision 2, approved by its
   independent reviewer the same day.
 - Enforcing checks (ER-6):
-  - built on main: C116 generator registry (JS; Rust port held on `feat/conformance-wp16-b2`), C173 tooling files, C186 server and
-    repository literals, `check/baseline.rs` (shrink-only lists against the merge base);
+  - related, on main; extended by CB4 and ID1: C116 generator registry (JS; Rust port held on `feat/conformance-wp16-b2`), C173 tooling
+    files, C186 server and repository literals, `check/baseline.rs` (shrink-only lists against the merge base). None of them enforces
+    this decision yet;
   - not built yet: an old reader meets a raised `min_devkit` plus an unknown key and prints the version line, not "unknown key" (package SR1);
   - not built yet: `gen check` fails on a renamed field whose schema and reference page were not regenerated (SR2);
   - not built yet: a planted hand-written `x.json` is red and a generated one green (CB4, C116's other half or C173);
   - not built yet: a source test bans the old `PADDOCK_*` kit names outside a short Paddock-only list (R1);
   - not built yet: C186 extended to workflow paths, server, repository and ref literals; a scratch repository with another `origin` plans
     with no `paddock` string reached (ID1).
-- Upkeep: this text is not edited after acceptance. A change comes as an amendment in [amendments/](amendments/) or a superseding ADR.
+- Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
+  of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (C198 checks it).
 - Related: ADR [0022](0022-rust-developer-and-ci-tool.md) (the Rust tool), [0059](0059-installer-glue-as-declarations.md) (per-machine.json, which the plan moves to TOML),
   [0128](0128-ci-is-a-dynamic-workflow-the-planner-decides-units-order-shards-and-stages.md) (`plan.toml`), ER-22, ER-33, ER-40, ER-62.
 - Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`. The plan read
@@ -53,6 +55,15 @@ often turned into "nothing declared" (`.ok()?`). A new key in `docs/ci-rule54.to
 9. **The name is devkit** (748 E): `.devkit/`, `DEVKIT_*` (no alias for the old names), `devkit.toml` for a project's contract. The contract
    gets its new name in the same commit as its TOML conversion (751 N1). Identity branches run before the conformance port's check groups
    (751 N3).
+10. **Also decided** (689, 741, 746, 748):
+   - the conversion is complete, with the JavaScript readers ported to Rust; a guard blocks new hand-written JSON (689); the
+     contract's JavaScript readers convert only after their port (737, 748);
+   - `mise.toml` owns program versions, and the prerequisites register has one entry "programs from mise" (689);
+   - 121 fixed tool numbers become measured values (746; the clocks among them are ADR 0131's);
+   - job time limits stay in YAML, Tauri capability files stay JSON, product crates are out of scope, retention ages stay code as one
+     shared constant per kind, and the nine `nextest.toml` files are generated from one source after 3b (746);
+   - string constants (server, repository, refs, workflow paths, CI API) are inventoried and derived or declared once (748);
+   - the visibility work adds per-check numbers per place (time, catches, flakiness), so moving a check is decided from data (741).
 
 ## Alternatives
 
@@ -60,7 +71,7 @@ often turned into "nothing declared" (`.ok()?`). A new key in `docs/ci-rule54.to
 |---|---|---|
 | A `settings/` folder (746) | same work | says nothing about which tool reads it; can collide in another repository; replaced by 748 B |
 | `min_devkit` in each file (739) | a test that every file carries it | many owners of one value; replaced by 748 C |
-| `plan.json` instead of `plan.toml` (review's recommendation A) | less: no converter | the user prefers TOML (748 A, 749); one writer emits both |
+| `plan.json` instead of `plan.toml` (review's recommendation A) | less: no converter | the user prefers TOML (748 A); with `devkit settings json` it is one TOML file, one converter, nothing written twice (749) |
 | Keep the 25 hand parsers | none now | silent "nothing declared", no `file:line`, no schema |
 | Chosen | about 17.75 agent-days of new work outside 3b and the conformance port (plan §7, estimate) | |
 

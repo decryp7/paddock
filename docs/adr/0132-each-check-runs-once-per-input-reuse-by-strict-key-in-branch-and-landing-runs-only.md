@@ -13,7 +13,8 @@
     Pitcrew's keys; a docs change changes none; an unhashable input is "not measured") (`feat/app-gates-key`, B4a);
   - not built yet: `landing-held` refuses a scope with neither a green leg nor a trusted reused record (`feat/rule54-legs-by-key`, B4b);
   - not built yet: a host fingerprint that differs makes a lookup "not measured" (`feat/host-fingerprint`, B8).
-- Upkeep: this text is not edited after acceptance. A change comes as an amendment in [amendments/](amendments/) or a superseding ADR.
+- Upkeep: the Decision is not edited after acceptance; the status, pointer lines and Enforcing checks list are updated in place. A change
+  of the decision comes as an amendment in [amendments/](amendments/) or a superseding ADR, in the same change (C198 checks it).
 - Related: ADR [0116](0116-a-test-target-whose-inputs-did-not-change-reuses-its-pass.md) (test-result cache),
   [0117](0117-the-repository-graph-is-the-one-model-and-every-plan-is-a-query.md) (node input hash),
   [0125](0125-paddock-devs-tests-always-run-and-the-crate-is-layered-before-any-split-by-area.md),
@@ -48,6 +49,12 @@ repository graph's per-node input hash), the graph and a shared store, but the t
 8. **The design** (736): switch the test-result cache on; fail-fast stages with the static stage skipped when the push check recorded a pass
    on the same commit (ADR 0128); a release-path edit does not build installers; `tools/paddock-dev` leaves the never-cached list once
    it has a tree key (a separate, larger item).
+9. **Also decided** (732, 733, 730):
+   - the local push check and CI share results per OS and toolchain, in the one direction of item 4 (732, 735);
+   - one `./dev land` command, and no second local gate at landing when a pass record exists for that tree (732);
+   - builders fix locally, push once and rerun only what failed (ER-10); the order after branch 3 is run-once first, then the
+     2-minute push, then the cheap rule 54 if it is not already inside run-once (733);
+   - a packaging-only break shows at the next nightly of the preparing app, which is then red and stops the line (730).
 
 ## Alternatives
 
