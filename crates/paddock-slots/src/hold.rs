@@ -318,7 +318,12 @@ pub fn wait_free(
 }
 
 /// Lets go of the slot held under `token` and waits until it is free. It returns at once when the slot is free, and also
-/// when the slot is now held by somebody else (another token): that holder is not the caller's to release.
+/// when the slot is now held by somebody else (a record naming another token): that holder is not the caller's to release.
+///
+/// A slot that is locked with no readable record is a holder between two steps, not another job: an ending holder clears its
+/// record before it lets go of the lock (`hold_while`), and a new one locks before it writes its record. So a missing record is
+/// waited out, never read as "somebody else" (CI nightly 10167: `release` returned while the ending holder still had the lock,
+/// and the next job found the slot busy).
 pub fn release(
     locks: &impl ReleaseLocks,
     id: SlotId,
@@ -326,8 +331,8 @@ pub fn release(
     timeout: Duration,
     poll: Duration,
 ) -> Result<(), SlotError> {
-    let ours = || locks.read_owner(id).is_some_and(|o| o.token == token);
-    if wait_free(locks, id, Duration::ZERO, poll)? || !ours() {
+    let theirs = || locks.read_owner(id).is_some_and(|o| o.token != token);
+    if wait_free(locks, id, Duration::ZERO, poll)? || theirs() {
         return Ok(());
     }
     locks.request_release(id, token)?;
@@ -337,7 +342,7 @@ pub fn release(
             locks.withdraw_release(id, token);
             return Ok(());
         }
-        if !ours() {
+        if theirs() {
             // Our holder ended by itself and the slot was taken again meanwhile: the request is stale.
             locks.withdraw_release(id, token);
             return Ok(());
@@ -410,6 +415,82 @@ mod tests {
         .unwrap();
         assert!(got.is_none());
         assert_eq!(String::from_utf8_lossy(&said), "none\n");
+    }
+
+    /// A holder that is ending: its record is already cleared (`clear_owner`) but it still holds the lock for `held_looks` more
+    /// looks, the order `hold_while` ends in (record, request, then the lock). Counts looks, no clock.
+    struct EndingHolder {
+        held_looks: std::cell::Cell<u32>,
+        record: Option<OwnerInfo>,
+    }
+
+    impl SlotLocks for EndingHolder {
+        type Guard = ();
+        fn try_lock(&self, _: SlotId) -> Result<Option<()>, SlotError> {
+            let left = self.held_looks.get();
+            self.held_looks.set(left.saturating_sub(1));
+            Ok((left == 0).then_some(()))
+        }
+    }
+
+    impl ReleaseLocks for EndingHolder {
+        fn read_owner(&self, _: SlotId) -> Option<OwnerInfo> {
+            self.record.clone()
+        }
+        fn request_release(&self, _: SlotId, _: &str) -> Result<(), SlotError> {
+            Ok(())
+        }
+        fn withdraw_release(&self, _: SlotId, _: &str) {}
+    }
+
+    /// CI nightly 10167 (Linux): `release` returned while the ending holder still had the lock, because the cleared record read as
+    /// "somebody else holds it"; the next job then found s1 busy and took s2. A missing record is a holder between two steps, never
+    /// another job: `release` waits until the lock is free.
+    #[test]
+    fn release_waits_out_a_holder_that_cleared_its_record_but_still_holds_the_lock() {
+        let locks = EndingHolder {
+            held_looks: 5.into(),
+            record: None,
+        };
+        let id = SlotId::new(1).unwrap();
+        release(
+            &locks,
+            id,
+            "ours",
+            paddock_testkit::HANG_GUARD,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert_eq!(
+            locks.held_looks.get(),
+            0,
+            "release returned while the lock was still held"
+        );
+    }
+
+    /// Positive control: a record that names another token is another job's hold, which is not the caller's to wait for.
+    #[test]
+    fn release_returns_at_once_when_another_job_holds_the_slot() {
+        let locks = EndingHolder {
+            held_looks: u32::MAX.into(),
+            record: Some(OwnerInfo {
+                owner: std::path::PathBuf::from("job"),
+                pid: 1,
+                token: "theirs".into(),
+            }),
+        };
+        release(
+            &locks,
+            SlotId::new(1).unwrap(),
+            "ours",
+            paddock_testkit::HANG_GUARD,
+            Duration::ZERO,
+        )
+        .unwrap();
+        assert!(
+            locks.held_looks.get() > u32::MAX - 3,
+            "it looked only once or twice"
+        );
     }
 
     struct Script {
