@@ -879,13 +879,15 @@ fn the_owner_map_file_is_versioned_and_lives_in_the_common_dir_under_the_adrs_na
 }
 
 #[test]
-fn a_claim_stays_fast_while_a_slow_add_runs() {
-    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` that sleeps in
-    // `worktree add` (the seam: a script first on the PATH) must not delay a claim of another worktree.
-    use std::time::{Duration, Instant};
+fn a_claim_does_not_wait_behind_an_add_inside_git() {
+    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` held inside
+    // `worktree add` (the seam: a script first on the PATH) until the test releases it must not hold up a claim of another
+    // worktree: the claim ends while the add is still held. Judged by that order, not by how long the claim took (decision
+    // 711; it was a 1 s bound against a 3 s sleep, FLAKY on run 10889). Were the lock held across git, the claim would wait for
+    // the release, and the hang guard ends the wait.
     let fx = Fixture::new();
     let other = fx.add("other");
-    let (path_env, reached) = fx.fake_slow_add("slow");
+    let held = fx.fake_held_add("slow");
     let mut slow = fx
         .cmd(
             &fx.primary,
@@ -901,22 +903,31 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
                 "agent-S",
             ],
         )
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // Wait for the add to be inside its slow git call (the reservation is in place).
-    fx.wait_inside_add(&reached);
-    let t = Instant::now();
-    let r = fx.claim(&other, "agent-A");
-    let took = t.elapsed();
+    // Wait for the add to be inside its held git call (the reservation is in place).
+    fx.wait_inside_add(&held);
+    let (got, add_still_inside) = std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (fx, other) = (&fx, &other);
+        s.spawn(move || {
+            let _ = tx.send(fx.claim(other, "agent-A"));
+        });
+        let got = rx.recv_timeout(paddock_testkit::HANG_GUARD);
+        // Order, not time: the claim has ended (or the guard gave up) while the add is still held.
+        let add_still_inside = slow.try_wait().unwrap().is_none();
+        if got.is_err() {
+            // Let the add go on, so that the claim thread ends and the scope can join it.
+            held.release();
+        }
+        (got, add_still_inside)
+    });
+    let r = got.expect("a claim of another worktree waited behind an add held inside git");
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(took < Duration::from_millis(1000), "a claim waited {took:?} behind an add");
-    assert!(
-        slow.try_wait().unwrap().is_none(),
-        "the slow add must still be running when the claim finished"
-    );
+    assert!(add_still_inside, "the held add ended before the claim did: it failed early");
     // A second add of the same path meanwhile is refused by the reservation.
     let dup = fx.dev(&[
         "worktree",
@@ -931,6 +942,7 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
     ]);
     assert_eq!(dup.code, 4, "{}", dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    held.release();
     let out = slow.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fx.owner_of(&fx.path("slow")).as_deref(), Some("agent-S"));
@@ -944,7 +956,7 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
     // reserved, so the second add must say "being made" (exit 4) before it lists anything. Git's own docs say nothing of
     // concurrent adds (git-worktree(1)); the half-made admin folder is made by `add_worktree` in builtin/worktree.c.
     let fx = Fixture::new();
-    let (path_env, reached) = fx.fake_slow_add("half");
+    let held = fx.fake_held_add("half");
     let slow = fx
         .cmd(
             &fx.primary,
@@ -960,12 +972,12 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
                 "agent-S",
             ],
         )
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    fx.wait_inside_add(&reached);
+    fx.wait_inside_add(&held);
     let admin = fx.primary.join(".git/worktrees/half-made");
     std::fs::create_dir_all(&admin).unwrap();
     std::fs::write(admin.join("gitdir"), format!("{}\n", fx.path("half-made").join(".git").display())).unwrap();
@@ -985,6 +997,7 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
     std::fs::remove_dir_all(&admin).unwrap();
     assert_eq!(dup.code, 4, "{} {}", dup.json, dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    held.release();
     assert!(slow.wait_with_output().unwrap().status.success());
 }
 
@@ -1148,15 +1161,15 @@ fn drop_says_so_when_the_lock_could_not_be_put_back() {
 fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     // Add A is inside its slow git call (its path is only reserved, nothing on disk yet); add B names A's folder as its root.
     let fx = Fixture::new();
-    let (path_env, reached) = fx.fake_slow_add("nest");
+    let held = fx.fake_held_add("nest");
     let slow = fx
         .cmd(&fx.primary, &["worktree", "add", "a", "--base", "origin/main", "--owner", "a:b"])
-        .path_first(&path_env)
+        .path_first(&held.path_env)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    fx.wait_inside_add(&reached);
+    fx.wait_inside_add(&held);
     let inside = fx.dev(&[
         "worktree",
         "add",
@@ -1188,6 +1201,7 @@ fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     ]);
     assert_eq!(around.code, 4, "{}", around.err);
     assert!(around.err.contains("around"), "{}", around.err);
+    held.release();
     assert!(slow.wait_with_output().unwrap().status.success());
     assert!(fx.path("a").exists() && !fx.path("a").join("b").exists());
     // Once made, the same nesting is refused against the real worktree.
