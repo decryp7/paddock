@@ -4,7 +4,7 @@ use crate::event::{RunEvent, Sinks};
 use crate::project::{self, Project};
 use crate::resolve::{Own, find_real};
 use crate::sinks::{RunLogSink, StallReport};
-use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_cpu_time};
+use paddock_proc::{ProcessId, RunState, command, kill_tree, run_state, tree_progress};
 use paddock_throttle::boot::{self, env_get};
 use paddock_throttle::clock::{Clock, SystemClock};
 use paddock_throttle::exit::{self, describe_exit};
@@ -277,10 +277,8 @@ fn supervised(
             && let (Some(w), Some(id)) = (watch.as_mut(), id)
         {
             let now = since();
-            // Nothing is piped, so the byte count stays 0: only the CPU time of the tool's tree can show life.
-            if let Verdict::Hung(quiet) = w.observe(now, 0, || {
-                tree_cpu_time(id).map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-            }) {
+            // Nothing is piped, so the byte count stays 0: only the CPU time and I/O of the tool's tree can show life.
+            if let Verdict::Hung(quiet) = w.observe(now, 0, || tree_progress(id)) {
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "a production read after the event that settles it: the hang verdict means the whole stall window passed with no CPU, and a stop lasts until the tool is resumed, so the read follows the window instead of racing a change; it only excuses a paused tool (App Tamer) and any other state ends it, as before"

@@ -1,14 +1,17 @@
 # cargo-nextest settings for paddock-dev (its own workspace). Locally: `cargo nextest run`; CI: `--profile ci`, the same
-# profile as crates/.config/nextest.toml (one retry that still fails the run (ER-12); a time budget; a JUnit report).
+# profile as crates/.config/nextest.toml (one retry that still fails the run (ER-12); the one hang guard; a JUnit report).
 
 # Locally `cargo nextest run` is the way to run the tests (a plain `cargo test` has no per-test bound): a test that waits on
-# something that never comes is stopped after 120 s and fails, instead of hanging the run (the slots probe test hung 23 minutes).
+# something that never comes is stopped after 15 minutes and fails, instead of hanging the run (the slots probe test hung 23 minutes).
 [profile.default]
-# Bounded: a test still running after two minutes (four periods) is stopped and fails (ER-21, conformance C114); a test
-# that needs longer is in a cost class below, or a named override with a `# waiver:` line, not a longer default.
-slow-timeout = { period = "30s", terminate-after = 4 }
+# One hang guard for every test, the same for all (user decisions 693 and 707; ER-12): a test still running after 60 s is reported as
+# SLOW (a note that fails nothing, again every 60 s), and one still running after 15 minutes (15 periods) is stopped and fails. A time
+# limit is a hang detector, never a speed limit: no test has a number of its own (conformance C114), and every profile inherits this.
+# Measured cause of the 15 minutes: on a busy runner healthy tests ran 4 to 11 times their quiet time (runs 10407, 10759, 10762: the
+# release-isolation probe 4.8 / 19.4 / 52.6 s, the golden planner test 174 s and over 300 s).
+slow-timeout = { period = "60s", terminate-after = 15 }
 
-# ---- Test cost classes (ADR 0121): the one place for the concurrency and the time budget of whole-repository tests ----
+# ---- Test cost classes (ADR 0121): the one place for the concurrency of whole-repository tests ----
 # A test declares its class by the prefix of its function's name (src/test_cost.rs, `Class`): `graph_` runs `cargo metadata`, `tree_`
 # reads the whole real tree (every tracked file, a parse of every source, the conformance line). These overrides are in the default
 # profile, so every profile (ci, member-audits) inherits them after its own (nextest's per-test overrides). No other override sets a test
@@ -19,15 +22,7 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 # wait (one core each, busy: syn, node, cargo). Before the groups, every whole-tree test of a job could run at once beside the heavy jobs on
 # the host: run 8830 macOS (job 47411) ran every whole-tree test 5 to 15 times slower than locally. The number of test threads of a run is
 # nextest's own default (every core): nothing of ours sets it (user decision 652). The groups are a later change's to loosen.
-# Time tiers (ADR 0121; the user, 2026-11-24: "Test should run no matter the load"). A wall-clock stop is a hang backstop, not a
-# performance limit, in Bazel's tiers: moderate 300 s, long 900 s, eternal 3600 s. A tier is at least a test's measured time times the
-# worst measured contention, 15: in jobs 47411 (run 8830 macOS, two heavy jobs on the host) and 47644 the whole-tree tests ran 5 to 15
-# times their local time. The times are upper bounds of the tests' own work: their wall time in a full ci-profile run at 8 test threads on
-# the shared 14-core Mac at a median 1-minute load of 39 (2026-11-24, docs/benchmarks.md "test cost classes"); `./dev test-guard` replaces
-# them with measured CPU time (docs/benchmarks.md "test time tiers"). Unclassed (ci profile): longest 16.3 s x 15 = 245 s, moderate 300 s.
-# tree: 41.4 s x 15 = 621 s, long 900 s. graph: 26.9 s x 15 = 404 s without the train replay, long 900 s. The train replay: 79.2 s there,
-# and its rule tables alone took 157.6 to 185.9 s of one thread (2026-11-23): 186 s x 15 = 2790 s, eternal 3600 s. The default profile
-# keeps C114's 120 s for unclassed tests run by hand.
+# Time: no class has a time budget of its own; every test has the one 15-minute guard of the default profile (user decisions 693, 707).
 [test-groups.repo-graph]
 max-threads = 4
 
@@ -37,8 +32,7 @@ max-threads = 4
 # Class graph. Group: the runs of `cargo metadata` queue on cargo's package-cache lock, and readers started together on a loaded host
 # runner passed 60 s while they waited (run 7787 macOS; the ownership test on Windows, run 8694 job 45791: stopped at 60 s, then 18.2 s;
 # repo_model::code's syn test, run 8830 job 47457: stopped at 60 s beside the ownership test, then 23.4 s; the same test took 29.8 s
-# running alone on the Windows runner, run 8838, half the old unclassed 60 s stop, so it has no margin there without the class). The
-# class budget, four periods of 60 s, the budget the graph readers had as waivers (golden:: and the train replay), not raised.
+# running alone on the Windows runner, run 8838, half the old unclassed 60 s stop, so it has no margin there without the class).
 # Measured: the golden tests took about a minute on a loaded Windows host runner (2026-11-18); the train replay took 98.4 s at six threads
 # on the 14-core Mac at a 1-minute load of 8 to 13 (docs/benchmarks.md 2026-11-24, "which paddock-dev tests run cargo metadata") and 91.5
 # s in four threads at a 15-minute load of 27 to 35 (2026-11-23); the rest of the class 0.2 to 22 s on the same Mac. Re-measured on the CI
@@ -46,15 +40,12 @@ max-threads = 4
 # classes").
 # With the class (2026-11-24, 8 test threads at a median 1-minute load of 39 on the 14-core Mac, docs/benchmarks.md "test cost classes"):
 # the 44 graph tests' longest 79.2 s (the train replay; 146.9 s before, at a median load of 42), median 7.3 s, one over 30 s.
-# waiver: the graph class's tier, long (15 periods of 60 s), from the measurements above and the time tiers (ER-12).
 [[profile.default.overrides]]
 filter = "test(/(^|::)graph_[^:]*$/)"
 test-group = "repo-graph"
 threads-required = 2
-slow-timeout = { period = "60s", terminate-after = 15 }
 
-# Class tree. The class budget, four periods of 60 s, the budget the whole-repository live tests had as waivers, not raised for
-# them. Measured 2026-11-11: 42 to 49 s quiet against over 240 s under I/O load, files finishing all along (each live test also judges
+# Class tree. Measured 2026-11-11: 42 to 49 s quiet against over 240 s under I/O load, files finishing all along (each live test also judges
 # itself on progress, ADR 0071: 120 s with no file finished is its own failure); 2026-11-18 at a 15-minute load of 50 to 80 on the 14-core
 # Mac (full ci-profile runs): check_engine::this_working_tree_ 58.8 s, 59.1 s, stopped at 60 s, then 45.8 s; check_c122::live_tree_ 52.5
 # to 55.3 s; check::live_tree_ 46.5 to 48.4 s. Tests that had the unclassed 60 s stop and join the class by measurement (their cost is a
@@ -64,12 +55,10 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 # With the class (same runs): the 29 tree tests' longest 41.4 s (os_scoped's removal test, FLAKY at the 60 s stop before), median 7.8 s;
 # ci_run's conformance-line test 11.6 s (59.1 s before). The eight tests/it pre_push:: tests that start `./dev check --pre-push` over the
 # real tree are in the class: out of any group they took 22 to 52 s.
-# waiver: the tree class's tier, long (15 periods of 60 s), from the measurements above and the time tiers (ER-12).
 [[profile.default.overrides]]
 filter = "test(/(^|::)tree_[^:]*$/)"
 test-group = "whole-tree"
 threads-required = 2
-slow-timeout = { period = "60s", terminate-after = 15 }
 
 [profile.ci]
 # The parked merge queue (user, 2026-11-24; src/queue/mod.rs, src/pr/mod.rs): the tick's and the ledger's tests are not CI's. Every
@@ -82,10 +71,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# The moderate tier (the time tiers above): reported SLOW every 60 s and stopped, failing the run, after 300 s, the backstop for a test
-# that hangs. A hang is found sooner by `./dev test-guard` (no CPU time and no output); a test that needs longer is in a cost class
-# (the class table above, which this profile inherits) or a named override with a `# waiver:` line saying why.
-slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 # Written to <target>/nextest/ci/junit.xml.

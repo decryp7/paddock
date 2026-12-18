@@ -3329,6 +3329,7 @@ dependencies = [
  "paddock-shell",
  "paddock-startup",
  "paddock-storage",
+ "paddock-testkit",
  "paddock-updater",
  "paddock-window",
  "serde",

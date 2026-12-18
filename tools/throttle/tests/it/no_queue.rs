@@ -68,7 +68,7 @@ fn a_stalled_step_is_still_ended_when_the_queue_is_off() {
     let w = World::new();
     let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &OFF);
     assert_eq!(code, 81, "{e}");
-    assert!(e.contains("hung: no output and no CPU for 2 s"), "{e}");
+    assert!(e.contains("hung: no output, CPU or I/O for 2 s"), "{e}");
 }
 
 #[test]

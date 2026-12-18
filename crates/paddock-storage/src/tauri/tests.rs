@@ -11,11 +11,11 @@ use ::tauri::test::{
 use ::tauri::webview::InvokeRequest;
 use ::tauri::{Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use paddock_files::open::{Invocation, Launcher};
+use paddock_testkit::wait::recv;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 
 type App = ::tauri::App<MockRuntime>;
 
@@ -61,11 +61,7 @@ impl Source for Gated {
         );
         if self.armed.swap(false, Ordering::SeqCst) {
             self.parked.send(()).unwrap();
-            self.go
-                .lock()
-                .unwrap()
-                .recv_timeout(Duration::from_secs(30))
-                .unwrap();
+            recv("the test's go", &self.go.lock().unwrap());
         }
         self.categories.clone()
     }
@@ -152,10 +148,10 @@ fn rig(
     }
 }
 
+/// The job's event. The bound is the shared hang guard (user decision 711): a local 30 s ran out on a loaded Windows runner
+/// while the job was still going (CI run 10812, job 76232).
 fn event(r: &Rig) -> StorageEvent {
-    r.events
-        .recv_timeout(Duration::from_secs(30))
-        .expect("the job ends with an event")
+    recv("the job's ending event", &r.events)
 }
 
 #[test]
@@ -249,7 +245,7 @@ fn only_one_job_runs_at_a_time_and_cancel_ends_a_scan_without_changes() {
     );
     r.source.armed.store(true, Ordering::SeqCst);
     invoke(&main, "storage_scan", json!({})).unwrap();
-    r.parked.recv_timeout(Duration::from_secs(30)).unwrap();
+    recv("the job parked", &r.parked);
     let busy = invoke(&main, "storage_scan", json!({})).unwrap_err();
     assert_eq!(busy["code"], "busy");
     assert_eq!(
@@ -282,11 +278,7 @@ fn cancel_during_a_clear_stops_between_items_and_reports_a_partial_result() {
                 .folder(root.join("m"))
                 .item(Item::path(root.join("m/one")).removed_by(move |p| {
                     hold.lock().unwrap().send(()).unwrap();
-                    release
-                        .lock()
-                        .unwrap()
-                        .recv_timeout(Duration::from_secs(30))
-                        .unwrap();
+                    recv("the test's release", &release.lock().unwrap());
                     std::fs::remove_file(p).map_err(|e| e.to_string())
                 }))
                 .item(Item::path(root.join("m/two"))),
@@ -301,7 +293,7 @@ fn cancel_during_a_clear_stops_between_items_and_reports_a_partial_result() {
         json!({ "request": { "categories": [{ "id": "m" }] } }),
     )
     .unwrap();
-    hold_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+    recv("the removal held", &hold_rx);
     assert_eq!(
         invoke(&main, "storage_cancel", json!({})).unwrap(),
         json!(true)
