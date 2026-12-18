@@ -1,4 +1,4 @@
-//! C198 (an accepted ADR's decision changes only by an amendment or a superseding ADR; ER-6, user decisions 761 and 762) on fixture
+//! C198 (an accepted ADR's decision changes only by an amendment or a superseding ADR; ER-6; decisions 761 and 762 of 2026-12-18) on fixture
 //! repositories whose merge base is `main`. One template per machine (rule 102: `git_fixture::template`, copied per test with
 //! `copy_tree`) holds a family ADR, a proposed one, an app ADR with Dyno's `NNNN-amendments.md`, and a real ADR copied from this
 //! repository (ADR 0127, the positive control on real input: red when its Decision is edited, green with an amendment). Each test copies
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const ADR_0125: &str = "docs/adr/0125-tests-always-run.md";
-const ACCEPTED: &str = "# 0125. Tests always run\n\n- Status: **Accepted** 2026-11-27 by the user: **D1 = stays excluded permanently**.\n- Date: 2026-11-27\n\n## Decision\n\n- **D1 = permanent exclusion plus (e).** paddock-dev is never reused by the test cache.\n\n## Work packages\n\nWP-1.\n";
+const ACCEPTED: &str = "# 0125. Tests always run\n\n- Status: **Accepted** 2026-11-27: **D1 = stays excluded permanently**.\n- Date: 2026-11-27\n\n## Decision\n\n- **D1 = permanent exclusion plus (e).** paddock-dev is never reused by the test cache.\n\n## Work packages\n\nWP-1.\n";
 const PROPOSED: &str = "docs/adr/0126-p.md";
 const DYNO: &str = "apps/dyno/docs/adr/0027-x.md";
 const DYNO_AMENDMENTS: &str = "apps/dyno/docs/adr/0027-amendments.md";
@@ -152,7 +152,7 @@ fn the_0125_amendment_makes_the_0132_change_pass() {
         "- Date:",
         "- Amendment 2026-12-18 (decision 736 (4), ADR 0132): D1 is superseded.\n- Date:",
     );
-    let adr_0132 = "# 0132. Run once\n\n- Status: **Accepted** (user, 2026-12-18)\n\n## Decision\n\n1. Run once.\n";
+    let adr_0132 = "# 0132. Run once\n\n- Status: **Accepted** 2026-12-18\n\n## Decision\n\n1. Run once.\n";
     let amendment = (
         "docs/adr/amendments/0125-paddock-dev-leaves-never-cached-once-tree-keyed-2026-12-18.md",
         "# Amendment to ADR 0125\n",

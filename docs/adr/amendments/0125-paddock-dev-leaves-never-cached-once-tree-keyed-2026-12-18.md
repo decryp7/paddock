@@ -22,6 +22,6 @@ Until that item lands, nothing changes in force: paddock-dev stays on the never-
 ## Open
 
 - The tree-keyed target is not designed yet. 0125 rejected (d), a tree key, for three reasons (its §Decision). The design of this item
-  must answer them. Who designs it and when: the coordinator schedules it; the user decides its cost if it goes over 1 agent-day beyond
-  common practice (ER-37).
+  must answer them. Who designs it and when: the coordinator schedules it; a cost over 1 agent-day beyond common practice is a decision
+  under ER-37.
 - Taking an entry off the never-cached list makes CI less strict, so the change itself still needs its own review when it is built.

@@ -71,7 +71,7 @@ often turned into "nothing declared" (`.ok()?`). A new key in `docs/ci-rule54.to
 |---|---|---|
 | A `settings/` folder (746) | same work | says nothing about which tool reads it; can collide in another repository; replaced by 748 B |
 | `min_devkit` in each file (739) | a test that every file carries it | many owners of one value; replaced by 748 C |
-| `plan.json` instead of `plan.toml` (review's recommendation A) | less: no converter | the user prefers TOML (748 A); with `devkit settings json` it is one TOML file, one converter, nothing written twice (749) |
+| `plan.json` instead of `plan.toml` (review's recommendation A) | less: no converter | 748 A keeps TOML; with `devkit settings json` it is one TOML file, one converter, nothing written twice (749) |
 | Keep the 25 hand parsers | none now | silent "nothing declared", no `file:line`, no schema |
 | Chosen | about 17.75 agent-days of new work outside 3b and the conformance port (plan §7, estimate) | |
 

@@ -1,5 +1,5 @@
-//! C198: an accepted ADR's decision changes only by an amendment or a superseding ADR (ER-6's sentence of decision 761; user decision
-//! 762, 2026-12-18). Rule 8 is Paddock's copy of ER-6.
+//! C198: an accepted ADR's decision changes only by an amendment or a superseding ADR (ER-6's sentence; decisions 761 and 762
+//! of 2026-12-18). Rule 8 is Paddock's copy of ER-6.
 //!
 //! Every ADR folder counts: the family's `docs/adr` and each app's `apps/<app>/docs/adr` (decision 762 has no scope limit). For each
 //! ADR `<folder>/NNNN-*.md` that the change (merge base to the work tree) modifies, renames or deletes, and whose Status at the merge
@@ -503,8 +503,8 @@ mod tests {
     fn statuses_read_as_the_repository_writes_them() {
         for s in [
             "Accepted 2026-11-10",
-            "**Accepted** (user)",
-            "**Accepted 2026-12-04 (user)**",
+            "**Accepted** (2026-11-27)",
+            "**Accepted 2026-12-04 (in chat)**",
             "accepted; built",
         ] {
             assert!(is_accepted(s), "{s}");

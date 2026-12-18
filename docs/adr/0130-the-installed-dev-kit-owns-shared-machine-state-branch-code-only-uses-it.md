@@ -65,7 +65,7 @@ From knowledge (not fetched):
 - A stale server is visible as a warning until someone runs the explicit command; builds may run without the cache meanwhile (slower,
   never wrong).
 - The disk self-clean and cache eviction move into the installed kit; a worktree's `./dev` stops starting them.
-- Until `devkit setup` exists, the user (or the coordinator under the user's yes) runs the restart by hand.
+- Until `devkit setup` exists, a restart is run by hand with sccache's own stop command, never by branch code.
 
 ## Planned branches
 
