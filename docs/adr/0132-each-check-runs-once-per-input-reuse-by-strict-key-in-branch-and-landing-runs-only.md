@@ -1,7 +1,7 @@
 # 0132. Each check runs once per input: reuse by a strict key, in branch and landing runs only
 
 - Status: **Accepted** (user, 2026-12-18, decisions 730, 731, 732, 733, 735 and 736; written for decision 760 (a)). 735 corrects 732: the
-  nightly and tags run fresh. 736 (4) changes ADR 0125's D1 (see Consequences); this ADR supersedes that point.
+  nightly and tags run fresh. 736 (4) changes ADR 0125's D1 (see Consequences); this ADR supersedes that point, recorded as [an amendment to 0125](amendments/0125-paddock-dev-leaves-never-cached-once-tree-keyed-2026-12-18.md).
 - Enforcing checks (ER-6):
   - built on main: test-cache tests `tags_releases_the_nightly_and_an_off_dispatch_read_nothing`,
     `never_cached_dirty_old_and_untrusted_records_run` and the trust tests in `tools/paddock-dev/src/test_cache/tests.rs` (the cache itself
