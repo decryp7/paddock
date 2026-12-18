@@ -9,7 +9,7 @@ use crate::status::Event;
 use crate::timefmt::clock_text;
 use paddock_proc::queue_stall::StallClock;
 use paddock_proc::{
-    ProcessId, RunState, command, kill_tree, lower_priority, run_state, tree_cpu_time,
+    ProcessId, RunState, command, kill_tree, lower_priority, run_state, tree_progress,
 };
 use serde_json::json;
 #[cfg(unix)]
@@ -34,7 +34,7 @@ pub struct RunOpts {
     pub queue_stall: Option<Duration>,
     /// End the command with [`exit::RUN_LIMIT`] once it has run this long (queue time is not counted).
     pub run_max: Option<Duration>,
-    /// End the command with [`exit::HUNG`] when it has written nothing and its process tree used no CPU for this long ([`crate::hang`]).
+    /// End the command with [`exit::HUNG`] when it has written nothing and its process tree used no CPU and read or wrote no bytes for this long ([`crate::hang`]).
     pub stall: Option<Duration>,
 }
 
@@ -1081,14 +1081,13 @@ fn exec(
             && let (Some(w), Some(id)) = (hang.as_mut(), id)
         {
             let now = since_start();
-            match w.observe(now, bytes.load(Ordering::SeqCst), || {
-                tree_cpu_time(id).map(|d| u64::try_from(d.as_micros()).unwrap_or(u64::MAX))
-            }) {
-                Verdict::Alive => {}
+            match w.observe(now, bytes.load(Ordering::SeqCst), || tree_progress(id)) {
+                // throttle sets no spin check (HangWatch::spinning), so a watch here never says Spinning.
+                Verdict::Alive | Verdict::Spinning(_) => {}
                 Verdict::NotMeasured => {
                     if !hang_noted && opts.stall.is_some() {
                         hang_noted = true;
-                        let msg = "--stall: the CPU time of the command's processes cannot be read now; \
+                        let msg = "--stall: the CPU time and I/O of the command's processes cannot be read now; \
                                    the hang detector waits (unknown is never idle)";
                         (h.say)(msg);
                         h.log.warn("throttle.hang", msg, &[]);
@@ -1111,7 +1110,7 @@ fn exec(
                         hung = true;
                         let limit = opts.stall.map_or(0.0, |d| d.as_secs_f64());
                         let msg = format!(
-                            "hung: no output and no CPU for {limit} s (class {}, default {} s, {}); ending the command and everything it started",
+                            "hung: no output, CPU or I/O for {limit} s (class {}, default {} s, {}); ending the command and everything it started",
                             class.name(),
                             crate::quiet::default_limit(class).as_secs(),
                             crate::quiet::BASIS
@@ -1198,7 +1197,7 @@ fn exec(
         return Ended {
             code: exit::HUNG,
             desc: format!(
-                "hung: no output and no CPU for {limit} s (class {}, {}), so it was ended",
+                "hung: no output, CPU or I/O for {limit} s (class {}, {}), so it was ended",
                 class.name(),
                 crate::quiet::BASIS
             ),

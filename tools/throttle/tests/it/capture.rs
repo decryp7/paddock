@@ -1,5 +1,5 @@
 //! The run log (`<dev-targets>/runs/<agent>/...log`) and the hang detector (`--stall`) of the real binary with real processes.
-//! The commands are testkit stand-ins (no shell scripts); every wait is bounded by the 40 s DEADLINE.
+//! The commands are testkit stand-ins (no shell scripts); every wait is bounded by the shared HANG_GUARD.
 #![cfg(unix)]
 
 use crate::procutil::*;
@@ -9,7 +9,8 @@ use paddock_throttle::exit;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The longest a stand-in naps: under the kit's cap, and far longer than any test here waits.
+/// The longest a stand-in naps (under the kit's cap): long past the stall limit, so only the hang detector ends it; a stand-in that
+/// ended by itself would exit 0, which the tests tell from the detector's code.
 const NAP: Duration = Duration::from_secs(110);
 
 fn dev_targets(w: &World) -> PathBuf {
@@ -134,7 +135,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     let _ = &kid;
     let (code, e) = finish(g);
     assert_eq!(code, exit::HUNG, "{e}");
-    assert!(e.contains("hung: no output and no CPU for 1 s"), "{e}");
+    assert!(e.contains("hung: no output, CPU or I/O for 1 s"), "{e}");
     let summary = e
         .lines()
         .find(|l| l.contains("summary:"))

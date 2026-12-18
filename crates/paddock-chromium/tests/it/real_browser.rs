@@ -96,7 +96,7 @@ fn answer(
         body.len()
     );
     let _ = s.shutdown(std::net::Shutdown::Write);
-    let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
     while matches!(s.read(&mut buf), Ok(n) if n > 0) {}
     None
 }
@@ -199,7 +199,7 @@ fn a_load_the_network_service_lost_names_the_restart() {
     let loaded = std::thread::scope(|s| {
         let load = s.spawn(|| page.navigate(&url, Duration::from_secs(30)));
         first_request
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the first request reaches the server");
         let pid = page
             .network_service_pid()
@@ -249,7 +249,7 @@ fn an_answered_abort_never_blames_the_network_service() {
                     b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n",
                 );
                 let _ = s.shutdown(std::net::Shutdown::Write);
-                let _ = s.set_read_timeout(Some(Duration::from_secs(30)));
+                let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
                 while matches!(std::io::Read::read(&mut s, &mut buf), Ok(n) if n > 0) {}
             });
         }
@@ -404,7 +404,7 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
             std::thread::spawn(move || {
                 let mut s = s;
                 // A socket that never sends gives up after a minute instead of holding its thread for the whole run.
-                let _ = s.set_read_timeout(Some(Duration::from_secs(60)));
+                let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
                 let mut request = Vec::new();
                 let mut buf = [0u8; 4096];
                 while !request.contains(&b'\n') && request.len() < 16 * 1024 {
@@ -456,7 +456,10 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
                 Duration::from_secs(30),
             )
         });
-        if first_request.recv_timeout(Duration::from_secs(30)).is_err() {
+        if first_request
+            .recv_timeout(paddock_testkit::HANG_GUARD)
+            .is_err()
+        {
             // Windows runs 6696 and 6697 never saw the request. Say what the load itself reported (its own wait ends after
             // 30 s), so the next failure names the cause instead of only the symptom.
             panic!(
@@ -491,7 +494,7 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
 fn close_by_itself(b: &mut Chromium) -> (bool, Duration) {
     // Over three times the slowest exit measured on a loaded Mac (11.7 s, docs/benchmarks.md) and under CI's 60 s test
     // kill (nextest slow-timeout 30 s × 2), so a browser that never exits fails here, with the message below.
-    const HANG_GUARD: Duration = Duration::from_secs(40);
+    use paddock_testkit::HANG_GUARD;
     let dir = b.profile_dir().to_string_lossy().into_owned();
     let started = std::time::Instant::now();
     let exited = b.close_gracefully(HANG_GUARD);

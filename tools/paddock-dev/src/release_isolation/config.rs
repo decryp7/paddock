@@ -7,9 +7,12 @@ use paddock_env::winpath;
 use paddock_proc::{Limits, Outcome, command, run_bounded};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// The limits of the probes' outside programs (git, npm): ended when they stall or spin, never by a clock (user decisions 693, 699
+/// and 707; runs 10407 and 10762 timed out a healthy `npm config get` at 10 s on a busy runner).
+fn probe_limits() -> Limits {
+    Limits::hang_guarded()
+}
 
 /// No compile cache: no wrapper, no remote backend, and 0 sccache requests.
 pub(crate) fn compile_cache(ctx: &mut Ctx) {
@@ -114,7 +117,7 @@ fn git(env: &Env, dir: &Path, args: &[&str]) -> Result<(Option<i32>, String, Str
             cmd.env(k, v);
         }
     }
-    let out = run_bounded(cmd, Limits::new(GIT_TIMEOUT)).map_err(|e| format!("git cannot be run: {e}"))?;
+    let out = run_bounded(cmd, probe_limits()).map_err(|e| format!("git cannot be run: {e}"))?;
     match out.outcome {
         Outcome::Exited(s) => Ok((s.code(), out.stdout_text(), tail_text(&out.stderr_text(), STDERR_TAIL))),
         _ => Err("git did not finish in time".to_string()),
@@ -402,7 +405,7 @@ fn npm_get(env: &Env, clone: &Path, key: &str) -> Result<Option<String>, String>
     for (k, v) in &env.0 {
         cmd.env(k, v);
     }
-    let out = run_bounded(cmd, Limits::new(Duration::from_secs(10))).map_err(|e| format!("cannot be run ({e})"))?;
+    let out = run_bounded(cmd, probe_limits()).map_err(|e| format!("cannot be run ({e})"))?;
     match out.outcome {
         Outcome::Exited(s) if s.success() => {
             let text = out.stdout_text();
@@ -410,7 +413,7 @@ fn npm_get(env: &Env, clone: &Path, key: &str) -> Result<Option<String>, String>
             Ok((!t.is_empty() && t != "undefined" && t != "null").then(|| t.to_string()))
         }
         Outcome::Exited(s) => Err(format!("exited with {:?}: {}", s.code(), out.stderr_text().trim())),
-        _ => Err("did not finish within 10 s".to_string()),
+        _ => Err("was ended: it stalled (no output, CPU or I/O for 5 minutes) or spun (CPU alone for 15 minutes)".to_string()),
     }
 }
 
@@ -489,6 +492,20 @@ fn remap_folder(ci: &toml::Table) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Runs 10407, 10759 and 10762: `npm config get` took 4.8, 19.4 and 52.6 s on a busy Windows runner and the 10 s clock failed a
+    /// probe that was not hung. The probes' outside programs are hang detectors only (user decisions 693 and 699): a stall check and
+    /// the one 15-minute guard, never a short clock.
+    #[test]
+    fn the_probes_end_an_outside_program_only_when_it_stalls_or_passes_the_guard() {
+        assert_eq!(probe_limits().stall, Some(paddock_proc::STALL));
+        assert_eq!(probe_limits().spin, Some(paddock_proc::SPIN));
+        assert_eq!(
+            probe_limits().timeout,
+            std::time::Duration::MAX,
+            "no wall clock (user decision 707)"
+        );
+    }
 
     fn process_env_in(home: &Path) -> Env {
         let mut env = Env::from_process();

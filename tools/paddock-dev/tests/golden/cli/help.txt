@@ -89,7 +89,7 @@ Commands:
   rust-pin             The compiler a release job builds with is the exact version `rust-toolchain.toml` pins (`rustc --version` against its `channel`, read with the TOML parser): one `::error::` line naming both versions when they differ or the channel floats
   job-model            ci.yml's job model (ADR 0123 §7): `check` builds it and fails on a job that breaks the conventions or a `render` that is not injective over the legs the planner emits. Report-only (warnings, exit 0) until its first green run is recorded; the plan job and the member gate run it
   job-record           The job's own result record (user decision 172, 2026-11-29): `write` puts the record of the job that is ending in a file and names its artifact, which the `job-record` action uploads as the last step of every graded job; the verdict, landing and trial readers read it back when the server marks a job failed but its log is missing or shows every step passed
-  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file
+  test-results         The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
   dyno-linux-units     Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7
   setup-windows-tests  The machine side of paddock-setup's Windows tests (user decisions 301 and 308): `prepare` checks that this is an elevated Windows job of Gitea Actions (otherwise not measured, exit 6), sweeps what an earlier run left, builds and signs the inputs and writes the variables to `$GITHUB_ENV`; `clean` removes everything the tests make (the `PaddockSetupTest-*` folders under Program Files, the Run values and the Uninstall key of those names)
   nextest-exit         What a report-only `cargo nextest run` step ended with, as an exit code (rule 113, user decision 288): the step runs nextest, keeps its exit code and hands it here; a failed test is a warning and exit 0, no test run is exit 6, and any other code (the build or the set-up broke) is exit 7, so the step needs no `continue-on-error`
@@ -338,12 +338,13 @@ Options:
   -h, --help                 Print help
 
 === ci test-results
-The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file
+The test results of the job that is ending (user decision 398): `write` turns the native reports of nextest, Playwright and vitest into the one versioned JSON Lines file `results.jsonl` the readers read; the `job-record` action runs it and uploads the file. `keep` keeps a nextest run's report before the next run of the profile writes over it
 
 Usage: dev ci test-results [OPTIONS] <COMMAND>
 
 Commands:
   write  Turn the native reports of this job's test tools into the one `results.jsonl` the readers read (the `job-record` action runs it)
+  keep   Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -367,6 +368,18 @@ Options:
       --attempt <ATTEMPT>        The run attempt
       --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
   -h, --help                     Print help
+
+=== ci test-results keep
+Keep the nextest report of the run that just ended as `junit-<label>.xml` beside it, before the next run of the same profile writes over `junit.xml` (run 10803: a job's five runs left only the last one's report)
+
+Usage: dev ci test-results keep [OPTIONS] --label <LABEL>
+
+Options:
+      --json               Write exactly one JSON object to standard output (errors included)
+      --label <LABEL>      The name it is kept under: `junit-<label>.xml` (letters, digits, `.`, `_` and `-`)
+      --profile <PROFILE>  The nextest profile whose report is kept (`<build folder>/nextest/<profile>/junit.xml`) [default: ci]
+      --in <DIRS>          The build folders to look in (default: `$PADDOCK_BUILD_FOLDER`, the build-folder action's, and `target` of the current folder)
+  -h, --help               Print help
 
 === ci dyno-linux-units
 Dyno's release step 2c in CI (ported from the shell script of chore/dyno-linux-units-on-ci, which never landed): the benchmark-unit tests (`cargo test -p dyno-agent --test bench_units -- --ignored`) in a systemd user manager. No manager (every CI container; decision 293: the workflow's `--probe` skips the job) is not measured, exit 6, never a pass; failing tests are a warning and exit 0 (report-only), cargo that cannot run is exit 7

@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 
 /// What a stand-in does: unset in a normal test run, where [`stand_in`] returns at once.
 const MODE: &str = "PADDOCK_SCOPE_TEST_MODE";
-/// The longest a stand-in lives when nothing ends it.
-const STAND_IN_LIFE: Duration = Duration::from_secs(60);
+/// The longest a stand-in lives when nothing ends it: twice the shared hang detector, so a cancel that failed is still seen by a
+/// wait bounded by it, before the stand-in would end by itself.
+const STAND_IN_LIFE: Duration = HANG_GUARD.saturating_mul(2);
 /// The test entry that serves as this binary's orphan guardian.
 const ENTRY: &str = "scope::guardian_entry";
 
@@ -195,7 +196,7 @@ fn a_cancel_ends_a_wait_and_the_end_then_ends_the_child() {
         waiter.join().unwrap()
     });
     assert_eq!(waited, Waited::Cancelled);
-    // conformance: hang-guard — the kit's 40 s HANG_GUARD, far under the stand-in's 60 s life: only a cancel that did not end the wait fails it
+    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the wait fails it
     assert!(
         began.elapsed() < HANG_GUARD,
         "the wait ran {:?} after the cancel",
@@ -229,7 +230,7 @@ fn a_cancel_ends_a_run_in_progress_and_nothing_starts_after_it() {
     });
     let out = out.expect("the run started");
     assert!(!out.success(), "a cancelled run did not succeed: {out:?}");
-    // conformance: hang-guard — the kit's 40 s HANG_GUARD, far under the stand-in's 60 s life: only a cancel that did not end the run fails it
+    // conformance: hang-guard — the kit's 300 s HANG_GUARD, half the stand-in's life: only a cancel that did not end the run fails it
     assert!(
         began.elapsed() < HANG_GUARD,
         "the run ran {:?} after the cancel",

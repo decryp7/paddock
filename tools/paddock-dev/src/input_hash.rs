@@ -705,7 +705,7 @@ mod tests {
         // It reported its own identity (pid and start time) when it ran: once it is gone a bare pid reads the same as a failed
         // look, and the wait below would pass on nothing (rule 53).
         let grandchild = crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit");
-        let gone = paddock_testkit::poll_until_within(Duration::from_secs(10), || grandchild.has_ended());
+        let gone = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || grandchild.has_ended());
         assert!(gone, "the grandchild (pid {}) is still running after the limit", grandchild.pid());
     }
 

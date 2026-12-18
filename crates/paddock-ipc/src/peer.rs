@@ -1432,7 +1432,7 @@ mod tests {
         });
         peer.close();
         // Whichever thread wins the close runs the seam; wait for it rather than assume it was this one.
-        let seen = seen.recv_timeout(Duration::from_secs(30));
+        let seen = seen.recv_timeout(paddock_testkit::HANG_GUARD);
         assert_eq!(
             seen,
             Ok((false, false)),
@@ -1781,7 +1781,10 @@ mod tests {
             Frame::Fail { id: 3, error } => assert_eq!(error.code, codes::BUSY),
             other => panic!("{other:?}"),
         }
-        assert_eq!(ran.recv_timeout(Duration::from_secs(30)), Ok(b"1".to_vec()));
+        assert_eq!(
+            ran.recv_timeout(paddock_testkit::HANG_GUARD),
+            Ok(b"1".to_vec())
+        );
 
         const SECOND: &str = "the second closer";
         enum Second {
@@ -1814,19 +1817,19 @@ mod tests {
                 .unwrap();
             // Released only once the second closer waits (fixed) or has returned without waiting (the bug).
             let waited = matches!(
-                second.recv_timeout(Duration::from_secs(30)),
+                second.recv_timeout(paddock_testkit::HANG_GUARD),
                 Ok(Second::Waits)
             );
             let _ = seen_tx.send((waited, second));
         });
         peer.close();
-        let (waited, second) = seen.recv_timeout(Duration::from_secs(30)).unwrap();
+        let (waited, second) = seen.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
         assert!(
             waited,
             "the second close returned without waiting while the first was still ending the calls"
         );
         // After the hook the first close went on to done; only then did the second closer return.
-        match second.recv_timeout(Duration::from_secs(30)) {
+        match second.recv_timeout(paddock_testkit::HANG_GUARD) {
             Ok(Second::Returned { closed }) => assert!(
                 closed,
                 "the second close returned before the close was done"
@@ -1839,7 +1842,7 @@ mod tests {
         *lock(&gate.0) = true;
         gate.1.notify_all();
         assert_eq!(
-            ran.recv_timeout(Duration::from_secs(30)),
+            ran.recv_timeout(paddock_testkit::HANG_GUARD),
             Err(mpsc::RecvTimeoutError::Disconnected),
             "a call that waited in the queue ran after the close"
         );
@@ -1887,7 +1890,7 @@ mod tests {
         });
         peer.close();
         // Whichever thread wins `mark_closed` runs the seam; wait for it rather than assume it was this one.
-        let shut = seen.recv_timeout(Duration::from_secs(30));
+        let shut = seen.recv_timeout(paddock_testkit::HANG_GUARD);
         assert_eq!(
             shut,
             Ok(true),
@@ -1915,7 +1918,7 @@ mod tests {
         drop(theirs);
         // Waits on the seam itself (it runs after the close is reported done, so `wait_closed` alone could return before it).
         let (thread, shut) = seen
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the seam did not run within 30 s of the other end going away");
         assert_ne!(
             thread,

@@ -1,0 +1,6 @@
+2026-12-18T03:43:35.8154610Z Job: crates
+2026-12-18T03:44:37.5816936Z [32;1m    Starting[0m [1m46[0m tests across [1m4[0m binaries ([1m460[0m tests [33;1mskipped[0m)
+2026-12-18T03:44:37.7119868Z [32;1m     Summary[0m [   0.130s] [1m46[0m tests run: [1m46[0m [32;1mpassed[0m, [1m460[0m [33;1mskipped[0m
+2026-12-18T03:44:41.4671381Z Success - Post actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+2026-12-18T03:44:41.4672586Z Cleaning up container for job crates (fmt, workspace hack, unused deps, coverage, deny)
+2026-12-18T03:44:44.7884355Z Job succeeded

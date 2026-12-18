@@ -487,7 +487,9 @@ mod tests {
                 .read_line(&mut line)
                 .unwrap();
             // The first look is the one before connecting, the next two are the watcher's while this read waits.
-            third_look.recv_timeout(Duration::from_secs(30)).unwrap();
+            third_look
+                .recv_timeout(paddock_testkit::HANG_GUARD)
+                .unwrap();
             writeln!(
                 stream,
                 "{}",

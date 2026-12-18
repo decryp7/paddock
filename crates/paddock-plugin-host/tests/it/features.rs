@@ -185,7 +185,10 @@ fn build_a_contract_is_called_through_a_guarded_proxy() {
     );
     assert_eq!(
         r.clone()
-            .call_within(&FixtureRequest::Twice("ab".into()), Duration::from_secs(5))
+            .call_within(
+                &FixtureRequest::Twice("ab".into()),
+                paddock_testkit::HANG_GUARD
+            )
             .unwrap(),
         FixtureReply::Text("abab".into())
     );

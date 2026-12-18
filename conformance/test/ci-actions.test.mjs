@@ -974,20 +974,11 @@ test('the WebKit job runs on Linux in the CI image when the planner says so (a v
   assert.match(job, /PADDOCK_WEBKIT: "1"/, 'the projects exist only with PADDOCK_WEBKIT');
 });
 
-test('the nextest ci profile fails a test over its time budget, and every longer budget is a waiver with a reason', () => {
+test('the nextest ci profile has no time limit of its own: every test has the default profile\'s one guard (C114; user decision 693)', () => {
   const text = read(join(PADDOCK, 'crates', '.config', 'nextest.toml'));
   const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
-  const own = ci.slice(0, ci.search(/^\[/m));
-  assert.match(own, /^slow-timeout = \{ period = "\d+s", terminate-after = \d+ \}$/m, 'the ci profile stops a slow test');
-  const lines = text.split('\n');
-  const overrides = lines.flatMap((l, i) => (l.trim() === '[[profile.ci.overrides]]' ? [i] : []));
-  for (const at of overrides) {
-    let j = at - 1;
-    while (j >= 0 && lines[j].startsWith('#') && !lines[j].startsWith('# waiver:')) j -= 1;
-    assert.ok(j >= 0 && /^# waiver: \S/.test(lines[j]), `the override at line ${at + 1} of nextest.toml has no "# waiver:" reason`);
-    const body = lines.slice(at + 1, lines.findIndex((l, k) => k > at && l.startsWith('['))).join('\n');
-    assert.match(body, /^filter = "/m, `the override at line ${at + 1} names its tests`);
-  }
+  assert.doesNotMatch(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout/m, 'the ci profile inherits the one guard');
+  assert.match(text, /^\[profile\.default\]\n(?:#.*\n)*slow-timeout = \{ period = "60s", terminate-after = 15 \}$/m, 'SLOW at 60 s, stopped at 15 minutes');
 });
 
 test('the shared UI Playwright config never retries a test (rule 5: a flaky test is fixed, not retried)', () => {
@@ -996,20 +987,14 @@ test('the shared UI Playwright config never retries a test (rule 5: a flaky test
   assert.deepEqual(retries, ['0'], 'every retries setting is 0, also on CI');
 });
 
-test('paddock-dev has the same nextest ci profile as the crates, and its longer budgets are waivers with a reason', () => {
+test('paddock-dev has the same nextest ci profile as the crates, with no time limit of its own', () => {
   const text = read(join(PADDOCK, 'tools', 'paddock-dev', '.config', 'nextest.toml'));
   const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
   const own = ci.slice(0, ci.search(/^\[/m));
-  assert.match(own, /^slow-timeout = \{ period = "\d+s", terminate-after = \d+ \}$/m);
+  assert.doesNotMatch(own, /^slow-timeout/m, 'the ci profile inherits the one guard (C114)');
   assert.match(own, /^retries = 1$/m, 'one retry only (ER-12)');
   assert.match(own, /^flaky-result = "fail"$/m, 'a test that needed its retry still fails the run (ER-12)');
   assert.match(text, /\[profile\.ci\.junit\]/);
-  const lines = text.split('\n');
-  for (const at of lines.flatMap((l, i) => (l.trim() === '[[profile.ci.overrides]]' ? [i] : []))) {
-    let j = at - 1;
-    while (j >= 0 && lines[j].startsWith('#') && !lines[j].startsWith('# waiver:')) j -= 1;
-    assert.ok(j >= 0 && /^# waiver: \S/.test(lines[j]), `the override at line ${at + 1} has no "# waiver:" reason`);
-  }
 });
 
 /** Runs host-tools' script with a PATH of shims; `nextest` is the version the shim `cargo-nextest` reports. */
@@ -1107,20 +1092,14 @@ test('build-folder keeps a host job\'s build folder outside the checkout as carg
   assert.match(noSlot.stderr, /holds no slot/);
 });
 
-test('every app workspace has a nextest ci profile that stops a slow test, and every longer budget is a waiver with a reason', () => {
+test('every app workspace has a nextest ci profile with one retry and no time limit of its own (the default profile\'s one guard, C114)', () => {
   for (const app of KIT_APPS) {
     const file = join(PADDOCK, 'apps', app, '.config', 'nextest.toml');
     const text = read(file);
     const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
-    assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "60s", terminate-after = 5 \}$/m, `${app}: the 300-second hang detector (ER-12), with its measured cause beside it`);
+    assert.doesNotMatch(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout/m, `${app}: the ci profile inherits the one guard (user decision 693)`);
     assert.match(ci, /^retries = 1$/m, `${app}: one retry only (ER-12)`);
     assert.match(ci, /^flaky-result = "fail"$/m, `${app}: a retry must not turn the run green (ER-12)`);
-    const lines = text.split('\n');
-    for (const [at] of lines.map((l, i) => [i, l]).filter(([, l]) => l.trim() === '[[profile.ci.overrides]]')) {
-      let j = at - 1;
-      while (j >= 0 && lines[j].startsWith('#') && !lines[j].startsWith('# waiver:')) j -= 1;
-      assert.ok(j >= 0 && /^# waiver: \S/.test(lines[j]), `${app}: the override at line ${at + 1} has no "# waiver:" reason`);
-    }
   }
 });
 
@@ -1430,23 +1409,6 @@ test('Debrief\'s end-to-end tests run sharded on the image\'s browsers with kept
   assert.match(pw, /\.\.\.\(BASELINE\n?\s*\?/, 'its projects exist only with DEBRIEF_SHELL_BASELINE');
 });
 
-test('Debrief\'s nextest ci profile stops a hung test, and every longer budget is a waiver with a reason', () => {
-  const text = read(join(PADDOCK, 'apps', 'debrief', '.config', 'nextest.toml'));
-  const ci = text.slice(text.indexOf('[profile.ci]\n') + '[profile.ci]\n'.length);
-  assert.match(ci.slice(0, ci.search(/^\[/m)), /^slow-timeout = \{ period = "60s", terminate-after = 5 \}$/m, 'the 300-second hang detector (ER-12)');
-  const lines = text.split('\n');
-  for (const [at] of lines.entries()) {
-    if (lines[at].trim() !== '[[profile.ci.overrides]]') continue;
-    const body = lines.slice(at + 1, lines.findIndex((l, k) => k > at && l.startsWith('['))).join('\n');
-    if (!/^slow-timeout/m.test(body)) continue;
-    let j = at - 1;
-    while (j >= 0 && lines[j].startsWith('#') && !lines[j].startsWith('# waiver:')) j -= 1;
-    assert.ok(j >= 0 && /^# waiver: \S/.test(lines[j]), `the time budget override at line ${at + 1} has no "# waiver:" reason`);
-    assert.match(body, /^filter = "/m, `the override at line ${at + 1} names its tests`);
-  }
-});
-
-
 // Debrief's shell tests each start the plugins binary and its plugin processes; fourteen at once loaded the Mac runner to
 // 116 and pushed five ai::tests past 90 s (CI 7096). They run in a bounded group, chosen by the whole binary so a new test
 // joins it without a list to keep (rule 51, ER-20).
@@ -1480,7 +1442,7 @@ test('Debrief\'s heavy DuckDB store suites run at most two at a time, in the ove
   const mine = overrides.filter((o) => /^test-group = 'duck-heavy'$/m.test(o));
   assert.equal(mine.length, 1, 'one override puts tests in the group');
   assert.match(mine[0], /package\(debrief-store-duck\) & binary\(it\)/, 'the store-duck suites');
-  assert.doesNotMatch(mine[0].split(/^\[/m)[0], /^slow-timeout/m, 'no time budget of its own: the ci profile\'s 300 s hang detector applies (an override may not give less)');
+  assert.doesNotMatch(mine[0].split(/^\[/m)[0], /^slow-timeout/m, 'no time budget of its own: the one guard applies (C114)');
 });
 
 test('ci.yml runs the icon tests and `install.mjs --check` in steps of the ui job that the plan feeds', () => {
@@ -2111,42 +2073,6 @@ test('no nextest profile sets test-threads: nextest uses its own default (every 
     const code = read(join(PADDOCK, f)).split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
     assert.doesNotMatch(code, /^\s*test-threads\s*=/m, `${f}: test-threads is a machine number; a test group names the resource it protects instead`);
   }
-});
-
-// No `ci` override is shorter than the profile's own limit (a hang detector, ER-12): an override written to give a test MORE time than an
-// older, shorter profile limit gives it LESS once the profile is raised. Read by the lines of the file: the profile's limit follows
-// `[profile.ci]`, an override's follows its `[[profile.ci.overrides]]` header.
-const budgetSeconds = (line) => {
-  const m = /^slow-timeout\s*=\s*\{\s*period\s*=\s*"(\d+)s"\s*,\s*terminate-after\s*=\s*(\d+)\s*\}/.exec(line.trim());
-  return m ? Number(m[1]) * Number(m[2]) : undefined;
-};
-/**
- * The overrides in `text` whose slow-timeout is shorter than the `ci` profile's own, as `line: seconds < seconds`. Both the `ci` and the
- * `default` overrides count: nextest applies `[[profile.default.overrides]]` under `--profile ci` too, and they win over the ci limit.
- */
-export function shortCiOverrides(text) {
-  const lines = text.split('\n');
-  let profile;
-  let block = '';
-  const found = [];
-  lines.forEach((line, i) => {
-    if (/^\[/.test(line)) block = line.trim();
-    const seconds = budgetSeconds(line);
-    if (seconds === undefined) return;
-    if (block === '[profile.ci]') profile = seconds;
-    else if (block === '[[profile.ci.overrides]]' || block === '[[profile.default.overrides]]') found.push([i + 1, seconds]);
-  });
-  return profile === undefined ? [] : found.filter(([, s]) => s < profile).map(([n, s]) => `${n}: ${s} s < ${profile} s`);
-}
-
-test('no ci override of any nextest config gives a test less time than the ci profile (positive control, then the real files)', () => {
-  const profileOnly = '[profile.ci]\nslow-timeout = { period = "60s", terminate-after = 5 }\n';
-  assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.ci.overrides]]\nfilter = "x"\nslow-timeout = { period = "30s", terminate-after = 4 }\n`), ['6: 120 s < 300 s']);
-  assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.ci.overrides]]\nfilter = "x"\nslow-timeout = { period = "30s", terminate-after = 12 }\n`), []);
-  assert.deepEqual(shortCiOverrides(`${profileOnly}\n[[profile.default.overrides]]\nslow-timeout = { period = "30s", terminate-after = 2 }\n`), ['5: 60 s < 300 s'], 'a default override applies under the ci profile too');
-  const configs = spawnSync('git', ['ls-files', '--', '*/.config/nextest*.toml', '.config/nextest*.toml'], { cwd: PADDOCK, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
-  assert.ok(configs.length >= 9, configs.join(', '));
-  for (const f of configs) assert.deepEqual(shortCiOverrides(read(join(PADDOCK, f))), [], `${f}: an override (ci or default) shorter than the ci profile's limit`);
 });
 
 const workflowFiles = () => readdirSync(WORKFLOWS).filter((x) => /\.ya?ml$/.test(x));

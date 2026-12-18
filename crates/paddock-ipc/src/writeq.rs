@@ -224,8 +224,6 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    const GUARD: Duration = Duration::from_secs(10);
-
     fn queue(frames: usize, bytes: usize, clock: &Arc<FakeClock>) -> Arc<WriteQueue> {
         Arc::new(WriteQueue::new(
             frames,
@@ -237,7 +235,7 @@ mod tests {
     }
 
     /// A push on its own thread, whose outcome arrives on a channel: a push that never returns fails the test after
-    /// `GUARD` instead of hanging it.
+    /// `paddock_testkit::HANG_GUARD` instead of hanging it.
     fn pushing(
         q: &Arc<WriteQueue>,
         bytes: Vec<u8>,
@@ -252,7 +250,8 @@ mod tests {
     }
 
     fn outcome(rx: &mpsc::Receiver<Push>) -> Push {
-        rx.recv_timeout(GUARD).expect("the push never returned")
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the push never returned")
     }
 
     #[test]
@@ -275,7 +274,7 @@ mod tests {
         assert_eq!(q.push(vec![0; 50], None), Push::Queued);
         // Nothing else fits beside it: the next push stalls once the clock passes the stall.
         let rx = pushing(&q, vec![0; 1], None);
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(30));
         assert_eq!(outcome(&rx), Push::Stalled);
         assert_eq!(q.queued(), (1, 50));
@@ -288,7 +287,7 @@ mod tests {
         assert_eq!(q.push(vec![0; 1], None), Push::Queued);
         assert_eq!(q.push(vec![0; 1], None), Push::Queued);
         let rx = pushing(&q, vec![0; 1], None);
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         // Not before the stall.
         clock.advance(Duration::from_secs(29));
         assert!(rx.try_recv().is_err());
@@ -307,7 +306,7 @@ mod tests {
         let q = queue(1, 1 << 20, &clock);
         assert_eq!(q.push(vec![0; 1], None), Push::Queued);
         let rx = pushing(&q, vec![0; 1], Some(Duration::from_secs(2)));
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(1));
         assert!(rx.try_recv().is_err(), "not before its own limit");
         clock.advance(Duration::from_secs(1));
@@ -316,7 +315,7 @@ mod tests {
         assert!(lock(&q.state).waiters.is_empty());
         // A limit longer than the stall is the stall.
         let rx = pushing(&q, vec![0; 1], Some(Duration::from_secs(600)));
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(30));
         assert_eq!(outcome(&rx), Push::Stalled);
     }
@@ -327,7 +326,7 @@ mod tests {
         let q = queue(1, 1 << 20, &clock);
         assert_eq!(q.push(vec![7; 1], None), Push::Queued);
         let rx = pushing(&q, vec![8; 1], None);
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         assert!(matches!(q.pop(), Out::Frame(b) if b[0] == 7));
         assert_eq!(outcome(&rx), Push::Queued);
         assert!(matches!(q.pop(), Out::Frame(b) if b[0] == 8));
@@ -339,7 +338,7 @@ mod tests {
         let q = queue(1, 1 << 20, &clock);
         assert_eq!(q.push(vec![1; 1], None), Push::Queued);
         let rx = pushing(&q, vec![2; 1], None);
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         q.shutdown();
         assert_eq!(outcome(&rx), Push::Closed);
         assert_eq!(q.push(vec![3; 1], None), Push::Closed);
@@ -389,7 +388,7 @@ mod tests {
         // Queue after the writer is waiting or before: either way it gets the frame.
         assert_eq!(q.push(vec![5; 3], None), Push::Queued);
         assert!(
-            rx.recv_timeout(GUARD)
+            rx.recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the writer never got the frame")
         );
     }

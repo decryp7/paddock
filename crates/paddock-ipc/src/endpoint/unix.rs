@@ -574,6 +574,7 @@ mod tests {
         poison(&a);
         let (mut ours, mut theirs) = (Stream::new(a).unwrap(), Stream::new(b).unwrap());
         // Nothing comes: the read waits until its timeout (a draining socket fails at once with EBADF instead).
+        // conformance: expiry-under-test — nothing comes: the read must time out (a draining socket fails at once instead)
         ours.set_read_timeout(Some(Duration::from_millis(50)))
             .unwrap();
         let mut buf = [0u8; 1];
@@ -614,6 +615,7 @@ mod tests {
     fn reads_wait_on_poll_time_out_and_wake_on_data_or_close() {
         let (a, b) = UnixStream::pair().unwrap();
         let (mut ours, mut theirs) = (Stream::new(a).unwrap(), Stream::new(b).unwrap());
+        // conformance: expiry-under-test — nothing comes: the read must end with TimedOut
         ours.set_read_timeout(Some(Duration::from_millis(20)))
             .unwrap();
         let mut buf = [0u8; 4];

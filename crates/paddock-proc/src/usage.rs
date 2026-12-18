@@ -21,6 +21,9 @@ pub struct CpuSample {
     pub started: Option<StartTime>,
     /// Whether the process is stopped (by a signal, App Tamer), from the same call; `None` when the OS call did not say.
     pub stopped: Option<bool>,
+    /// The bytes the process has read and written so far (files, and on Linux and Windows pipes and devices too), read right after
+    /// the CPU time; `None` when the OS did not say. A progress signal only: it never falls while the process lives.
+    pub io_bytes: Option<u64>,
 }
 
 /// `pid -> row` for real processes only.
@@ -560,13 +563,73 @@ pub fn tree_cpu_time_from(
     .map(std::time::Duration::from_micros)
 }
 
+/// What a process tree has done so far, as a hang detector reads it (user decision 699): its CPU time and the bytes it read and wrote.
+/// Two readings that differ in either mean the tree moved in between; memory is not progress and is not part of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Progress {
+    /// User + system CPU time of the tree, microseconds.
+    pub cpu_micros: u64,
+    /// Bytes the tree read and wrote (see [`CpuSample::io_bytes`]); a process the OS gives no count for adds 0.
+    pub io_bytes: u64,
+}
+
+/// A reading a tree walk adds up, saturating (a sum never wraps).
+trait Saturating: Copy {
+    fn plus(self, other: Self) -> Self;
+}
+
+impl Saturating for u64 {
+    fn plus(self, other: u64) -> u64 {
+        self.saturating_add(other)
+    }
+}
+
+impl Saturating for Progress {
+    fn plus(self, o: Progress) -> Progress {
+        Progress {
+            cpu_micros: self.cpu_micros.saturating_add(o.cpu_micros),
+            io_bytes: self.io_bytes.saturating_add(o.io_bytes),
+        }
+    }
+}
+
+impl From<u64> for Progress {
+    /// A CPU time alone (a reading with no I/O count).
+    fn from(cpu_micros: u64) -> Progress {
+        Progress {
+            cpu_micros,
+            io_bytes: 0,
+        }
+    }
+}
+
+/// The [`Progress`] of `root` and everything below it, by identity like [`tree_cpu_time_from`], in one walk. `None` when `root` is
+/// gone or the OS did not report its time.
+pub fn tree_progress_from(source: &impl ProcessSource, root: ProcessId) -> Option<Progress> {
+    tree_fold(source, root, |p, expected| {
+        source
+            .cpu_sample(p)
+            .filter(|s| s.started.is_none_or(|t| t == expected))
+            .map(|s| Progress {
+                cpu_micros: s.micros,
+                io_bytes: s.io_bytes.unwrap_or(0),
+            })
+    })
+}
+
+/// The progress of the tree at `root` on this OS: the one reading every hang detector uses (user decision 699; `throttle --stall`,
+/// [`crate::run_bounded`] with [`crate::Limits::stall`]). Reads the pids of the tree only.
+pub fn tree_progress(root: ProcessId) -> Option<Progress> {
+    tree_progress_from(&OsSource::default(), root)
+}
+
 /// Adds `read(pid, expected start)` over `root` and its descendants (the walk of [`tree_memory_from`]); `None` when the root is not that
 /// process any more or `read` has nothing for it.
-fn tree_fold(
+fn tree_fold<T: Saturating>(
     source: &impl ProcessSource,
     root: ProcessId,
-    read: impl Fn(u32, StartTime) -> Option<u64>,
-) -> Option<u64> {
+    read: impl Fn(u32, StartTime) -> Option<T>,
+) -> Option<T> {
     if source.started(root.pid()) != Some(root.started()) {
         return None;
     }
@@ -583,7 +646,7 @@ fn tree_fold(
             }
             // `children` left out a child that is gone, older than its parent, or younger than the scan that listed it.
             if let Some(m) = read(kid.pid(), kid.started()) {
-                total = total.saturating_add(m);
+                total = total.plus(m);
                 frontier.push(kid);
             }
         }
@@ -798,6 +861,7 @@ mod tests {
                 micros: u64::from(pid) * 10_000,
                 started,
                 stopped: None,
+                io_bytes: Some(u64::from(pid)),
             })
         }
         fn table(&self) -> Table {
@@ -928,6 +992,35 @@ Rss:              219040 kB\nPss:              131633 kB\nPss_Anon:          900
             tree_cpu_time(gone),
             None,
             "a pid held by someone else is not that process"
+        );
+    }
+
+    #[test]
+    fn the_tree_progress_counts_bytes_written_to_disk() {
+        // Decision 699: a tree that only writes is moving. The OS charges the bytes when they reach the file system (macOS when they
+        // reach the disk, hence the sync), so the count after writing and syncing 4 MiB is larger than before.
+        let me = ProcessId::of(std::process::id()).expect("own identity");
+        let before = tree_progress(me).expect("own progress");
+        let dir = tempfile::tempdir().unwrap();
+        let mut f = std::fs::File::create(dir.path().join("blob")).unwrap();
+        std::io::Write::write_all(&mut f, &vec![7u8; 4 << 20]).unwrap();
+        f.sync_all().unwrap();
+        let after = tree_progress(me).expect("own progress");
+        assert!(after.io_bytes > before.io_bytes, "{before:?} -> {after:?}");
+    }
+
+    #[test]
+    fn the_tree_progress_adds_cpu_and_io_over_the_tree_by_identity() {
+        // The fake's tree is 1 -> 2 -> 3 (see `cpu_sample` above: CPU pid * 10 ms, I/O pid bytes).
+        let src = Fake::new();
+        let p = tree_progress_from(&src, ProcessId::new(1, StartTime::from_micros(1)))
+            .expect("the root is there");
+        assert_eq!(
+            p,
+            Progress {
+                cpu_micros: 60_000,
+                io_bytes: 6
+            }
         );
     }
 

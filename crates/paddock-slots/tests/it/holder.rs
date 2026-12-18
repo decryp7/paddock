@@ -8,7 +8,6 @@ use std::process::Stdio;
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(5);
-const LONG: Duration = Duration::from_secs(30);
 
 fn id(n: u32) -> SlotId {
     SlotId::new(n).unwrap()
@@ -115,7 +114,7 @@ fn hold_announces_and_ends_when_the_owner_folder_goes() {
         (t, rx)
     };
     // Wait on the announcement, not on time.
-    let said = holder.1.recv_timeout(LONG).unwrap();
+    let said = holder.1.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     let Ok(Announcement::Slot(first, token)) =
         Announcement::parse(&String::from_utf8(said).unwrap())
     else {
@@ -164,13 +163,13 @@ fn release_asks_the_holder_and_waits_for_it() {
         let (locks, owner) = (locks.clone(), owner.clone());
         std::thread::spawn(move || hold(&locks, 1, &owner, POLL, None, &mut ChannelWriter(tx)))
     };
-    rx.recv_timeout(LONG).unwrap();
+    rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     let token = locks.read_owner(id(1)).unwrap().token;
-    release(&locks, id(1), &token, LONG, POLL).unwrap();
+    release(&locks, id(1), &token, paddock_testkit::HANG_GUARD, POLL).unwrap();
     assert_eq!(t.join().unwrap().unwrap(), Some((id(1), HoldEnd::Released)));
     assert!(owner.exists(), "the job's folder is not touched");
     // Releasing a free slot is fine.
-    release(&locks, id(1), &token, LONG, POLL).unwrap();
+    release(&locks, id(1), &token, paddock_testkit::HANG_GUARD, POLL).unwrap();
 }
 
 #[test]
@@ -203,7 +202,7 @@ fn start_holder(locks: &FsLocks, owner: &std::path::Path) -> (HolderThread, Slot
     let (tx, rx) = std::sync::mpsc::channel();
     let (locks, owner) = (locks.clone(), owner.to_path_buf());
     let t = std::thread::spawn(move || hold(&locks, 1, &owner, POLL, None, &mut ChannelWriter(tx)));
-    let said = String::from_utf8(rx.recv_timeout(LONG).unwrap()).unwrap();
+    let said = String::from_utf8(rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap()).unwrap();
     let Ok(Announcement::Slot(slot, token)) = Announcement::parse(&said) else {
         panic!("{said:?}")
     };
@@ -234,7 +233,7 @@ fn a_late_release_never_frees_the_next_jobs_slot() {
         "and nothing was asked of B"
     );
     // B's own token does release it.
-    release(&locks, slot, &token_b, LONG, POLL).unwrap();
+    release(&locks, slot, &token_b, paddock_testkit::HANG_GUARD, POLL).unwrap();
     assert_eq!(b.join().unwrap().unwrap(), Some((slot, HoldEnd::Released)));
 }
 
@@ -250,7 +249,7 @@ fn a_holder_ignores_a_release_request_with_another_token() {
     // Not honoured: removing the job folder is what ends it, not the foreign request.
     std::fs::remove_dir(&job).unwrap();
     assert_eq!(t.join().unwrap().unwrap(), Some((slot, HoldEnd::OwnerGone)));
-    assert!(wait_free(&locks, slot, LONG, POLL).unwrap());
+    assert!(wait_free(&locks, slot, paddock_testkit::HANG_GUARD, POLL).unwrap());
     assert_ne!(token, "someone-else");
 }
 
@@ -337,7 +336,7 @@ fn a_killed_holder_frees_its_slot() {
     child.0.kill().unwrap();
     child.0.wait().unwrap();
     assert!(
-        wait_free(&locks, id(1), LONG, POLL).unwrap(),
+        wait_free(&locks, id(1), paddock_testkit::HANG_GUARD, POLL).unwrap(),
         "the kernel frees a dead holder's lock"
     );
     assert!(owner.exists());
@@ -363,7 +362,7 @@ fn a_release_whose_holder_ended_and_whose_slot_was_taken_again_meanwhile_withdra
             }
             locks.write_owner(id(1), &info("next")).unwrap();
         });
-        let r = release(&locks, id(1), "mine", LONG, POLL);
+        let r = release(&locks, id(1), "mine", paddock_testkit::HANG_GUARD, POLL);
         swapper.join().unwrap();
         r
     });
@@ -438,7 +437,7 @@ fn a_release_request_that_cannot_be_written_is_a_typed_error() {
     locks.write_owner(id(1), &info).unwrap();
     std::fs::create_dir(dir.path().join("slots/s1.release")).unwrap();
     assert!(matches!(
-        release(&locks, id(1), "mine", LONG, POLL),
+        release(&locks, id(1), "mine", paddock_testkit::HANG_GUARD, POLL),
         Err(SlotError::Io { .. })
     ));
 }
@@ -484,7 +483,7 @@ fn a_lock_that_becomes_unusable_while_waiting_for_a_release_is_a_typed_error() {
         requested: std::cell::Cell::new(false),
     };
     assert!(matches!(
-        release(&locks, id(1), "mine", LONG, POLL),
+        release(&locks, id(1), "mine", paddock_testkit::HANG_GUARD, POLL),
         Err(SlotError::Io { .. })
     ));
 }
@@ -527,9 +526,18 @@ fn a_holder_whose_lock_file_was_deleted_ends_with_lock_lost() {
     let t = {
         let (locks, owner) = (locks.clone(), owner.clone());
         let mut writer = ChannelWriter(tx);
-        std::thread::spawn(move || hold(&locks, 1, &owner, POLL, Some(LONG), &mut writer))
+        std::thread::spawn(move || {
+            hold(
+                &locks,
+                1,
+                &owner,
+                POLL,
+                Some(paddock_testkit::HANG_GUARD),
+                &mut writer,
+            )
+        })
     };
-    rx.recv_timeout(LONG).unwrap();
+    rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     std::fs::remove_file(locks.lock_file(id(1))).unwrap();
     assert_eq!(t.join().unwrap().unwrap(), Some((id(1), HoldEnd::LockLost)));
 }
@@ -557,7 +565,7 @@ fn control_a_holder_whose_lock_file_is_untouched_keeps_its_slot() {
             )
         })
     };
-    rx.recv_timeout(LONG).unwrap();
+    rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     assert_eq!(
         t.join().unwrap().unwrap(),
         Some((id(1), HoldEnd::Expired)),
@@ -588,7 +596,7 @@ fn keyed_hold(
         )
         .unwrap()
     });
-    let said = rx.recv_timeout(LONG).unwrap();
+    let said = rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     let Ok(Announcement::Slot(slot, _)) = Announcement::parse(&String::from_utf8(said).unwrap())
     else {
         panic!("the holder announces its slot");

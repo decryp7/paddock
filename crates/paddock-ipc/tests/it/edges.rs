@@ -3,7 +3,7 @@
 //! ignores a stream cancel, and an oversized frame that names no call.
 
 use crate::common;
-use common::{GUARD, T, child_command, pair, pair_with, raw};
+use common::{HANG_GUARD, T, child_command, pair, pair_with, raw};
 use paddock_ipc::frame::{FrameLimit, MIN_FRAME, ProtocolVersion};
 use paddock_ipc::link::{
     ClientConfig, Discovery, Launcher, LinkClient, LinkServer, LinkState, Replace, ServerConfig,
@@ -44,7 +44,7 @@ fn a_host_on_a_fixed_endpoint_serves_clients_that_know_its_token() {
             ProtocolVersion::new(1, 0),
         )
     });
-    let conn = h.accept(GUARD).unwrap();
+    let conn = h.accept(HANG_GUARD).unwrap();
     assert!(format!("{conn:?}").contains("Connection"));
     assert!(t.join().unwrap().is_ok());
 }
@@ -66,7 +66,7 @@ fn a_link_server_refuses_a_wrong_token_and_keeps_serving() {
     );
     // The refusal is recorded by the handshake thread right after it answered: wait for it (a hang guard, not a timing
     // assertion). Nothing else was refused, so a wait that does not ask for one ends at once.
-    let refused = server.wait_refused(GUARD, |r| !r.is_empty());
+    let refused = server.wait_refused(HANG_GUARD, |r| !r.is_empty());
     assert!(
         matches!(
             refused.as_deref().map(<[_]>::first),
@@ -95,7 +95,7 @@ fn a_link_server_refuses_a_wrong_token_and_keeps_serving() {
         paddock_ipc::Peer::start(conn, Arc::new(NoCalls), PeerOptions::new("server")).unwrap();
     assert_eq!(peer.call(b"x".to_vec(), T).unwrap(), b"x");
     // The handshake thread lists the peer after the welcome, so the call can be answered first: wait for the list.
-    let listed = server.wait_peers(GUARD, |p| p.len() == 1);
+    let listed = server.wait_peers(HANG_GUARD, |p| p.len() == 1);
     assert!(listed.is_ok(), "{listed:?}");
 }
 
@@ -149,7 +149,7 @@ fn companion(discovery: &Path, build: &str) -> paddock_proc::Supervised {
 
 fn retrying_with(client: &LinkClient, words: &str) -> LinkState {
     let s = client.wait_for(
-        GUARD,
+        HANG_GUARD,
         |s| matches!(s, LinkState::Retrying { reason, .. } if reason.contains(words)),
     );
     s.unwrap_or_else(|| panic!("{:?}", client.state()))
@@ -201,15 +201,15 @@ fn a_companion_that_was_not_asked_is_ended() {
         started: Mutex::new(Vec::new()),
     });
     let mut c = ClientConfig::new(&path, "2", "the companion");
-    c.start_wait = GUARD;
+    c.start_wait = HANG_GUARD;
     c.replace = Replace::Ask {
         ask: Arc::new(|_: &Discovery| false),
-        grace: GUARD,
+        grace: HANG_GUARD,
     };
     assert!(format!("{:?}", c.replace).contains("Ask"));
-    assert!(format!("{:?}", Replace::Terminate { grace: GUARD }).contains("Terminate"));
+    assert!(format!("{:?}", Replace::Terminate { grace: HANG_GUARD }).contains("Terminate"));
     let client = LinkClient::start(c, None, Some(launcher.clone()), None).unwrap();
-    assert!(client.wait_connected(GUARD).is_some());
+    assert!(client.wait_connected(HANG_GUARD).is_some());
     assert!(!old.is_running());
     drop(client);
     launcher.started.lock().unwrap().clear();
@@ -298,7 +298,7 @@ fn waits_without_a_limit_and_a_stream_cancel_the_callee_ignores() {
         FrameLimit::default(),
     );
     let mut s = a.stream(Vec::new(), 1).unwrap();
-    assert!(!started.recv_timeout(GUARD).unwrap());
+    assert!(!started.recv_timeout(HANG_GUARD).unwrap());
     assert_eq!(s.cancel_and_wait(), Err(IpcError::Timeout));
     release.send(()).unwrap();
 }
@@ -315,7 +315,7 @@ fn an_oversized_frame_that_names_no_call_closes_the_connection() {
     bytes.push(6);
     bytes.extend(std::iter::repeat_n(0u8, 1999));
     io.write_all(&bytes).unwrap();
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     assert!(matches!(p.closed(), Some(IpcError::Protocol(m)) if m.contains("exceeds")));
 }
 
@@ -328,7 +328,7 @@ fn a_hello_that_lies_about_its_pid_or_breaks_the_frame_rules_is_refused() {
     let send = |h: &Host, bytes: Vec<u8>| {
         let name = h.endpoint().to_string();
         std::thread::spawn(move || {
-            let mut s = Stream::connect(&name, GUARD).unwrap();
+            let mut s = Stream::connect(&name, HANG_GUARD).unwrap();
             let _ = s.write_all(&bytes);
             let mut rest = Vec::new();
             let _ = std::io::Read::read_to_end(&mut s, &mut rest);
@@ -342,7 +342,7 @@ fn a_hello_that_lies_about_its_pid_or_breaks_the_frame_rules_is_refused() {
         pid: std::process::id() + 1,
     };
     let t = send(&h, frame::encode(&liar, FrameLimit::default()).unwrap());
-    let e = h.accept(GUARD).unwrap_err();
+    let e = h.accept(HANG_GUARD).unwrap_err();
     if cfg!(any(windows, target_os = "linux", target_os = "macos")) {
         assert!(
             matches!(&e, IpcError::Auth(m) if m.contains("claims")),
@@ -354,10 +354,10 @@ fn a_hello_that_lies_about_its_pid_or_breaks_the_frame_rules_is_refused() {
     let mut big = 2000u32.to_le_bytes().to_vec();
     big.extend(std::iter::repeat_n(0u8, 2000));
     let t = send(&h, big);
-    assert!(matches!(h.accept(GUARD), Err(IpcError::Protocol(_))));
+    assert!(matches!(h.accept(HANG_GUARD), Err(IpcError::Protocol(_))));
     t.join().unwrap();
     let t = send(&h, (200u32 << 20).to_le_bytes().to_vec());
-    assert!(matches!(h.accept(GUARD), Err(IpcError::Protocol(_))));
+    assert!(matches!(h.accept(HANG_GUARD), Err(IpcError::Protocol(_))));
     t.join().unwrap();
 }
 
@@ -380,7 +380,7 @@ fn a_client_sees_a_host_that_breaks_off_or_answers_too_much() {
                 ProtocolVersion::UNVERSIONED,
             )
         });
-        let (mut s, _) = l.accept(GUARD).unwrap();
+        let (mut s, _) = l.accept(HANG_GUARD).unwrap();
         let _hello: Frame = frame::read_frame(&mut s, FrameLimit::default()).unwrap();
         s.write_all(&answer).unwrap();
         drop(s);
@@ -413,7 +413,7 @@ fn a_service_serves_its_link_on_a_fixed_endpoint() {
         None,
     )
     .unwrap();
-    let peer = client.wait_connected(GUARD).unwrap();
+    let peer = client.wait_connected(HANG_GUARD).unwrap();
     assert_eq!(peer.call(b"x".to_vec(), T).unwrap(), b"x");
 }
 
@@ -504,8 +504,8 @@ fn a_link_server_with_no_descriptor_left_to_accept_tells_the_waiting_client_why(
         .strip_prefix("ready ")
         .unwrap_or_else(|| panic!("{ready:?}"))
         .to_string();
-    let mut client = Stream::connect(&endpoint, GUARD).unwrap();
-    client.set_read_timeout(Some(GUARD)).unwrap();
+    let mut client = Stream::connect(&endpoint, HANG_GUARD).unwrap();
+    client.set_read_timeout(Some(HANG_GUARD)).unwrap();
     let answer = frame::read_frame(&mut client, FrameLimit::default());
     writeln!(stdin, "done").unwrap();
     let mut rest = String::new();

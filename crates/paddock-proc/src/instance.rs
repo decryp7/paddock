@@ -39,7 +39,21 @@ impl Pace for ThreadPace {
 /// The held lock: dropping it (or the process ending) frees the folder.
 #[derive(Debug)]
 pub struct InstanceLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for InstanceLock {
+    /// Unlocks the file itself before it closes. A `flock` belongs to the open file, and a program being spawned holds a copy
+    /// of every descriptor until it execs (macOS, `posix_spawn` too; CI runs 7230 and 10812), so closing alone left the lock
+    /// held by that copy; an unlock releases it whoever holds a copy. A failed unlock is logged and changes nothing else: the
+    /// close still frees the lock once the copies are gone, as when the process ends.
+    fn drop(&mut self) {
+        if let Err(e) = self.file.unlock() {
+            log::warn!(
+                "the instance lock could not be unlocked before it closed ({e}); it is free once no spawned program holds a copy"
+            );
+        }
+    }
 }
 
 /// The result of asking for the lock.
@@ -112,7 +126,7 @@ impl InstanceLock {
             .open(path)
             .map_err(fail)?;
         match judge(lock(&file)) {
-            Ok(Verdict::Free) => Ok(Claim::Acquired(InstanceLock { _file: file })),
+            Ok(Verdict::Free) => Ok(Claim::Acquired(InstanceLock { file })),
             Ok(Verdict::Held) => Ok(Claim::Held),
             Ok(Verdict::Unsupported) => Ok(Claim::Unsupported),
             Err(e) => Err(fail(e)),
@@ -293,40 +307,53 @@ mod tests {
         assert_eq!(pace.waited, 1);
     }
 
-    /// Regression (CI run 7230): a spawn gives the child a copy of the descriptor table until it execs (macOS, `posix_spawn`
-    /// too), so a lock just released looked held to the next claim. One thread spawns programs in a loop while another
-    /// takes and drops the lock: every claim must succeed, and a real holder stays held (see the tests above).
+    /// Regression (CI run 7230, CI run 10812 job 76220): a spawn gives the child a copy of the descriptor table until it execs
+    /// (macOS, `posix_spawn` too), and a `flock` belongs to the open file, so a child's copy kept a just-released lock held.
+    /// Releasing unlocks the file itself first, so the very next look finds it free: several threads spawn programs in a loop
+    /// while this one takes and drops the lock, and every single look (no second check, no pace) must find it free.
     #[test]
     fn a_lock_just_released_is_free_while_programs_are_being_spawned() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         /// Overlap that must have happened before the test may end, on a machine of any speed.
-        const MIN_SPAWNS: usize = 50;
-        const MIN_ROUNDS: usize = 200;
+        const MIN_SPAWNS: usize = 200;
+        const MIN_ROUNDS: usize = 2000;
+        const SPAWNERS: usize = 4;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("a.lock");
         let stop = Arc::new(AtomicBool::new(false));
         let spawned = Arc::new(AtomicUsize::new(0));
-        let spawner = {
-            let (stop, spawned) = (stop.clone(), spawned.clone());
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
-                    let _ = crate::command("true").status();
-                    spawned.fetch_add(1, Ordering::SeqCst);
-                }
+        let spawners: Vec<_> = (0..SPAWNERS)
+            .map(|_| {
+                let (stop, spawned) = (stop.clone(), spawned.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let _ = crate::command("true").status();
+                        spawned.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
             })
-        };
+            .collect();
         // Takes and drops the lock until both sides did enough, so the two overlap for a minimum number of rounds.
         let mut round = 0;
+        let mut failed = None;
         while round < MIN_ROUNDS || spawned.load(Ordering::SeqCst) < MIN_SPAWNS {
             round += 1;
-            match InstanceLock::claim(&path).unwrap() {
+            match InstanceLock::claim_once(&path, &mut File::try_lock).unwrap() {
                 Claim::Acquired(lock) => drop(lock),
-                other => panic!("round {round}: a released lock was reported {other:?}"),
+                other => {
+                    failed = Some(format!(
+                        "round {round}: a released lock was reported {other:?}"
+                    ));
+                    break;
+                }
             }
         }
         stop.store(true, Ordering::SeqCst);
-        spawner.join().unwrap();
+        for s in spawners {
+            s.join().unwrap();
+        }
+        assert!(failed.is_none(), "{}", failed.unwrap_or_default());
     }
 
     /// Waits for `cond`: a child forked by a parallel test holds a copy of every descriptor open at that moment (also the

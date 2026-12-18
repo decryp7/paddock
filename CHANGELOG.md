@@ -4,6 +4,29 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One wait value in tests (user decision 711)
+- `HANG_GUARD` is defined once, in `paddock_env::hang_guard` (`paddock_testkit::HANG_GUARD` re-exports it), and is 300 s, set from the
+  slowest recorded wait (docs/benchmarks.md, "The one wait value"). Every wait in the tests of crates/ and tools/ uses it: the local
+  `Duration`s given to `recv_timeout`, condvar waits, polls, `*_within` helpers and socket timeouts, and the local timeout constants, are gone.
+- C71 refuses a new one with no baseline ("one wait value"): a `Duration` literal given to a test wait, a local `const X: Duration` given to
+  one or named as a bound. apps/ joins after its sweep.
+
+### `paddock-secrets`: one link rule on every OS
+- Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
+  opened is read on every OS (its handle holds the whole earlier value).
+
+### Time limits are hang detectors only (user decisions 693, 699, 707; runs 10407, 10759, 10762)
+- Every test of every workspace has one guard, the same for all: nextest reports it SLOW at 60 s and stops it at 15 minutes
+  (`[profile.default]`, inherited by every profile). The ci profiles' 300 s, the per-test and per-class overrides (build, graph, tree, the real
+  browsers, the DuckDB suites, the Dyno agent's start, the deep model run) are gone; C114 refuses a number of a test's or profile's own.
+- `paddock_proc::tree_progress`: the CPU time and the bytes read and written of a whole process tree (Linux `rchar + wchar`, macOS
+  `proc_pid_rusage` disk bytes, Windows `GetProcessIoCounters`). The one hang detector, `HangWatch`, moved from paddock-throttle to
+  `paddock_proc::hang` and reads it: output, CPU or I/O is progress, memory is not; with `spinning`, CPU alone for the limit is a spin.
+  `throttle --stall` uses it.
+- `paddock_proc::run_bounded` takes `Limits::hang_guarded()` for an outside program: no wall clock, ended after 5 minutes with nothing moving
+  in its tree or 15 minutes of CPU with no output and no I/O. The release-isolation probes (`npm config get`, git) use it: their 10 s and 60 s
+  clocks failed healthy probes on a busy Windows runner (4.8, 19.4 and 52.6 s).
+
 ### The job's test reports are read again (user decisions 398, 634, 677, 688; run 10753)
 - Every job makes its start marker `$RUNNER_TEMP/.job-start` in `ci build-jobs` (and its shell twin), and `ci test-results write` reads it through
   `--since-job-start`: nextest's JUnit and vitest's JSON of a job were thrown away on every OS because only `job-tmpdir` made a marker. A job whose

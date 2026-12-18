@@ -64,6 +64,8 @@ paddock-commands = { path = "../../../crates/paddock-commands", features = ["tes
 tauri = { version = "2.12", features = ["test"] }
 # Dialogs on Tauri's mock runtime (not parented to a native window).
 paddock-shell = { path = "../../../crates/paddock-shell", features = ["tray", "mock-runtime"] }
+# The shared hang guard and poll of every test wait.
+paddock-testkit = { path = "../../../crates/paddock-testkit" }
 # The capabilities are resolved through Tauri's own ACL in the tests.
 tauri-utils = "2.10"
 tempfile = "3"
