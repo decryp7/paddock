@@ -1731,7 +1731,7 @@ fn build_holder_view(record: &str, now: u64, cap: Duration) -> paddock_proc::que
 /// A held advisory lock on a build folder; dropping it (or the process ending) releases it.
 pub struct BuildLock {
     /// The locked file: held for its lock, and where the holder's record is kept.
-    held: Option<std::fs::File>,
+    held: Option<paddock_env::held_lock::HeldLock>,
 }
 
 impl BuildLock {
@@ -1739,8 +1739,8 @@ impl BuildLock {
     /// counts is the one the step runs under, from when it runs and not from when it took the folder (it may have queued for the
     /// slot for longer than the cap).
     fn restamp(&self, id: &str, now: u64) {
-        if let Some(f) = &self.held {
-            write_holder_record_or_say(f, id, now);
+        if let Some(lock) = &self.held {
+            write_holder_record_or_say(lock.file(), id, now);
         }
     }
 }
@@ -1774,20 +1774,22 @@ impl RealExec {
         let began = Instant::now();
         let mut clock = paddock_proc::queue_stall::StallClock::new(stall, 0);
         let mut said = false;
+        let mut file = file;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(lock)) => {
                     let waited = began.elapsed();
                     if said {
                         eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
                         self.set_slot(Slot::Unknown);
                     }
-                    write_holder_record_or_say(&file, id, unix_now());
-                    return Ok((BuildLock { held: Some(file) }, if said { waited } else { Duration::ZERO }));
+                    write_holder_record_or_say(lock.file(), id, unix_now());
+                    return Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }));
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {}
+                Ok(Attempt::Busy(back)) => file = back,
                 // The OS does not do advisory locks here: cargo's own lock serialises, as before.
-                Err(std::fs::TryLockError::Error(_)) => return Ok((BuildLock { held: None }, Duration::ZERO)),
+                Err(_) => return Ok((BuildLock { held: None }, Duration::ZERO)),
             }
             if !said {
                 said = true;
@@ -2011,7 +2013,13 @@ mod tests {
         let file = lock_file_options().open(&path).unwrap();
         let t0 = 1_000_000u64;
         write_holder_record(&file, "clippy a", t0).unwrap();
-        let held = BuildLock { held: Some(file) };
+        let held = BuildLock {
+            held: Some(
+                paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive)
+                    .unwrap()
+                    .expect("free"),
+            ),
+        };
         let cap = ROW_CAP + CAP_GRACE;
         let later = t0 + 70 * 60;
         let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
@@ -3600,7 +3608,7 @@ exit $rc
             let lock_path = ex.build_lock_path("tgt/a");
             std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
             let other = std::fs::OpenOptions::new().create(true).append(true).open(&lock_path).unwrap();
-            other.lock().unwrap();
+            let other = paddock_env::held_lock::HeldLock::lock(other, paddock_env::held_lock::Mode::Exclusive).unwrap();
             let limits = Limits {
                 stall: Duration::from_secs(2),
             };

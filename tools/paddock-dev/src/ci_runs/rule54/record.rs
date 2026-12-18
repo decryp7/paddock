@@ -70,7 +70,7 @@ fn write(p: &Path, value: &Value) -> Result<(), String> {
 /// The lock of tip `sha`, held while this value lives.
 #[derive(Debug)]
 pub struct Held {
-    _file: File,
+    _lock: paddock_env::held_lock::HeldLock,
 }
 
 /// Takes the lock of tip `sha` without waiting: a second run on the same tip is refused at once, naming the lock.
@@ -84,13 +84,13 @@ pub fn lock(state: &Path, sha: &str) -> Result<Held, String> {
         .write(true)
         .open(&p)
         .map_err(|e| format!("{}: {e}", p.display()))?;
-    match file.try_lock() {
-        Ok(()) => Ok(Held { _file: file }),
-        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+    match paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive) {
+        Ok(Some(lock)) => Ok(Held { _lock: lock }),
+        Ok(None) => Err(format!(
             "another `ci rule54` run holds the lock of {sha} ({}): wait for it to end; two runs on one tip would write one record and one throwaway",
             p.display()
         )),
-        Err(std::fs::TryLockError::Error(e)) => Err(format!("{}: {e}", p.display())),
+        Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }
 

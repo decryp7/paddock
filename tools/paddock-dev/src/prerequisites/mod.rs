@@ -22,6 +22,7 @@ pub mod run;
 
 use clap::Args;
 use paddock_cli::{CliError, Report};
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use registry::Registry;
 use run::{Host, Verdict};
 use serde_json::json;
@@ -63,8 +64,8 @@ fn state_dir(root: &Path) -> Result<PathBuf, String> {
 }
 
 /// Takes the exclusive lock of `dir`, waiting at most `wait` and polling (never blocking forever, ER-32). The returned file holds the
-/// lock until it is dropped.
-pub fn lock(dir: &Path, wait: Duration) -> Result<std::fs::File, String> {
+/// lock until it is dropped (a [`HeldLock`]: unlocked before it closes, user decision 747).
+pub fn lock(dir: &Path, wait: Duration) -> Result<HeldLock, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
     let path = dir.join("ready.lock");
     // The file is only a place for the kernel lock: opening it never claims anything by its existence (rule 105).
@@ -76,18 +77,22 @@ pub fn lock(dir: &Path, wait: Duration) -> Result<std::fs::File, String> {
         .open(&path)
         .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let deadline = Instant::now() + wait;
+    let mut file = file;
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(LOCK_POLL.min(wait)),
-            Err(std::fs::TryLockError::WouldBlock) => {
+        match HeldLock::attempt(file, Mode::Exclusive) {
+            Ok(Attempt::Held(held)) => return Ok(held),
+            Ok(Attempt::Busy(back)) if Instant::now() < deadline => {
+                file = back;
+                std::thread::sleep(LOCK_POLL.min(wait));
+            }
+            Ok(Attempt::Busy(_)) => {
                 return Err(format!(
                     "another `./dev worktree ready` holds {} and did not finish within {} s. Next: wait for it, or look for a stuck setup in this worktree",
                     path.display(),
                     wait.as_secs()
                 ));
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("cannot lock {}: {e}", path.display())),
+            Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
         }
     }
 }

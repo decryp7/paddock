@@ -125,7 +125,7 @@ fn a_held_xwin_lock_stops_the_preparation_at_the_bound() {
         .write(true)
         .open(ex.state.join("xwin-cache.lock"))
         .unwrap();
-    held.lock().unwrap();
+    let held = paddock_env::held_lock::HeldLock::lock(held, paddock_env::held_lock::Mode::Exclusive).unwrap();
     let limits = Limits {
         stall: Duration::from_millis(300),
     };

@@ -153,6 +153,9 @@ mod real {
             .truncate(false)
             .open(&lock)
             .unwrap();
+        // A bare lock on purpose: this is the control that a copy of the description keeps a lock its handle no longer has, which
+        // a HeldLock (unlocked before it closes) would hide.
+        #[expect(clippy::disallowed_methods, reason = "the positive control of inheritance needs a lock released by its close alone")]
         file.try_lock().expect("free");
         let flag = w.flag();
         let mut child = Guard {

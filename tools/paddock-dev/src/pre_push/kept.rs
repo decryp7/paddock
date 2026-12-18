@@ -12,8 +12,9 @@
 
 use crate::ci_host::prune;
 use crate::safe_remove;
+use paddock_env::held_lock::{HeldLock, Mode};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -123,16 +124,16 @@ pub fn prune_one(env: &HashMap<String, String>, ws: &Path, now: SystemTime, cap:
 }
 
 /// Takes every cargo lock in `ws` exclusively, without waiting; the first one another process holds is the error.
-fn hold_locks(ws: &Path) -> Result<Vec<File>, PathBuf> {
+fn hold_locks(ws: &Path) -> Result<Vec<HeldLock>, PathBuf> {
     let mut held = Vec::new();
     for lock in lock_files(ws) {
         let Ok(f) = OpenOptions::new().read(true).write(true).open(&lock) else {
             // It went away (another prune) or cannot be opened: then it cannot be proved free.
             return Err(lock);
         };
-        match f.try_lock() {
-            Ok(()) => held.push(f),
-            Err(TryLockError::WouldBlock | TryLockError::Error(_)) => return Err(lock),
+        match HeldLock::try_lock(f, Mode::Exclusive) {
+            Ok(Some(h)) => held.push(h),
+            Ok(None) | Err(_) => return Err(lock),
         }
     }
     Ok(held)
@@ -163,6 +164,7 @@ fn lock_files(ws: &Path) -> Vec<PathBuf> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::fs::File;
 
     fn kb_env() -> HashMap<String, String> {
         [("PADDOCK_PRUNE_UNIT".to_string(), "kb".to_string())].into()
@@ -217,11 +219,11 @@ mod tests {
             .write(true)
             .open(ws.join("debug/.cargo-build-lock"))
             .unwrap();
-        build.lock().unwrap();
+        let build = HeldLock::lock(build, Mode::Exclusive).unwrap();
         let out = run(&ws, 0);
         assert!(old.exists(), "{out}");
         assert!(out.contains("is in use") && out.contains(".cargo-build-lock"), "{out}");
-        build.unlock().unwrap();
+        build.release().unwrap();
     }
 
     #[test]
@@ -229,11 +231,11 @@ mod tests {
         let (_d, ws) = kept();
         let old = crate_folder(&ws, "dyno_app-1111", STALE + Duration::from_secs(3600));
         let artifact = OpenOptions::new().read(true).open(ws.join("debug/.cargo-lock")).unwrap();
-        artifact.lock_shared().unwrap();
+        let artifact = HeldLock::lock(artifact, Mode::Shared).unwrap();
         let out = run(&ws, 0);
         assert!(old.exists(), "{out}");
         assert!(out.contains("is in use"), "{out}");
-        artifact.unlock().unwrap();
+        artifact.release().unwrap();
     }
 
     #[test]

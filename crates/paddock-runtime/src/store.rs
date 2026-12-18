@@ -2,6 +2,7 @@ use crate::catalogue::{Pinned, is_folder_name};
 use crate::{Result, RuntimeError};
 use paddock_archive::{ArchiveError, Links, Options};
 use paddock_download::{Downloader, Integrity, Request, phases};
+use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_env::{AppDirs, VersionedFile};
 use paddock_jobs::time::{Clock, SystemClock};
 use paddock_jobs::{JobContext, Phase};
@@ -336,8 +337,9 @@ impl RuntimeStore {
         }
     }
 
-    /// Holds the store for one install, rollback or clean-up: in this process and, through `.lock`, in others.
-    fn hold(&self) -> Result<(std::sync::MutexGuard<'_, ()>, std::fs::File)> {
+    /// Holds the store for one install, rollback or clean-up: in this process and, through `.lock`, in others (a
+    /// [`HeldLock`], unlocked before it closes, user decision 747).
+    fn hold(&self) -> Result<(std::sync::MutexGuard<'_, ()>, HeldLock)> {
         let guard = match self.busy.try_lock() {
             Ok(g) => g,
             Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
@@ -352,8 +354,10 @@ impl RuntimeStore {
             .write(true)
             .open(&path)
             .map_err(|e| RuntimeError::io("open", &path, e))?;
-        file.try_lock().map_err(|e| lock_error(e, &path))?;
-        Ok((guard, file))
+        let held = HeldLock::try_lock(file, Mode::Exclusive)
+            .map_err(|e| lock_error(TryLockError::Error(e), &path))?
+            .ok_or_else(|| lock_error(TryLockError::WouldBlock, &path))?;
+        Ok((guard, held))
     }
 
     /// Downloads, unpacks, tests and installs `pinned` as the job `ctx` (phases: the download's own, then `unpack`,

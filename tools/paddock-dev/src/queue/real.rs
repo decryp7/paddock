@@ -240,7 +240,7 @@ const CLONE_LOCK_FILE: &str = "clone.lock";
 /// A hold on the shared trial clone: an advisory file lock, dropped with the process however it ends.
 #[derive(Debug)]
 pub struct CloneHold {
-    _file: std::fs::File,
+    _lock: paddock_env::held_lock::HeldLock,
 }
 
 impl CloneHold {
@@ -258,20 +258,22 @@ impl CloneHold {
             .map_err(|e| format!("cannot open the clone lock {}: {e}", path.display()))?;
         let began = std::time::Instant::now();
         let mut said = false;
+        let mut file = file;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(lock)) => {
                     use std::io::Write;
                     let started = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
-                    let mut f = &file;
-                    let _ = file.set_len(0);
+                    let mut f = lock.file();
+                    let _ = lock.file().set_len(0);
                     let _ = writeln!(f, "pid {} since {started}", std::process::id());
-                    return Ok(CloneHold { _file: file });
+                    return Ok(CloneHold { _lock: lock });
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {}
-                Err(std::fs::TryLockError::Error(e)) => {
+                Ok(Attempt::Busy(back)) => file = back,
+                Err(e) => {
                     return Err(format!(
                         "cannot lock the trial clone {}: {e}. Next step: check the folder is on a local disk",
                         path.display()
