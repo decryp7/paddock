@@ -40,6 +40,7 @@ mod check_c191;
 mod check_c192;
 mod check_c194;
 mod check_c195;
+mod check_c198;
 mod check_c24;
 mod check_c31;
 mod check_c34;

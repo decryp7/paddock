@@ -91,6 +91,7 @@ The Rust checks (generated from each check's `impl Check`):
 | C192 | a unit test reads its own fixture, never a live config or register file of the repository | root | report-only | all | born in Rust |
 | C194 | a ./dev call in CI keeps its stderr: a hidden build or failure of the tool leaves a line in the log (decision 394) | root | gate | all | born in Rust |
 | C195 | the npm audit exceptions (scripts/npm-audit-allow.json) only shrink | root | gate | all | born in Rust |
+| C198 | an accepted ADR's decision changes only by an amendment or a superseding ADR | root | gate | all | born in Rust |
 <!-- rust-checks:end -->
 
 The check index (generated from each module's id, title, scope, mode and needs):
