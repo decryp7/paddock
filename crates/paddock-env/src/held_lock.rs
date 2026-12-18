@@ -127,7 +127,10 @@ pub fn is_held(file: File, mode: Mode) -> io::Result<bool> {
     })
 }
 
-#[cfg(test)]
+/// The behaviour of a held lock (exclusion, shared probes, release and drop) is tested through its users with the shared lock waits
+/// (C181): paddock-throttle's slotfile, paddock-slots and paddock-proc's instance lock. Here: what only this type guarantees, on
+/// Unix, where a spawned program holds copies of the descriptors (Windows makes std's handles non-inheritable).
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
@@ -145,39 +148,9 @@ mod tests {
             .unwrap()
     }
 
-    #[test]
-    fn a_held_lock_excludes_another_handle_and_is_free_after_release_and_drop() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("a.lock");
-        let held = HeldLock::try_lock(open(&p), Mode::Exclusive)
-            .unwrap()
-            .unwrap();
-        // The reads go through the shared wait (C181), though a HeldLock is free at once once released (the spawn test below).
-        let path = p.as_path();
-        let held_for = |mode| move || is_held(open(path), mode).unwrap();
-        paddock_testkit::lock::await_held(
-            "a held lock excludes another exclusive handle",
-            held_for(Mode::Exclusive),
-        );
-        paddock_testkit::lock::await_held("and a shared one", held_for(Mode::Shared));
-        held.release().unwrap();
-        paddock_testkit::lock::await_free("a released lock is free", held_for(Mode::Exclusive));
-        let held = HeldLock::lock(open(&p), Mode::Exclusive).unwrap();
-        drop(held);
-        let a = HeldLock::try_lock(open(&p), Mode::Shared).unwrap().unwrap();
-        let b = HeldLock::try_lock(open(&p), Mode::Shared).unwrap().unwrap();
-        paddock_testkit::lock::await_held(
-            "two shared holders exclude an exclusive one",
-            held_for(Mode::Exclusive),
-        );
-        paddock_testkit::lock::await_free("and admit another shared one", held_for(Mode::Shared));
-        drop((a, b));
-    }
-
     /// A program being spawned holds a copy of every descriptor until it execs, so a lock released only by its close stayed held
     /// (CI runs 7230 and 10812). Several threads spawn programs while this one takes and drops the lock; every single look (no
     /// second check, no pace) must find it free. The overlap is counted, so a fast machine cannot pass without it.
-    #[cfg(unix)]
     #[test]
     fn a_dropped_lock_is_free_at_once_while_programs_are_being_spawned() {
         const MIN_SPAWNS: usize = 200;

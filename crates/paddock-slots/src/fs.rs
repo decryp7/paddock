@@ -16,6 +16,8 @@ pub struct FsLocks {
 /// the descriptors and would otherwise keep the slot held, user decision 747).
 #[derive(Debug)]
 pub struct FsGuard {
+    /// `sN.lock`; read on Unix to tell that the file is still the one held ([`FsGuard::lock_intact`]).
+    #[cfg_attr(not(unix), allow(dead_code))]
     lock: HeldLock,
     /// `sN.live`, locked exclusively for as long as the slot is held: what a status probe looks at.
     _live: HeldLock,

@@ -33,8 +33,6 @@ windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_Fil
 paddock-env = { path = ".", features = ["test-support"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
-# The shared lock waits of the held-lock tests (C181); a dev-dependency only, as paddock-proc has it.
-paddock-testkit = { workspace = true }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Globalization"] }
