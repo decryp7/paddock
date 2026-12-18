@@ -602,3 +602,39 @@ fn the_failed_first_guard_covers_every_branch_and_the_train_guards_stay_on_train
         "a train's failed-only round skips green-main"
     );
 }
+
+/// User decision 759 (3): a builder's trial after a red trial is the failed-only round of that red run first (`since_run`); once a round
+/// after it is green, the next trial is the whole trial again. Runs are newest first, as `read_train` gives them.
+#[test]
+fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
+    let member = || Some(RunKind::Member);
+    // The last trial is red and nothing came after it: the next dispatch is its round.
+    assert_eq!(trial_round(&[run(20, member(), HEAD, "failure")]), Some(20));
+    // A red round after it: the next round reruns the newest red one.
+    assert_eq!(
+        trial_round(&[
+            run(22, Some(RunKind::Since(20)), HEAD, "failure"),
+            run(20, member(), OLD, "failure")
+        ]),
+        Some(22)
+    );
+    // A green round after it: the whole trial follows.
+    assert_eq!(
+        trial_round(&[
+            run(23, Some(RunKind::Since(20)), HEAD, "success"),
+            run(20, member(), OLD, "failure")
+        ]),
+        None
+    );
+    // A green last trial, a cancelled one, none at all: the whole trial.
+    assert_eq!(trial_round(&[run(20, member(), HEAD, "success")]), None);
+    assert_eq!(
+        trial_round(&[run(21, member(), HEAD, "cancelled"), run(20, member(), HEAD, "success")]),
+        None
+    );
+    assert_eq!(trial_round(&[]), None);
+    // A round still running proves nothing yet: the next dispatch is a round again (wait for the running one before dispatching).
+    let mut going = run(22, Some(RunKind::Since(20)), HEAD, "");
+    going.finished = false;
+    assert_eq!(trial_round(&[going, run(20, member(), OLD, "failure")]), Some(20));
+}

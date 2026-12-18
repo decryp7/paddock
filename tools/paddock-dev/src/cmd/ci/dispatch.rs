@@ -19,7 +19,8 @@ pub(crate) struct Args {
     git_ref: Option<String>,
     /// The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in
     /// the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and
-    /// dispatch it with `base` = the target's sha. The branch's one CI run (rule 50 (a)); the scratch clone lives in
+    /// dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead,
+    /// and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in
     /// the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access.
     #[arg(long, value_name = "BRANCH")]
     trial: Option<String>,
@@ -171,7 +172,31 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         }
         let (g, trial_ref, base) = trial_merge(a, &root, branch, &token)?;
         git_ref = trial_ref.clone();
-        inputs.push(format!("base={base}"));
+        // User decision 759 (3): after a red trial, this trial is that run's failed-only round first; the whole trial follows once a
+        // round is green. The runs are read with the failed-first guard's own reader; unreadable runs leave the whole trial (logged).
+        let round = if dispatch_guards::takes_since_run(&a.workflow, &read) && !inputs.iter().any(|i| i.starts_with("since_run=")) {
+            let mut http = CurlHttp;
+            let mut client = crate::ci_runs::client::Client::new(&mut http, &a.server, &a.repo, &token);
+            match dispatch_guards::read_train(&mut client, &a.workflow, &trial_ref) {
+                Ok(runs) => dispatch_guards::trial_round(&runs),
+                Err(e) => {
+                    eprintln!("::warning::trial: the earlier runs of {trial_ref} could not be read ({e}); dispatching the whole trial");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        match round {
+            Some(red) => {
+                eprintln!(
+                    "::notice::trial: the last trial of {branch} is red (run {red}): this trial is its failed-only round (since_run={red}); \
+                     dispatch the trial again once it is green for the whole trial (user decision 759)"
+                );
+                inputs.push(format!("since_run={red}"));
+            }
+            None => inputs.push(format!("base={base}")),
+        }
         trial = Some((g, trial_ref));
     }
     if let Some(t) = &turn {
@@ -205,8 +230,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
             );
         }
     }
-    // The train guards (failed-first, green-main): before anything waits or is sent.
-    let guards = if trial.is_none() && dispatch::is_train(&req.git_ref) {
+    // The guards, before anything waits or is sent: failed-first on any branch (user decision 759), green-main and the audits on a train;
+    // `dispatch_guards::applies` picks them.
+    let guards = if trial.is_none() {
         train_guards(a, &root, &read, &token, &req)?
     } else {
         Vec::new()

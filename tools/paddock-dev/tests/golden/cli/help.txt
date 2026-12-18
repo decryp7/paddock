@@ -1065,7 +1065,7 @@ Arguments:
 Options:
       --json                      Write exactly one JSON object to standard output (errors included)
       --ref <REF>                 The branch or tag to run it on
-      --trial <BRANCH>            The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha. The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
+      --trial <BRANCH>            The trial before approval (ADR 0098 WP-4): merge this branch's head onto the open train (origin/main when none is open) in the tool's own clone, report a conflict or a merge-check finding instead of dispatching, push `trial/<branch>` and dispatch it with `base` = the target's sha; after a red trial it dispatches that run's failed-only round (`since_run`) instead, and the whole trial once a round is green (user decision 759). The branch's one CI run (rule 50 (a)); the scratch clone lives in the trial folder (`--trial-dir`, else git config `paddock.trialDir`, else PADDOCK_TRIAL_DIR, else `<dev-targets>/trials`). Needs GITEA_TOKEN with write access
       --onto <REF>                With --trial: merge onto this ref (for example `origin/train/2026-11-13-8`) instead of the open train
       --trial-dir <DIR>           With --trial: the scratch folder, instead of `paddock.trialDir`, PADDOCK_TRIAL_DIR or `<dev-targets>/trials`
       --reland <REVERT>           With --trial: a revert on the target of this member's own earlier merge, which the member re-applies (repeatable). The trial's merge carries a `Reverted:` line for each file the revert changed, so the merge check accepts the re-add
@@ -1076,7 +1076,7 @@ Options:
       --repo <REPO>               The repository [default: decryp7/paddock]
       --server <SERVER>           The Gitea server [default: https://dev.decryptology.net]
       --root <ROOT>               The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder)
-      --full-anyway <REASON>      Coordinator override of the failed-first guard (ER-10): dispatch a full train run although the last full run is red and no failed-only round is green on the head. The reason is logged
+      --full-anyway <REASON>      Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last full run is red and no failed-only round is green on the head. The reason is logged
       --red-main-anyway <REASON>  Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation or an active app (a train that carries the fix). The reason is logged
       --audits-anyway <REASON>    Coordinator override of the train-audits guard: dispatch a train although the repository-wide audits failed (or could not run) on its head. The reason is logged
   -h, --help                      Print help

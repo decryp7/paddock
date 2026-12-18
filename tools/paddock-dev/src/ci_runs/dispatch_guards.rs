@@ -561,6 +561,26 @@ pub fn failed_first(runs: &[TrainRun], head: &str, workflow: &str, git_ref: &str
     }
 }
 
+/// A builder's trial after a red trial (user decision 759 (3)): the red run whose failed-only round the next trial dispatch is, or `None`
+/// for the whole trial. `runs` are the trial ref's runs of the workflow, newest first ([`read_train`] on `trial/<branch>`): the last
+/// finished trial (a member run) decides; when it is red and no finished failed-only round after it is green, the round reruns the
+/// newest red run of that chain. A cancelled or skipped run counts as neither.
+pub fn trial_round(runs: &[TrainRun]) -> Option<u64> {
+    let counted = |r: &TrainRun| r.finished && !matches!(r.conclusion.as_str(), "cancelled" | "skipped" | "");
+    let last = runs.iter().find(|r| r.kind == Some(RunKind::Member) && counted(r))?;
+    if last.conclusion == "success" {
+        return None;
+    }
+    let rounds: Vec<&TrainRun> = runs
+        .iter()
+        .filter(|r| r.id > last.id && matches!(r.kind, Some(RunKind::Since(_))) && counted(r))
+        .collect();
+    if rounds.iter().any(|r| r.conclusion == "success") {
+        return None;
+    }
+    Some(rounds.iter().find(|r| r.conclusion == "failure").map_or(last.id, |r| r.id))
+}
+
 /// The red full run the failed-first guard measures from, and the newest red run of its chain (the full run, or a failed-only round
 /// after it): `None` when the last finished full run is green or there is none.
 pub fn red_chain(runs: &[TrainRun]) -> Option<(&TrainRun, u64)> {
