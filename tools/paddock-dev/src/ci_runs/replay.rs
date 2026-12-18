@@ -437,6 +437,19 @@ const SHAPES: &[Shape] = &[
         why: "the same run when the plan cannot be read: a FLAKY test is not measured, never untouched (ER-33)",
     },
     Shape {
+        name: "results-overwritten-flaky",
+        workflow: "ci.yml",
+        run: 10803,
+        asking: None,
+        touched: Touch::Nothing,
+        on_scope: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
+        on_line: V::Red(None, "is a full run"),
+        on_landing: V::NotMeasured("the nextest results show no failing or flaky test but the log names one"),
+        reuse: None,
+        trial: None,
+        why: "run 10803 (job 76051): the crate job ran nextest's ci profile five times and each run wrote the same junit.xml, so the uploaded results held only the last run's 129 tests; the first run's FLAKY test is in the log only, and the reader says not measured, never green (fixed in ci.yml by `ci test-results keep`)",
+    },
+    Shape {
         name: "lost-report-ui-failed",
         workflow: "ci.yml",
         run: 9501,
@@ -997,6 +1010,7 @@ fn every_recorded_folder_has_a_shape_and_every_shape_a_folder() {
         .chain(FIRST_ERROR_SHAPES.iter().map(|s| s.name.to_string()))
         .chain(std::iter::once(NIGHTLY_HOLD_SHAPE.to_string()))
         .chain(std::iter::once(TRACE_SHAPE.to_string()))
+        .chain(std::iter::once(RUN_TEST_SHAPE.to_string()))
         .chain(std::iter::once(RESERVATION_SHAPE.to_string()))
         .chain(std::iter::once(GATE_YIELDED_SHAPE.to_string()))
         .chain(std::iter::once(GATE_PASSED_SHAPE.to_string()))
@@ -1255,6 +1269,27 @@ fn the_trace_reader_finds_the_results_artifacts_in_the_servers_list_shape() {
     )
     .unwrap();
     assert!(matches!(done, super::trace::Outcome::Fetched { .. }), "{done:?}");
+}
+
+/// The first live use of `ci run-test` (user decision 753, 2026-12-18): `--os windows --workspace tools/paddock-dev --filter
+/// 'test(=ci_build_env::tests::the_utc_date_is_civil)' --stress 3` on `ci/run-one-test`, run 10824, green. The recorder's trimmed log keeps
+/// the stress `PASS [..] [i/N]` lines and nextest's summary, so the replay reads what the command read from the server.
+const RUN_TEST_SHAPE: &str = "run-test-windows-green";
+
+#[test]
+fn the_run_test_reader_reads_a_recorded_windows_stress_run_as_green_with_its_counts() {
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 10824, 3).unwrap();
+    assert_eq!(r.verdict, super::run_test::Verdict::Green, "{}", r.text());
+    let runs = &r.stress.tests[&("paddock-dev".to_string(), "ci_build_env::tests::the_utc_date_is_civil".to_string())];
+    assert_eq!((runs.passed, runs.failures.len()), (3, 0));
+    assert_eq!(r.stress.tests.len(), 1, "the filter selected one test");
+    assert_eq!(r.artifact, Some(true), "the results artifact is listed");
+    assert_eq!(r.job.as_deref(), Some("run-test (windows-latest)"));
+    // Asked for more iterations than ran: never a pass (ER-33).
+    let mut f = Fake::from_dir(&dir_of(RUN_TEST_SHAPE), "example/paddock");
+    let r = super::run_test::read(&mut client(&mut f), 10824, 4).unwrap();
+    assert!(matches!(r.verdict, super::run_test::Verdict::NotMeasured(_)), "{:?}", r.verdict);
 }
 
 /// A recorded red scheduled nightly through the nightly hold (user decision 359): the reader finds it as the newest scheduled nightly on

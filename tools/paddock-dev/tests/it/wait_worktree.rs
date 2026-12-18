@@ -1,5 +1,6 @@
-//! `./dev wait` refuses a second concurrent wait from one worktree (build decision 260, ER-32), with the real binary: the refusal,
-//! another worktree unaffected, and the lock freed by a signal.
+//! One `./dev wait` at a time per worktree (build decision 260, ER-32), with the real binary: a second wait never ends the running one
+//! and is never refused (user decision 738); for another target it waits for the lock within its own --max, for the same target it joins
+//! and shares the result. Another worktree is unaffected, and a signal frees the lock.
 // windows-twin: none: the lock and the refusal are unit-tested on every OS in src/wait_lock.rs and src/wait.rs; only the kill -TERM of a real process is Unix-only
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -33,8 +34,18 @@ fn wait_as(repo: &Path, file: &Path, max: &str, owner: &str) -> TestCommand {
     c
 }
 
+/// Spawns `wait` and reads its first line (it has taken the lock and begun).
+fn started(mut wait: TestCommand) -> (paddock_testkit::TestChild, std::io::BufReader<std::process::ChildStderr>) {
+    let mut child = wait.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut err = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    err.read_line(&mut line).unwrap();
+    assert!(line.contains("waiting for a line"), "the first one runs: {line}");
+    (child, err)
+}
+
 #[test]
-fn a_second_wait_in_one_worktree_is_refused_another_worktree_runs_and_a_signal_frees_the_lock() {
+fn a_second_wait_for_another_target_waits_within_its_max_another_worktree_runs_and_a_signal_frees_the_lock() {
     let scratch = tempfile::tempdir().unwrap();
     let one = repo(scratch.path(), "one");
     let two = repo(scratch.path(), "two");
@@ -43,22 +54,22 @@ fn a_second_wait_in_one_worktree_is_refused_another_worktree_runs_and_a_signal_f
     let go = scratch.path().join("go.log");
     std::fs::write(&go, "go\n").unwrap();
 
-    let mut first = wait_as(&one, &never, "60s", "agent-a")
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut err = std::io::BufReader::new(first.stderr.take().unwrap());
-    let mut line = String::new();
-    err.read_line(&mut line).unwrap();
-    assert!(line.contains("waiting for a line"), "the first one runs: {line}");
+    let (mut first, _err) = started(wait_as(&one, &never, "60s", "agent-a"));
 
-    // Same worktree, even for another target: refused at once, one error line naming the first.
-    let refused = wait_as(&one, &go, "60s", "agent-b").output().unwrap();
-    let text = String::from_utf8_lossy(&refused.stderr).to_string();
-    assert!(!refused.status.success(), "{text}");
+    // Same worktree, another target, the same owner: it waits for the first one, naming it once, and gives up at its own --max.
+    let waited = wait_as(&one, &go, "2s", "agent-a").output().unwrap();
+    let text = String::from_utf8_lossy(&waited.stderr).to_string();
+    assert!(!waited.status.success(), "{text}");
     assert_eq!(text.matches("::error::").count(), 1, "{text}");
-    assert!(text.contains(&format!("pid {}", first.id())) && text.contains("--max 1m"), "{text}");
+    assert_eq!(text.matches("running wait to end first").count(), 1, "{text}");
+    assert!(
+        text.contains(&format!("pid {}", first.id())) && text.contains("gave up after 2s"),
+        "{text}"
+    );
+    assert!(
+        first.try_wait().unwrap().is_none(),
+        "the running wait is never ended by another: {text}"
+    );
 
     // Another worktree is unaffected.
     let other = wait_for_line(&two, &go, "60s").output().unwrap();
@@ -72,40 +83,38 @@ fn a_second_wait_in_one_worktree_is_refused_another_worktree_runs_and_a_signal_f
     assert!(after.status.success(), "{}", String::from_utf8_lossy(&after.stderr));
 }
 
-/// User decision 403, with the real binary: a new wait of the same owner ends the older one (exit 6, "superseded by <target>") and
-/// takes its slot; the older one never reports a pass.
+/// User decision 738, with the real binary: a second wait for the same target, of any owner, joins the running one and ends with its
+/// result; neither is ended by the other.
 #[test]
-fn a_new_wait_of_the_same_owner_supersedes_the_older_one_which_exits_not_measured() {
+fn a_second_wait_for_the_same_target_joins_the_running_one_and_both_end_with_its_result() {
     let scratch = tempfile::tempdir().unwrap();
     let one = repo(scratch.path(), "one");
-    let never = scratch.path().join("never.log");
-    std::fs::write(&never, "").unwrap();
-    let go = scratch.path().join("go.log");
-    std::fs::write(&go, "go\n").unwrap();
+    let late = scratch.path().join("late.log");
+    std::fs::write(&late, "").unwrap();
 
-    let mut first = wait_as(&one, &never, "60s", "agent-a")
-        .stdout(Stdio::null())
+    let (mut first, mut err) = started(wait_as(&one, &late, "60s", "agent-a"));
+    let mut second = wait_as(&one, &late, "60s", "agent-b")
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut err = std::io::BufReader::new(first.stderr.take().unwrap());
+    let mut second_err = std::io::BufReader::new(second.stderr.take().unwrap());
     let mut line = String::new();
-    err.read_line(&mut line).unwrap();
-    assert!(line.contains("waiting for a line"), "the first one runs: {line}");
-
-    let second = wait_as(&one, &go, "60s", "agent-a").output().unwrap();
+    second_err.read_line(&mut line).unwrap();
     assert!(
-        second.status.success(),
-        "the newer wait took the slot: {}",
-        String::from_utf8_lossy(&second.stderr)
+        line.contains("joining this worktree's running wait") && line.contains(&format!("pid {}", first.id())),
+        "{line}"
     );
 
+    std::fs::write(&late, "go\n").unwrap();
     let status = first.wait().unwrap();
     let mut rest = String::new();
     std::io::Read::read_to_string(&mut err, &mut rest).unwrap();
-    assert_eq!(status.code(), Some(6), "superseded is not measured, never a pass: {rest}");
-    assert!(
-        rest.contains(&format!("superseded by file:{}", go.display())) || rest.contains("superseded by file:"),
-        "{rest}"
-    );
+    assert!(status.success(), "the running wait ends on its own event: {rest}");
+    let joined = second.wait().unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut second_err, &mut text).unwrap();
+    assert!(joined.success(), "{text}");
+    assert!(text.contains(&format!("shared by the joined wait, pid {}", first.id())), "{text}");
+    assert!(!rest.contains("superseded") && !text.contains("superseded"), "{rest}{text}");
 }
