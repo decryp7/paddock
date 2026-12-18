@@ -254,30 +254,45 @@ impl Ports for HttpPorts<'_> {
         if let Some(why) = window::refusal((self.now)(), self.expected) {
             return Err(format!("not rerun: {why}"));
         }
-        // Only this run's own rerun URL on the configured server is posted to (ER-51: the handle, never "the newest run").
-        let url = super::super::rerun_url(self.server, self.repo, run, job);
-        self.http.post_json(&url, self.token, &json!({}))?;
-        let mut client = Client::new(self.http, self.server, self.repo, self.token);
-        let mut probe = AttemptProbe {
-            client: &mut client,
-            run,
-            after: after_attempt,
-        };
-        match wait_for(
-            &mut probe,
-            &mut dispatch::system_clock(),
-            RERUN_START_MAX,
-            Duration::from_secs(5),
-            &mut std::io::stderr(),
-        ) {
-            Outcome::Done { .. } => Ok(()),
-            Outcome::Failed { detail, .. } => Err(detail),
-            Outcome::TimedOut { last, .. } => Err(format!(
-                "the rerun did not start within {}: {last}",
-                crate::wait::fmt_duration(RERUN_START_MAX)
-            )),
-            Outcome::Broken { error, .. } => Err(error),
-        }
+        rerun_failed_jobs(self.http, self.server, self.repo, self.token, run, after_attempt, job)
+    }
+}
+
+/// Reruns the failed jobs of `run` (or `job` alone) through the run's own rerun URL, and returns once the server shows the next attempt
+/// (at most [`RERUN_START_MAX`]). The one rerun of an infra fault, shared by `ci rule54` and `./dev land` (ER-22): only this run's own
+/// URL on the configured server is posted to (ER-51: the handle, never "the newest run").
+#[allow(clippy::too_many_arguments)]
+pub fn rerun_failed_jobs(
+    http: &mut dyn Http,
+    server: &str,
+    repo: &str,
+    token: &str,
+    run: u64,
+    after_attempt: u64,
+    job: Option<u64>,
+) -> Result<(), String> {
+    let url = super::super::rerun_url(server, repo, run, job);
+    http.post_json(&url, token, &json!({}))?;
+    let mut client = Client::new(http, server, repo, token);
+    let mut probe = AttemptProbe {
+        client: &mut client,
+        run,
+        after: after_attempt,
+    };
+    match wait_for(
+        &mut probe,
+        &mut dispatch::system_clock(),
+        RERUN_START_MAX,
+        Duration::from_secs(5),
+        &mut std::io::stderr(),
+    ) {
+        Outcome::Done { .. } => Ok(()),
+        Outcome::Failed { detail, .. } => Err(detail),
+        Outcome::TimedOut { last, .. } => Err(format!(
+            "the rerun did not start within {}: {last}",
+            crate::wait::fmt_duration(RERUN_START_MAX)
+        )),
+        Outcome::Broken { error, .. } => Err(error),
     }
 }
 

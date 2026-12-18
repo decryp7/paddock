@@ -37,7 +37,7 @@ mod tests_review;
 pub mod window;
 
 pub use proof::Proof;
-pub use real::active_tree;
+pub use real::{active_tree, rerun_failed_jobs};
 
 use super::client::{Client, TimedJob};
 pub use super::step_log::first_error;
