@@ -42,7 +42,8 @@ impl Drop for Guard {
     }
 }
 
-/// Polls `cond` until it holds, at most [`HANG_GUARD`]: the kit's wait.
+/// Polls `cond` until it holds, at most [`HANG_GUARD`]: the kit's wait. Every caller is a Unix-only test.
+#[cfg(unix)]
 pub use paddock_testkit::wait_until;
 
 /// A scratch world: the lock folder, a flag file, an output file, a home folder.
