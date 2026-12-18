@@ -192,7 +192,7 @@ fn a_shim_killed_with_sigkill_frees_its_slot_at_once_while_the_tool_still_runs()
         paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap_or(false)
     });
     g.child.kill().expect("SIGKILL");
-    g.wait(DEADLINE).expect("the shim is gone");
+    g.wait(HANG_GUARD).expect("the shim is gone");
     paddock_testkit::lock::await_free("the kernel freed the lock, the tool did not keep it", || {
         paddock_throttle::slotfile::is_held(&r.slot_lock()).unwrap()
     });
@@ -308,7 +308,7 @@ fn a_shim_that_waits_for_a_slot_says_so_in_its_own_words() {
             let _ = tx.send(l);
         }
     });
-    let line = rx.recv_timeout(DEADLINE).expect("the shim says that it waits");
+    let line = rx.recv_timeout(HANG_GUARD).expect("the shim says that it waits");
     assert!(line.starts_with("paddock-shim: cargo is waiting for a slot ("), "{line}");
     assert!(line.contains("held by H"), "the cause comes from the note: {line}");
     r.w.release();

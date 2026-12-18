@@ -288,7 +288,7 @@ fn a_tool_that_hangs_is_cancelled_at_its_time_limit_and_slow_calls_cannot_pile_u
         let _ = done_tx.send(());
     });
     done_rx
-        .recv_timeout(Duration::from_secs(10)) // conformance: hang-guard
+        .recv_timeout(paddock_testkit::HANG_GUARD) // conformance: hang-guard
         .expect("the abandoned call never ended");
     let reply = call(&server, &s, 13, "quick", json!({}));
     assert_eq!(text(&reply), "q");

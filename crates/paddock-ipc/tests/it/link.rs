@@ -2,7 +2,7 @@
 //! a fake clock (nothing sleeps), and a second build replacing the first with real processes.
 
 use crate::common;
-use common::{GUARD, T, child_command, child_program};
+use common::{HANG_GUARD, T, child_command, child_program};
 use paddock_ipc::frame::ProtocolVersion;
 use paddock_ipc::link::{
     ClientConfig, Discovery, Found, Launcher, LinkClient, LinkServer, LinkState, Plan, Replace,
@@ -177,15 +177,15 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
     );
     let mut client = fake_client(&path, &clock, policy);
     // Nothing runs and there is no launcher: it waits one second on the fake clock.
-    let s = client.wait_for(GUARD, retrying).unwrap();
+    let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(&s, LinkState::Retrying { attempt: 1, after, reason } if *after == Duration::from_secs(1) && reason.contains("not running")),
         "{s:?}"
     );
     let mut first = server(&path, "b1");
-    assert!(clock.wait_for_waiters(1, GUARD));
+    assert!(clock.wait_for_waiters(1, HANG_GUARD));
     clock.advance(Duration::from_secs(1));
-    let peer = client.wait_connected(GUARD).unwrap();
+    let peer = client.wait_connected(HANG_GUARD).unwrap();
     assert_eq!(peer.call(b"hi".to_vec(), T).unwrap(), b"hi");
     assert_eq!(
         client.state(),
@@ -195,7 +195,7 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
         }
     );
     // The server lists the peer after the welcome, so the call above can be answered first: wait for the list.
-    assert!(first.wait_peers(GUARD, |p| p.len() == 1).is_ok());
+    assert!(first.wait_peers(HANG_GUARD, |p| p.len() == 1).is_ok());
     assert_eq!(
         first
             .wait_refused(Duration::ZERO, |r| r.is_empty())
@@ -205,18 +205,18 @@ fn the_client_reconnects_with_back_off_on_a_fake_clock() {
     // The companion goes away: the next wait is longer (two seconds: the link was not healthy for a minute).
     first.stop();
     assert!(!path.exists(), "the server removed its discovery file");
-    let s = client.wait_for(GUARD, retrying).unwrap();
+    let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(s, LinkState::Retrying { attempt: 1, after, .. } if after == Duration::from_secs(2)),
         "{s:?}"
     );
     let _second = server(&path, "b1");
-    assert!(clock.wait_for_waiters(1, GUARD));
+    assert!(clock.wait_for_waiters(1, HANG_GUARD));
     // One second is not enough.
     clock.advance(Duration::from_secs(1));
     assert!(retrying(&client.state()));
     clock.advance(Duration::from_secs(1));
-    assert!(client.wait_connected(GUARD).is_some());
+    assert!(client.wait_connected(HANG_GUARD).is_some());
     client.stop();
     assert_eq!(client.state(), LinkState::Stopped);
     assert!(client.peer().is_none());
@@ -238,7 +238,7 @@ fn a_stale_discovery_file_is_ignored_and_removed() {
     sample(pid).write(&path).unwrap();
     let clock = FakeClock::new();
     let client = fake_client(&path, &clock, BackoffPolicy::default());
-    let s = client.wait_for(GUARD, retrying).unwrap();
+    let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(&s, LinkState::Retrying { reason, .. } if reason.contains("not running")),
         "{s:?}"
@@ -273,17 +273,17 @@ fn the_back_off_gives_up_and_retry_starts_over() {
         })),
     )
     .unwrap();
-    client.wait_for(GUARD, retrying).unwrap();
-    assert!(clock.wait_for_waiters(1, GUARD));
+    client.wait_for(HANG_GUARD, retrying).unwrap();
+    assert!(clock.wait_for_waiters(1, HANG_GUARD));
     clock.advance(Duration::from_secs(1));
     let s = client
-        .wait_for(GUARD, |s| matches!(s, LinkState::GaveUp { .. }))
+        .wait_for(HANG_GUARD, |s| matches!(s, LinkState::GaveUp { .. }))
         .unwrap();
     assert!(matches!(s, LinkState::GaveUp { reason } if reason.contains("not running")));
     // The user presses Retry once the companion runs.
     let _server = server(&path, "b1");
     client.retry();
-    assert!(client.wait_connected(GUARD).is_some());
+    assert!(client.wait_connected(HANG_GUARD).is_some());
     assert!(
         states
             .lock()
@@ -300,7 +300,7 @@ fn a_client_never_replaces_its_own_process_or_with_replace_never() {
     let _old = server(&path, "old");
     let clock = FakeClock::new();
     let client = fake_client(&path, &clock, BackoffPolicy::default());
-    let s = client.wait_for(GUARD, retrying).unwrap();
+    let s = client.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(&s, LinkState::Retrying { reason, .. } if reason.contains("this process")),
         "{s:?}"
@@ -310,7 +310,7 @@ fn a_client_never_replaces_its_own_process_or_with_replace_never() {
     c.replace = Replace::Never;
     assert!(format!("{:?}", c.replace).contains("Never"));
     let other = LinkClient::start(c, None, None, None).unwrap();
-    let s = other.wait_for(GUARD, retrying).unwrap();
+    let s = other.wait_for(HANG_GUARD, retrying).unwrap();
     assert!(
         matches!(&s, LinkState::Retrying { reason, .. } if reason.contains("this process") || reason.contains("not replaced")),
         "{s:?}"
@@ -367,10 +367,10 @@ fn a_second_build_replaces_the_first() {
         started: Mutex::new(Vec::new()),
     });
     let mut c = ClientConfig::new(&path, "2", "the companion");
-    c.replace = Replace::Terminate { grace: GUARD };
-    c.start_wait = GUARD;
+    c.replace = Replace::Terminate { grace: HANG_GUARD };
+    c.start_wait = HANG_GUARD;
     let client = LinkClient::start(c, None, Some(launcher.clone()), None).unwrap();
-    let peer = client.wait_connected(GUARD).unwrap();
+    let peer = client.wait_connected(HANG_GUARD).unwrap();
     let LinkState::Connected { build, pid } = client.state() else {
         panic!("{:?}", client.state())
     };
@@ -399,7 +399,7 @@ fn a_companion_asked_through_the_apps_protocol_makes_way() {
         started: Mutex::new(Vec::new()),
     });
     let mut c = ClientConfig::new(&path, "2", "the companion");
-    c.start_wait = GUARD;
+    c.start_wait = HANG_GUARD;
     let asked = Arc::new(Mutex::new(0));
     let a2 = asked.clone();
     c.replace = Replace::Ask {
@@ -418,10 +418,10 @@ fn a_companion_asked_through_the_apps_protocol_makes_way() {
             let _ = p.call(b"stop".to_vec(), T);
             true
         }),
-        grace: GUARD,
+        grace: HANG_GUARD,
     };
     let client = LinkClient::start(c, None, Some(launcher.clone()), None).unwrap();
-    assert!(client.wait_connected(GUARD).is_some());
+    assert!(client.wait_connected(HANG_GUARD).is_some());
     assert_eq!(*asked.lock().unwrap(), 1);
     assert_eq!(
         old.wait().and_then(|s| s.code()),
@@ -439,7 +439,7 @@ fn stopping_ends_a_connected_or_given_up_client() {
     let _server = server(&path, "b1");
     let clock = FakeClock::new();
     let mut connected = fake_client(&path, &clock, BackoffPolicy::default());
-    assert!(connected.wait_connected(GUARD).is_some());
+    assert!(connected.wait_connected(HANG_GUARD).is_some());
     connected.stop();
     assert_eq!(connected.state(), LinkState::Stopped);
     // Given up: a stop ends the wait for Retry.
@@ -453,7 +453,7 @@ fn stopping_ends_a_connected_or_given_up_client() {
     };
     let mut gave_up = fake_client(&other, &clock, policy);
     gave_up
-        .wait_for(GUARD, |s| matches!(s, LinkState::GaveUp { .. }))
+        .wait_for(HANG_GUARD, |s| matches!(s, LinkState::GaveUp { .. }))
         .unwrap();
     gave_up.stop();
     assert_eq!(gave_up.state(), LinkState::Stopped);
@@ -474,7 +474,7 @@ fn a_companion_that_does_not_exit_is_reported() {
     let client = LinkClient::start(c, None, None, None).unwrap();
     let s = client
         .wait_for(
-            GUARD,
+            HANG_GUARD,
             |s| matches!(s, LinkState::Retrying { reason, .. } if reason.contains("did not exit")),
         )
         .unwrap();

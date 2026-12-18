@@ -205,7 +205,7 @@ fn one_failure_is_one_chip_and_one_notification_in_two_windows() {
     let started = invoke(&second, "health_repair", json!({"service": "engine"})).unwrap();
     assert_eq!(started["services"][0]["state"], "repairing");
     back_rx
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the repair ends");
     assert!(service.running.load(Ordering::SeqCst));
     assert_eq!(service.repairs.load(Ordering::SeqCst), 1);

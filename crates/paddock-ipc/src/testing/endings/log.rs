@@ -2,21 +2,10 @@
 //! pairs after the marker [`END_MARKER`]; a test routes the product's log into a [`LogCapture`] and the harness finds it.
 
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The text an end line starts with (after any logger prefix).
 pub const END_MARKER: &str = crate::endlog::MARKER;
-
-/// How [`LogCapture::wait_settled`] ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Settled {
-    /// The expected end lines came and no further one arrived for the quiet time.
-    Quiet,
-    /// The expected number of end lines did not come within the guard (the judge reports the missing line).
-    TooFew,
-    /// End lines kept arriving until the guard passed: the endpoint never goes quiet.
-    NeverQuiet,
-}
 
 /// The lines a product logged, shared between the product's logger and the test.
 #[derive(Clone, Default)]
@@ -98,44 +87,6 @@ impl LogCapture {
         seen(&g)
     }
 
-    /// Waits for `n` end lines at index `from` or later, then until no further end line arrives for `quiet` (the window of the
-    /// scenario is then over: a connection that ended twice, or one the rig did not count, shows up as an extra line). `guard`
-    /// bounds the whole wait, the quiet part included: an endpoint that keeps ending connections is [`Settled::NeverQuiet`],
-    /// not a hang. The quiet part can only miss a very late extra, never invent one.
-    pub fn wait_settled(&self, from: usize, n: usize, guard: Duration, quiet: Duration) -> Settled {
-        let until = Instant::now() + guard;
-        if !self.wait_for_end_lines_since(from, n, guard) {
-            return Settled::TooFew;
-        }
-        let count = |l: &Vec<String>| {
-            l.iter()
-                .skip(from)
-                .filter(|x| x.contains(END_MARKER))
-                .count()
-        };
-        let mut g = self.0.0.lock().unwrap_or_else(|p| p.into_inner());
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Settled::NeverQuiet;
-            }
-            let seen = count(&g);
-            let (next, timeout) = self
-                .0
-                .1
-                .wait_timeout_while(g, quiet.min(left), |l| count(l) == seen)
-                .unwrap_or_else(|p| p.into_inner());
-            g = next;
-            if timeout.timed_out() {
-                return if quiet <= left {
-                    Settled::Quiet
-                } else {
-                    Settled::NeverQuiet
-                };
-            }
-        }
-    }
-
     /// Whether nothing was logged.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
@@ -197,39 +148,40 @@ pub fn process_capture() -> Result<LogCapture, String> {
 mod tests {
     use super::*;
 
+    /// CI trial 10820 (crate, ubuntu-latest): the quiet-window wait this replaces read `Quiet` for a writer that never stops, once
+    /// its thread was not scheduled for the window. The wait now ends on its event, the expected end lines, whatever a writer
+    /// does next; a writer paused between two lines (as a scheduler can pause it) changes nothing.
     #[test]
-    fn a_writer_that_never_goes_quiet_ends_the_wait_at_the_guard_not_never() {
+    fn the_wait_ends_on_the_expected_end_lines_whatever_the_writer_does_next() {
         let log = LogCapture::new();
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (writer, flag) = (log.clone(), stop.clone());
+        let (go_tx, go) = std::sync::mpsc::channel::<()>();
+        let writer = log.clone();
         let t = std::thread::spawn(move || {
-            let mut n = 0;
-            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
-                writer.push(format!("INFO {END_MARKER} id=a{n} drain=eof"));
-                n += 1;
-                std::thread::yield_now();
-            }
+            writer.push(format!("INFO {END_MARKER} id=a0 drain=eof"));
+            let _ = go.recv();
+            writer.push(format!("INFO {END_MARKER} id=a1 drain=eof"));
         });
-        let started = Instant::now();
-        let result = log.wait_settled(0, 1, Duration::from_millis(300), Duration::from_millis(50));
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-        t.join().expect("the writer");
-        assert_eq!(result, Settled::NeverQuiet);
+        assert!(log.wait_for_end_lines_since(0, 1, paddock_testkit::HANG_GUARD));
+        assert_eq!(
+            end_lines(&log.since(0)).len(),
+            1,
+            "the paused writer's next line is not in yet"
+        );
+        go_tx.send(()).unwrap();
+        t.join().unwrap();
         assert!(
-            started.elapsed() < Duration::from_secs(5),
-            "bounded by the guard"
+            log.wait_for_end_lines_since(0, 2, paddock_testkit::HANG_GUARD),
+            "an extra line is seen once it is written"
         );
     }
 
+    /// A line that never comes ends the wait at its guard with `false` (the judge then reports it missing).
     #[test]
-    fn a_quiet_log_settles_and_a_missing_line_is_too_few() {
+    fn a_missing_end_line_is_not_waited_for_past_the_guard() {
         let log = LogCapture::new();
         log.push(format!("INFO {END_MARKER} id=a1 drain=eof"));
-        let (guard, quiet) = (Duration::from_secs(5), Duration::from_millis(20));
-        assert_eq!(log.wait_settled(0, 1, guard, quiet), Settled::Quiet);
-        assert_eq!(
-            log.wait_settled(0, 2, Duration::from_millis(50), quiet),
-            Settled::TooFew
-        );
+        assert!(log.wait_for_end_lines_since(0, 1, paddock_testkit::HANG_GUARD));
+        // conformance: expiry-under-test — the line never comes: the wait must end at its own bound with false
+        assert!(!log.wait_for_end_lines_since(0, 2, Duration::from_millis(50)));
     }
 }

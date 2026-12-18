@@ -18,9 +18,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// How long no further end line may arrive before a scenario's window is over (see [`LogCapture::wait_settled`]).
-const SETTLE: Duration = Duration::from_millis(100);
-
 /// The wait for something that must already have happened.
 const GUARD: Duration = Duration::from_secs(30);
 
@@ -265,8 +262,12 @@ pub fn in_process(scenario: Scenario) -> Result<(Observed, Expect), String> {
     logged(|| in_process_inner(scenario))
 }
 
-/// Runs `run` and puts the process's log lines of the run into [`Observed::log`], after the end line (if one is expected)
-/// arrived. The rig fails, not passes, when the log cannot be captured.
+/// Runs `run` and puts the process's log lines of the run into [`Observed::log`], after the end lines (if they are expected)
+/// arrived. The scenario's window closes on two events, never on a time without lines: `run` returned (its endpoint stopped)
+/// and the expected number of end lines is in. An extra line already written by then (a connection that ended twice) is the
+/// judge's `end-line-count` or `duplicate-end-id`; one an endpoint writes after its scenario returned is not seen (a quiet window
+/// could not see a late one either, and it judged the scheduler: CI trial 10820). The rig fails, not passes, when the log
+/// cannot be captured.
 pub fn logged<E: std::fmt::Display>(
     run: impl FnOnce() -> Result<(Observed, Expect), E>,
 ) -> Result<(Observed, Expect), String> {
@@ -274,14 +275,8 @@ pub fn logged<E: std::fmt::Display>(
     let from = capture.len();
     let (mut observed, expect) = run().map_err(|e| e.to_string())?;
     if expect.end_line {
-        // A missing line is the judge's finding (`no-end-line`); an endpoint that never stops ending connections is the rig's.
-        if capture.wait_settled(from, expect.ends, GUARD, SETTLE) == super::log::Settled::NeverQuiet
-        {
-            return Err(format!(
-                "the endpoint kept logging end lines for {} s and never went quiet; the scenario's window cannot be closed",
-                GUARD.as_secs()
-            ));
-        }
+        // A missing or extra line is the judge's finding (`no-end-line`, `end-line-count`), so the answer is not needed here.
+        let _all_in = capture.wait_for_end_lines_since(from, expect.ends, GUARD);
     }
     observed.log = capture.since(from);
     Ok((observed, expect))

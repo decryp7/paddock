@@ -18,7 +18,7 @@ pub mod exit;
 pub mod fsinfo;
 pub mod gate;
 pub mod guard;
-pub mod hang;
+pub use paddock_proc::hang;
 pub mod history;
 pub mod lock;
 pub mod log;

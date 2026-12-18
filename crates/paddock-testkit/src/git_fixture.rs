@@ -6,8 +6,10 @@
 //! the kit's temp folder, and each test copies it with [`copy_tree`], which starts no process.
 //!
 //! - **Owner:** this module; the tests of the crate that names a template are its users, and none of them writes into one.
-//! - **Where:** `<temp>/paddock-git-fixture-templates/<name>-<hash of recipe>`, in the temp folder the kit captured
-//!   ([`crate::ambient::Ambient::temp_dir`]), never the user's folders.
+//! - **Where:** `<temp>/paddock-git-fixture-templates/<shard>/<name>-<hash of recipe>`, in the temp folder the kit captured
+//!   ([`crate::ambient::Ambient::temp_dir`]), never the user's folders. The shard is the build folder of the running test binary
+//!   ([`shard_of`], user decision 695): the tests of one build share their templates, and a checkout with another recipe or inputs
+//!   (another worktree, another CI job on the machine) never evicts a template this build's tests are copying.
 //! - **Size limit:** [`MAX_TEMPLATE_BYTES`] per template; a builder that makes more panics, so a fixture that grows into a data set
 //!   is noticed.
 //! - **Removal:** plain `std::fs::remove_dir_all` of the kit's own temp templates, as `private_temp` does; the `safe_remove` of paddock-dev needs an owner record and is not reachable from a crate (accepted, user).
@@ -48,7 +50,32 @@ const BUILDING: &str = "building-";
 /// When the folder cannot be made or renamed, or the template is bigger than [`MAX_TEMPLATE_BYTES`] (the test cannot run).
 #[allow(clippy::expect_used)]
 pub fn template(name: &str, recipe: &str, build: fn(&Path, &Path)) -> PathBuf {
-    template_in(&ambient().temp_dir.join(ROOT_NAME), name, recipe, build)
+    template_in(&shard_root(), name, recipe, build)
+}
+
+/// The template folder of this build's tests: `<temp>/paddock-git-fixture-templates/<shard>` (see the module).
+fn shard_root() -> PathBuf {
+    ambient()
+        .temp_dir
+        .join(ROOT_NAME)
+        .join(shard_of(std::env::current_exe().ok().as_deref()))
+}
+
+/// The shard of a test binary at `exe`: a hash of its build folder (`<target>/<profile>`, the parent of `deps`), so two checkouts,
+/// two worktrees or two CI jobs never share one; `unknown` when the binary's path cannot be read.
+pub fn shard_of(exe: Option<&Path>) -> String {
+    let Some(build) = exe.and_then(Path::parent).map(|d| {
+        if d.ends_with("deps") {
+            d.parent().unwrap_or(d)
+        } else {
+            d
+        }
+    }) else {
+        return "unknown".to_string();
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    build.hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// [`template`] for a builder that puts text from outside `recipe` into the repository: a file read at run time (docs/rules.md), a
@@ -77,13 +104,7 @@ pub fn template_with(
     inputs: &[&str],
     build: fn(&Path, &Path, &[&str]),
 ) -> PathBuf {
-    template_in_with(
-        &ambient().temp_dir.join(ROOT_NAME),
-        name,
-        recipe,
-        inputs,
-        build,
-    )
+    template_in_with(&shard_root(), name, recipe, inputs, build)
 }
 
 /// [`template`] under `root` (the kit's own tests give it a folder of their own).
@@ -213,7 +234,6 @@ fn evict(root: &Path, name: &str, keep: &str) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
-    let prefix = format!("{name}-");
     for old in entries.flatten() {
         let n = old.file_name().to_string_lossy().into_owned();
         let stale_build = n.starts_with(BUILDING)
@@ -223,10 +243,18 @@ fn evict(root: &Path, name: &str, keep: &str) {
                 .ok()
                 .and_then(|t| t.elapsed().ok())
                 .is_some_and(|age| age > STALE_BUILDING);
-        if (n.starts_with(&prefix) && n != keep) || stale_build {
+        if (is_template_of(&n, name) && n != keep) || stale_build {
             let _ = std::fs::remove_dir_all(old.path());
         }
     }
+}
+
+/// Whether the folder `n` is a template of `name`: `<name>-<16 hex digits>` exactly. A bare prefix test took `top-control-<hash>`
+/// for a template of `top` and removed it while another test copied it (trials 10775 and 10815).
+fn is_template_of(n: &str, name: &str) -> bool {
+    n.strip_prefix(name)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// The bytes of the files below `dir`.
@@ -374,6 +402,36 @@ mod tests {
             two.is_dir() && other.is_dir(),
             "a template of another name must be kept"
         );
+    }
+
+    /// Regression (trials 10775 and 10815, `append_merge::control_without_the_driver_...`): building `append-merge-top` evicted
+    /// `append-merge-top-control-<hash>`, whose name starts with `append-merge-top-`, while another test process copied it ("cannot
+    /// read the template", "cannot copy a template file: NotFound"). A template of a name whose own name extends it is not of it.
+    #[test]
+    fn a_template_whose_name_extends_another_name_is_not_evicted_by_it() {
+        let root = crate::tempdir();
+        let control = template_in(root.path(), "t-control", "v1", |s, _| {
+            std::fs::write(s.join("a"), "1").unwrap()
+        });
+        let _t = template_in(root.path(), "t", "v1", |s, _| {
+            std::fs::write(s.join("a"), "1").unwrap()
+        });
+        assert!(
+            control.join(READY).is_file(),
+            "building t evicted t-control's template"
+        );
+    }
+
+    /// User decision 695: two builds (worktrees, CI jobs on one machine) keep their templates apart, so one's eviction never
+    /// removes a template the other's tests are copying; the test binaries of one build share theirs.
+    #[test]
+    fn each_build_folder_has_its_own_template_shard() {
+        let a = crate::path::abs(["w", "a", "target", "debug", "deps", "it-1"]);
+        let a2 = crate::path::abs(["w", "a", "target", "debug", "deps", "paddock_dev-2"]);
+        let b = crate::path::abs(["w", "b", "target", "debug", "deps", "it-1"]);
+        assert_eq!(shard_of(Some(&a)), shard_of(Some(&a2)));
+        assert_ne!(shard_of(Some(&a)), shard_of(Some(&b)));
+        assert_eq!(shard_of(None), "unknown");
     }
 
     #[test]

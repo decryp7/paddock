@@ -1,14 +1,13 @@
 //! Test cost classes (ADR 0121): a test of this tool that does whole-repository work says so in its name, and nextest gives each
-//! class its concurrency and its time budget from one place, `tools/paddock-dev/.config/nextest.toml` (the overrides of the default
-//! profile, which every profile inherits).
+//! class its concurrency from one place, `tools/paddock-dev/.config/nextest.toml` (the overrides of the default profile, which every
+//! profile inherits). No class has a time budget: every test has the one 15-minute guard (user decisions 693 and 707).
 //!
 //! | class   | name prefix of the test function | what it does                                                                 |
 //! |---------|----------------------------------|-------------------------------------------------------------------------------|
 //! | `graph` | `graph_`                         | runs `cargo metadata` (the repository graph, or a fixture's workspaces): the runs queue on cargo's package-cache lock |
 //! | `tree`  | `tree_`                          | reads the whole real tree: every tracked file, a parse of every source, the conformance line |
 //!
-//! A test that does both is `graph` (its budget and group cover the walk too). Everything else is unclassed and keeps the profile's
-//! default budget.
+//! A test that does both is `graph` (its group covers the walk too). Everything else is unclassed.
 //!
 //! Two checks keep the declarations true:
 //!
@@ -132,7 +131,7 @@ pub fn judge_with(class: Class, get: &dyn Fn(&str) -> Option<String>, enforcing:
     };
     let message = format!(
         "test-cost: {test} {what} but is in test group `{group}`, not `{}` (nextest profile `{profile}`). Next step: rename the test \
-         function with the prefix `{}` (its class, `{}`), so tools/paddock-dev/.config/nextest.toml gives it the class's group and budget \
+         function with the prefix `{}` (its class, `{}`), so tools/paddock-dev/.config/nextest.toml gives it the class's group \
          (ADR 0121); or make it cheaper so it no longer {what}.",
         class.group(),
         class.prefix(),
@@ -296,7 +295,7 @@ pub fn render_report(rr: &ReportRead, source: &str, level: &str) -> (String, Str
         let prefix = Class::ALL.into_iter().find(|c| c.name() == m.class).map_or("", Class::prefix);
         text.push_str(&format!(
             "\n::{level}::ci test-cost: {} ({}) charged the {} class through {} in test group `{}` (profile {}). Next step: rename the \
-             test function with the class prefix `{prefix}`, so .config/nextest.toml gives it the class's group and budget (ADR 0121).",
+             test function with the class prefix `{prefix}`, so .config/nextest.toml gives it the class's group (ADR 0121).",
             m.test, m.binary, m.class, m.call, m.group, m.profile
         ));
         md.push_str(&format!(
@@ -945,8 +944,8 @@ fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()
     }
 
     /// The class table of `.config/nextest.toml`, read with the TOML parser (ER-42): one override of the default profile per class with
-    /// the class's filter, group, threads and budget; the class groups exist; and no other override places a test in a group or gives it
-    /// threads, so concurrency and budgets of whole-tree tests come from the classes alone.
+    /// the class's filter, group and threads and no time budget (every test has the one guard); the class groups exist; and no other
+    /// override places a test in a group or gives it threads, so the concurrency of whole-tree tests comes from the classes alone.
     #[test]
     fn the_nextest_class_table_is_the_one_place_for_groups_and_threads() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".config/nextest.toml");
@@ -972,7 +971,10 @@ fn unused_clock() { let t = Instant::now(); work(); println!("{:?}", t.elapsed()
                             o.get("threads-required").and_then(|t| t.as_integer()).is_some_and(|t| t >= 1),
                             "{filter}"
                         );
-                        assert!(o.get("slow-timeout").is_some(), "{filter}: a class has its own budget");
+                        assert!(
+                            o.get("slow-timeout").is_none(),
+                            "{filter}: no class has a budget of its own (user decision 693: one guard)"
+                        );
                         assert!(groups.contains_key(c.group()), "{filter}: group {} is not defined", c.group());
                         class_rows += 1;
                     }

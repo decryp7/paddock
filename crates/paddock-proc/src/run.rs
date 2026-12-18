@@ -19,14 +19,23 @@ use std::time::{Duration, Instant};
 
 /// Most bytes kept of each output stream unless [`Limits::max_output`] says otherwise.
 pub const DEFAULT_MAX_OUTPUT: usize = 4 * 1024 * 1024;
+/// No output, no CPU and no bytes read or written in the whole process tree for this long is a hang (user decision 699).
+pub const STALL: Duration = Duration::from_secs(5 * 60);
+/// CPU with no new output and no bytes read or written for this long is a program that spins (user decision 707). The same for
+/// every outside program and step; nothing sets a shorter one. Tests have nextest's 15 minutes of wall time instead.
+pub const SPIN: Duration = Duration::from_secs(15 * 60);
 /// How long to wait for the pipes to close after the tree was ended (a helper that left the tree may still hold them).
 pub(crate) const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// How far a run may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// The run is ended after this long.
+    /// The run is ended after this long ([`Duration::MAX`] in [`Limits::hang_guarded`]: no wall clock).
     pub timeout: Duration,
+    /// End the run when the tree wrote no output, used no CPU and read or wrote no bytes for this long ([`crate::hang`]).
+    pub stall: Option<Duration>,
+    /// With [`Limits::stall`]: end the run when the tree used CPU but wrote no output and read or wrote no bytes for this long.
+    pub spin: Option<Duration>,
     /// Most bytes kept of each of stdout and stderr; the rest is read and dropped so the child never blocks on a full
     /// pipe.
     pub max_output: usize,
@@ -44,7 +53,23 @@ impl Limits {
             max_output: DEFAULT_MAX_OUTPUT,
             stop_on_cap: false,
             lowered: false,
+            stall: None,
+            spin: None,
         }
+    }
+
+    /// The limits of an outside program (npm, git, a compiler) whose run time nobody can know (user decisions 693, 699 and 707): no
+    /// wall clock; it is ended when nothing in its tree moves for [`STALL`], or when it spins for [`SPIN`]. A slow machine never ends it.
+    pub fn hang_guarded() -> Limits {
+        let mut l = Limits::new(Duration::MAX).stall(STALL);
+        l.spin = Some(SPIN);
+        l
+    }
+
+    /// With a stall check: the run is also ended when nothing moved for `quiet` (see [`Limits::stall`]).
+    pub fn stall(mut self, quiet: Duration) -> Limits {
+        self.stall = Some(quiet);
+        self
     }
 
     /// With another output cap.
@@ -157,6 +182,8 @@ pub(crate) fn program_name(cmd: &Command) -> String {
 struct Captured {
     bytes: Vec<u8>,
     truncated: bool,
+    /// Every byte read from the pipe, the dropped ones included (the stall check's output count).
+    seen: u64,
 }
 
 enum Event {
@@ -182,6 +209,7 @@ fn drain(
                 Ok(n) => n,
             };
             let mut c = shared.lock().unwrap_or_else(|p| p.into_inner());
+            c.seen = c.seen.saturating_add(n as u64);
             let room = max.saturating_sub(c.bytes.len());
             c.bytes.extend_from_slice(&chunk[..n.min(room)]);
             if n > room {
@@ -327,6 +355,19 @@ fn run_bounded_inner(
     drop(tx);
 
     let started = Instant::now();
+    let micros =
+        |at: Instant| u64::try_from(at.duration_since(started).as_micros()).unwrap_or(u64::MAX);
+    let mut watch = limits.stall.map(|q| {
+        let w = crate::hang::HangWatch::new(q, 0);
+        limits.spin.map_or(w.clone(), |s| w.spinning(s))
+    });
+    let seen = || {
+        [&out, &err]
+            .into_iter()
+            .flatten()
+            .map(|c| c.lock().unwrap_or_else(|p| p.into_inner()).seen)
+            .sum::<u64>()
+    };
     let mut status: Option<std::io::Result<ExitStatus>> = None;
     let mut stopped: Option<Outcome> = None;
     let mut killed_at: Option<Instant> = None;
@@ -334,7 +375,12 @@ fn run_bounded_inner(
         let wait = match killed_at {
             // After the kill the tree is gone; only a helper that left it can still hold a pipe.
             Some(at) => PIPE_GRACE.saturating_sub(at.elapsed()),
-            None => limits.timeout.saturating_sub(started.elapsed()),
+            None => {
+                let guard = limits.timeout.saturating_sub(started.elapsed());
+                watch
+                    .as_ref()
+                    .map_or(guard, |w| guard.min(w.sample_interval()))
+            }
         };
         match rx.recv_timeout(wait) {
             Ok(Event::Exit(s)) => status = Some(s),
@@ -342,6 +388,33 @@ fn run_bounded_inner(
             Ok(Event::Cap) => {
                 if killed_at.is_none() {
                     stopped = Some(Outcome::OutputCap);
+                    if let Some(r) = root {
+                        kill_tree(r);
+                    }
+                    killed_at = Some(Instant::now());
+                }
+            }
+            Err(RecvTimeoutError::Timeout)
+                if killed_at.is_none() && watch.is_some() && started.elapsed() < limits.timeout =>
+            {
+                // A look of the stall check (only a watched run gets here before its guard). Once the program exited, its tree
+                // cannot be read (not measured, never idle): a helper still holding the pipes runs to the guard, as without a watch.
+                let Some(w) = watch.as_mut() else { continue };
+                let now = micros(Instant::now());
+                let how = match w.observe(now, seen(), || root.and_then(crate::tree_progress)) {
+                    crate::hang::Verdict::Hung(d) => Some((
+                        "tool.run stalled: no output, CPU or I/O; ending its tree",
+                        d,
+                    )),
+                    crate::hang::Verdict::Spinning(d) => Some((
+                        "tool.run spinning: CPU but no output or I/O; ending its tree",
+                        d,
+                    )),
+                    _ => None,
+                };
+                if let Some((what, quiet)) = how {
+                    log::warn!(Tool = name.as_str(), QuietS = quiet.as_secs(); "{what}");
+                    stopped = Some(Outcome::TimedOut);
                     if let Some(r) = root {
                         kill_tree(r);
                     }
@@ -537,6 +610,40 @@ mod tests {
 
     fn limits() -> Limits {
         Limits::new(Duration::from_secs(120))
+    }
+
+    /// Decision 699: with a stall check a silent, idle program is ended long before its guard, and one that keeps writing is never
+    /// ended by the stall check, only by the guard. Lower bounds only: a busy machine makes neither fail (ER-12).
+    #[test]
+    fn a_stall_check_ends_a_silent_idle_program_and_spares_a_writing_one() {
+        let guard = Duration::from_secs(100);
+        let t = Instant::now();
+        let o = run_bounded(
+            child(Mode::Sleep),
+            Limits::new(guard).stall(Duration::from_secs(1)),
+        )
+        .unwrap();
+        assert_eq!(o.outcome, Outcome::TimedOut, "{o:?}");
+        assert!(
+            t.elapsed() < guard,
+            "the stall check, not the guard, ended it: {:?}",
+            t.elapsed()
+        );
+        let guard = Duration::from_secs(4);
+        let t = Instant::now();
+        let o = run_bounded(
+            child(Mode::Endless),
+            Limits::new(guard)
+                .stall(Duration::from_secs(1))
+                .max_output(1 << 10),
+        )
+        .unwrap();
+        assert_eq!(o.outcome, Outcome::TimedOut, "{o:?}");
+        assert!(
+            t.elapsed() >= guard,
+            "a writing program runs to the guard: {:?}",
+            t.elapsed()
+        );
     }
 
     /// The input reaches the child in one start, and a child that never reads a large input still ends the run.

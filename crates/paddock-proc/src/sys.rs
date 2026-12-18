@@ -944,7 +944,28 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         micros: crate::usage::cpu_micros_from_stat(&stat, hz)?,
         started: crate::identity::parse_stat_start(&stat).and_then(start_from_ticks),
         stopped: crate::runstate::parse_stat_state(&stat).map(crate::runstate::is_stop_letter),
+        io_bytes: std::fs::read_to_string(format!("/proc/{pid}/io"))
+            .ok()
+            .as_deref()
+            .and_then(io_bytes_from_proc),
     })
+}
+
+/// `rchar + wchar` of a `/proc/<pid>/io` text: every byte the process read or wrote through a system call (files, pipes, sockets).
+/// `read_bytes`/`write_bytes` count only what reached a block device, which a tmpfs or a warm page cache never does, so a process
+/// that writes to a container's tmpfs would look idle.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn io_bytes_from_proc(text: &str) -> Option<u64> {
+    let field = |name: &str| {
+        text.lines().find_map(|l| {
+            l.strip_prefix(name)?
+                .strip_prefix(':')?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
+    };
+    Some(field("rchar")?.saturating_add(field("wchar")?))
 }
 
 /// See the Linux version: `proc_pidinfo(PROC_PIDTASKALLINFO)` gives the BSD info (start time) and the task totals (in Mach
@@ -1014,13 +1035,33 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             micros,
             started: Some(before),
             stopped: None,
+            io_bytes: disk_io_bytes(pid),
         });
     };
     Some(crate::usage::CpuSample {
         micros: task_micros(task, numer, denom),
         started: Some(crate::StartTime::from_micros(started)).filter(|t| t.as_micros() > 0),
         stopped,
+        io_bytes: disk_io_bytes(pid),
     })
+}
+
+/// The disk bytes `pid` has read and written (`proc_pid_rusage`, `ri_diskio_bytesread + ri_diskio_byteswritten`); `None` when the
+/// call refuses. macOS has no per-process count of pipe bytes; output to a pipe is seen by the caller that reads it.
+#[cfg(target_os = "macos")]
+fn disk_io_bytes(pid: libc::c_int) -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: proc_pid_rusage fills the struct of the flavour it is given (RUSAGE_INFO_V2 is rusage_info_v2); it is read only on success.
+    let rc = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: filled by the call, which succeeded.
+    let info = unsafe { info.assume_init() };
+    Some(
+        info.ri_diskio_bytesread
+            .saturating_add(info.ri_diskio_byteswritten),
+    )
 }
 
 /// `pbi_status` of a process stopped by a signal (`SSTOP` in `<sys/proc.h>`).
@@ -1042,9 +1083,10 @@ fn task_micros(info: libc::proc_taskinfo, numer: u32, denom: u32) -> u64 {
 pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
     use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetProcessIoCounters, GetProcessTimes, IO_COUNTERS, OpenProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    // SAFETY: OpenProcess takes plain values; the handle is closed below; four writable FILETIMEs.
+    // SAFETY: OpenProcess takes plain values; the handle is closed below; four writable FILETIMEs and one IO_COUNTERS.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if h.is_null() {
@@ -1056,6 +1098,9 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
         }; 4];
         let [c, e, k, u] = &mut t;
         let ok = GetProcessTimes(h, c, e, k, u);
+        // The same handle, so the same process as the times (rule 53): every byte it read, wrote or moved in another I/O call.
+        let mut io: IO_COUNTERS = std::mem::zeroed();
+        let io_ok = GetProcessIoCounters(h, &raw mut io);
         CloseHandle(h);
         if ok == 0 {
             return None;
@@ -1066,6 +1111,11 @@ pub fn cpu_sample(pid: u32) -> Option<crate::usage::CpuSample> {
             started: crate::identity::micros_from_filetime(ft(&t[0]))
                 .map(crate::StartTime::from_micros),
             stopped: None,
+            io_bytes: (io_ok != 0).then(|| {
+                io.ReadTransferCount
+                    .saturating_add(io.WriteTransferCount)
+                    .saturating_add(io.OtherTransferCount)
+            }),
         })
     }
 }
@@ -1089,4 +1139,17 @@ pub fn run_state(id: crate::ProcessId) -> crate::RunState {
 #[cfg(not(target_os = "linux"))]
 pub fn run_state(id: crate::ProcessId) -> crate::RunState {
     crate::runstate::from_sample(id, cpu_sample(id.pid()), || start_time(id.pid()))
+}
+
+#[cfg(test)]
+mod io_tests {
+    #[test]
+    fn the_io_count_is_rchar_plus_wchar_and_a_text_without_them_has_none() {
+        let text = "rchar: 1200\nwchar: 34\nsyscr: 5\nsyscw: 2\nread_bytes: 0\nwrite_bytes: 0\ncancelled_write_bytes: 0\n";
+        assert_eq!(super::io_bytes_from_proc(text), Some(1234));
+        assert_eq!(
+            super::io_bytes_from_proc("read_bytes: 9\nwrite_bytes: 9\n"),
+            None
+        );
+    }
 }

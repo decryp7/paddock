@@ -299,9 +299,16 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
   `throttle run [--stall S] <agent> -- <command>` (the old `heavy` names still work for now and print a deprecation line), never wrapped in `timeout` or piped through `| tail`: an outer timeout ends throttle and
   orphans the command it started, and a tail throws away the output you then need. throttle writes the whole output to
   `<dev-targets>/runs/<agent>/<start>-<name>.log`, prints that path first and a summary line (exit code, seconds, ran or hung) last;
-  read the log instead of re-running. `--stall S` ends a command that wrote nothing and used no CPU for `S` seconds (exit 81); it is
-  off by default, and a value is a hang detector set from a measured quiet gap with a wide margin, never a speed limit (ER-12;
+  read the log instead of re-running. `--stall S` ends a command whose whole process tree wrote no output, used no CPU and read or
+  wrote no bytes for `S` seconds (exit 81); it is off by default, and a value is a hang detector, never a speed limit (ER-12;
   tools/throttle/README.md, "The run log and the hang detector").
+- **Time limits are hang detectors only (user decisions 693, 699, 707, 2026-12-18; ER-12).** A test gets one guard, the same for every
+  test: nextest reports it SLOW at 60 s (a note that fails nothing) and stops it at 15 minutes (`[profile.default]` of each
+  `.config/nextest.toml`; no profile, class or override sets a number of its own, conformance C114). A step or an outside program (npm,
+  git, a compiler) has no wall clock: it is hung when nothing in its process tree moves for 5 minutes (no output, no CPU, no bytes read
+  or written; memory is not progress) and spinning when it uses CPU with no new output and no I/O for 15 minutes. One reading and one
+  detector do it: `paddock_proc::tree_progress` and `paddock_proc::hang::HangWatch`, used by `throttle --stall` and by
+  `paddock_proc::run_bounded` with `Limits::hang_guarded()`. The job's own timeout stays as the backstop.
 - **Heavy steps start at once (user decision 584, 2026-12-17; a five-day trial).** `./dev` and throttle no longer queue a step: it starts at once, at normal priority, and sets no job or thread number (user decisions 605 to 607, 613, 652: cargo, nextest, Vitest and Playwright use their own defaults, the operating system shares the machine, and a variable you set yourself reaches the command as it is; in CI the runner's own capacity is the only number of jobs). Do not wait for or hold back a step; `--priority train` and the queue flags have no effect. Still run every heavy step through `./dev`: the log and the hang detector come from it. A worktree without this change still queues: merge main first. The train's CI reservation and the trial queue are unchanged. The switch back is `QUEUE_DEFAULT` in `crates/paddock-throttle/src/config.rs`.
 - **E2E and screenshots run on fresh code (guidance; a binding rule is proposed).** A running dev server is reused only with `PW_REUSE_SERVER=1`; default ports derive from the worktree path (`e2ePort` in `@decryp7/paddock-e2e`); a config that consumes `ui/dist` or the css fails at load with "rebuild ui: npm run build -w ui" when they were built from older sources (`build-guard.ts`, content stamps; lessons.md). New Playwright configs use these.
 - **A test that starts a compiler or `cargo build` is in the build class.** Its function name starts with `build_`, and a call to

@@ -4,7 +4,6 @@ use paddock_jobs::time::FakeClock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-const GUARD: Duration = Duration::from_secs(30);
 const BUDGET: Duration = Duration::from_secs(5);
 
 fn guard() -> (Guard, FakeClock) {
@@ -20,7 +19,10 @@ fn guard() -> (Guard, FakeClock) {
 fn until(cond: impl Fn() -> bool) {
     let start = Instant::now();
     while !cond() {
-        assert!(start.elapsed() < GUARD, "gave up waiting");
+        assert!(
+            start.elapsed() < paddock_testkit::HANG_GUARD,
+            "gave up waiting"
+        );
         std::thread::yield_now();
     }
 }
@@ -116,7 +118,7 @@ fn an_overrun_is_abandoned_counted_and_refuses_calls_until_it_returns() {
         })
     });
     started_rx.recv().unwrap();
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     clock.advance(BUDGET);
     let e = caller.join().unwrap().unwrap_err();
     assert_eq!(
@@ -158,7 +160,7 @@ fn repeated_overruns_quarantine() {
                 Ok::<_, ()>(())
             })
         });
-        assert!(clock.wait_for_started(round, GUARD));
+        assert!(clock.wait_for_started(round, paddock_testkit::HANG_GUARD));
         clock.advance(BUDGET);
         assert!(matches!(
             caller.join().unwrap(),
@@ -179,7 +181,7 @@ fn a_call_that_finishes_in_time_leaves_no_timer_behind() {
     let (g, clock) = guard();
     assert_eq!(g.call("p", "x", Some(BUDGET), || Ok::<_, ()>(1)), Ok(1));
     // The timer thread is released by the cancel, so the clock has no waiter left.
-    assert!(clock.wait_for_waiters(0, GUARD));
+    assert!(clock.wait_for_waiters(0, paddock_testkit::HANG_GUARD));
     until(|| clock.waiters() == 0);
     clock.advance(BUDGET * 2);
     assert_eq!(g.quarantine().status("p").total, 0);

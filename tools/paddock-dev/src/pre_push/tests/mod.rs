@@ -519,11 +519,12 @@ impl Exec for Queued {
         let _held = if self.batch > 0 {
             // A hang detector, not a timing: it ends only if a step of the batch never arrives (a push that holds it back).
             self.entry
-                .wait_timeout_while(n, Duration::from_secs(60), |n| *n < self.batch)
+                .wait_timeout_while(n, paddock_testkit::HANG_GUARD, |n| *n < self.batch)
                 .unwrap()
                 .0
         } else {
             self.entry
+                // conformance: expiry-under-test — a window for another row to enter beside this one; its end is the usual case, the batch case above is the hang guard
                 .wait_timeout_while(n, Duration::from_millis(200), |n| *n == mine)
                 .unwrap()
                 .0

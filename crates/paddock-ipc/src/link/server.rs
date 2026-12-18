@@ -590,7 +590,7 @@ mod tests {
         let mut listener = Listener::bind().unwrap();
         let mut client = Stream::connect(listener.name(), Duration::from_secs(10)).unwrap();
         client
-            .set_read_timeout(Some(Duration::from_secs(10)))
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
             .unwrap();
         let (stream, _) = listener.accept(Duration::from_secs(10)).unwrap();
         let ran = Arc::new(AtomicBool::new(false));
