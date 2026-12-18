@@ -72,11 +72,13 @@ pub fn prepare_locked<T>(
         .map_err(|e| format!("the lock of the xwin cache {} cannot be opened ({e})", lock.display()))?;
     let began = std::time::Instant::now();
     let mut said = false;
-    loop {
-        match file.try_lock() {
-            Ok(()) => break,
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => {
+    let mut file = file;
+    let held = loop {
+        use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+        match HeldLock::attempt(file, Mode::Exclusive) {
+            Ok(Attempt::Held(held)) => break held,
+            Ok(Attempt::Busy(back)) => file = back,
+            Err(e) => {
                 return Err(format!("the lock of the xwin cache {} cannot be taken ({e})", lock.display()));
             }
         }
@@ -95,9 +97,9 @@ pub fn prepare_locked<T>(
         }
         // The lock has no event to wait on: it is looked at again after a short pause.
         std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    };
     let out = prepare();
-    drop(file);
+    drop(held);
     Ok(out)
 }
 

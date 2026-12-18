@@ -69,7 +69,10 @@ pub(super) fn windows_clippy_row(ws: &str, all_features: bool, facts: &Facts) ->
         (None, Some(k)) => {
             g.args = cargo_target::with_target_dir(&g.args, &format!("{}/{}/xwin", k.trim_end_matches('/'), slug(ws)));
         }
-        (None, None) => {}
+        // Its own folder beside cargo's default one (`target/xwin`, relative to the row's folder): without it the Windows Clippy built
+        // in `<ws>/target` beside the host Clippy while it locked `<ws>/target/xwin`, and waited inside cargo, where the hang detector
+        // saw no progress (Debrief's row ended hung after 900 s, user decision 756b).
+        (None, None) => g.args = cargo_target::with_target_dir(&g.args, "target/xwin"),
     }
     g.progress = super::super::progress::Progress::CargoJson;
     g.build_dir = Some(build_dir(facts, ws, Some("xwin")));

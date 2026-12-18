@@ -25,12 +25,11 @@ use windows_sys::Win32::Foundation::{
     GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_STANDARD_INFO, FILE_TYPE_DISK,
-    FileBasicInfo, FileStandardInfo, GetDriveTypeW, GetFileInformationByHandle,
-    GetFileInformationByHandleEx, GetFileType, GetFinalPathNameByHandleW, OPEN_EXISTING,
-    SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT, VOLUME_NAME_DOS,
+    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+    FILE_TYPE_DISK, FileBasicInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFileType,
+    GetFinalPathNameByHandleW, OPEN_EXISTING, SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
+    VOLUME_NAME_DOS,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, INFINITE, PROCESS_INFORMATION, ReleaseMutex,
@@ -233,41 +232,27 @@ impl UpdatePort for Real<'_> {
         // SAFETY: valid handle for all queries below.
         let is_disk_file = unsafe { GetFileType(h) } == FILE_TYPE_DISK;
         let mut basic = std::mem::MaybeUninit::<FILE_BASIC_INFO>::zeroed();
-        let mut std_info = std::mem::MaybeUninit::<FILE_STANDARD_INFO>::zeroed();
-        let mut by_handle = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
-        // SAFETY: the buffers are the stated structures.
-        let (b_ok, s_ok, h_ok) = unsafe {
-            (
-                GetFileInformationByHandleEx(
-                    h,
-                    FileBasicInfo,
-                    basic.as_mut_ptr().cast(),
-                    std::mem::size_of::<FILE_BASIC_INFO>() as u32,
-                ),
-                GetFileInformationByHandleEx(
-                    h,
-                    FileStandardInfo,
-                    std_info.as_mut_ptr().cast(),
-                    std::mem::size_of::<FILE_STANDARD_INFO>() as u32,
-                ),
-                GetFileInformationByHandle(h, by_handle.as_mut_ptr()),
+        // SAFETY: the buffer is the stated structure.
+        let b_ok = unsafe {
+            GetFileInformationByHandleEx(
+                h,
+                FileBasicInfo,
+                basic.as_mut_ptr().cast(),
+                std::mem::size_of::<FILE_BASIC_INFO>() as u32,
             )
         };
-        if b_ok == 0 || s_ok == 0 || h_ok == 0 {
+        if b_ok == 0 {
             return Err(io(
                 &mut self.log,
                 "query the download",
                 handle::last_error(),
             ));
         }
-        // SAFETY: all three calls succeeded.
-        let (basic, std_info, by_handle) = unsafe {
-            (
-                basic.assume_init(),
-                std_info.assume_init(),
-                by_handle.assume_init(),
-            )
-        };
+        // SAFETY: the call succeeded.
+        let basic = unsafe { basic.assume_init() };
+        // Names, size and kind from the family's one handle reader (review P2-1 of the paddock-secrets link rule).
+        let info = paddock_env::handle_info::HandleInfo::of(&file)
+            .map_err(|e| io(&mut self.log, "query the download", e))?;
         let mut buf = vec![0u16; 1024];
         // SAFETY: valid buffer.
         let n = unsafe {
@@ -286,13 +271,12 @@ impl UpdatePort for Real<'_> {
         self.source = Some(file);
         Ok(SourceFacts {
             is_disk_file,
-            is_directory: basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-                || std_info.Directory,
+            is_directory: basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 || info.directory,
             is_reparse: basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0,
             final_path,
             volume_fixed,
-            size: std_info.EndOfFile.max(0) as u64,
-            links: by_handle.nNumberOfLinks,
+            size: info.size,
+            links: u32::try_from(info.links).unwrap_or(u32::MAX),
         })
     }
 

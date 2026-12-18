@@ -1439,6 +1439,18 @@ impl Exec for RealExec {
         };
         let call = self.call(gate, limits, &log, &name);
         let _ = std::fs::File::create(&log);
+        // Which build folder the row holds and how long it waited for it, beside its log (user decision 756b): a row that waits
+        // inside cargo for a folder another row builds in shows here which folder it locked (best-effort, like the .id file).
+        if let Some(dir) = gate.build_dir.as_deref().filter(|_| gate.heavy) {
+            let _ = std::fs::write(
+                log.with_extension("folder"),
+                format!(
+                    "build folder {dir}; held: {}; waited for it {:.1} s\n",
+                    build_lock.held.is_some(),
+                    lock_wait.as_secs_f64()
+                ),
+            );
+        }
         let _ = std::fs::remove_file(self.end_file(gate));
         // Fresh for this row: no event of an earlier run of it is read.
         let queue = self.queue_file(gate);
@@ -1731,7 +1743,7 @@ fn build_holder_view(record: &str, now: u64, cap: Duration) -> paddock_proc::que
 /// A held advisory lock on a build folder; dropping it (or the process ending) releases it.
 pub struct BuildLock {
     /// The locked file: held for its lock, and where the holder's record is kept.
-    held: Option<std::fs::File>,
+    held: Option<paddock_env::held_lock::HeldLock>,
 }
 
 impl BuildLock {
@@ -1739,8 +1751,8 @@ impl BuildLock {
     /// counts is the one the step runs under, from when it runs and not from when it took the folder (it may have queued for the
     /// slot for longer than the cap).
     fn restamp(&self, id: &str, now: u64) {
-        if let Some(f) = &self.held {
-            write_holder_record_or_say(f, id, now);
+        if let Some(lock) = &self.held {
+            write_holder_record_or_say(lock.file(), id, now);
         }
     }
 }
@@ -1774,20 +1786,22 @@ impl RealExec {
         let began = Instant::now();
         let mut clock = paddock_proc::queue_stall::StallClock::new(stall, 0);
         let mut said = false;
+        let mut file = file;
         loop {
-            match file.try_lock() {
-                Ok(()) => {
+            use paddock_env::held_lock::{Attempt, HeldLock, Mode};
+            match HeldLock::attempt(file, Mode::Exclusive) {
+                Ok(Attempt::Held(lock)) => {
                     let waited = began.elapsed();
                     if said {
                         eprintln!("pre-push: the build folder {dir} is free after {:.1} s", waited.as_secs_f64());
                         self.set_slot(Slot::Unknown);
                     }
-                    write_holder_record_or_say(&file, id, unix_now());
-                    return Ok((BuildLock { held: Some(file) }, if said { waited } else { Duration::ZERO }));
+                    write_holder_record_or_say(lock.file(), id, unix_now());
+                    return Ok((BuildLock { held: Some(lock) }, if said { waited } else { Duration::ZERO }));
                 }
-                Err(std::fs::TryLockError::WouldBlock) => {}
+                Ok(Attempt::Busy(back)) => file = back,
                 // The OS does not do advisory locks here: cargo's own lock serialises, as before.
-                Err(std::fs::TryLockError::Error(_)) => return Ok((BuildLock { held: None }, Duration::ZERO)),
+                Err(_) => return Ok((BuildLock { held: None }, Duration::ZERO)),
             }
             if !said {
                 said = true;
@@ -2011,15 +2025,23 @@ mod tests {
         let file = lock_file_options().open(&path).unwrap();
         let t0 = 1_000_000u64;
         write_holder_record(&file, "clippy a", t0).unwrap();
-        let held = BuildLock { held: Some(file) };
         let cap = ROW_CAP + CAP_GRACE;
         let later = t0 + 70 * 60;
+        // Read with no lock held: on Windows a lock (LockFileEx) also keeps other handles from reading the file (error 33).
         let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
         assert!(
             !before.live,
             "stamped at the folder lock, 70 minutes old: past the cap, the bug: {before:?}"
         );
+        let held = BuildLock {
+            held: Some(
+                paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive)
+                    .unwrap()
+                    .expect("free"),
+            ),
+        };
         held.restamp("clippy a", later);
+        drop(held);
         let after = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later + 60, cap);
         assert!(after.live && after.holders.len() == 1, "stamped when its slot was taken: {after:?}");
     }
@@ -3600,7 +3622,7 @@ exit $rc
             let lock_path = ex.build_lock_path("tgt/a");
             std::fs::create_dir_all(lock_path.parent().unwrap()).unwrap();
             let other = std::fs::OpenOptions::new().create(true).append(true).open(&lock_path).unwrap();
-            other.lock().unwrap();
+            let other = paddock_env::held_lock::HeldLock::lock(other, paddock_env::held_lock::Mode::Exclusive).unwrap();
             let limits = Limits {
                 stall: Duration::from_secs(2),
             };
@@ -3611,6 +3633,37 @@ exit $rc
             drop(other);
             let r = decide_with(&g, &ex, limits, &test_subject(), &mut |_| {});
             assert_eq!(r.kind(), Kind::Passed, "the control: free folder, same step: {r:?}");
+        }
+
+        /// User decision 756b: two rows of one push that build in one folder take turns through the push's folder lock, and the
+        /// second one's wait, longer than the stall window, is judged by its holder's progress (a row inside its cap), never as a
+        /// hang. The planning side (every building row's key is the folder cargo builds in) is
+        /// `tests::worktrees::every_building_row_locks_the_folder_cargo_builds_in`.
+        #[test]
+        fn two_rows_of_one_folder_take_turns_and_the_waiting_one_is_not_ended() {
+            let d = tempfile::tempdir().unwrap();
+            let ex = real(d.path(), &d.path().join("l"));
+            // Each row works (prints) for about 3 s, longer than the 2 s stall window, so whichever goes second waits that long.
+            let working = "i=0; while [ $i -lt 3 ]; do echo step $i; sleep 1; i=$((i+1)); done";
+            let mut first = gate("clippy a", working);
+            first.build_dir = Some("tgt/shared".into());
+            let mut second = gate("tests a", working);
+            second.build_dir = Some("tgt/shared".into());
+            let planned = vec![Planned::Run(first), Planned::Run(second)];
+            let stop = AtomicBool::new(false);
+            let opts = RunOpts {
+                queue_stall: Duration::from_secs(2),
+                stop: &stop,
+                subject: &test_subject(),
+                reuse: None,
+            };
+            let (rows, timings) = run_all_timed(&planned, &ex, &opts);
+            for (id, row) in &rows {
+                assert_eq!(row.kind(), Kind::Passed, "{id}: {row:?}");
+            }
+            // The control: the row that went second did wait for the folder, longer than the stall window.
+            let queued = timings.values().map(|t| t.queued).fold(0.0, f64::max);
+            assert!(queued >= 2.0, "the second row waited {queued} s for the folder: {timings:?}");
         }
 
         /// There is no total shared by the rows (2026-11-21): a 6 s step runs to its end and passes, heavy or not, and what ends a step is

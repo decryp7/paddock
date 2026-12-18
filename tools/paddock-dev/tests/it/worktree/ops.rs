@@ -880,9 +880,9 @@ fn the_owner_map_file_is_versioned_and_lives_in_the_common_dir_under_the_adrs_na
 
 #[test]
 fn a_claim_stays_fast_while_a_slow_add_runs() {
-    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` that sleeps in
-    // `worktree add` (the seam: a script first on the PATH) must not delay a claim of another worktree.
-    use std::time::{Duration, Instant};
+    // P1-1: `add` holds the owner map's lock only to reserve and to confirm, never across git. A fake `git` held inside
+    // `worktree add` until the test lets it go (the seam: a script first on the PATH) must not delay a claim of another worktree:
+    // the claim ends while the add is still held, which it could not if it waited behind the add (no clock judges it).
     let fx = Fixture::new();
     let other = fx.add("other");
     let (path_env, reached) = fx.fake_slow_add("slow");
@@ -908,11 +908,8 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
         .unwrap();
     // Wait for the add to be inside its slow git call (the reservation is in place).
     fx.wait_inside_add(&reached);
-    let t = Instant::now();
     let r = fx.claim(&other, "agent-A");
-    let took = t.elapsed();
     assert_eq!(r.code, 0, "{} {}", r.json, r.err);
-    assert!(took < Duration::from_millis(1000), "a claim waited {took:?} behind an add");
     assert!(
         slow.try_wait().unwrap().is_none(),
         "the slow add must still be running when the claim finished"
@@ -931,6 +928,7 @@ fn a_claim_stays_fast_while_a_slow_add_runs() {
     ]);
     assert_eq!(dup.code, 4, "{}", dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    fx.release_add("slow");
     let out = slow.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(fx.owner_of(&fx.path("slow")).as_deref(), Some("agent-S"));
@@ -985,6 +983,7 @@ fn a_second_add_of_a_reserved_path_is_refused_while_git_lists_a_half_made_worktr
     std::fs::remove_dir_all(&admin).unwrap();
     assert_eq!(dup.code, 4, "{} {}", dup.json, dup.err);
     assert!(dup.err.contains("being made"), "{}", dup.err);
+    fx.release_add("half");
     assert!(slow.wait_with_output().unwrap().status.success());
 }
 
@@ -1188,6 +1187,7 @@ fn two_adds_with_different_roots_cannot_nest_through_a_reservation() {
     ]);
     assert_eq!(around.code, 4, "{}", around.err);
     assert!(around.err.contains("around"), "{}", around.err);
+    fx.release_add("nest");
     assert!(slow.wait_with_output().unwrap().status.success());
     assert!(fx.path("a").exists() && !fx.path("a").join("b").exists());
     // Once made, the same nesting is refused against the real worktree.

@@ -97,5 +97,8 @@ pub(super) fn member_audits(change: &Change, facts: &Facts) -> Planned {
     if !facts.member_gate {
         g.args.extend(["-E".to_string(), audit_dev_filter()]);
     }
+    // The folder it builds in, the one the `clippy` and `tests` rows of tools/paddock-dev build in too: the push's folder lock makes them
+    // take turns (user decision 756b) instead of cargo's own lock, which the hang detector cannot tell from a hang.
+    g.build_dir = Some(super::build_dir(facts, "tools/paddock-dev", None));
     Planned::Run(g)
 }
