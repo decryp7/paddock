@@ -742,9 +742,21 @@ impl Ports for Real {
     }
 }
 
+/// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
+pub const KEEP_RUNS: usize = 20;
+
 /// Where a run's step logs and events go: `<state>/land/<run id>/`.
 pub fn run_folder(root: &Path, id: &str) -> PathBuf {
     crate::git::state_dir(root).join("land").join(id)
+}
+
+/// Claims this run's folder (its owner file holds this process's pid, so no prune takes it while it runs) and prunes the folders beyond
+/// the newest [`KEEP_RUNS`], through the push gate's own pruner (ER-22, ER-51: a kept folder has a cap and an eviction).
+pub fn claim_and_prune(folder: &Path) {
+    crate::pre_push::exec::claim_run_logs(folder);
+    if let Some(parent) = folder.parent() {
+        crate::pre_push::exec::prune_run_logs(parent, KEEP_RUNS);
+    }
 }
 
 #[cfg(test)]

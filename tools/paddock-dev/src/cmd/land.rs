@@ -86,6 +86,9 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         std::process::id()
     );
     let folder = land::real::run_folder(&root, &id);
+    if !a.dry_run {
+        land::real::claim_and_prune(&folder);
+    }
     let mut ev = Events::new(
         id.clone(),
         Box::new(now_us),
