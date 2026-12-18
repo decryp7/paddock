@@ -235,6 +235,21 @@ package.json     the one npm workspace and package-lock.json (ui, eslint, icons,
 - **Dispatching workflows.** Integrators dispatch through `./dev ci dispatch <workflow>.yml --ref <ref> --max <duration>`, never by a bare API call: it waits while another run has an unfinished job on the same single runner (the Mac runner took overlapping runs 7960/7961 and 7969-7971/7967 and timed out tests) and ends at `--max` with an `::error::` naming the busy run. A `train/*` run of a workflow whose first job runs the `runner-wait` action is sent at once and waits in that Linux job instead (`./dev ci runner-wait`, only for older runs), so scheduled runs see the train queued and yield to it. A full dispatch of `ci.yml` on a `train/*` ref (no `base`, no `since_run`) is complete without WebKit, as a push to main's scope has none since 2026-11-24 (the nightly runs it), so the landed train's push to main can reuse it (ER-49, docs/ci-schedules.md). It prints `run <id>`: the run whose title carries the `dispatch_id` token it sent (never "the newest run", ER-51). On a
   `train/*` ref it first runs the failed-first and green-main guards (docs/ci-dispatch-guards.toml: report-only until
   `./dev ci guard-record` records their first green use; overrides `--full-anyway` and `--red-main-anyway` take a logged reason).
+- **One command lands a branch: `./dev land <branch>... [--max <dur>] [--dry-run]` (user decision 758).** Run it from a checkout of main (its
+  binary is then main's tool), with `GITEA_TOKEN` (write scope); `--dry-run` shows what each branch would take. Per branch, in the order given:
+  fetch; when the branch lacks main, merge it in the landing worktree `<worktree root>/land-<branch>`, run the merge check, the push check with
+  MAIN's tool binary (`<tool cache>/bin/<hash of origin/main's tool>/`, never the branch's `./dev`) and push the branch (fast-forward); reuse the
+  exact head's green landing verdict, wait on its run still going, or dispatch ONE full `ci.yml` run (after a red full run on the branch, its
+  failed-only round first, user decision 759); a red whose failed jobs are all infrastructure faults is rerun once, any other red stops with its
+  job, first error and link; rule 54 once, with `--gates` unless the counting run tested every app it builds (the reading `landing-held`
+  holds); `landing-held`; main fetched again (a moved main sends the branch back to the merge); a fast-forward push of main confirmed with
+  `git ls-remote`; `ci fix-items --run <counting run>` into the invoking checkout; the landing worktree and `worktree clean --landed`; the
+  leftover remote refs listed for the user's delete script. It never forces or deletes a ref, and the first stop ends the queue. Each step
+  writes start and end events (CLEF, one id, UTC) and its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- **Failed-only first, on any branch (user decision 759).** After a red full run, the failed-first guard of `./dev ci dispatch` (report-only
+  until `ci guard-record` records its first green use) asks for a green failed-only round before the next full run on that branch, not only on
+  `train/*`; `--full-anyway "<reason>"` is the logged override. A builder's `ci dispatch --trial` after a red trial dispatches that run's
+  failed-only round (`since_run`) instead, and the whole trial once a round is green.
 - **Rule 54 is `./dev ci rule54` (user decision 271, 2026-12-05), once per train; a member branch runs one `ci.yml` trial with the apps it reaches switched on instead (user decision 306, 2026-12-07; below).** `./dev ci rule54 --train <train-branch> --max <duration>` (add `--dry-run` to
   see the plan first) does what the integrator did by hand: it asks the planner which apps the train reaches (`--apps a,b` or `--all` instead), makes the throwaway ref
   `throwaway/rule54-<train>-<short sha>-<apps>` (the train tip plus one commit that makes those apps active; the same tip and apps make the same commit, a ref that exists at another commit is never moved, a run of other apps gets another name; pushed from the tool's own clone, never by hand) and dispatches each app's release workflow (its `workflow` in `apps/<app>/paddock.ci.json`, else `<app>-release.yml`: Debrief's is `debrief.yml`) on it all at once

@@ -520,9 +520,12 @@ for (const f of files) {
 // (the hash needs `rustc -vV`) and a stand-in cargo that only counts: a build is any start of cargo.
 const HOST = 'x86_64-unknown-linux-gnu';
 
-/** A scratch repository with the real wrapper and kit scripts, stand-ins for rustc, cargo and sccache, and a runner store. */
-function linuxJob() {
+/** A scratch repository with the real wrapper and kit scripts, stand-ins for rustc, cargo and sccache, and a runner store. The folder
+ * is removed when the test `t` ends, passed or failed: it holds a git repository with no remote, which `./dev worktree clean` keeps
+ * ("it has no remote branch"), so a left one stranded under tt/ after every landing (six on 2026-12-18). */
+function linuxJob(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dev-tool-lookup-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
   mkdirSync(join(repo, 'conformance', 'ci'), { recursive: true });
   mkdirSync(join(repo, 'tools', 'paddock-dev'), { recursive: true });
@@ -593,8 +596,17 @@ function restoreTool(j) {
   return key.out.hash;
 }
 
-test('a Linux job whose tool was restored builds it zero times: the ui job\'s steps, token or not, run the restored tool', () => {
-  const j = linuxJob();
+test('a simulated job removes its scratch folder, git repository included, when its test ends (no stranded dev-tool-lookup-* in tt/)', async (t) => {
+  let root = '';
+  await t.test('the job', (st) => {
+    root = join(linuxJob(st).repo, '..');
+    assert.ok(existsSync(join(root, 'repo', '.git')), 'the job made its repository');
+  });
+  assert.equal(existsSync(root), false, `${root} is left after its test: \`./dev worktree clean\` keeps it ("it has no remote branch")`);
+});
+
+test('a Linux job whose tool was restored builds it zero times: the ui job\'s steps, token or not, run the restored tool', (t) => {
+  const j = linuxJob(t);
   restoreTool(j);
   // The order of ci.yml's ui job: setup-rust (token), node-caches (an action step: no token), a ./dev step (token), sccache-stats (no token).
   const steps = [
@@ -611,15 +623,15 @@ test('a Linux job whose tool was restored builds it zero times: the ui job\'s st
   assert.deepEqual(j.runs(), ['ci build-jobs', 'ci node-caches --angular-dir ui --name ui', 'ci run ui tokens', 'ci sccache-stats'], 'every step ran the restored tool');
 });
 
-test('positive control: a job with no tool restored builds it, and the counter sees that build', () => {
-  const j = linuxJob();
+test('positive control: a job with no tool restored builds it, and the counter sees that build', (t) => {
+  const j = linuxJob(t);
   const r = j.step(kitIn(j, 'host', 'sccache-stats'), {});
   assert.notEqual(r.status, 0, 'the stand-in cargo fails the build');
   assert.equal(j.builds().length, 1, `the budget counter sees a build: ${r.text}`);
 });
 
-test('a job without the read token anywhere builds from source in every step and records nothing (ADR 0022 section 3.3)', () => {
-  const j = linuxJob();
+test('a job without the read token anywhere builds from source in every step and records nothing (ADR 0022 section 3.3)', (t) => {
+  const j = linuxJob(t);
   const key = j.step(cacheIn(j, 'key'), {});
   assert.equal(key.out.usable, 'false', 'no token in the first step: nothing is restored');
   assert.equal(j.step(cacheIn(j, 'no-download'), {}).status, 0, 'no token: build from source');

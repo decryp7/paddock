@@ -19,6 +19,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { request as httpRequest } from 'node:http';
 import { performance } from 'node:perf_hooks';
 
 /** The first and the longest pause of a poll, in ms. */
@@ -30,8 +31,47 @@ export const SAMPLE_FIRST_MS = 10;
 export const SAMPLE_LAST_MS = 500;
 /** How long reap() waits for what it ended to be gone: a bound that only stops a process the OS does not end. */
 export const GONE_WITHIN_MS = 15_000;
-/** The default no-progress bound: a hang guard under node --test's and CI's own bounds. */
-export const HANG_GUARD_MS = 40_000;
+/** The one hang guard of every wait in a JavaScript test (user decision 711): the same value as Rust's `paddock_env::hang_guard::HANG_GUARD`
+ * (300 s; its measured reason is there). It only stops a wait that never ends and judges no speed; node --test sets no time limit of its
+ * own, so this guard and CI's job limit are the bounds. */
+export const HANG_GUARD_MS = 300_000;
+/**
+ * One HTTP GET for a test, bounded only by HANG_GUARD_MS (user decision 711): resolves `{ status, headers, body }`. Not `fetch`: its
+ * connect timeout is a fixed 10 s that also covers the lookup of `localhost` in libuv's thread pool, and on a starved runner (CI run
+ * 10845, load 91) it failed a server that was up; held busy for 12 s, the pool reproduces it. Each step is logged with its time and a
+ * correlation id, so a slow host shows where the time went. `log` defaults to console.log.
+ */
+let gets = 0;
+export function httpGet(url, { log = console.log, guardMs = HANG_GUARD_MS } = {}) {
+  const id = `get-${process.pid}-${++gets}`;
+  const t0 = performance.now();
+  const at = () => `${Math.round(performance.now() - t0)}ms`;
+  log(`${new Date().toISOString()} ${id} get.start url=${url} guard_ms=${guardMs}`);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { timeout: guardMs }, (res) => {
+      log(`${new Date().toISOString()} ${id} get.response status=${res.statusCode} after=${at()}`);
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => (body += c));
+      res.on('error', reject);
+      res.on('end', () => {
+        log(`${new Date().toISOString()} ${id} get.end outcome=ok bytes=${body.length} after=${at()}`);
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
+      });
+    });
+    req.on('socket', (s) => {
+      s.once('lookup', (e, address) => log(`${new Date().toISOString()} ${id} get.lookup address=${address} error=${e?.code ?? 'none'} after=${at()}`));
+      s.once('connect', () => log(`${new Date().toISOString()} ${id} get.connect after=${at()}`));
+    });
+    req.on('timeout', () => req.destroy(new Error(`GET ${url} made no progress for ${guardMs} ms (the shared hang guard)`)));
+    req.on('error', (e) => {
+      log(`${new Date().toISOString()} ${id} get.end outcome=error error=${e.message} after=${at()}`);
+      reject(e);
+    });
+    req.end();
+  });
+}
+
 /** The environment variable every child of a reaper carries. */
 export const TOKEN_VAR = 'PADDOCK_REAPER_ID';
 

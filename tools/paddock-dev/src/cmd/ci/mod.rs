@@ -26,6 +26,7 @@ mod flatten_host;
 mod gate_run;
 mod gate_yield;
 mod guard_record;
+mod installers_plan;
 mod isolation;
 mod job_model;
 mod job_record;
