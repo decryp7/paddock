@@ -33,6 +33,8 @@ pub mod record;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_installers;
+#[cfg(test)]
 mod tests_review;
 pub mod window;
 
@@ -90,6 +92,9 @@ pub struct Register {
     pub accepted: Vec<Accepted>,
     /// The phase switch (user decision 431): `Some` while a train's rule 54 builds only the phase's apps.
     pub phase: Option<Phase>,
+    /// The apps in release preparation (user decisions 731 and 736): the only apps whose installers a run other than a release tag
+    /// builds. Private: read only through [`Register::installers_planned`] (ER-22).
+    release_preparation: BTreeSet<String>,
 }
 
 /// The foundation phase (user decision 431, 2026-12-16): until the foundation is done, each train's rule 54 builds only the demo apps; the
@@ -164,11 +169,12 @@ impl Register {
                 "phase_apps",
                 "phase_decision",
                 "phase_decided",
+                "release_preparation",
             ]
             .contains(&k.as_str())
         }) {
             return Err(format!(
-                "{REGISTER}: unknown key {k:?} (keys: policy, last, accepted, phase, phase_apps, phase_decision, phase_decided)"
+                "{REGISTER}: unknown key {k:?} (keys: policy, last, accepted, phase, phase_apps, phase_decision, phase_decided, release_preparation)"
             ));
         }
         let policy = t
@@ -261,11 +267,22 @@ impl Register {
                 })
             }
         };
+        // Optional, so a register written before decision 731 plans no installers; a value that is not a list of app ids is an error.
+        let release_preparation = words(&t, "release_preparation", "the register", false)?;
+        if let Some(bad) = release_preparation
+            .iter()
+            .find(|a| !a.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        {
+            return Err(format!(
+                "{REGISTER}: `release_preparation`: {bad:?} is not an app id (the folder name under apps/)"
+            ));
+        }
         Ok(Register {
             policy,
             last,
             accepted,
             phase,
+            release_preparation: release_preparation.into_iter().collect(),
         })
     }
 
@@ -299,6 +316,17 @@ impl Register {
 }
 
 impl Register {
+    /// The apps whose installers a run on `git_ref` builds (user decisions 731 and 736): on an app's release tag
+    /// (`refs/tags/<app>-v<version>`) that app, whatever the list says; on any other ref only the apps in release preparation, so an
+    /// empty list builds none (a release-path edit neither). The one reader of `release_preparation` (ER-22): `./dev ci
+    /// installers-plan` prints it for the nightly and debrief.yml.
+    pub fn installers_planned(&self, git_ref: &str) -> BTreeSet<String> {
+        if let Some(app) = release_tag_app(git_ref) {
+            return [app.to_string()].into();
+        }
+        self.release_preparation.clone()
+    }
+
     /// `apps` less the ones the phase leaves to the nightly (all of them when no phase is set), and the left-out ones with why.
     pub fn in_phase(&self, apps: &BTreeSet<String>) -> (BTreeSet<String>, Vec<(String, String)>) {
         let Some(p) = &self.phase else {
@@ -315,6 +343,16 @@ impl Register {
             Some(p) => release.into_iter().filter(|(a, _)| p.apps.contains(a)).collect(),
         }
     }
+}
+
+/// The app of a release tag `refs/tags/<app>-v<version>` (`debrief-v1.2.0`, `shell-demo-v0.2.0`): the version starts with a digit, so the
+/// shared packages' `v*` tags and the moving `<app>-latest` releases are not an app's release.
+fn release_tag_app(git_ref: &str) -> Option<&str> {
+    let (app, version) = git_ref.strip_prefix("refs/tags/")?.rsplit_once("-v")?;
+    let ok = !app.is_empty()
+        && app.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && version.starts_with(|c: char| c.is_ascii_digit());
+    ok.then_some(app)
 }
 
 /// [`release_workflows`] as the phase leaves it ([`Register::release_in_phase`]), the register read from the same tree `src`.
