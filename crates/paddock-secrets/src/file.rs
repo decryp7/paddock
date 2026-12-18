@@ -303,7 +303,9 @@ fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError
         if insecure(&meta) {
             return Err(SecretsError::InsecureFile(path.display().to_string()));
         }
-        if meta.nlink() != 1 {
+        // A second name is refused (a hard link made elsewhere could change or keep the secret). No name at all (0) means a
+        // writer renamed the next value over the file after it was opened: the handle holds a whole earlier value, read as such.
+        if meta.nlink() > 1 {
             return Err(SecretsError::Failed(format!(
                 "{} has more than one name (a hard link), so it is not trusted; remove the other names or the file and store the secret again",
                 path.display()
@@ -955,6 +957,22 @@ mod tests {
 
     /// Review P2-2: a second name for the secret (a hard link someone kept) is refused.
     #[cfg(unix)]
+    /// Regression (macOS 2026-12-18 in a push check, Windows 2026-11-09): `two_threads_setting_one_name_never_leave_a_half_written_file`
+    /// read "has more than one name (a hard link)". A reader opened the secret, a writer then renamed the next value over it,
+    /// and the handle's file had no name left (a link count of 0), which the check took for a second name. A file that lost its
+    /// name after it was opened holds a whole earlier value and is read; only a second name is refused.
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_replaced_after_it_was_opened_is_read_not_refused() {
+        let d = private_tempdir();
+        let f = SecretFile::new(d.path().join("admin.key"));
+        f.write(&s("old")).unwrap();
+        let open = open_secret(f.path()).unwrap().unwrap();
+        f.write(&s("new")).unwrap();
+        check_open(f.path(), &open, current_user()).unwrap();
+        assert_eq!(f.read().unwrap(), Some(s("new")));
+    }
+
     #[test]
     fn a_hard_linked_secret_is_refused() {
         let d = private_tempdir();
