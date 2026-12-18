@@ -697,15 +697,7 @@ impl Chromium {
         });
         match started {
             Ok(conn) => {
-                // Every later command is waited for while this browser makes progress (user decision 763): its process
-                // tree (or the test's CPU sampler) and its DevTools messages, on the browser's clock.
-                let id = lock(&process).process();
-                let sampler = opts.cpu_sampler.clone();
-                conn.set_watch(crate::cdp::Watch {
-                    progress: Arc::new(move || browser_progress(id, sampler.as_ref())),
-                    clock: opts.clock.clone(),
-                    ..crate::cdp::Watch::default()
-                });
+                conn.set_watch(browser_watch(&process, opts));
                 Ok(Chromium {
                     conn: Arc::new(conn),
                     process,
@@ -1114,6 +1106,18 @@ fn process_liveness(process: &Mutex<Supervised>, dir: &Path) -> Liveness {
 }
 
 /// The CPU time of the tree at `id`, from the caller's sampler or the OS.
+/// What every later command of the browser `process` is waited for with (user decision 763): its process tree (or the test's CPU
+/// sampler) and its DevTools messages, on the browser's clock.
+fn browser_watch(process: &Mutex<Supervised>, opts: &LaunchOptions) -> crate::cdp::Watch {
+    let id = lock(process).process();
+    let sampler = opts.cpu_sampler.clone();
+    crate::cdp::Watch {
+        progress: Arc::new(move || browser_progress(id, sampler.as_ref())),
+        clock: opts.clock.clone(),
+        ..crate::cdp::Watch::default()
+    }
+}
+
 /// The browser tree's progress for a watched command ([`crate::cdp::Watch`]): its CPU time and I/O from the OS, or the
 /// test's CPU sampler (CPU only). `None`: not measured this time (never idle).
 fn browser_progress(
