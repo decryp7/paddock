@@ -4,7 +4,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { httpGet } from '../../../../scripts/test-kit.mjs';
 import { resolveFile, serveProd, tauriCsp } from './serve-prod.ts';
+
 
 function app(csp: unknown): string {
   const dir = mkdtempSync(join(tmpdir(), 'serve-prod-'));
@@ -44,10 +46,10 @@ test('the server sends the CSP and the SPA entry point', async () => {
   const server = serveProd(dir, 0);
   try {
     await new Promise((r) => server.once('listening', r));
-    const res = await fetch(`http://localhost:${(server.address() as AddressInfo).port}/route`);
+    const res = await httpGet(`http://localhost:${(server.address() as AddressInfo).port}/route`);
     assert.equal(res.status, 200);
-    assert.equal(res.headers.get('content-security-policy'), "default-src 'self'");
-    assert.equal(await res.text(), '<p>spa</p>');
+    assert.equal(res.headers['content-security-policy'], "default-src 'self'");
+    assert.equal(res.body, '<p>spa</p>');
   } finally {
     server.close();
     rmSync(dir, { recursive: true });
