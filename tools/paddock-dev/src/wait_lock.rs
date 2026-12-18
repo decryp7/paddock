@@ -320,6 +320,17 @@ fn shared_by(result: &Path, holder: &Holder, target: &str) -> Option<Shared> {
 /// also reads the holder's result at every look.
 pub const LOCK_LOOK: Duration = Duration::from_secs(5);
 
+/// What [`acquire_worktree_waiting`] tells its caller to say (the caller words it: the times are its to format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said<'h> {
+    /// The running wait has the same target: this one joins it (`None`: it could not be named yet).
+    Joining(&'h Holder),
+    /// The running wait has another target (or cannot be named yet): this one waits for the lock first.
+    Waiting(Option<&'h Holder>),
+    /// The joined wait ended with nothing to share: this one looks itself.
+    NothingShared(&'h Holder),
+}
+
 /// What [`acquire_worktree_waiting`] got.
 #[derive(Debug)]
 pub enum Slot {
@@ -363,7 +374,7 @@ pub fn acquire_worktree_waiting(
     target: &str,
     max_secs: u64,
     pause: &mut dyn FnMut(Duration) -> bool,
-    say: &mut dyn FnMut(&str),
+    say: &mut dyn FnMut(Said<'_>),
 ) -> Result<Slot, WaitingError> {
     let path = l.dir.join("worktrees").join(file_name(&l.root.display().to_string()));
     let result = path.with_extension("result");
@@ -393,10 +404,7 @@ pub fn acquire_worktree_waiting(
                     });
                 }
                 if joined && let Some(h) = &waited_for {
-                    say(&format!(
-                        "wait: the joined wait (pid {}) ended with no result to share (its own --max, or it was stopped); this wait looks itself",
-                        h.id.pid()
-                    ));
+                    say(Said::NothingShared(h));
                 }
                 return Ok(Slot::Taken { lock, waited_for });
             }
@@ -404,26 +412,9 @@ pub fn acquire_worktree_waiting(
                 if !said {
                     said = true;
                     joined = holder.as_ref().is_some_and(|h| h.target == target);
-                    let who = holder.as_ref().map_or_else(
-                        || "another wait that has just started (its description is not readable yet)".to_string(),
-                        |h| {
-                            format!(
-                                "pid {} (started {}) waits for {} (--max {}, {} left)",
-                                h.id.pid(),
-                                jiff::Timestamp::from_second(i64::try_from(h.began_unix).unwrap_or(0))
-                                    .map_or_else(|_| "unknown".into(), |t| t.to_string()),
-                                h.target,
-                                crate::wait::fmt_duration(Duration::from_secs(h.max_secs)),
-                                crate::wait::fmt_duration(Duration::from_secs(h.left_secs(l.now_unix)))
-                            )
-                        },
-                    );
-                    say(&if joined {
-                        format!(
-                            "wait: joining this worktree's running wait: {who}; this wait shares its result (ER-32: one look at the event)"
-                        )
-                    } else {
-                        format!("wait: waiting for this worktree's running wait to end first: {who} (ER-32: one wait at a time)")
+                    say(match &holder {
+                        Some(h) if joined => Said::Joining(h),
+                        h => Said::Waiting(h.as_ref()),
                     });
                     waited_for = holder;
                 }
@@ -723,7 +714,13 @@ mod tests {
 
     fn waiting(l: &WorktreeLocks<'_>, target: &str, pause: &mut dyn FnMut(Duration) -> bool) -> (Result<Slot, WaitingError>, Vec<String>) {
         let mut said = Vec::new();
-        let r = acquire_worktree_waiting(l, target, 60, pause, &mut |s| said.push(s.to_string()));
+        let r = acquire_worktree_waiting(l, target, 60, pause, &mut |s| {
+            said.push(match s {
+                Said::Joining(h) => format!("joining pid {}", h.id.pid()),
+                Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.map_or(0, |h| h.id.pid())),
+                Said::NothingShared(h) => format!("no result to share from pid {}", h.id.pid()),
+            })
+        });
         (r, said)
     }
 

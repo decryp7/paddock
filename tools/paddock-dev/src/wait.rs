@@ -1217,6 +1217,18 @@ fn usage(m: String) -> CliError {
     CliError::usage(m).with_hint("Run `./dev wait --help`.")
 }
 
+/// The running wait of a worktree in words: pid, start, target, `--max` and the time left.
+fn describe_holder(h: &crate::wait_lock::Holder, now_unix: u64) -> String {
+    format!(
+        "pid {} (started {}) waits for {} (--max {}, {} left)",
+        h.id.pid(),
+        jiff::Timestamp::from_second(i64::try_from(h.began_unix).unwrap_or(0)).map_or_else(|_| "unknown".into(), |t| t.to_string()),
+        h.target,
+        fmt_duration(Duration::from_secs(h.max_secs)),
+        fmt_duration(Duration::from_secs(h.left_secs(now_unix)))
+    )
+}
+
 /// The command with its outside world passed in.
 pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut dyn Write) -> Result<Report, CliError> {
     let max = parse_duration(&args.max).map_err(usage)?;
@@ -1268,7 +1280,24 @@ pub fn run_with(args: &WaitArgs, env: Env<'_>, clock: &mut dyn Clock, log: &mut 
         };
         // Said at once: the line is the start event of the waiting (ER-27), read while it goes on.
         crate::wait_lock::acquire_worktree_waiting(l, &target, max.as_secs(), &mut pause, &mut |s| {
-            let _ = writeln!(log, "{s}");
+            let line = match s {
+                crate::wait_lock::Said::Joining(h) => format!(
+                    "wait: joining this worktree's running wait: {}; this wait shares its result (ER-32: one look at the event)",
+                    describe_holder(h, l.now_unix)
+                ),
+                crate::wait_lock::Said::Waiting(h) => format!(
+                    "wait: waiting for this worktree's running wait to end first: {} (ER-32: one wait at a time)",
+                    h.map_or_else(
+                        || "another wait that has just started (its description is not readable yet)".to_string(),
+                        |h| describe_holder(h, l.now_unix)
+                    )
+                ),
+                crate::wait_lock::Said::NothingShared(h) => format!(
+                    "wait: the joined wait (pid {}) ended with no result to share (its own --max, or it was stopped); this wait looks itself",
+                    h.id.pid()
+                ),
+            };
+            let _ = writeln!(log, "{line}");
         })
     }) {
         Some(Err(crate::wait_lock::WaitingError::GaveUp { holder, path })) => {
