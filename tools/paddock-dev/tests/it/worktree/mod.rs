@@ -163,6 +163,7 @@ impl Fixture {
     #[allow(clippy::disallowed_methods)]
     pub fn fake_slow_add(&self, name: &str) -> (PathBuf, std::sync::mpsc::Receiver<()>) {
         let fifo = self.root.join(format!("reached-{name}.fifo"));
+        let release = self.release_file(name);
         assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let path_env = self.fake_git(
             name,
@@ -171,7 +172,10 @@ impl Fixture {
                 Case::new().args_text_contains("worktree add"),
                 Actions::new()
                     .writes(&fifo, "reached\n")
-                    .sleeps(std::time::Duration::from_secs(3))
+                    // Held inside git until the test lets it go ([`Fixture::release_add`]): the test's checks run while the add is
+                    // surely inside its git call, whatever the load (a 3 s sleep let it finish early, and a claim was judged by a
+                    // 1 s clock: CI trial 10823, Linux).
+                    .waits_for_file(release.to_str().expect("a UTF-8 test path"))
                     .execs(&self.real_git()),
             )],
         );
@@ -184,11 +188,19 @@ impl Fixture {
         (path_env, rx)
     }
 
-    /// Waits until the `worktree add` of [`Fixture::fake_slow_add`] is inside its git call, at most ten seconds.
+    /// The file whose creation lets the `worktree add` of [`Fixture::fake_slow_add`] named `name` go on.
+    fn release_file(&self, name: &str) -> PathBuf {
+        self.root.join(format!("release-{name}"))
+    }
+
+    /// Lets the held `worktree add` of [`Fixture::fake_slow_add`] named `name` go on into the real git.
+    pub fn release_add(&self, name: &str) {
+        std::fs::write(self.release_file(name), "go\n").unwrap();
+    }
+
+    /// Waits until the `worktree add` of [`Fixture::fake_slow_add`] is inside its git call, bounded by the shared hang guard.
     pub fn wait_inside_add(&self, reached: &std::sync::mpsc::Receiver<()>) {
-        reached
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the add never reached its git call");
+        paddock_testkit::wait::recv("the add reaching its git call", reached);
         assert!(
             self.owners()["pending"].as_object().is_some_and(|m| !m.is_empty()),
             "the add reached git without a reservation"
