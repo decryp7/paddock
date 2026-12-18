@@ -578,3 +578,27 @@ fn a_clean_revert_of_a_member_merge_is_told_from_a_revert_with_more_in_it() {
     // Every commit since the red run must be a clean revert: a fix beside one is not.
     assert_eq!(clean_reverts(root, &merge, &dirty).unwrap(), None);
 }
+
+/// User decision 759 (trains are gone, decision 709): after a red full run on ANY branch, the next full run waits for a green failed-only
+/// round. The failed-first guard applies to every branch's full dispatch of a workflow that takes `since_run`; green-main and the train
+/// audits stay a train's.
+#[test]
+fn the_failed_first_guard_covers_every_branch_and_the_train_guards_stay_on_trains() {
+    let full: Vec<(String, String)> = Vec::new();
+    let round = vec![("since_run".to_string(), "10800".to_string())];
+    let member = vec![("base".to_string(), HEAD.to_string())];
+    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x"] {
+        let a = applies(git_ref, RunKind::of(&full), true);
+        assert!(a.failed_first && !a.green_main && !a.audits, "{git_ref}: {a:?}");
+    }
+    let t = applies("train/2026-12-18-a", RunKind::of(&full), true);
+    assert!(t.failed_first && t.green_main && t.audits, "{t:?}");
+    // Positive controls: a failed-only round, a member run and a workflow without `since_run` have no failed-first guard.
+    assert!(!applies("fix/x", RunKind::of(&round), true).failed_first);
+    assert!(!applies("fix/x", RunKind::of(&member), true).failed_first);
+    assert!(!applies("fix/x", RunKind::of(&full), false).failed_first);
+    assert!(
+        !applies("train/a", RunKind::of(&round), true).green_main,
+        "a train's failed-only round skips green-main"
+    );
+}

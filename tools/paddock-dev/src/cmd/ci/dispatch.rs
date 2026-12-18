@@ -58,8 +58,8 @@ pub(crate) struct Args {
     /// The checkout whose `.gitea/workflows` is read (default: the folder containing .git, found from the current folder).
     #[arg(long)]
     root: Option<PathBuf>,
-    /// Coordinator override of the failed-first guard (ER-10): dispatch a full train run although the last full run is red and no
-    /// failed-only round is green on the head. The reason is logged.
+    /// Override of the failed-first guard (ER-10, on any branch since user decision 759): dispatch a full run although the branch's last
+    /// full run is red and no failed-only round is green on the head. The reason is logged.
     #[arg(long, value_name = "REASON")]
     full_anyway: Option<String>,
     /// Coordinator override of the green-main guard: dispatch a train although main's nightly or push run is red in the foundation

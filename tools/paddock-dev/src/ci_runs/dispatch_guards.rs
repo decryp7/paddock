@@ -1,8 +1,9 @@
 // ci-runs-reader: ci dispatch's guards read a train's full runs and failed-only rounds, and main's newest nightly and push run
 //! The guards `./dev ci dispatch` runs before a train dispatch (user, 2026-11-24).
 //!
-//! - **failed-first** (ER-10): on a `train/*` ref, a full dispatch of a workflow that takes `since_run` is refused while the train's
-//!   last full run of that workflow is red and no failed-only round is green on the branch's current head. The refusal prints the
+//! - **failed-first** (ER-10): on any branch (user decision 759; only `train/*` refs before trains ended, decision 709), a full dispatch
+//!   of a workflow that takes `since_run` is refused while the branch's last full run of that workflow is red and no failed-only round
+//!   is green on the branch's current head. The refusal prints the
 //!   exact failed-only command (`--input since_run=<the newest red run>`). The coordinator's override is `--full-anyway "<reason>"`,
 //!   which is logged.
 //! - **green-main**: a train dispatch (a failed-only round of a train already in CI excepted) reads the newest finished nightly on main
@@ -338,9 +339,32 @@ pub struct Stopped {
     pub message: String,
 }
 
-/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue: nothing for a ref that is not a train's;
-/// failed-first for a full run of a workflow that takes `since_run`; green-main for every train dispatch but a failed-only round. Each
-/// is decided by its mode in [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
+/// Which guards a dispatch meets ([`applies`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Applies {
+    /// failed-first: a full run of a workflow that takes `since_run`, on any branch (user decision 759).
+    pub failed_first: bool,
+    /// green-main: a train dispatch but a failed-only round.
+    pub green_main: bool,
+    /// train-audits: a train's full run.
+    pub audits: bool,
+}
+
+/// The guards a dispatch of `kind` on `git_ref` meets. failed-first covers every branch since trains are gone (user decisions 709 and
+/// 759: after a red full run, the next full run on that branch waits for a green failed-only round, `--full-anyway "<reason>"` the
+/// logged override); green-main and the train audits stay a train's.
+pub fn applies(git_ref: &str, kind: RunKind, takes_since: bool) -> Applies {
+    let train = is_train(git_ref);
+    Applies {
+        failed_first: kind == RunKind::Full && takes_since,
+        green_main: train && !matches!(kind, RunKind::Since(_)),
+        audits: train && kind == RunKind::Full,
+    }
+}
+
+/// The guards of one dispatch, the one entry point of `ci dispatch` and the landing queue, as [`applies`] picks them: failed-first for a
+/// full run of a workflow that takes `since_run` on any branch; green-main and the audits for a train. Each is decided by its mode in
+/// [`DISPATCH_GUARDS`] under `root` and its override. The JSON rows of the guards that let it go, or the stop.
 #[allow(clippy::too_many_arguments)]
 pub fn check_train(
     http: &mut dyn Http,
@@ -352,12 +376,13 @@ pub fn check_train(
     now_ms: f64,
     log: &mut dyn std::io::Write,
 ) -> Result<Vec<serde_json::Value>, Stopped> {
-    if !is_train(&req.git_ref) {
+    let kind = RunKind::of(&req.inputs);
+    let applies = applies(&req.git_ref, kind, takes_since_run(&req.workflow, read));
+    if !(applies.failed_first || applies.green_main || applies.audits) {
         return Ok(Vec::new());
     }
     let register = std::fs::read_to_string(root.join(DISPATCH_GUARDS)).map_err(|e| e.to_string());
     let mode = |g: Guard| mode_of(register.as_deref().map_err(String::as_str), g);
-    let kind = RunKind::of(&req.inputs);
     let branch = req.git_ref.strip_prefix("refs/heads/").unwrap_or(&req.git_ref).to_string();
     let Target { server, repo, token } = *target;
     let mut rows = Vec::new();
@@ -368,7 +393,7 @@ pub fn check_train(
         }
         Decision::Stop { not_measured, message } => Err(Stopped { not_measured, message }),
     };
-    if kind == RunKind::Full && takes_since_run(&req.workflow, read) {
+    if applies.failed_first {
         let mut client = Client::new(http, server, repo, token);
         let finding = match client.branch_head(&branch) {
             Ok(Some(head)) => match read_train(&mut client, &req.workflow, &branch) {
@@ -398,7 +423,7 @@ pub fn check_train(
             log,
         ))?;
     }
-    if !matches!(kind, RunKind::Since(_)) {
+    if applies.green_main {
         let apps = apps_in(root);
         let main = {
             let mut client = Client::new(http, server, repo, token);
@@ -431,7 +456,7 @@ pub fn check_train(
     }
     // Last: the audits take minutes, so they run only once the guards that read the API let the dispatch go, and only before a full
     // run of the train (its first dispatch and its landing run): a failed-only round reruns what failed, a member run is narrowed.
-    if kind == RunKind::Full {
+    if applies.audits {
         let head = Client::new(http, server, repo, token).branch_head(&branch);
         let finding = match head {
             Ok(Some(h)) => train_audits(checkout(root), &h, &branch, &mut || {
