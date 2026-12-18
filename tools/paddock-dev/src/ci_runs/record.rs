@@ -105,11 +105,13 @@ fn identity(key: &str, value: &str, runners: &mut BTreeMap<String, usize>) -> Op
     })
 }
 
-/// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), scrubbed as the
+/// The lines of a job log that the nextest reader needs (`Job:` key, `Starting`, a test's end, `Summary`, errors, the line before a runner exit line), and the
+/// stress reader of `ci run-test` ([`super::run_test::read_stress`]: a test's pass in a stress iteration, `PASS [..] [i/N]`, and a panic with its
+/// message, the next line that is not empty), scrubbed as the
 /// API answers are: the server and owner names ([`rename`]), runner and disk names, and the user folder of a home path.
 pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
     let keep = regex::Regex::new(
-        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
+        r"^\s*(Job: |plan (scope|verdict): |Starting \d+ tests?|(FAIL|TIMEOUT|TMT|SIG\w*|FLAKY|FLKY\S*|TRY \d+ (FAIL|TIMEOUT|PASS|SIG\w*))\b|(PASS|LEAK)\s+\[[^\]]*\]\s+\[\d+/\d+\]|.*\bpanicked at |Summary \[|.*tests? (were |was )?not run|Cancelling due to|##\[error\]|::error::|error\[E\d+\]: |(Success|Failure|Skipped|Cancelled) - |Cleaning up container for job|Job (succeeded|failed))",
     );
     let Ok(keep) = keep else { return String::new() };
     // (pattern, replacement), in order. Runner work folders name the runner and the disk: `/Volumes/<disk>/gitea-runners/<runner>`;
@@ -144,7 +146,14 @@ pub fn trim_log(log: &str, real_host: &str, real_owner: &str) -> String {
         let before_exit = lines
             .get(i + 1)
             .is_some_and(|n| plain(n).starts_with("##[error]Process completed with exit code "));
-        if before_exit || keep.is_match(&plain(l)) || crate::ci_runs::logfind::reads(&plain(l)) {
+        // A panic's message is the next line that is not empty after its `panicked at` line (ci run-test's first error of a failure).
+        let after_panic = lines[..i]
+            .iter()
+            .rev()
+            .find(|p| !plain(p).trim().is_empty())
+            .is_some_and(|p| plain(p).contains("panicked at "))
+            && !plain(l).trim().is_empty();
+        if before_exit || after_panic || keep.is_match(&plain(l)) || crate::ci_runs::logfind::reads(&plain(l)) {
             let mut l = rename(l, real_host, real_owner);
             for (re, with) in &rules {
                 l = re.replace_all(&l, *with).into_owned();

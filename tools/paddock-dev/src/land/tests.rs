@@ -1,0 +1,613 @@
+//! Each decision of `./dev land` from fakes (user decision 758): main moved or not, a verdict reused or not, rule 54's gates decided up
+//! front, a red that stops, an infrastructure fault rerun once, the queue's order, and the refusals.
+
+use super::events::Events;
+use super::*;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+const MAIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const MAIN2: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const MERGED: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// A scripted world. Each list is answered in order and its last answer repeats; `calls` records every step with its arguments.
+struct Fake {
+    mains: VecDeque<String>,
+    heads: VecDeque<String>,
+    /// The (head, main) pairs where the head holds main.
+    holds: Vec<(String, String)>,
+    merge: Result<String, String>,
+    merge_check: Result<(), String>,
+    push_check: Result<(), String>,
+    ci: VecDeque<CiState>,
+    faults: VecDeque<Faults>,
+    dispatch: Result<u64, String>,
+    /// The red run a failed-only round would rerun (decision 759), when one is due.
+    round_due: Option<u64>,
+    /// Whether each failed-only round ended green.
+    round_green: VecDeque<bool>,
+    gates: Gates,
+    rule54: Rule54,
+    held: Held,
+    remote: Option<String>,
+    pushed: Option<String>,
+    calls: Vec<String>,
+}
+
+impl Default for Fake {
+    fn default() -> Fake {
+        Fake {
+            mains: VecDeque::from([MAIN.to_string()]),
+            heads: VecDeque::from([HEAD.to_string()]),
+            holds: vec![
+                (HEAD.into(), MAIN.into()),
+                (MERGED.into(), MAIN.into()),
+                (MERGED.into(), MAIN2.into()),
+            ],
+            merge: Ok(MERGED.into()),
+            merge_check: Ok(()),
+            push_check: Ok(()),
+            ci: VecDeque::from([CiState::Green { run: 7 }]),
+            faults: VecDeque::new(),
+            dispatch: Ok(9),
+            round_due: None,
+            round_green: VecDeque::from([true]),
+            gates: Gates::On,
+            rule54: Rule54::Held("shell-demo: green".into()),
+            held: Held::Landable,
+            remote: None,
+            pushed: None,
+            calls: Vec::new(),
+        }
+    }
+}
+
+fn next<T: Clone>(q: &mut VecDeque<T>) -> T {
+    if q.len() > 1 {
+        q.pop_front().unwrap()
+    } else {
+        q.front().cloned().unwrap()
+    }
+}
+
+impl Ports for Fake {
+    fn fetch(&mut self) -> Result<String, String> {
+        self.calls.push("fetch".into());
+        Ok(next(&mut self.mains))
+    }
+    fn head(&mut self, branch: &str) -> Result<String, String> {
+        self.calls.push(format!("head {branch}"));
+        Ok(next(&mut self.heads))
+    }
+    fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
+        Ok(self.holds.iter().any(|(h, m)| h == head && m == main))
+    }
+    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
+        self.calls.push(format!("prepare {branch} {}", &head[..1]));
+        Ok(())
+    }
+    fn merge_main(&mut self, _: &str, main: &str) -> Result<String, String> {
+        self.calls.push(format!("merge {}", &main[..1]));
+        self.merge.clone()
+    }
+    fn merge_check(&mut self, _: &str) -> Result<(), String> {
+        self.calls.push("merge-check".into());
+        self.merge_check.clone()
+    }
+    fn push_check(&mut self, _: &str) -> Result<(), String> {
+        self.calls.push("push-check".into());
+        self.push_check.clone()
+    }
+    fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String> {
+        self.calls.push(format!("push-branch {branch} {}", &head[..1]));
+        Ok(())
+    }
+    fn ci_state(&mut self, _: &str) -> CiState {
+        self.calls.push("verdict".into());
+        next(&mut self.ci)
+    }
+    fn dispatch(&mut self, branch: &str, _: &str) -> Result<u64, String> {
+        self.calls.push(format!("dispatch {branch}"));
+        self.dispatch.clone()
+    }
+    fn wait(&mut self, run: u64) -> Result<(), String> {
+        self.calls.push(format!("wait {run}"));
+        Ok(())
+    }
+    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<u64>, String> {
+        self.calls.push(format!("failed-first {branch}"));
+        Ok(self.round_due)
+    }
+    fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, String> {
+        self.calls.push(format!("round {branch} since {since}"));
+        Ok(11)
+    }
+    fn run_green(&mut self, run: u64) -> Result<bool, String> {
+        self.calls.push(format!("green? {run}"));
+        Ok(next(&mut self.round_green))
+    }
+    fn faults(&mut self, run: u64) -> Faults {
+        self.calls.push(format!("faults {run}"));
+        next(&mut self.faults)
+    }
+    fn rerun(&mut self, run: u64) -> Result<(), String> {
+        self.calls.push(format!("rerun {run}"));
+        Ok(())
+    }
+    fn rule54_gates(&mut self, _: &str, _: &str, run: u64) -> Result<Gates, String> {
+        self.calls.push(format!("gates {run}"));
+        Ok(self.gates)
+    }
+    fn rule54(&mut self, _: &str, _: &str, gates: Gates) -> Rule54 {
+        self.calls.push(format!("rule54 {gates:?}"));
+        self.rule54.clone()
+    }
+    fn landing_held(&mut self, head: &str) -> Held {
+        self.calls.push(format!("landing-held {}", &head[..1]));
+        self.held.clone()
+    }
+    fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
+        self.calls.push(format!("push-main {}", &head[..1]));
+        self.pushed = Some(head.to_string());
+        Ok(())
+    }
+    fn remote_main(&mut self) -> Result<String, String> {
+        self.calls.push("ls-remote".into());
+        Ok(self.remote.clone().or_else(|| self.pushed.clone()).unwrap_or_else(|| MAIN.into()))
+    }
+    fn fix_items(&mut self, _: &str, run: u64) -> Result<String, String> {
+        self.calls.push(format!("fix-items {run}"));
+        Ok(format!("run {run} is plain green: no fix items"))
+    }
+    fn clean(&mut self, branch: &str) -> Result<String, String> {
+        self.calls.push(format!("clean {branch}"));
+        Ok("dropped 1".into())
+    }
+    fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
+        Ok(vec![format!("refs/heads/{branch}")])
+    }
+}
+
+/// An event writer with a clock that moves one second a call, and its console lines.
+fn events() -> (Events, Rc<RefCell<Vec<String>>>) {
+    let t = Rc::new(RefCell::new(1_797_000_000_000_000u64));
+    let console = Rc::new(RefCell::new(Vec::new()));
+    let c = console.clone();
+    let ev = Events::new(
+        "land-test".into(),
+        Box::new(move || {
+            let mut v = t.borrow_mut();
+            *v += 1_000_000;
+            *v
+        }),
+        None,
+        Box::new(move |l: &str| c.borrow_mut().push(l.to_string())),
+    );
+    (ev, console)
+}
+
+fn land(f: &mut Fake) -> Ended {
+    let (mut ev, _) = events();
+    land_one(f, &mut ev, "fix/x")
+}
+
+fn has(f: &Fake, call: &str) -> bool {
+    f.calls.iter().any(|c| c == call)
+}
+
+fn stopped_at(e: &Ended) -> Option<(Step, StopKind)> {
+    match e {
+        Ended::Stopped { step, kind, .. } => Some((*step, *kind)),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_new_run() {
+    let mut f = Fake::default();
+    let e = land(&mut f);
+    assert!(
+        matches!(&e, Ended::Landed { run: 7, merged: false, sha, .. } if sha == HEAD),
+        "{e:?}"
+    );
+    assert_eq!(
+        f.calls,
+        [
+            "fetch",
+            "head fix/x",
+            "prepare fix/x b",
+            "verdict",
+            "gates 7",
+            "rule54 On",
+            "landing-held b",
+            "fetch",
+            "push-main b",
+            "ls-remote",
+            "fix-items 7",
+            "clean fix/x"
+        ]
+    );
+}
+
+#[test]
+fn a_branch_that_lacks_main_is_merged_checked_with_mains_tool_pushed_and_given_one_full_run() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(
+        matches!(&e, Ended::Landed { run: 9, merged: true, sha, .. } if sha == MERGED),
+        "{e:?}"
+    );
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(pos("merge c") < pos("merge-check") && pos("merge-check") < pos("push-check"));
+    assert!(pos("push-check") < pos("push-branch fix/x d") && pos("push-branch fix/x d") < pos("dispatch fix/x"));
+    assert!(pos("dispatch fix/x") < pos("wait 9") && pos("wait 9") < pos("gates 9"));
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1, "one full run");
+}
+
+#[test]
+fn a_branch_already_in_main_is_reported_and_the_queue_goes_on_without_touching_it() {
+    // Main moved to (or past) the branch's head: it landed earlier.
+    let mut f = Fake {
+        heads: VecDeque::from([MAIN.to_string(), HEAD.to_string()]),
+        ..Fake::default()
+    };
+    f.holds.push((MAIN.into(), MAIN.into()));
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["old".to_string(), "new".to_string()], false);
+    assert!(
+        matches!(&out[0], Ended::AlreadyLanded { branch, sha } if branch == "old" && sha == MAIN),
+        "{out:?}"
+    );
+    assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "new"), "{out:?}");
+    assert!(!has(&f, "prepare old a"), "nothing is made for a landed branch: {:?}", f.calls);
+}
+
+#[test]
+fn a_run_of_the_head_still_going_is_waited_on_never_dispatched_again() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Running { run: 5 }, CiState::Green { run: 5 }]),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 5, .. }));
+    assert!(has(&f, "wait 5") && !f.calls.iter().any(|c| c.starts_with("dispatch")));
+}
+
+#[test]
+fn a_real_red_stops_with_its_job_error_and_link_and_touches_nothing_more() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::Red {
+            run: 7,
+            reason: "red".into(),
+        }]),
+        faults: VecDeque::from([Faults::Real {
+            job: "crate (ubuntu-latest)".into(),
+            error: "test x failed".into(),
+            url: "https://gitea.invalid/r/7/jobs/1".into(),
+        }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Verdict, StopKind::Red)), "{e:?}");
+    let Ended::Stopped { why, .. } = &e else { unreachable!() };
+    assert!(
+        why.contains("crate (ubuntu-latest)") && why.contains("test x failed") && why.contains("/jobs/1"),
+        "{why}"
+    );
+    for never in ["rerun 7", "gates 7", "landing-held b", "push-main b"] {
+        assert!(!has(&f, never), "{never} after a red: {:?}", f.calls);
+    }
+}
+
+#[test]
+fn an_infrastructure_fault_is_rerun_once_and_a_second_one_stops() {
+    let red = || CiState::Red {
+        run: 7,
+        reason: "red".into(),
+    };
+    let infra = || Faults::Infra(vec!["the artifact upload timed out".into()]);
+    let mut f = Fake {
+        ci: VecDeque::from([red(), CiState::Green { run: 7 }]),
+        faults: VecDeque::from([infra()]),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 7, .. }));
+    assert!(has(&f, "rerun 7") && has(&f, "wait 7"));
+    // Red on infrastructure again after the one rerun: stop, no second rerun.
+    let mut f = Fake {
+        ci: VecDeque::from([red()]),
+        faults: VecDeque::from([infra()]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Rerun, StopKind::Red)), "{e:?}");
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("rerun")).count(), 1);
+    assert!(!has(&f, "push-main b"));
+}
+
+#[test]
+fn rule_54_runs_once_with_the_gates_decided_before_it_from_the_counting_run() {
+    for gates in [Gates::On, Gates::Off] {
+        let mut f = Fake { gates, ..Fake::default() };
+        assert!(matches!(land(&mut f), Ended::Landed { .. }));
+        assert_eq!(f.calls.iter().filter(|c| c.starts_with("rule54")).count(), 1, "{:?}", f.calls);
+        assert!(
+            has(&f, &format!("rule54 {gates:?}")),
+            "the decided gates are the ones run: {:?}",
+            f.calls
+        );
+        let (g, r) = (
+            f.calls.iter().position(|c| c == "gates 7").unwrap(),
+            f.calls.iter().position(|c| c.starts_with("rule54")).unwrap(),
+        );
+        assert!(g < r, "decided up front");
+    }
+    for (rule54, kind) in [
+        (Rule54::Red("pitcrew: red".into()), StopKind::Red),
+        (Rule54::NotMeasured("no run".into()), StopKind::NotMeasured),
+    ] {
+        let mut f = Fake { rule54, ..Fake::default() };
+        assert_eq!(stopped_at(&land(&mut f)), Some((Step::Rule54, kind)));
+        assert!(!has(&f, "landing-held b") && !has(&f, "push-main b"));
+    }
+}
+
+#[test]
+fn nothing_lands_unless_landing_held_says_so_and_ls_remote_confirms_it() {
+    for (held, kind) in [
+        (Held::Refused("ci red".into()), StopKind::Refused),
+        (Held::NotHeld("no record".into()), StopKind::NotMeasured),
+    ] {
+        let mut f = Fake { held, ..Fake::default() };
+        assert_eq!(stopped_at(&land(&mut f)), Some((Step::LandingHeld, kind)));
+        assert!(!f.calls.iter().any(|c| c.starts_with("push-main")), "{:?}", f.calls);
+    }
+    let mut f = Fake {
+        remote: Some(MAIN.into()),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Confirm, StopKind::NotMeasured)), "{e:?}");
+    assert!(
+        !has(&f, "fix-items 7") && !has(&f, "clean fix/x"),
+        "no after-landing step on an unconfirmed main"
+    );
+}
+
+#[test]
+fn a_conflict_a_merge_finding_or_a_red_push_check_stops_before_anything_is_pushed() {
+    let lacks = || Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ..Fake::default()
+    };
+    let cases: [(Fake, Step); 3] = [
+        (
+            Fake {
+                merge: Err("conflict: a.rs".into()),
+                ..lacks()
+            },
+            Step::MergeMain,
+        ),
+        (
+            Fake {
+                merge_check: Err("Hunks dropped".into()),
+                ..lacks()
+            },
+            Step::MergeCheck,
+        ),
+        (
+            Fake {
+                push_check: Err("clippy red".into()),
+                ..lacks()
+            },
+            Step::PushCheck,
+        ),
+    ];
+    for (mut f, step) in cases {
+        assert_eq!(stopped_at(&land(&mut f)), Some((step, StopKind::Red)));
+        assert!(
+            !f.calls.iter().any(|c| c.starts_with("push-") && c != "push-check"),
+            "{:?}",
+            f.calls
+        );
+        assert!(!f.calls.iter().any(|c| c.starts_with("dispatch")));
+    }
+}
+
+#[test]
+fn a_main_that_moved_while_the_branch_was_tested_is_merged_and_tested_again() {
+    // Main is MAIN when the round starts and MAIN2 right before the push: the head lacks it, so a second round merges MAIN2.
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN.to_string(), MAIN2.to_string()]),
+        ci: VecDeque::from([
+            CiState::Green { run: 7 },
+            CiState::NoRun("new head".into()),
+            CiState::Green { run: 9 },
+        ]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(
+        matches!(&e, Ended::Landed { run: 9, merged: true, sha, .. } if sha == MERGED),
+        "{e:?}"
+    );
+    assert!(has(&f, "merge c") && has(&f, "dispatch fix/x"));
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("push-main")).count(), 1);
+}
+
+#[test]
+fn a_dispatched_run_the_reader_still_cannot_find_is_not_measured_and_never_dispatched_twice() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("none".into())]),
+        ..Fake::default()
+    };
+    assert_eq!(stopped_at(&land(&mut f)), Some((Step::Verdict, StopKind::NotMeasured)));
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1);
+}
+
+#[test]
+fn a_queue_lands_in_the_given_order_and_stops_at_the_first_branch_that_does_not_land() {
+    struct Named(Fake);
+    let mut f = Named(Fake::default());
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f.0, &mut ev, &["a".to_string(), "b".to_string()], false);
+    let landed: Vec<&str> = out
+        .iter()
+        .filter_map(|e| match e {
+            Ended::Landed { branch, .. } => Some(branch.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(landed, ["a", "b"]);
+    let heads: Vec<&String> = f.0.calls.iter().filter(|c| c.starts_with("head")).collect();
+    assert_eq!(heads, ["head a", "head b"], "in order, each from a fresh fetch");
+    // A red first branch: the second is not touched.
+    let mut f = Fake {
+        held: Held::Refused("red".into()),
+        ..Fake::default()
+    };
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert_eq!(out.len(), 1);
+    assert!(!has(&f, "head b"), "{:?}", f.calls);
+}
+
+#[test]
+fn a_dry_run_reads_only_and_says_the_plan() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string()], true);
+    let Ended::Planned { lines, .. } = &out[0] else { panic!("{out:?}") };
+    assert!(lines.iter().any(|l| l.contains("lacks main")), "{lines:?}");
+    for write in [
+        "prepare",
+        "merge",
+        "push",
+        "dispatch",
+        "rerun",
+        "rule54",
+        "clean",
+        "fix-items",
+        "wait",
+    ] {
+        assert!(!f.calls.iter().any(|c| c.starts_with(write)), "{write} in a dry run: {:?}", f.calls);
+    }
+}
+
+#[test]
+fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let (mut ev, console) = events();
+    land_one(&mut f, &mut ev, "fix/x");
+    let parsed: Vec<serde_json::Value> = ev.lines().iter().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let starts: Vec<&str> = parsed
+        .iter()
+        .filter(|v| v["Event"] == "start")
+        .map(|v| v["EventId"].as_str().unwrap())
+        .collect();
+    let ends: Vec<&str> = parsed
+        .iter()
+        .filter(|v| v["Event"] == "end")
+        .map(|v| v["EventId"].as_str().unwrap())
+        .collect();
+    assert!(starts.len() >= 12, "{starts:?}");
+    assert_eq!(starts, ends, "each start ends, in order, with the same id");
+    assert!(parsed.iter().all(|v| v["@t"].as_str().is_some_and(|t| t.ends_with('Z'))), "UTC");
+    assert!(parsed.iter().all(|v| v["SessionId"] == "land-test"), "one correlation id");
+    let ended_with_outcome = parsed
+        .iter()
+        .filter(|v| v["Event"] == "end")
+        .all(|v| v["Outcome"].is_string() && v["DurationMs"].is_u64());
+    assert!(ended_with_outcome);
+    assert!(
+        console.borrow().iter().any(|l| l.contains("dispatch start")),
+        "{:?}",
+        console.borrow()
+    );
+    // A stopped step still ends, as failed.
+    let mut f = Fake {
+        held: Held::Refused("red".into()),
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    land_one(&mut f, &mut ev, "fix/x");
+    let last_end: serde_json::Value = ev
+        .lines()
+        .iter()
+        .rev()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["Event"] == "end")
+        .unwrap();
+    assert_eq!(
+        (last_end["Step"].as_str(), last_end["Outcome"].as_str()),
+        (Some("landing-held"), Some("failed"))
+    );
+}
+
+/// User decision 759: after a red landing run, the fixed head gets a failed-only round first (`since_run` = the red run), and only when
+/// that round is green the full run that counts (ER-8: the full green run on the exact commit stays required).
+#[test]
+fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(7),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(pos("round fix/x since 7") < pos("wait 11") && pos("wait 11") < pos("green? 11"));
+    assert!(
+        pos("green? 11") < pos("dispatch fix/x"),
+        "the full run only after the round is green"
+    );
+    // A red round stops: no full run, nothing pushed.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("new head".into())]),
+        round_due: Some(7),
+        round_green: VecDeque::from([false]),
+        faults: VecDeque::from([Faults::Real {
+            job: "crate (ubuntu-latest)".into(),
+            error: "still failing".into(),
+            url: "u".into(),
+        }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Round, StopKind::Red)), "{e:?}");
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("dispatch")) && !has(&f, "push-main b"),
+        "{:?}",
+        f.calls
+    );
+    // Positive control: with no red run before it, the full run goes at once, with no round.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("first run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
+    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
+}

@@ -578,3 +578,63 @@ fn a_clean_revert_of_a_member_merge_is_told_from_a_revert_with_more_in_it() {
     // Every commit since the red run must be a clean revert: a fix beside one is not.
     assert_eq!(clean_reverts(root, &merge, &dirty).unwrap(), None);
 }
+
+/// User decision 759 (trains are gone, decision 709): after a red full run on ANY branch, the next full run waits for a green failed-only
+/// round. The failed-first guard applies to every branch's full dispatch of a workflow that takes `since_run`; green-main and the train
+/// audits stay a train's.
+#[test]
+fn the_failed_first_guard_covers_every_branch_and_the_train_guards_stay_on_trains() {
+    let full: Vec<(String, String)> = Vec::new();
+    let round = vec![("since_run".to_string(), "10800".to_string())];
+    let member = vec![("base".to_string(), HEAD.to_string())];
+    for git_ref in ["fix/x", "ci/one-command-land", "refs/heads/fix/x"] {
+        let a = applies(git_ref, RunKind::of(&full), true);
+        assert!(a.failed_first && !a.green_main && !a.audits, "{git_ref}: {a:?}");
+    }
+    let t = applies("train/2026-12-18-a", RunKind::of(&full), true);
+    assert!(t.failed_first && t.green_main && t.audits, "{t:?}");
+    // Positive controls: a failed-only round, a member run and a workflow without `since_run` have no failed-first guard.
+    assert!(!applies("fix/x", RunKind::of(&round), true).failed_first);
+    assert!(!applies("fix/x", RunKind::of(&member), true).failed_first);
+    assert!(!applies("fix/x", RunKind::of(&full), false).failed_first);
+    assert!(
+        !applies("train/a", RunKind::of(&round), true).green_main,
+        "a train's failed-only round skips green-main"
+    );
+}
+
+/// User decision 759 (3): a builder's trial after a red trial is the failed-only round of that red run first (`since_run`); once a round
+/// after it is green, the next trial is the whole trial again. Runs are newest first, as `read_train` gives them.
+#[test]
+fn a_trial_after_a_red_trial_is_its_failed_only_round_until_a_round_is_green() {
+    let member = || Some(RunKind::Member);
+    // The last trial is red and nothing came after it: the next dispatch is its round.
+    assert_eq!(trial_round(&[run(20, member(), HEAD, "failure")]), Some(20));
+    // A red round after it: the next round reruns the newest red one.
+    assert_eq!(
+        trial_round(&[
+            run(22, Some(RunKind::Since(20)), HEAD, "failure"),
+            run(20, member(), OLD, "failure")
+        ]),
+        Some(22)
+    );
+    // A green round after it: the whole trial follows.
+    assert_eq!(
+        trial_round(&[
+            run(23, Some(RunKind::Since(20)), HEAD, "success"),
+            run(20, member(), OLD, "failure")
+        ]),
+        None
+    );
+    // A green last trial, a cancelled one, none at all: the whole trial.
+    assert_eq!(trial_round(&[run(20, member(), HEAD, "success")]), None);
+    assert_eq!(
+        trial_round(&[run(21, member(), HEAD, "cancelled"), run(20, member(), HEAD, "success")]),
+        None
+    );
+    assert_eq!(trial_round(&[]), None);
+    // A round still running proves nothing yet: the next dispatch is a round again (wait for the running one before dispatching).
+    let mut going = run(22, Some(RunKind::Since(20)), HEAD, "");
+    going.finished = false;
+    assert_eq!(trial_round(&[going, run(20, member(), OLD, "failure")]), Some(20));
+}
