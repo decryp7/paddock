@@ -4,6 +4,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### Time limits are hang detectors only (user decisions 693, 699, 707; runs 10407, 10759, 10762)
+- Every test of every workspace has one guard, the same for all: nextest reports it SLOW at 60 s and stops it at 15 minutes
+  (`[profile.default]`, inherited by every profile). The ci profiles' 300 s, the per-test and per-class overrides (build, graph, tree, the real
+  browsers, the DuckDB suites, the Dyno agent's start, the deep model run) are gone; C114 refuses a number of a test's or profile's own.
+- `paddock_proc::tree_progress`: the CPU time and the bytes read and written of a whole process tree (Linux `rchar + wchar`, macOS
+  `proc_pid_rusage` disk bytes, Windows `GetProcessIoCounters`). The one hang detector, `HangWatch`, moved from paddock-throttle to
+  `paddock_proc::hang` and reads it: output, CPU or I/O is progress, memory is not; with `spinning`, CPU alone for the limit is a spin.
+  `throttle --stall` uses it.
+- `paddock_proc::run_bounded` takes `Limits::hang_guarded()` for an outside program: no wall clock, ended after 5 minutes with nothing moving
+  in its tree or 15 minutes of CPU with no output and no I/O. The release-isolation probes (`npm config get`, git) use it: their 10 s and 60 s
+  clocks failed healthy probes on a busy Windows runner (4.8, 19.4 and 52.6 s).
+
 ### The job's test reports are read again (user decisions 398, 634, 677, 688; run 10753)
 - Every job makes its start marker `$RUNNER_TEMP/.job-start` in `ci build-jobs` (and its shell twin), and `ci test-results write` reads it through
   `--since-job-start`: nextest's JUnit and vitest's JSON of a job were thrown away on every OS because only `job-tmpdir` made a marker. A job whose
