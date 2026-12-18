@@ -154,6 +154,7 @@ modules = [
 name = "gates"
 uses = ["ci"]
 modules = [
+    "land",
     "mutants_gate",
     "pre_push",
 ]

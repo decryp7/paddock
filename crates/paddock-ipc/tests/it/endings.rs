@@ -56,7 +56,7 @@ fn the_reference_ends_an_unread_close_right_when_the_endpoint_reacts_before_the_
         Scenario::OwnerCloseWhilePeerNotReading,
         &|log, before| {
             assert!(
-                log.wait_for_len(before + 1, std::time::Duration::from_secs(30)),
+                log.wait_for_len(before + 1, paddock_testkit::HANG_GUARD),
                 "the endpoint never decided about the reason"
             );
         },
@@ -271,7 +271,7 @@ pub mod link {
     use std::sync::Arc;
     use std::time::Duration;
 
-    const GUARD: Duration = Duration::from_secs(30);
+    use paddock_testkit::HANG_GUARD;
 
     fn echo() -> Arc<dyn Handler> {
         Arc::new(|_: &CallCtx, body: &[u8]| -> Result<Vec<u8>, RemoteError> { Ok(body.to_vec()) })
@@ -360,15 +360,15 @@ pub mod link {
         )
         .map_err(|_| "encode")?;
         rig.gate.arm(0);
-        let mut c = paddock_ipc::endpoint::Stream::connect(&rig.target.endpoint, GUARD)
+        let mut c = paddock_ipc::endpoint::Stream::connect(&rig.target.endpoint, HANG_GUARD)
             .map_err(|_| "connect")?;
         let evidence = match client {
             BusyClient::WritesItsHello => {
                 std::io::Write::write_all(&mut c, &first).map_err(|_| "write")?;
-                rig.gate.evidence(GUARD)
+                rig.gate.evidence(HANG_GUARD)
             }
             BusyClient::WritesAfterTheGate => {
-                let evidence = rig.gate.evidence(GUARD);
+                let evidence = rig.gate.evidence(HANG_GUARD);
                 // The server may have refused and closed by now: a failed write is what this client saw, not the rig's.
                 drop(std::io::Write::write_all(&mut c, &first));
                 evidence
@@ -401,9 +401,10 @@ pub mod link {
             Scenario::Busy => busy(BusyClient::WritesItsHello, READ_GUARD),
             Scenario::SilentClient => {
                 let rig = rig(64);
-                let mut c = paddock_ipc::endpoint::Stream::connect(&rig.target.endpoint, GUARD)
-                    .map_err(|_| "connect")?;
-                if !rig.clock.wait_for_pending(1, GUARD) {
+                let mut c =
+                    paddock_ipc::endpoint::Stream::connect(&rig.target.endpoint, HANG_GUARD)
+                        .map_err(|_| "connect")?;
+                if !rig.clock.wait_for_pending(1, HANG_GUARD) {
                     return Err("the handshake never started its limit");
                 }
                 rig.clock.advance(Duration::from_secs(10));

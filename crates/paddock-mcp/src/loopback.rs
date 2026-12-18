@@ -1389,21 +1389,21 @@ mod tests {
 
     use crate::test_log::{LOGGED, install as capture_logs, wait_for_line};
 
-    /// The hang guard of a wait for something that must come (a log line, a stop): never a pause.
-    const GUARD: Duration = Duration::from_secs(20);
-
     /// Waits for the line about connection `id` that holds `text`.
     fn wait_logged(id: u64, text: &str) -> String {
         let prefix = format!("paddock_mcp: connection a{id} ");
-        wait_for_line(|l| l.starts_with(&prefix) && l.contains(text), GUARD)
-            .unwrap_or_else(|| panic!("no line for connection a{id} with {text:?}"))
+        wait_for_line(
+            |l| l.starts_with(&prefix) && l.contains(text),
+            paddock_testkit::HANG_GUARD,
+        )
+        .unwrap_or_else(|| panic!("no line for connection a{id} with {text:?}"))
     }
 
     /// The id the listener gave the connection whose client end is `client`, from its "accepted" or "refused" line (logged
     /// before the client can read anything).
     fn id_by_port(client: &TcpStream) -> u64 {
         let needle = format!(" from port {} ", client.local_addr().unwrap().port());
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).unwrap();
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD).unwrap();
         line["paddock_mcp: connection a".len()..]
             .split(' ')
             .next()
@@ -1414,7 +1414,8 @@ mod tests {
 
     /// A key-refused or busy client's view: everything until the end, which must be one whole refusal line with `code`.
     fn read_refusal_then_end(s: &mut TcpStream, code: &str) {
-        s.set_read_timeout(Some(GUARD)).unwrap();
+        s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
         let mut received = Vec::new();
         let end = s.read_to_end(&mut received);
         let text = String::from_utf8_lossy(&received);
@@ -1454,7 +1455,8 @@ mod tests {
         let gone = io::Error::from(io::ErrorKind::InvalidInput);
         drain_unread(refusing, Err(Setup::Gone(gone)), &Bounds::serving());
         let needle = format!("connection ended id=a{id} ");
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).expect("an end line");
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD)
+            .expect("an end line");
         assert!(
             line.contains("code=busy") && line.contains("reason=sent"),
             "{line}"
@@ -1466,7 +1468,8 @@ mod tests {
         let none = io::Error::from(io::ErrorKind::OutOfMemory);
         drain_unread(refusing, Err(Setup::Failed(none)), &Bounds::serving());
         let needle = format!("connection ended id=a{id} ");
-        let line = wait_for_line(|l| l.contains(&needle), GUARD).expect("an end line");
+        let line = wait_for_line(|l| l.contains(&needle), paddock_testkit::HANG_GUARD)
+            .expect("an end line");
         assert!(line.contains("drain=failed"), "{line}");
     }
 
@@ -1479,9 +1482,11 @@ mod tests {
         reset_on_close(&client);
         drop(client);
         let stop = Arc::new(AtomicBool::new(false));
-        paddock_testkit::wait_until_within("the reset to reach the socket", GUARD, || {
-            matches!(read_half(&server_end, stop.clone()), Err(Setup::Gone(_)))
-        });
+        paddock_testkit::wait_until_within(
+            "the reset to reach the socket",
+            paddock_testkit::HANG_GUARD,
+            || matches!(read_half(&server_end, stop.clone()), Err(Setup::Gone(_))),
+        );
     }
 
     /// A listener whose one place is held by a paired client, so the next client is refused `busy`.
@@ -1840,7 +1845,8 @@ mod tests {
         assert!(first.contains("\"code\":\"busy\""), "{first}");
         for attempt in 0..20 {
             let mut s = TcpStream::connect(serving.addr()).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+                .unwrap();
             s.write_all(hello.as_bytes()).unwrap();
             let mut reader = BufReader::new(s);
             let mut line = String::new();
@@ -1980,12 +1986,16 @@ mod tests {
         )
         .unwrap();
         serving.stop.store(true, Ordering::SeqCst);
-        paddock_testkit::wait_until_within("the accept thread to end by itself", GUARD, || {
-            serving
-                .accept
-                .as_ref()
-                .is_some_and(|m| m.handle.is_finished())
-        });
+        paddock_testkit::wait_until_within(
+            "the accept thread to end by itself",
+            paddock_testkit::HANG_GUARD,
+            || {
+                serving
+                    .accept
+                    .as_ref()
+                    .is_some_and(|m| m.handle.is_finished())
+            },
+        );
         serving.shutdown();
     }
 
@@ -2021,7 +2031,7 @@ mod tests {
             serving.stop();
             let _ = done.send(());
         });
-        let returned = stopped.recv_timeout(GUARD);
+        let returned = stopped.recv_timeout(paddock_testkit::HANG_GUARD);
         drop(release);
         assert!(
             returned.is_ok(),
@@ -2029,7 +2039,7 @@ mod tests {
         );
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(
@@ -2106,7 +2116,9 @@ mod tests {
             serving.conns.lock().unwrap().is_empty(),
             "a thread was started for a connection accepted during the stop"
         );
-        client.set_read_timeout(Some(GUARD)).unwrap();
+        client
+            .set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+            .unwrap();
         let mut rest = Vec::new();
         let end = client.read_to_end(&mut rest);
         assert!(
@@ -2120,7 +2132,7 @@ mod tests {
                     "from port {port} closed: the listener is stopping"
                 ))
             },
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the connection closed during the stop");
         drop(serving);
@@ -2146,7 +2158,9 @@ mod tests {
         let (stop, conns) = (serving.stop.clone(), serving.conns.clone());
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         let stand_in = Member::spawn("the accept thread".into(), Weak::new(), move || {
-            paddock_testkit::wait_until_within("the stop", GUARD, || stop.load(Ordering::SeqCst));
+            paddock_testkit::wait_until_within("the stop", paddock_testkit::HANG_GUARD, || {
+                stop.load(Ordering::SeqCst)
+            });
             spawn_member(
                 &mut conns.lock().unwrap(),
                 "a connection accepted during the stop".into(),
@@ -2161,10 +2175,10 @@ mod tests {
         serving.stop();
         drop(release);
         // The real accept thread sees the stop at its backstop.
-        let _ = real.end_within(Instant::now() + GUARD);
+        let _ = real.end_within(Instant::now() + paddock_testkit::HANG_GUARD);
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(
@@ -2202,12 +2216,12 @@ mod tests {
             let _ = done.send(());
         });
         assert!(
-            stopped.recv_timeout(GUARD).is_ok(),
+            stopped.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "the stop waited for a member that had panicked (its bound is 600 s)"
         );
         let line = wait_for_line(
             |l| l.contains(&format!("listener on port {port} stopped")),
-            GUARD,
+            paddock_testkit::HANG_GUARD,
         )
         .expect("a line for the stop");
         assert!(line.contains("1 panicked"), "{line}");
@@ -2236,7 +2250,7 @@ mod tests {
             let _ = done.send(());
         });
         assert!(
-            stopped.recv_timeout(GUARD).is_ok(),
+            stopped.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
             "stop did not return without a wake connection"
         );
     }

@@ -187,7 +187,7 @@ impl Fixture {
     /// Waits until the `worktree add` of [`Fixture::fake_slow_add`] is inside its git call, at most ten seconds.
     pub fn wait_inside_add(&self, reached: &std::sync::mpsc::Receiver<()>) {
         reached
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the add never reached its git call");
         assert!(
             self.owners()["pending"].as_object().is_some_and(|m| !m.is_empty()),

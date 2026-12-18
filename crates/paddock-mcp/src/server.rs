@@ -889,7 +889,7 @@ mod tests {
         // caught with near certainty, not with proof.
         abandoned.finish(&state);
         done_rx
-            .recv_timeout(Duration::from_secs(10)) // conformance: hang-guard
+            .recv_timeout(paddock_testkit::HANG_GUARD) // conformance: hang-guard
             .expect("the waiter was never woken");
         assert_eq!(abandoned.count(), 0);
     }

@@ -161,7 +161,7 @@ mod tests {
             .send(PowerEvent::Sleeping)
             .unwrap();
         arrived
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the event reached the sink (a hang guard)");
         // Dropping takes the sender, which ends the loop, and returns once the thread has ended.
         drop(thread);

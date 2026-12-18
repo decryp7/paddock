@@ -5152,6 +5152,39 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
+## Five nextest runs, one `junit.xml`: a flaky test lost from the results (2026-12-18, run 10803, user decision 738, ER-33)
+- **What happened.** Run 10803's `crate (ubuntu-latest, 1/3)` job was graded not measured: "the nextest results show no failing or flaky test but the log names
+  one". The first nextest run had a test that failed and passed on its retry (`FLKY-FL`), and the results file did not have it.
+- **Cause.** Not the adapter (`results_adapt.rs` reads `flakyFailure` as FLAKY). The job runs nextest's `ci` profile five times in `crates/` (the main run, then
+  four runs with optional features off), and each run writes the same `<build folder>/nextest/ci/junit.xml`; the `job-record` action found only the last one
+  (129 tests). The reader was right to refuse a grade.
+- **Fix.** `./dev ci test-results keep --label <l>` renames the report of the run that ended to `junit-<l>.xml` before the next run; the crate job keeps each,
+  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
+  (a job that writes results and runs the `ci` profile more than once keeps every report but the last). Replay shape `results-overwritten-flaky` (run 10803).
+- **Class (ER-21).** One fixed output path written by several runs of one tool in one job (the same as the Playwright reports before `playwright-<n>.json`).
+
+## A stopped `ci rule54` left its running record and landing-held read the tip as not held for ever (2026-12-18, user decision 738, rule 53)
+- **What happened.** A `ci rule54` waiter was stopped. It left `<state>/rule54/<sha>.running.json` (and its `.lock`), and `ci landing-held` read the tip as
+  "has not finished" however long ago the command died, though the release runs it dispatched had finished on the server.
+- **Cause.** The reader judged the running record by the file's existence. Nothing in it said who ran it or what it had dispatched.
+- **Fix.** The running record names its owner (pid and start time, `paddock_proc::ProcessId`) and each dispatched run (`record::dispatched`, through the
+  `Ports::sent` hook). `landing_state_with` reads it as still going while the owner is not proven gone; once the owner is gone it reads each dispatched run's
+  result from the server and judges it as the command would (`real::finished`: unfinished, unreadable or infra-only red is not measured). The reader never
+  deletes the file. The `.lock` is a kernel lock, freed when its holder ends, so a left file holds nothing. Test:
+  `rule54::tests::a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_live_one_is_still_going`.
+- **Class (ER-21).** A state file judged by its existence instead of its owner (rule 53; the same class as rule 105's owned records).
+
+## A newer `./dev wait` ended the running one: "superseded by pid" (2026-12-18, user decision 738, ER-32)
+- **What happened.** Three agents' waits on 2026-12-18 ended `superseded by pid:<n>` (exit 6) when another wait started in the same worktree: the wait each of them
+  relied on measured nothing, and the work behind it stalled.
+- **Cause.** Decision 403 let a newer wait of the same owner (`PADDOCK_AGENT_ID`, often unset, so every agent looked like the coordinator) end the running one and take
+  its slot. One worktree, one owner as far as the tool could tell, so a second wait for the same CI run killed the first.
+- **Fix.** `wait_lock::acquire_worktree_waiting`: a second wait never ends another and is never refused. For the same target it joins the running one and ends with
+  the result the holder shares in `<lock>.result` (keyed by its pid, start time and target; only an event that ended is shared, so a holder that hit its `--max`
+  leaves the joiner to look itself); for another target it waits for the kernel lock. One line names the running wait; the second wait's own `--max` bounds it.
+  Tests: `wait_lock::tests::a_wait_for_*`, `wait::tests::a_second_wait_for_*`, `tests/it/wait_worktree.rs` (real binary: join and share, wait for another target).
+- **Class (ER-21).** A guard that ends work it did not start (here, a newer wait ending an older one) instead of waiting for it or sharing it.
+
 ## A test that could not measure: nextest counted it as a pass (2026-12-04, feat/testkit-not-measured, ER-33, ER-21, ER-44, build decision 255)
 
 - **What happened.** The store-worker test (408a78528 on feat/dev-debrief-test-setup, not landed) printed `NOT MEASURED` and returned when nextest did not pass cargo's `[env]` on,
@@ -5584,3 +5617,22 @@ Fix: a lane is the first free one by lock, else a new one (a safety bound of 64,
   nightly 10759 (174 s in run 10407). The fix (a hang-detector limit for the probe, or test concurrency for the Windows job) is the
   user's decision, not taken here.
   Next: a failing reproduction for each first.
+
+## `fetch`'s fixed 10 s connect timeout failed a server that was up on a starved runner (2026-12-18, user decision 711, ER-12, ER-28)
+
+CI run 10845, job 76668 (ui, d-gtr9, `npm run test:scripts`, about 11:18:42 UTC; the job's load went from 9.6 at the start to 91.2 at
+the end): `serve-prod.test.ts` "the server sends the CSP and the SPA entry point" failed with undici's `ConnectTimeoutError` (10000 ms)
+against its own listening server, and `server-ready.test.ts`'s "fails fast" control failed its "< 10 s" check at 11.96 s. Both passed
+in runs 10837 and 10808 on the same runner. Both ways: `fetch` with libuv's one thread held busy 12 s (`UV_THREADPOOL_SIZE=1`, a long
+`pbkdf2`; the `localhost` lookup waits there and undici's connect timeout covers it) fails with the same error at 10.55 s, and
+`node:http` passes with the pool busy 19 s. A 10.5 s stall of the process fails the old "fails fast" check (10.9 s) and passes the new
+one. A stall of the event loop alone does not trip undici (it looks at the socket again after the I/O phase).
+
+**Rule:** a test request uses `httpGet` of `scripts/test-kit.mjs` (bounded by `HANG_GUARD_MS`, now 300 s, the value of Rust's
+`HANG_GUARD`, checked by a test), never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
+status, not "did not answer within"), never by how long it took. The same file had more races, found by 5 and then 20 local runs:
+a pid file read between its creation and its write (pid 0), a tree identified after its parent or a 300 ms timer had already ended
+it, and `allGone` deciding on a second sample of `ps` that disagreed with the first while the process exited (macOS stat `E`). A
+failed test also left its parent process running, which held node --test open with no end (ER-51). Now the pid file is written by
+rename, leaders and parents exit on the test's word (SIGUSR2, stdin), one sample decides, a failed `ps` throws instead of reading as
+"gone", and an `after` hook ends every parent a test spawned.

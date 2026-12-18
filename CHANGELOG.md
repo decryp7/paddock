@@ -13,6 +13,25 @@ Conventional Commits; one semver tag for the whole repo.
   `Error::Stalled`. Each wait logs its start and end (command id, method, outcome, time, messages), a note while it is long, and what
   moved before a stall.
 
+### One command lands a green branch, and a queue of them (user decisions 758 and 759)
+- `./dev land <branch>... [--max <dur>] [--dry-run]` does what integrators did by hand, as one function over ports (`tools/paddock-dev/src/land`):
+  fetch; merge main into a branch that lacks it in a landing worktree of its own, the merge check, the push check with MAIN's tool binary, a
+  fast-forward push of the branch; reuse the exact head's green landing verdict, wait on a run still going, or dispatch one full `ci.yml` run;
+  one rerun of a red that is only infrastructure faults; rule 54 once, its gates decided first from what the counting run tested; `landing-held`;
+  a fast-forward push of main confirmed with `ls-remote`; the counting run's fix items; the landed worktrees dropped; the leftover remote refs
+  listed, never deleted. Several branches land in order, each merging the newest main; the first that does not land stops the queue. Every step
+  writes start and end CLEF events (one id, UTC) beside its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- After a red full run on any branch, the next full dispatch waits for a green failed-only round (the failed-first guard, no longer trains only);
+  `./dev land` runs that round itself before the full run, and `./dev ci dispatch --trial` makes the next trial after a red trial its
+  failed-only round. `ci fix-items --run <id>` judges a landing on its counting run alone.
+
+### One wait value in tests (user decision 711)
+- `HANG_GUARD` is defined once, in `paddock_env::hang_guard` (`paddock_testkit::HANG_GUARD` re-exports it), and is 300 s, set from the
+  slowest recorded wait (docs/benchmarks.md, "The one wait value"). Every wait in the tests of crates/ and tools/ uses it: the local
+  `Duration`s given to `recv_timeout`, condvar waits, polls, `*_within` helpers and socket timeouts, and the local timeout constants, are gone.
+- C71 refuses a new one with no baseline ("one wait value"): a `Duration` literal given to a test wait, a local `const X: Duration` given to
+  one or named as a bound. apps/ joins after its sweep.
+
 ### `paddock-secrets`: one link rule on every OS
 - Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
   opened is read on every OS (its handle holds the whole earlier value).

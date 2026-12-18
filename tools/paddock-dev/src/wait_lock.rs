@@ -144,8 +144,8 @@ pub struct WorktreeLocks<'a> {
     pub me: ProcessId,
     /// Seconds since the Unix epoch now (the refusal's "time left").
     pub now_unix: u64,
-    /// Who asks, as the caller declares itself (`PADDOCK_AGENT_ID`; empty: the coordinator). A wait from the owner a running holder
-    /// already has supersedes it; one from any other owner is refused (user decision 403).
+    /// Who asks, as the caller declares itself (`PADDOCK_AGENT_ID`; empty: the coordinator). Only shown: a wait never ends another, of
+    /// any owner (user decision 738 replaced decision 403's "supersede").
     pub owner: String,
     /// Whether the process an info file names still runs.
     pub presence: &'a dyn Fn(ProcessId) -> Presence,
@@ -209,8 +209,8 @@ pub struct WorktreeLock {
     _held: InstanceLock,
     info: PathBuf,
     mine: String,
-    /// Where a newer wait of the same owner leaves its request (`<lock>.supersede`).
-    request: PathBuf,
+    /// Where this wait leaves its result for the waits that joined it (`<lock>.result`).
+    result: PathBuf,
 }
 
 /// Why the worktree's lock was not taken.
@@ -263,82 +263,171 @@ pub fn acquire_worktree(l: &WorktreeLocks<'_>, target: &str, max_secs: u64) -> R
         owner: l.owner.clone(),
     }
     .render();
-    // A request left for an earlier holder (its asker gave up, or it ended another way) must not end this wait.
-    let _ = std::fs::remove_file(path.with_extension("supersede"));
     // Written whole and renamed in (`paddock_env::write_atomic`, C169), so a reader sees the old holder's text or this one's, never half of it.
     if let Err(e) = paddock_env::write_atomic(&info, mine.as_bytes(), false) {
         return Err(WorktreeError::Io(format!("{}: {e}", info.display())));
     }
-    let request = path.with_extension("supersede");
     Ok(WorktreeLock {
         _held: held,
         info,
         mine,
-        request,
+        result: path.with_extension("result"),
     })
 }
 
+/// The end of a wait, as it is shared with the waits that joined it (user decision 738): only a wait that saw its event end, well or
+/// not, shares it; one that reached its own `--max`, broke or measured nothing shares nothing, and a joined wait then looks itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shared {
+    /// The event ended well (`done`) or not (`failed`).
+    pub ok: bool,
+    /// What the holder's probe saw.
+    pub detail: String,
+}
+
 impl WorktreeLock {
-    /// The target of the newer wait of the same owner that asked this one to end, if one did (user decision 403). Read by the holder's
-    /// poll loop; a holder that sees it ends as "superseded" and drops the lock, which lets the asker take it.
-    pub fn superseded_by(&self) -> Option<String> {
-        let text = std::fs::read_to_string(&self.request).ok()?;
-        text.lines().next().map(str::to_string)
+    /// Leaves this wait's result for the waits of the same target that joined it; written whole (C169) before the lock is dropped, so a
+    /// joined wait that sees the lock free also sees the result. Keyed by this holder's pid and start time and its target.
+    pub fn share(&self, result: &Shared) -> std::io::Result<()> {
+        let head = self.mine.lines().next().unwrap_or_default();
+        let target = self.mine.lines().nth(2).unwrap_or_default();
+        let status = if result.ok { "done" } else { "failed" };
+        let text = format!("{head}\n{target}\n{status}\n{}\n", result.detail.replace('\n', " "));
+        paddock_env::write_atomic(&self.result, text.as_bytes(), false).map_err(std::io::Error::other)
     }
 }
 
-/// How long a wait that asked the holder to end pauses between two looks, and how many looks it makes (each look also waits a moment for
-/// the kernel lock, so about a minute in all: a holder looks at its probe every poll interval, 15 s at most, so this is a hang detector with
-/// a wide margin, not a speed limit; ER-12).
-pub const SUPERSEDE_LOOK: Duration = Duration::from_millis(100);
-/// See [`SUPERSEDE_LOOK`].
-pub const SUPERSEDE_LOOKS: u32 = 120;
+/// The result `holder` shared for `target`, if it did (a result of another holder or target is not this one's).
+fn shared_by(result: &Path, holder: &Holder, target: &str) -> Option<Shared> {
+    let text = std::fs::read_to_string(result).ok()?;
+    let mut lines = text.lines();
+    if parse(lines.next()?)? != holder.id || lines.next()? != target {
+        return None;
+    }
+    let ok = match lines.next()? {
+        "done" => true,
+        "failed" => false,
+        _ => return None,
+    };
+    Some(Shared {
+        ok,
+        detail: lines.next().unwrap_or_default().to_string(),
+    })
+}
 
-/// What [`acquire_worktree_superseding`] did.
+/// How long a wait that waits for the worktree's running wait pauses between two looks at its lock. Each look at a held lock costs about
+/// 0.4 s of the kernel lock's settling (`paddock_proc::instance::HELD_CHECKS`), so a look every 5 s keeps a waiting wait cheap; a joined wait
+/// also reads the holder's result at every look.
+pub const LOCK_LOOK: Duration = Duration::from_secs(5);
+
+/// What [`acquire_worktree_waiting`] tells its caller to say (the caller words it: the times are its to format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said<'h> {
+    /// The running wait has the same target: this one joins it (`None`: it could not be named yet).
+    Joining(&'h Holder),
+    /// The running wait has another target (or cannot be named yet): this one waits for the lock first.
+    Waiting(Option<&'h Holder>),
+    /// The joined wait ended with nothing to share: this one looks itself.
+    NothingShared(&'h Holder),
+}
+
+/// What [`acquire_worktree_waiting`] got.
 #[derive(Debug)]
-pub struct Taken {
-    /// The lock.
-    pub lock: WorktreeLock,
-    /// The wait of the same owner this one ended, if it had to.
-    pub superseded: Option<Holder>,
+pub enum Slot {
+    /// The worktree's lock: this wait runs. `waited_for` is the running wait it waited for first, if any.
+    Taken {
+        /// The lock.
+        lock: WorktreeLock,
+        /// The wait it waited for (or joined, when that one ended with nothing to share).
+        waited_for: Option<Holder>,
+    },
+    /// The running wait had the same target and ended with this result: this wait shares it and runs nothing itself.
+    Joined {
+        /// The wait it joined.
+        holder: Holder,
+        /// Its result.
+        result: Shared,
+    },
 }
 
-/// Leaves the request that the running wait `holder` end: the target of the newer wait, in `<lock>.supersede`.
-fn request_supersede(l: &WorktreeLocks<'_>, target: &str) -> std::io::Result<()> {
-    let path = l
-        .dir
-        .join("worktrees")
-        .join(file_name(&l.root.display().to_string()))
-        .with_extension("supersede");
-    paddock_env::write_atomic(&path, format!("{target}\n").as_bytes(), false).map_err(std::io::Error::other)
+/// Why [`acquire_worktree_waiting`] did not get a slot.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WaitingError {
+    /// `pause` said this wait's own `--max` passed while the worktree's running wait (if it could be named) still held the lock.
+    GaveUp {
+        /// The running wait.
+        holder: Option<Holder>,
+        /// The lock file, for the hint.
+        path: PathBuf,
+    },
+    /// The lock could not be taken (no folder, no file locking here).
+    Io(String),
 }
 
-/// [`acquire_worktree`], except that a running holder of the same owner is asked to end and its slot is then taken: the older wait
-/// prints "superseded by <target>" and exits not-measured (user decision 403). A holder of another owner is refused as before, and a
-/// holder that is gone, or one that cannot be named, is never asked anything. `pause` runs between two looks at the lock (the
-/// caller's clock sleeps there); after `looks` ([`SUPERSEDE_LOOKS`] in a real wait) looks the holder is reported as holding it, so the wait never hangs.
-pub fn acquire_worktree_superseding(
+/// [`acquire_worktree`] for a wait that never refuses and never ends another (user decision 738, ER-32): while the worktree's lock is
+/// held, a wait for the same target JOINS the running one (it ends with that one's [`Shared`] result, read at each look) and a wait for
+/// another target waits for the lock. `say` gets one line when the waiting begins, naming the running wait. `pause` sleeps between two
+/// looks and returns `false` once this wait's own `--max` has passed: the waiting then ends as [`WaitingError::GaveUp`], so there is
+/// never an unbounded second wait. A joined wait whose holder ended with nothing to share takes the lock and looks itself.
+pub fn acquire_worktree_waiting(
     l: &WorktreeLocks<'_>,
     target: &str,
     max_secs: u64,
-    looks: u32,
-    pause: &mut dyn FnMut(Duration),
-) -> Result<Taken, WorktreeError> {
-    let mut asked: Option<Holder> = None;
-    for _ in 0..looks {
+    pause: &mut dyn FnMut(Duration) -> bool,
+    say: &mut dyn FnMut(Said<'_>),
+) -> Result<Slot, WaitingError> {
+    let path = l.dir.join("worktrees").join(file_name(&l.root.display().to_string()));
+    let result = path.with_extension("result");
+    let mut waited_for: Option<Holder> = None;
+    let mut joined = false;
+    let mut said = false;
+    loop {
+        if joined
+            && let Some(h) = &waited_for
+            && let Some(r) = shared_by(&result, h, target)
+        {
+            return Ok(Slot::Joined {
+                holder: h.clone(),
+                result: r,
+            });
+        }
         match acquire_worktree(l, target, max_secs) {
-            Ok(lock) => return Ok(Taken { lock, superseded: asked }),
-            Err(WorktreeError::Held { holder: Some(h), .. }) if h.owner == l.owner => {
-                if asked.is_none() {
-                    request_supersede(l, target).map_err(|e| WorktreeError::Io(e.to_string()))?;
-                    asked = Some(h);
+            Ok(lock) => {
+                // The joined wait may have ended between the read above and the claim: its result is read once more.
+                if joined
+                    && let Some(h) = &waited_for
+                    && let Some(r) = shared_by(&result, h, target)
+                {
+                    return Ok(Slot::Joined {
+                        holder: h.clone(),
+                        result: r,
+                    });
                 }
-                pause(SUPERSEDE_LOOK);
+                if joined && let Some(h) = &waited_for {
+                    say(Said::NothingShared(h));
+                }
+                return Ok(Slot::Taken { lock, waited_for });
             }
-            Err(e) => return Err(e),
+            Err(WorktreeError::Held { holder, path: held }) => {
+                if !said {
+                    said = true;
+                    joined = holder.as_ref().is_some_and(|h| h.target == target);
+                    say(match &holder {
+                        Some(h) if joined => Said::Joining(h),
+                        h => Said::Waiting(h.as_ref()),
+                    });
+                    waited_for = holder;
+                }
+                if !pause(LOCK_LOOK) {
+                    return Err(WaitingError::GaveUp {
+                        holder: waited_for,
+                        path: held,
+                    });
+                }
+            }
+            Err(WorktreeError::Io(e)) => return Err(WaitingError::Io(e)),
         }
     }
-    acquire_worktree(l, target, max_secs).map(|lock| Taken { lock, superseded: asked })
 }
 
 impl Drop for WorktreeLock {
@@ -623,94 +712,102 @@ mod tests {
         assert!(acquire_worktree(&wt(d.path(), "/w/one", 11, &running), "t", 60).is_ok());
     }
 
-    /// User decision 403: a new wait of the same owner ends the older one and takes its slot.
+    fn waiting(l: &WorktreeLocks<'_>, target: &str, pause: &mut dyn FnMut(Duration) -> bool) -> (Result<Slot, WaitingError>, Vec<String>) {
+        let mut said = Vec::new();
+        let r = acquire_worktree_waiting(l, target, 60, pause, &mut |s| {
+            said.push(match s {
+                Said::Joining(h) => format!("joining pid {}", h.id.pid()),
+                Said::Waiting(h) => format!("waiting for this worktree's running wait: pid {}", h.map_or(0, |h| h.id.pid())),
+                Said::NothingShared(h) => format!("no result to share from pid {}", h.id.pid()),
+            })
+        });
+        (r, said)
+    }
+
+    /// User decision 738: a wait for the target the running wait has joins it and ends with its result; it takes no slot of its own.
     #[test]
-    fn a_wait_of_the_same_owner_supersedes_the_running_one_and_takes_the_slot() {
+    fn a_wait_for_the_same_target_joins_the_running_one_and_ends_with_its_result() {
         let d = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
         let mut first = Some(acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "pid:7", 300).unwrap());
-        let mut seen = None;
+        let mut looks = 0;
         let mut pause = |_: Duration| {
-            // The older wait sees the request in its poll loop, ends and drops its lock.
-            if let Some(f) = &first {
-                seen = f.superseded_by();
+            looks += 1;
+            if looks == 2
+                && let Some(f) = first.take()
+            {
+                f.share(&Shared {
+                    ok: true,
+                    detail: "pid 7 exited".into(),
+                })
+                .unwrap();
             }
-            if seen.is_some() {
-                first = None;
-            }
+            true
         };
-        let taken = acquire_worktree_superseding(
-            &owned(d.path(), "/w/one", 11, "agent-a", &running),
-            "pid:8",
-            60,
-            SUPERSEDE_LOOKS,
-            &mut pause,
-        )
-        .unwrap();
-        assert_eq!(seen.as_deref(), Some("pid:8"), "the older wait was told what superseded it");
-        assert_eq!(taken.superseded.map(|h| (h.id, h.target)), Some((me(10), "pid:7".to_string())));
-        assert_eq!(
-            taken.lock.superseded_by(),
-            None,
-            "the request ends with the old holder, not the new one"
-        );
-        assert!(std::fs::read_to_string(&taken.lock.info).unwrap().starts_with("11 "));
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "agent-b", &running), "pid:7", &mut pause);
+        let Ok(Slot::Joined { holder, result }) = r else {
+            panic!("joined: {r:?}");
+        };
+        assert_eq!((holder.id, result.ok, result.detail.as_str()), (me(10), true, "pid 7 exited"));
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("joining") && said[0].contains("pid 10"), "{said:?}");
     }
 
+    /// A joined wait whose holder ended with nothing to share (its own --max, a stop) takes the slot and looks itself; a result another
+    /// holder left (a stale file) is never read as the joined one's.
     #[test]
-    fn a_wait_of_another_owner_is_refused_and_the_running_one_is_not_asked_to_end() {
+    fn a_joined_wait_whose_holder_shared_nothing_takes_the_slot_and_a_stale_result_is_not_its() {
+        let d = tempfile::tempdir().unwrap();
+        let running = |_: ProcessId| Presence::Running;
+        let earlier = acquire_worktree(&owned(d.path(), "/w/one", 9, "", &running), "pid:7", 300).unwrap();
+        earlier
+            .share(&Shared {
+                ok: false,
+                detail: "old".into(),
+            })
+            .unwrap();
+        drop(earlier);
+        let mut first = Some(acquire_worktree(&owned(d.path(), "/w/one", 10, "", &running), "pid:7", 300).unwrap());
+        let mut pause = |_: Duration| {
+            first = None;
+            true
+        };
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "", &running), "pid:7", &mut pause);
+        let Ok(Slot::Taken { lock, waited_for }) = r else {
+            panic!("taken: {r:?}");
+        };
+        assert_eq!(waited_for.map(|h| h.id), Some(me(10)));
+        assert!(lock.mine.starts_with("11 "));
+        assert!(said.iter().any(|s| s.contains("no result to share")), "{said:?}");
+    }
+
+    /// A wait for another target waits for the lock, saying so once, and gives up when its own --max passes (ER-32: never unbounded);
+    /// the running wait is never asked to end.
+    #[test]
+    fn a_wait_for_another_target_waits_naming_the_holder_once_and_gives_up_at_its_max() {
         let d = tempfile::tempdir().unwrap();
         let running = |_: ProcessId| Presence::Running;
         let first = acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "pid:7", 300).unwrap();
-        let mut paused = 0;
-        let err = acquire_worktree_superseding(
-            &owned(d.path(), "/w/one", 11, "agent-b", &running),
-            "pid:8",
-            60,
-            SUPERSEDE_LOOKS,
-            &mut |_| paused += 1,
-        )
-        .unwrap_err();
-        let WorktreeError::Held { holder: Some(h), .. } = err else {
-            panic!("another owner is refused naming the holder: {err:?}");
-        };
-        assert_eq!((h.id, h.owner.as_str()), (me(10), "agent-a"));
-        assert_eq!(paused, 0, "no waiting for a holder that is not ours");
-        assert_eq!(first.superseded_by(), None, "and no request was left");
-    }
-
-    #[test]
-    fn the_coordinator_without_an_id_supersedes_only_its_own_waits() {
-        let d = tempfile::tempdir().unwrap();
-        let running = |_: ProcessId| Presence::Running;
-        let first = acquire_worktree(&owned(d.path(), "/w/one", 10, "", &running), "pid:7", 300).unwrap();
-        let other = acquire_worktree_superseding(
-            &owned(d.path(), "/w/one", 11, "agent-a", &running),
-            "pid:8",
-            60,
-            SUPERSEDE_LOOKS,
-            &mut |_| {},
-        );
-        assert!(matches!(other, Err(WorktreeError::Held { .. })));
-        assert_eq!(first.superseded_by(), None);
-    }
-
-    #[test]
-    fn a_holder_that_never_ends_is_reported_after_the_bound_not_waited_for_ever() {
-        let d = tempfile::tempdir().unwrap();
-        let running = |_: ProcessId| Presence::Running;
-        let first = acquire_worktree(&owned(d.path(), "/w/one", 10, "agent-a", &running), "pid:7", 300).unwrap();
-        let mut pauses = 0u32;
-        let err = acquire_worktree_superseding(&owned(d.path(), "/w/one", 11, "agent-a", &running), "pid:8", 60, 3, &mut |_| {
-            pauses += 1
+        let mut looks = 0;
+        let (r, said) = waiting(&owned(d.path(), "/w/one", 11, "agent-a", &running), "pid:8", &mut |_| {
+            looks += 1;
+            looks < 3
         });
-        assert!(matches!(err, Err(WorktreeError::Held { .. })));
-        assert_eq!(pauses, 3);
-        assert_eq!(first.superseded_by().as_deref(), Some("pid:8"));
+        let Err(WaitingError::GaveUp { holder: Some(h), .. }) = r else {
+            panic!("gave up: {r:?}");
+        };
+        assert_eq!((h.id, h.target.as_str()), (me(10), "pid:7"));
+        assert_eq!(said.len(), 1, "one line for the whole wait: {said:?}");
+        assert!(said[0].contains("waiting for this worktree's running wait") && said[0].contains("pid 10"));
+        assert_eq!(
+            std::fs::read_to_string(&first.info).unwrap(),
+            first.mine,
+            "the running wait is untouched"
+        );
     }
 
     #[test]
-    fn a_gone_holder_of_the_same_owner_is_taken_over_without_asking_or_waiting() {
+    fn a_gone_holder_is_taken_over_without_waiting() {
         let e = tempfile::tempdir().unwrap();
         let gone = |_: ProcessId| Presence::Gone;
         let running = |_: ProcessId| Presence::Running;
@@ -720,22 +817,13 @@ mod tests {
         let info = dead.info.clone();
         drop(dead);
         std::fs::write(&info, left).unwrap();
-        let taken = acquire_worktree_superseding(&owned(e.path(), "/w/one", 12, "agent-a", &gone), "new", 60, 3, &mut |_| {
+        let (r, said) = waiting(&owned(e.path(), "/w/one", 12, "agent-a", &gone), "new", &mut |_| {
             panic!("a gone holder is not waited for")
-        })
-        .unwrap();
-        assert!(taken.superseded.is_none());
-        assert!(std::fs::read_to_string(&taken.lock.info).unwrap().starts_with("12 "));
-    }
-
-    #[test]
-    fn a_request_left_for_an_earlier_holder_does_not_end_the_next_wait() {
-        let d = tempfile::tempdir().unwrap();
-        let running = |_: ProcessId| Presence::Running;
-        let l = owned(d.path(), "/w/one", 10, "agent-a", &running);
-        std::fs::create_dir_all(d.path().join("worktrees")).unwrap();
-        request_supersede(&l, "pid:stale").unwrap();
-        let fresh = acquire_worktree(&l, "pid:7", 60).unwrap();
-        assert_eq!(fresh.superseded_by(), None);
+        });
+        let Ok(Slot::Taken { lock, waited_for: None }) = r else {
+            panic!("taken: {r:?}");
+        };
+        assert!(said.is_empty());
+        assert!(std::fs::read_to_string(&lock.info).unwrap().starts_with("12 "));
     }
 }

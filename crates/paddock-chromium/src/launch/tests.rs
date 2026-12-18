@@ -14,13 +14,6 @@ fn fake_browser_process() {
     crate::fake::serve_if_requested();
 }
 
-/// How long a test waits for a closed browser to exit: a hang guard only (the exit is waited for on the condition). A
-/// loaded runner can take longer than the product's `CLOSE_GRACE` (5 s) to exit after it answered `Browser.close`
-/// (up to 11.7 s with 20 test browsers on the Mac, docs/benchmarks.md), so a test asserting the grace failed on load
-/// alone. 40 s: over three times that, and under CI's 60 s test kill (nextest `slow-timeout` 30 s × 2), so a real hang
-/// fails with its own message instead of being killed first.
-const CLOSE_GUARD: Duration = Duration::from_secs(40);
-
 fn opts(base: &Path) -> LaunchOptions {
     let mut o = LaunchOptions::new(Profile::Throwaway(base.to_path_buf()));
     o.window = Window::Headless;
@@ -365,7 +358,10 @@ fn the_launch_command_line_is_the_one_built_and_the_profile_goes_with_the_browse
     assert_eq!(b.exe(), &f.exe());
     assert_eq!(b.ended_by(), EndedBy::Nothing);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD), "it exited by itself");
+    assert!(
+        b.close_gracefully(paddock_testkit::HANG_GUARD),
+        "it exited by itself"
+    );
     assert!(!dir.exists(), "the throwaway profile is gone");
     assert!(id.has_ended());
     assert!(f.fake.calls().contains(&"Browser.close".to_string()));
@@ -409,7 +405,7 @@ fn helper_starts_come_from_the_browser_or_say_nothing() {
         })
     );
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
     assert!(
         matches!(b.helper_starts(), Err(Error::Closed)),
         "a closed browser is an error"
@@ -456,7 +452,7 @@ fn a_kept_profile_is_used_with_its_theme_and_survives_the_close() {
     // A kept profile gets the long grace: ending Chrome by force in its shutdown can lose cookies or a sign-in.
     assert_eq!(b.close_grace(), CLOSE_GRACE_KEPT);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
     assert!(kept.is_dir(), "a kept profile is not removed");
 }
 
@@ -476,7 +472,7 @@ fn a_throwaway_profile_keeps_the_short_grace_and_a_kept_one_gets_the_long_one() 
     let mut b = f.launch();
     assert_eq!(b.close_grace(), CLOSE_GRACE);
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
 #[test]
@@ -486,6 +482,7 @@ fn a_browser_that_ignores_close_is_ended_after_the_grace() {
     let dir = b.profile_dir().to_path_buf();
     assert_eq!(b.close_answered(), None, "no close sent yet");
     assert!(
+        // conformance: expiry-under-test — the browser must not exit in this grace; the close then ends it
         !b.close_gracefully(Duration::from_millis(200)),
         "it had to be ended"
     );
@@ -537,7 +534,7 @@ fn start_page_answered_late(hold: UserAction, held: &str, past: Duration) {
         );
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
         let page = rx
-            .recv_timeout(CLOSE_GUARD)
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the page opens once the browser answers")
             .expect("the page opens");
         assert!(!page.is_closed());
@@ -578,7 +575,7 @@ fn a_browser_that_ends_before_it_answers_fails_the_open_as_closed() {
         });
         // The process ends; a process it started keeps the DevTools socket open, so only the process tells.
         f.fake.act(UserAction::EndKeepingConnection).unwrap();
-        rx.recv_timeout(CLOSE_GUARD)
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the open ends once the browser has ended")
     });
     assert!(
@@ -613,7 +610,7 @@ fn a_start_ended_by_the_time_limit_says_it_was_the_time_limit() {
         });
         // The watchdog's clock runs out while the answer is owed.
         clock.advance(FAR);
-        rx.recv_timeout(CLOSE_GUARD)
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the open ends once the time limit ended the browser")
     });
     assert!(
@@ -674,7 +671,8 @@ fn page_count_held(
         drive(&|| ended.load(Ordering::SeqCst));
         // Released before any result is read, so a failure never leaves the scope's thread waiting (it would hang the test).
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
-        rx.recv_timeout(CLOSE_GUARD).expect("the page count ends")
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the page count ends")
     })
 }
 
@@ -763,7 +761,7 @@ fn a_browser_without_a_start_page_gets_a_new_one_after_the_wait_on_its_clock() {
     std::thread::scope(|s| {
         let h = s.spawn(|| b.start_page());
         // The watchdog and the start-page wait both wait on the clock.
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         assert!(
             !f.fake.calls().contains(&"Target.createTarget".to_string()),
             "no new page before the wait is over"
@@ -890,7 +888,7 @@ fn a_browser_stopped_at_start_is_paused_and_waited_for_not_called_idle() {
     };
     let e = std::thread::scope(|s| {
         let h = s.spawn(|| Chromium::launch_with(&stopped, &o, Sandbox::On));
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         // Time does not move until the browser is really stopped (the pid file is written just before).
         wait_until("the browser to stop", || {
             paddock_testkit_start::recorded::look_pid_file(&pid_file)
@@ -940,7 +938,7 @@ fn a_start_ended_by_the_callers_cap_says_it_was_the_time_limit() {
         // clock is moved on whenever anything waits: once the cap has fired the watchdog is gone and only the start loop
         // waits, and it must still be given the time to look again and find the browser ended (rule 49).
         assert!(
-            clock.wait_for_waiters(2, Duration::from_secs(20)),
+            clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
             "the watchdog and the start-up wait"
         );
         while !h.is_finished() {
@@ -973,7 +971,7 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     std::thread::scope(|s| {
         let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
         assert!(
-            clock.wait_for_waiters(2, Duration::from_secs(20)),
+            clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
             "a poll waits on the clock"
         );
         f.fake
@@ -989,7 +987,7 @@ fn waiting_for_a_page_polls_and_times_out_on_the_clock() {
     f.fake.page_shows(&json!({"state": "loading"})).unwrap();
     std::thread::scope(|s| {
         let h = s.spawn(|| p.wait_ready(None, &rule, Duration::from_secs(10)));
-        assert!(clock.wait_for_waiters(2, Duration::from_secs(20)));
+        assert!(clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(10));
         // The poll after the deadline sees the time is up.
         while !h.is_finished() {
@@ -1174,7 +1172,7 @@ fn the_time_limit_runs_on_the_injected_clock() {
     let clock = FakeClock::new();
     let mut b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
     assert!(
-        clock.wait_for_waiters(1, Duration::from_secs(20)),
+        clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
         "the watchdog waits on the clock"
     );
     assert_eq!(b.ended_by(), EndedBy::Nothing);
@@ -1283,7 +1281,7 @@ fn a_port_that_refuses_is_tried_again_until_the_start_is_judged_stuck() {
         // Polls after the file is there: each is refused and tried again while time is left.
         for _ in 0..3 {
             assert!(
-                clock.wait_for_waiters(2, Duration::from_secs(20)),
+                clock.wait_for_waiters(2, paddock_testkit::HANG_GUARD),
                 "the watchdog and the start-up wait"
             );
             clock.advance(POLL);
@@ -1306,7 +1304,7 @@ fn a_launch_without_a_memory_cap_uses_a_plain_child() {
     o.memory_cap = None;
     let mut b = Chromium::launch_with(&f.exe(), &o, Sandbox::On).unwrap();
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
 #[test]
@@ -1378,7 +1376,7 @@ fn a_look_the_browser_does_not_answer_ends_with_the_pages_time_and_says_so() {
         let r = rx.recv_timeout(Duration::from_secs(5)); // conformance: expiry-under-test — the caller's 0.3 s must end the look long before the old fixed 10 s
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
         if r.is_err() {
-            let _ = rx.recv_timeout(CLOSE_GUARD);
+            let _ = rx.recv_timeout(paddock_testkit::HANG_GUARD);
         }
         r
     });
@@ -1501,7 +1499,7 @@ fn a_theme_that_cannot_be_written_does_not_stop_the_launch() {
     (o.profile, o.accent) = (Profile::Persistent(kept), Some(0x336699));
     let mut b = Chromium::launch_with(&f.exe(), &o, Sandbox::On).unwrap();
     // conformance: hang-guard — the exit is waited for on the condition; a loaded runner needs more than the grace
-    assert!(b.close_gracefully(CLOSE_GUARD));
+    assert!(b.close_gracefully(paddock_testkit::HANG_GUARD));
 }
 
 #[test]

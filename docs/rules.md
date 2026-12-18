@@ -569,7 +569,10 @@ Amendments of the same date, no new number: the member gate runs each member's a
     dropped without a reason is a hole in the net.
 89. **Every test run goes through the bounded runner** (ER-32, ER-51; amended (user, 2026-11-24)): `cargo nextest run` with the
     workspace's `.config/nextest.toml`, which gives every test the one hang guard (`slow-timeout = { period = "60s", terminate-after = 15 }`:
-    a SLOW note at 60 s, a stop at 15 minutes, the same for every test, user decisions 693 and 707) and one process per test, as common practice does (nextest, Go's `go test -timeout`, Bazel's test sizes). The guard hook refuses plain
+    a SLOW note at 60 s, a stop at 15 minutes, the same for every test, user decisions 693 and 707) and one process per test, as common practice does (nextest, Go's `go test -timeout`, Bazel's test sizes). Inside a test every
+    wait uses the one hang detector `HANG_GUARD` (defined once in `paddock_env::hang_guard`, re-exported by `paddock_testkit`; user
+    decision 711): no `Duration` of a test's own given to a wait and no local timeout constant (C71, "one wait value"; crates/ and tools/
+    now, apps/ after its sweep). The guard hook refuses plain
     `cargo test` (`cargo test --doc` and `--no-run` stay allowed), and a test in tools/paddock-dev reads every CI line through the CI
     model and fails on one. Progress comes from the job record (ADR 0118) and ADR 0119's required bounds; no watchdog wrapper
     runs around nextest. A helper a test leaves running ends with its test (`paddock_env::lifeline`), and a leftover child is ended by
@@ -717,10 +720,11 @@ Status: in force for the rows named; CI's own nextest steps do not read the file
 
 ## Waiting (user decision 260, 2026-12-04)
 110. **At most one `./dev wait` runs in a worktree at a time** (user decision 260, 2026-12-04; ER-32, ER-51, rule 53). A running wait holds
-a kernel lock keyed by the worktree root, for the whole wait, freed by the kernel on any exit (`--max`, a signal, a crash); a second `./dev wait` from the same
-worktree is refused at once with one `::error::` line naming the running waiter (pid, start time, target, `--max`, time left) and the next step: let it finish,
-or stop it through the task that started it. A wait in another worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on
-one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
+a kernel lock keyed by the worktree root, for the whole wait, freed by the kernel on any exit (`--max`, a signal, a crash). A second `./dev wait` from the same
+worktree never ends the running one and is never refused (user decision 738, 2026-12-18): for the same target it **joins** it, says so in one line naming it, and
+ends with its shared result (`<lock>.result`); for another target it waits for the lock first, saying so in one line naming the running waiter (pid, start time,
+target, `--max`, time left), and then runs. Both are bounded by the second wait's own `--max`, so there are never two unbounded waits (ER-32). A wait in another
+worktree is unaffected; a holder that is gone is taken over. An agent that needs two events waits on one at a time, or on one signal that covers both. *Why:* three agents ran several `./dev wait` processes at once on one worktree on 2026-12-04, which ER-32 forbids; the
 existing guard was per target, so waits on different targets stacked ([lessons.md](lessons.md#stacked-dev-wait-processes-on-one-worktree-the-guard-was-per-target-2026-12-04-er-32-decision-260)).
 Status: in force.
 
