@@ -5584,3 +5584,22 @@ Fix: a lane is the first free one by lock, else a new one (a safety bound of 64,
   nightly 10759 (174 s in run 10407). The fix (a hang-detector limit for the probe, or test concurrency for the Windows job) is the
   user's decision, not taken here.
   Next: a failing reproduction for each first.
+
+## `fetch`'s fixed 10 s connect timeout failed a server that was up on a starved runner (2026-12-18, user decision 711, ER-12, ER-28)
+
+CI run 10845, job 76668 (ui, d-gtr9, `npm run test:scripts`, about 11:18:42 UTC; the job's load went from 9.6 at the start to 91.2 at
+the end): `serve-prod.test.ts` "the server sends the CSP and the SPA entry point" failed with undici's `ConnectTimeoutError` (10000 ms)
+against its own listening server, and `server-ready.test.ts`'s "fails fast" control failed its "< 10 s" check at 11.96 s. Both passed
+in runs 10837 and 10808 on the same runner. Both ways: `fetch` with libuv's one thread held busy 12 s (`UV_THREADPOOL_SIZE=1`, a long
+`pbkdf2`; the `localhost` lookup waits there and undici's connect timeout covers it) fails with the same error at 10.55 s, and
+`node:http` passes with the pool busy 19 s. A 10.5 s stall of the process fails the old "fails fast" check (10.9 s) and passes the new
+one. A stall of the event loop alone does not trip undici (it looks at the socket again after the I/O phase).
+
+**Rule:** a test request uses `httpGet` of `scripts/test-kit.mjs` (bounded by `HANG_GUARD_MS`, now 300 s, the value of Rust's
+`HANG_GUARD`, checked by a test), never `fetch` with its built-in clock; a "fails fast" test proves the path from the message (the exit
+status, not "did not answer within"), never by how long it took. The same file had more races, found by 5 and then 20 local runs:
+a pid file read between its creation and its write (pid 0), a tree identified after its parent or a 300 ms timer had already ended
+it, and `allGone` deciding on a second sample of `ps` that disagreed with the first while the process exited (macOS stat `E`). A
+failed test also left its parent process running, which held node --test open with no end (ER-51). Now the pid file is written by
+rename, leaders and parents exit on the test's word (SIGUSR2, stdin), one sample decides, a failed `ps` throws instead of reading as
+"gone", and an `after` hook ends every parent a test spawned.

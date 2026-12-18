@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess, type StdioOptions } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
+import { HANG_GUARD_MS, httpGet } from '../../../../scripts/test-kit.mjs';
 import { killGroup, reraisedAs, startServers, ServerNotReady } from './server-ready.ts';
 
 const here = import.meta.dirname;
@@ -17,12 +18,13 @@ const freePort = async (): Promise<number> =>
     });
   });
 const quiet = { log: () => undefined };
-/** Polls `condition` every 25 ms until it holds; fails naming `what` after `ms`. */
-async function until(condition: () => boolean, what: string, ms = 10_000): Promise<void> {
-  const deadline = Date.now() + ms;
+/** Polls `condition` every 25 ms until it holds; fails naming `what` only after the shared hang guard (user decision 711: one value
+ * for every wait, `scripts/test-kit.mjs`, the same as Rust's `paddock_testkit::HANG_GUARD`; a slow or stalled host passes). */
+async function until(condition: () => boolean, what: string): Promise<void> {
+  const deadline = Date.now() + HANG_GUARD_MS;
   while (!condition()) {
-    assert.ok(Date.now() < deadline, `timed out waiting for ${what}`);
-    // conformance: hang-guard — a 10 s bound (the deadline above) on a condition that other processes make true
+    assert.ok(Date.now() < deadline, `timed out after ${HANG_GUARD_MS} ms waiting for ${what}`);
+    // conformance: hang-guard — the shared bound (the deadline above) on a condition that other processes make true
     await new Promise((r) => setTimeout(r, 25));
   }
 }
@@ -32,7 +34,14 @@ interface Proc {
   readonly pid: number;
   readonly started: string;
 }
-const startOf = (pid: number): string => spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim();
+/** One column of `ps` for `pid`: '' when no such process (ps exits 1 with no output); a failed `ps` throws, never reads as "gone". */
+function psOf(pid: number, column: string): string {
+  const r = spawnSync('ps', ['-o', `${column}=`, '-p', String(pid)], { encoding: 'utf8' });
+  const out = (r.stdout ?? '').trim();
+  if (r.error || (r.status !== 0 && !(r.status === 1 && out === ''))) throw new Error(`ps -o ${column} -p ${pid} failed: ${r.error?.message ?? `exit ${r.status}`} ${String(r.stderr ?? '').trim()}`);
+  return out;
+}
+const startOf = (pid: number): string => psOf(pid, 'lstart');
 const identify = (pid: number): Proc => {
   const started = startOf(pid);
   assert.ok(started, `process ${pid} is running`);
@@ -40,29 +49,57 @@ const identify = (pid: number): Proc => {
 };
 // A killed process whose parent does not reap it (an orphan under a container's PID 1 without an init, as in CI run 8256) stays a
 // zombie: it still has a start time but runs nothing, so it counts as ended.
-const zombie = (pid: number): boolean => spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim().startsWith('Z');
+// macOS shows a process that is still exiting with stat E (ps(1), "trying to exit"); it runs nothing either.
+const zombie = (pid: number): boolean => /^[ZE]/.test(psOf(pid, 'stat'));
 const alive = (p: Proc) => startOf(p.pid) === p.started && !zombie(p.pid);
+/** Waits until none of `procs` runs. One sample decides: a second look could read a process in its exit as running again (local
+ * run, "the leader exits: processes still running" after the wait had ended). */
 async function allGone(procs: readonly Proc[], what: string): Promise<void> {
-  await until(() => !procs.some(alive), `${what}: the processes to end`, 5000).catch(() => undefined);
-  assert.deepEqual(procs.filter(alive), [], `${what}: processes still running`);
+  let left: Proc[] = [];
+  await until(() => (left = procs.filter(alive)).length === 0, `${what}: the processes to end`).catch(() => undefined);
+  assert.deepEqual(left, [], `${what}: processes still running`);
 }
+/** Tells a leader written to exit on SIGUSR2 to exit, after checking it is still the process identified (rule 53). */
+function endLeader(leader: Proc): void {
+  assert.ok(alive(leader), `the leader ${leader.pid} still runs before it is told to exit`);
+  process.kill(leader.pid, 'SIGUSR2');
+}
+/** Every parent process a test spawns; ended after the file so that a failed test cannot leave one that holds the run open (ER-51). */
+const parents = new Set<ChildProcess>();
+function spawnParent(script: string, stdio: StdioOptions = 'ignore'): ChildProcess {
+  const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', script], { stdio });
+  parents.add(child);
+  child.once('exit', () => parents.delete(child));
+  return child;
+}
+after(() => {
+  for (const child of parents) {
+    console.log(`after: ending parent ${child.pid} that a failed test left (SIGTERM; its handler ends its servers)`);
+    child.kill('SIGTERM');
+  }
+});
 
+/** The child's statement that writes its pid and its grandchild's `g` to `file`, whole: a temporary name, then a rename, so a reader
+ * never sees the file between its creation and its write (an empty read became pid 0 and failed `identify`, 1 in 5 local runs). */
+const writePids = (file: string) =>
+  `require('fs').writeFileSync(${JSON.stringify(`${file}.tmp`)},process.pid+' '+g.pid);require('fs').renameSync(${JSON.stringify(`${file}.tmp`)},${JSON.stringify(file)})`;
 /** A server that never answers: a node process with a grandchild; both pids go to `file`. */
 const treeServer = (file: string) =>
   node(
     `const g=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});` +
-      `require('fs').writeFileSync(${JSON.stringify(file)},process.pid+' '+g.pid);setInterval(()=>{},1000)`,
+      `${writePids(file)};setInterval(()=>{},1000)`,
   );
 async function treeOf(file: string): Promise<Proc[]> {
   await until(() => existsSync(file), `${file}`);
-  const [a, b] = readFileSync(file, 'utf8').split(' ').map(Number) as [number, number];
+  const text = readFileSync(file, 'utf8');
+  assert.match(text, /^\d+ \d+$/, `${file} names two pids`);
+  const [a, b] = text.split(' ').map(Number) as [number, number];
   return [identify(a), identify(b)];
 }
 const scratch = () => mkdtempSync(join(tmpdir(), 'paddock-server-ready-'));
 
 test('positive control: a command that exits at once fails fast with one ::error:: line (URL, probe, exit status, stderr tail, next step)', async () => {
   const port = await freePort();
-  const started = Date.now();
   await assert.rejects(
     startServers([{ command: node(`console.error('EADDRINUSE: address already in use'); process.exit(3)`), url: `http://localhost:${port}`, timeoutMs: 30_000, reuseExisting: false }], quiet),
     (e: unknown) => {
@@ -75,23 +112,24 @@ test('positive control: a command that exits at once fails fast with one ::error
       assert.match(m, /stderr tail: EADDRINUSE: address already in use/);
       assert.match(m, /last probe GET http:\/\/localhost:\d+: (127\.0\.0\.1|::1) connection refused/);
       assert.match(m, /Next step: .*port already in use/);
+      // It failed at the exit, not at its 30 s limit: the line says how the command ended, never "did not answer within". The
+      // path decides this, not a clock: a stalled runner (CI run 10845, load 91) took 11.96 s and the old "< 10 s" check failed it.
+      assert.doesNotMatch(m, /did not answer within/, m);
       return true;
     },
   );
-  assert.ok(Date.now() - started < 10_000, 'failed fast, not at the 30 s limit');
 });
 
 test('positive control: a server that never answers fails at its timeout, naming URL and probe, and its whole tree is killed', { skip: process.platform === 'win32' && 'POSIX process groups and ps; Windows kills by taskkill (see the injected-platform test)' }, async () => {
   const dir = scratch();
   const file = join(dir, 'pids');
   const port = await freePort();
-  const started = Date.now();
 
   const pending = startServers([{ command: treeServer(file), url: `http://localhost:${port}`, timeoutMs: 1500, reuseExisting: false }], quiet);
   const failure = assert.rejects(pending, /^Error: ::error::e2e server http:\/\/localhost:\d+ did not answer within 1\.5 s \(probed GET http:\/\/localhost:\d+ \d+ times; last: (127\.0\.0\.1|::1) connection refused/);
   const tree = await treeOf(file);
+  // The message names the 1.5 s limit it ended at (matched above); how long the run took is not judged.
   await failure;
-  assert.ok(Date.now() - started < 10_000);
   await allGone(tree, 'after the timeout');
   rmSync(dir, { recursive: true, force: true });
 });
@@ -103,11 +141,11 @@ test('a server that answers is ready, its start-up output is logged, and stop en
   const lines: string[] = [];
   const code =
     `const g=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});` +
-    `require('fs').writeFileSync(${JSON.stringify(file)},process.pid+' '+g.pid);` +
+    `${writePids(file)};` +
     `require('http').createServer((q,r)=>r.end('ok')).listen(${port}, () => console.log('listening'))`;
   const running = await startServers([{ command: node(code), url: `http://localhost:${port}`, timeoutMs: 20_000, reuseExisting: false }], { log: (l) => lines.push(l) });
   const tree = await treeOf(file);
-  assert.ok((await fetch(`http://localhost:${port}`)).ok);
+  assert.equal((await httpGet(`http://localhost:${port}`)).status, 200);
   assert.ok(lines.some((l) => l.includes('listening')), lines.join('|'));
   await running.stop();
   await allGone(tree, 'after stop');
@@ -133,7 +171,7 @@ test('stderr stays in the log after the server is ready, and a server that ends 
   const lines: string[] = [];
   const code = `require('http').createServer((q,r)=>r.end('ok')).listen(${port}, () => setTimeout(() => { console.error('late warning'); setTimeout(() => process.exit(7), 100) }, 300))`;
   const running = await startServers([{ command: node(code), url: `http://localhost:${port}`, timeoutMs: 20_000, reuseExisting: false }], { log: (l) => lines.push(l) });
-  await until(() => lines.some((l) => l.startsWith('::error::')), 'the ::error:: line', 5000);
+  await until(() => lines.some((l) => l.startsWith('::error::')), 'the ::error:: line');
   await running.stop();
   assert.ok(lines.some((l) => l.includes('[e2e server err] late warning')), lines.join('\n'));
   const errors = lines.filter((l) => l.startsWith('::error::'));
@@ -147,11 +185,13 @@ test('stop signals the group even when the leader has already exited: its orphan
   const port = await freePort();
   // The leader starts a child, becomes ready, then exits; the child (same group) keeps running.
   const code =
+    `process.on('SIGUSR2',()=>process.exit(0));` +
     `const g=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});` +
-    `require('fs').writeFileSync(${JSON.stringify(file)},process.pid+' '+g.pid);` +
-    `const s=require('http').createServer((q,r)=>r.end('ok')).listen(${port}, () => setTimeout(() => process.exit(0), 300))`;
+    `${writePids(file)};` +
+    `const s=require('http').createServer((q,r)=>r.end('ok')).listen(${port})`;
   const running = await startServers([{ command: node(code), url: `http://localhost:${port}`, timeoutMs: 20_000, reuseExisting: false }], quiet);
   const [leader, orphan] = await treeOf(file);
+  endLeader(leader!);
   await allGone([leader!], 'the leader exits');
   assert.ok(alive(orphan!), 'the orphan outlives its leader');
   await running.stop();
@@ -182,7 +222,7 @@ test('a process that is interrupted while the servers start leaves none running 
       `import { startServers } from ${JSON.stringify(join(here, 'server-ready.ts'))};\n` +
         `await startServers([{ command: ${JSON.stringify(treeServer(file))}, url: 'http://localhost:${port}', timeoutMs: 60000, reuseExisting: false }], { log: () => undefined });\n`,
     );
-    const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', parent], { stdio: 'ignore' });
+    const child = spawnParent(parent);
     const ended = new Promise<string | null>((r) => child.once('exit', (_c, s) => r(s)));
     const tree = await treeOf(file);
     child.kill(signal);
@@ -205,15 +245,19 @@ test('a process that exits normally while its server still runs leaves none runn
       `const cmd = ${JSON.stringify(
         node(
           `const g=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});` +
-            `require('fs').writeFileSync(${JSON.stringify(file)},process.pid+' '+g.pid);require('http').createServer((q,r)=>r.end('ok')).listen(${port})`,
+            `${writePids(file)};require('http').createServer((q,r)=>r.end('ok')).listen(${port})`,
         ),
       )};\n` +
       `await startServers([{ command: cmd, url: 'http://localhost:${port}', timeoutMs: 20000, reuseExisting: false }], { log: () => undefined });\n` +
-      `ok.close(); process.exit(0);\n`,
+      // It exits when the test says so, after the test has identified the tree: exiting at once let the handler end the tree before
+      // the test looked, and `identify` failed on a process already gone (1 in 5 local runs).
+      `process.stdin.once('data', () => { ok.close(); process.exit(0); });\n`,
   );
-  const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', parent], { stdio: 'ignore' });
+  const child = spawnParent(parent, ['pipe', 'ignore', 'ignore']);
+  const exited = new Promise((r) => child.once('exit', r));
   const tree = await treeOf(file);
-  await new Promise((r) => child.once('exit', r));
+  child.stdin!.end('go\n');
+  await exited;
   await allGone(tree, 'after the parent exited');
   rmSync(dir, { recursive: true, force: true });
 });
@@ -262,7 +306,7 @@ test('after a signal removed the handlers, the next start installs them again', 
       `await second.stop();\n` +
       `writeFileSync(${JSON.stringify(out)}, JSON.stringify(counts));\n`,
   );
-  const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', parent], { stdio: 'ignore' });
+  const child = spawnParent(parent);
   await new Promise((r) => child.once('exit', r));
   assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')), [2, 1, 2], 'own + ours, own only after the signal, own + ours again');
   rmSync(dir, { recursive: true, force: true });
@@ -273,19 +317,26 @@ test('a SIGTERM to the parent kills the orphan of a leader that already exited (
   const file = join(dir, 'pids');
   const port = await freePort();
   const parent = join(dir, 'parent.ts');
+  const ready = join(dir, 'ready');
   const leaderExits =
+    `process.on('SIGUSR2',()=>process.exit(0));` +
     `const g=require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});` +
-    `require('fs').writeFileSync(${JSON.stringify(file)},process.pid+' '+g.pid);` +
-    `require('http').createServer((q,r)=>r.end('ok')).listen(${port}, () => setTimeout(() => process.exit(0), 300))`;
+    `${writePids(file)};` +
+    `require('http').createServer((q,r)=>r.end('ok')).listen(${port})`;
   writeFileSync(
     parent,
-    `import { startServers } from ${JSON.stringify(join(here, 'server-ready.ts'))};\n` +
+    `import { writeFileSync } from 'node:fs';\n` +
+      `import { startServers } from ${JSON.stringify(join(here, 'server-ready.ts'))};\n` +
       `await startServers([{ command: ${JSON.stringify(node(leaderExits))}, url: 'http://localhost:${port}', timeoutMs: 20000, reuseExisting: false }], { log: () => undefined });\n` +
+      `writeFileSync(${JSON.stringify(ready)}, 'ready');\n` +
       `setInterval(() => undefined, 1000);\n`,
   );
-  const child = spawn(process.execPath, ['--disable-warning=MODULE_TYPELESS_PACKAGE_JSON', parent], { stdio: 'ignore' });
+  const child = spawnParent(parent);
   const ended = new Promise<string | null>((r) => child.once('exit', (_c, sig) => r(sig)));
   const [leader, orphan] = await treeOf(file);
+  // The leader may exit only once the parent's start-up has seen it ready; an exit before that is a failed start, which ends the group.
+  await until(() => existsSync(ready), 'the parent: its servers ready');
+  endLeader(leader!);
   await allGone([leader!], 'the leader exits');
   assert.ok(alive(orphan!), 'the orphan outlives its leader');
   child.kill('SIGTERM');
