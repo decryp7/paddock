@@ -946,7 +946,17 @@ pub fn landing_verdict_with(
     scope: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> (Verdict, Option<String>) {
-    verdict_core_for(client, workflow, sha, exclude, scope, false, true, touched)
+    verdict_core_for(client, workflow, sha, exclude, None, scope, false, true, touched)
+}
+
+/// [`verdict_landing_at`] judged on run `run` alone: the counting run a landing waited on decides, never a newer run of the same commit
+/// (a push to main that ended early on reuse, which cannot decide). `ci fix-items --run` and `./dev land` read it (user decision 758).
+pub fn verdict_landing_of_run(client: &mut Client, workflow: &str, sha: &str, run: u64, root: &std::path::Path) -> Verdict {
+    let scope = scope_decisive_in(root, workflow);
+    verdict_core_for(client, workflow, sha, None, Some(run), scope, false, true, &mut |c, s| {
+        green::touched_in(c, workflow, root, s, scope, None)
+    })
+    .0
 }
 
 /// [`verdict_with`] over the checkout at `root`. The first-parent history is read only when a verdict needs its hint, and what a
@@ -1018,7 +1028,7 @@ fn verdict_core(
     tag: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> Verdict {
-    verdict_core_for(client, workflow, sha, exclude, scope, tag, false, touched).0
+    verdict_core_for(client, workflow, sha, exclude, None, scope, tag, false, touched).0
 }
 
 /// [`verdict_core`] with `landing`: a run that ran exactly its own diff's narrowed selection (`green::Scope::Landing`) decides too,
@@ -1029,13 +1039,14 @@ fn verdict_core_for(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
+    only: Option<u64>,
     scope: bool,
     tag: bool,
     landing: bool,
     touched: &mut dyn FnMut(&mut Client, &str) -> Option<Touched>,
 ) -> (Verdict, Option<String>) {
     let mut base = None;
-    let v = verdict_decide(client, workflow, sha, exclude, scope, tag, landing, touched, &mut base);
+    let v = verdict_decide(client, workflow, sha, exclude, only, scope, tag, landing, touched, &mut base);
     (v, base)
 }
 
@@ -1045,6 +1056,7 @@ fn verdict_decide(
     workflow: &str,
     sha: &str,
     exclude: Option<u64>,
+    only: Option<u64>,
     scope: bool,
     tag: bool,
     landing: bool,
@@ -1068,7 +1080,7 @@ fn verdict_decide(
             Err(e) => return Verdict::NotMeasured(format!("the runs of {} could not be listed: {e}", short(sha))),
         }
     }
-    runs.retain(|r| Some(r.id) != exclude);
+    runs.retain(|r| Some(r.id) != exclude && only.is_none_or(|o| r.id == o));
     let mine: Vec<&RunInfo> = runs
         .iter()
         .filter(|r| r.head_sha == sha && workflow_file(&r.path) == workflow)
@@ -1625,6 +1637,29 @@ mod tests {
             matches!(&v, Verdict::Red { run: None, reason } if !reason.contains(&e) && reason.contains("dispatch a full run")),
             "{v:?}"
         );
+    }
+
+    /// User decision 758: `ci fix-items` after a landing read the newest run of the landed commit, the push to main, and could not decide
+    /// when that run's mode could not be read. Pinned to the counting run, that run decides.
+    #[test]
+    fn a_landing_verdict_pinned_to_the_counting_run_is_not_decided_by_a_newer_partial_run() {
+        let ask_only = |f: &mut Fake, only: Option<u64>| {
+            let mut c = Client::new(f, "https://gitea.invalid", "decryp7/paddock", "t");
+            verdict_core_for(&mut c, "ci.yml", SHA, None, only, true, false, true, &mut |_, _| {
+                Some(Touched::default())
+            })
+            .0
+        };
+        let runs = || vec![dispatch(7, "success"), main_push(8, "success")];
+        let plans = [(7, 70, Some(run_scope::TEST_COMPLETE)), (8, 80, None)];
+        let newest = ask_only(&mut server(runs(), &plans), None);
+        assert!(
+            matches!(newest, Verdict::NotMeasured(_)),
+            "the newest run, unreadable, decides: {newest:?}"
+        );
+        assert_eq!(ask_only(&mut server(runs(), &plans), Some(7)), Verdict::Green { run: 7 });
+        // A run of another commit (or none listed) is never the answer: not measured.
+        assert!(matches!(ask_only(&mut server(runs(), &plans), Some(9)), Verdict::NotMeasured(_)));
     }
 
     #[test]
