@@ -1,10 +1,8 @@
 //! The git and cargo adapters against a throwaway repository and this crate's own workspace.
 #![cfg(all(feature = "git-history", feature = "cargo-metadata"))]
 use paddock_repo_graph::{CargoCli, CargoMetadata, GitHistory, GraphError, History};
+use paddock_testkit::HANG_GUARD;
 use std::path::Path;
-use std::time::Duration;
-
-const T: Duration = Duration::from_secs(60);
 
 fn git(dir: &Path, args: &[&str]) {
     let st = paddock_proc::command("git")
@@ -44,7 +42,7 @@ fn git_history_lists_diffs_shows_and_logs() {
     std::fs::write(d.path().join("b.txt"), "b\n").unwrap();
     git(d.path(), &["add", "."]);
     git(d.path(), &["commit", "-q", "-m", "fix: second"]);
-    let h = GitHistory::new(d.path(), T);
+    let h = GitHistory::new(d.path(), HANG_GUARD);
     assert_eq!(h.tracked_files().unwrap(), ["b.txt", "sub/a.txt"]);
     assert_eq!(
         h.changed_files("HEAD~1", "HEAD").unwrap(),
@@ -68,11 +66,11 @@ fn git_history_lists_diffs_shows_and_logs() {
     assert!(matches!(h.log("nope", 1), Err(GraphError::History(_))));
     let outside = tempfile::tempdir().unwrap();
     assert!(
-        GitHistory::new(outside.path().join("missing"), T)
+        GitHistory::new(outside.path().join("missing"), HANG_GUARD)
             .tracked_files()
             .is_err()
     );
-    let none = GitHistory::new(d.path(), T).with_program("paddock-no-such-git");
+    let none = GitHistory::new(d.path(), HANG_GUARD).with_program("paddock-no-such-git");
     for r in [
         none.tracked_files().map(drop),
         none.file_at("HEAD", "b.txt").map(drop),
@@ -97,13 +95,13 @@ fn cargo_cli_reads_a_workspace_and_reports_failures() {
     )
     .unwrap();
     std::fs::write(d.path().join("m/src/lib.rs"), "").unwrap();
-    let cli = CargoCli::new(d.path(), T);
+    let cli = CargoCli::new(d.path(), HANG_GUARD);
     let json = cli.metadata("Cargo.toml").unwrap();
     assert!(json.contains("\"name\":\"m\""));
     std::fs::write(d.path().join("m/Cargo.toml"), "[package\n").unwrap();
     let err = cli.metadata("Cargo.toml").unwrap_err();
     assert!(matches!(err, GraphError::Metadata { .. }));
-    let err = CargoCli::new(d.path(), T)
+    let err = CargoCli::new(d.path(), HANG_GUARD)
         .with_program("paddock-no-such-cargo")
         .metadata("Cargo.toml")
         .unwrap_err();

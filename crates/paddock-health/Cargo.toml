@@ -47,3 +47,5 @@ tauri = { workspace = true, features = ["test"] }
 ts-rs = { version = "11.1", features = ["serde-json-impl"] }
 # Its generated-file check (`testing::sync_generated`), also without the `tauri` feature.
 paddock-commands = { workspace = true, features = ["test-support"] }
+# Every wait in a test is bounded by the shared hang detector (`paddock_testkit::HANG_GUARD`, user decision 711).
+paddock-testkit = { workspace = true }

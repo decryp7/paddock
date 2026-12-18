@@ -57,9 +57,9 @@ start of every run: the agent's logs beyond the newest 20, and every agent's log
 numbers are decided).
 
 **Hang detector, `--stall S`** (or `THROTTLE_STALL`; the flag wins). When the command has written nothing **and** its process tree (the
-command and everything below it, by identity) has used no CPU for `S` seconds, throttle says and logs
-`hung: no output and no CPU for S s`, ends the tree by the identity it holds (pid plus start time: the group, then each process of the
-tree, `paddock_proc::kill_tree`; never by name, rule 53) and exits **81**. Output is watched all the time; CPU is read (`tree_cpu_time`,
+command and everything below it, by identity) has used no CPU and read or written no bytes for `S` seconds, throttle says and logs
+`hung: no output, CPU or I/O for S s`, ends the tree by the identity it holds (pid plus start time: the group, then each process of the
+tree, `paddock_proc::kill_tree`; never by name, rule 53) and exits **81**. Output is watched all the time; CPU and I/O are read (`tree_progress`,
 macOS, Linux and Windows) only after the output has been quiet for a quarter of `S` (at most 1 s). Any change of the CPU sum is activity.
 A CPU time that cannot be read is "not measured" and never counts as idle (ER-33); a stopped (paused) command is not hung.
 
@@ -275,7 +275,7 @@ the user installs, or a stable path the wrapper finds). `HEAVY_LOCK_DIR` is igno
 | cores counted against the load | `THROTTLE_CPUS` | the OS's count |
 | wait for the command's output pipes after it exited (ms) | `THROTTLE_DRAIN_MS` | 500 |
 | the queue status file of the caller's row: every run below it appends `queued`, `admitted` and `done` as JSON lines | `THROTTLE_STATUS_FILE` | not set: nothing is written |
-| hang detector: no output and no CPU for this many seconds ends the command (exit 81); `0` turns it off | `THROTTLE_STALL` (`--stall`) | the class default (`quiet.rs`, provisional: 1800 s for every class) |
+| hang detector: no output, CPU or I/O for this many seconds ends the command (exit 81); `0` turns it off | `THROTTLE_STALL` (`--stall`) | the class default (`quiet.rs`, provisional: 1800 s for every class) |
 | the folder of the run logs is `<this>/runs` | `PADDOCK_DEV_TARGETS`, else git config `paddock.worktreeRoot`'s parent, else `PADDOCK_WORKTREE_ROOT`'s | `<lock folder>/runs` |
 | correlation id | `DEVKIT_RUN_ID` is reused as the run id and passed to the command | made per run |
 | log | `THROTTLE_LOG_FILE` (`--log-file`), `THROTTLE_VERBOSE=1` (`--verbose`) | `<folder>/throttle-logs/throttle.<day>.log` |

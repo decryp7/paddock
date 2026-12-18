@@ -6,7 +6,7 @@
 //! (macOS) is advisory, coalesced and lossy, and a saturated fseventsd (100% CPU, 11 to 13 GB resident, days up) delays or drops
 //! events for 30 s and more (runs 8389, 8466, 9011, 9539 and a member gate). So the test never waits for one event: [`nudge_until`]
 //! rewrites the path under test every [`REWRITE_EVERY`] until the action has seen it, so an event the stream lost is followed by a
-//! new one. It fails only when the live stream reports nothing at all for [`GUARD`], with the host's watch daemon state in the
+//! new one. It fails only when the live stream reports nothing at all for [`paddock_testkit::HANG_GUARD`], with the host's watch daemon state in the
 //! message. The action reports whether the path existed when it ran, so a late event from before the write cannot stand in for it.
 //!
 //! The tests are in the cost class `os_watch_` (a name prefix, as `build_`): one thread at a time in the `os-watch` nextest group
@@ -24,11 +24,6 @@ use std::time::Duration;
 /// How often the path under test is rewritten until the watch reports it: every write is a new change, so one the stream
 /// missed (or coalesced away) is followed by one made after it (a healthy fseventsd reports a change in about 10 ms).
 const REWRITE_EVERY: Duration = Duration::from_millis(250);
-
-/// The hang guard: the watch must report something within this long. A detector of a dead or fully saturated stream, not a
-/// speed limit (ER-12): the measured cost on a saturated fseventsd is 6 s at most (docs/benchmarks.md, "The real-folder watcher
-/// tests on a saturated fseventsd (2026-11-30)"), so 30 s is five times that. Under nextest's 60 s stop of the `ci` profile.
-const GUARD: Duration = Duration::from_secs(30);
 
 /// Rewrites `path` every `every` until `seen` says the action reported it, for at most `guard`. `Ok(writes)` when it did; `Err`
 /// with a message that names `what`, the writes made and the host's watch daemon state when nothing was reported in time.
@@ -141,7 +136,7 @@ fn os_watch_a_change_in_a_real_folder_reaches_the_action() {
     .unwrap();
     let r = nudge_until(
         "a change in the watched folder",
-        GUARD,
+        paddock_testkit::HANG_GUARD,
         REWRITE_EVERY,
         &file,
         || reported(&rx),
@@ -166,7 +161,7 @@ fn os_watch_a_recursive_watch_sees_a_change_in_a_sub_folder() {
     .unwrap();
     let r = nudge_until(
         "a change in a sub-folder of a recursive watch",
-        GUARD,
+        paddock_testkit::HANG_GUARD,
         REWRITE_EVERY,
         &sub_file,
         || reported(&rx),

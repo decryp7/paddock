@@ -13,23 +13,27 @@ use paddock_shell_demo::engine::{self, DemoJob, Engine};
 use paddock_shell_demo::{
     APP_ID, APP_NAME, COMMANDS, MANIFEST, Place, VERSION, invoke_handler, shell, shell_with_log,
 };
+use paddock_testkit::wait::{HANG_GUARD, poll_for};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
 };
 use tauri::webview::InvokeRequest;
-use tauri::{App, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    App, AppHandle, Emitter, Listener, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
 use tauri_utils::acl::capability::Capability;
 use tauri_utils::acl::manifest::{Manifest, PermissionFile};
 use tauri_utils::acl::resolved::Resolved;
 
-/// How long a test waits for an event from a background thread before it fails (never a fixed sleep).
-const WAIT: Duration = Duration::from_secs(10);
+/// The event the waits send to replay what Tauri queued (see [`Events::wait_for`]); the tests listen to it, nothing else does.
+const NUDGE: &str = "paddock-test://nudge";
 
 fn app_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -150,24 +154,67 @@ fn call(
     get_ipc_response(w, request).map(|b| b.deserialize::<Value>().unwrap())
 }
 
+/// The payloads of one event, as the app sends them.
+struct Events {
+    app: AppHandle<MockRuntime>,
+    rx: Receiver<Value>,
+    /// How often this listener of [`NUDGE`] ran.
+    nudged: Arc<AtomicU64>,
+}
+
 /// Every payload of `event` from now on.
-fn events(app: &App<MockRuntime>, event: &str) -> Receiver<Value> {
+fn events(app: &App<MockRuntime>, event: &str) -> Events {
     let (tx, rx) = channel();
     app.listen_any(event.to_string(), move |e| {
         let _ = tx.send(serde_json::from_str::<Value>(e.payload()).unwrap());
     });
-    rx
+    let nudged = Arc::new(AtomicU64::new(0));
+    let n = nudged.clone();
+    app.listen_any(NUDGE, move |_| {
+        n.fetch_add(1, Ordering::SeqCst);
+    });
+    Events {
+        app: app.handle().clone(),
+        rx,
+        nudged,
+    }
 }
 
-/// Waits for the first payload that `done` accepts (bounded; fails the test with what it saw).
-fn wait_for(rx: &Receiver<Value>, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-    let mut seen = Vec::new();
-    loop {
-        match rx.recv_timeout(WAIT) {
-            Ok(v) if done(&v) => return v,
-            Ok(v) => seen.push(v),
-            Err(_) => panic!("no {what} within {WAIT:?}; saw {seen:#?}"),
+impl Events {
+    /// Makes Tauri deliver every event sent before this call. Tauri's Rust-side event bus (2.12, `event/listener.rs`,
+    /// `Listeners::emit_filter`) does not deliver an emit that finds the handlers' lock taken by another thread: it queues it,
+    /// and only a later emit that finds a handler replays the queue, in order. This sends [`NUDGE`], which has a listener,
+    /// until that listener ran: then everything queued before the nudge has been replayed too.
+    fn settle(&self) {
+        let before = self.nudged.load(Ordering::SeqCst);
+        // A try fails only while another thread holds the lock for one emit of its own.
+        while self.nudged.load(Ordering::SeqCst) == before {
+            self.app.emit(NUDGE, ()).unwrap();
         }
+    }
+
+    /// Every payload sent so far.
+    fn sent(&self) -> Vec<Value> {
+        self.settle();
+        self.rx.try_iter().collect()
+    }
+
+    /// Waits for the first payload that `done` accepts, at most the shared hang guard; fails the test with what it saw. Each
+    /// look [settles](Self::settle) first: an event Tauri queued is otherwise heard only when some later emit replays it (CI
+    /// run 10810: the index's outage collided with the repair thread's notifications, which no Rust listener hears, and
+    /// nothing replayed it). The verdict is the payload, never the time.
+    fn wait_for(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+        let mut seen = Vec::new();
+        let found = poll_for(HANG_GUARD, || {
+            for v in self.sent() {
+                if done(&v) {
+                    return Some(v);
+                }
+                seen.push(v);
+            }
+            None
+        });
+        found.unwrap_or_else(|| panic!("no {what} within {HANG_GUARD:?}; saw {seen:#?}"))
     }
 }
 
@@ -431,7 +478,7 @@ fn a_broken_engine_is_repaired_and_a_broken_index_keeps_its_cause() {
         json!({ "service": "sd.engine" }),
     )
     .unwrap();
-    let down = wait_for(&health, "the engine's outage", |s| {
+    let down = health.wait_for("the engine's outage", |s| {
         service(s, engine::ENGINE)["state"] == "down"
     });
     assert_eq!(service(&down, engine::ENGINE)["repair"], "restart");
@@ -445,7 +492,7 @@ fn a_broken_engine_is_repaired_and_a_broken_index_keeps_its_cause() {
         json!({ "service": "sd.engine" }),
     )
     .unwrap();
-    wait_for(&health, "the engine's recovery", |s| {
+    health.wait_for("the engine's recovery", |s| {
         service(s, engine::ENGINE)["state"] == "ok"
     });
     assert_eq!(
@@ -454,7 +501,7 @@ fn a_broken_engine_is_repaired_and_a_broken_index_keeps_its_cause() {
     );
 
     call(&main, false, "demo_break", json!({ "service": "sd.index" })).unwrap();
-    let down = wait_for(&health, "the index's outage", |s| {
+    let down = health.wait_for("the index's outage", |s| {
         service(s, engine::INDEX)["state"] == "down"
     });
     assert_eq!(service(&down, engine::INDEX)["repair"], "reset");
@@ -465,7 +512,7 @@ fn a_broken_engine_is_repaired_and_a_broken_index_keeps_its_cause() {
         json!({ "service": "sd.index" }),
     )
     .unwrap();
-    let failed = wait_for(&health, "the index's failed repair", |s| {
+    let failed = health.wait_for("the index's failed repair", |s| {
         service(s, engine::INDEX)["state"] == "down"
             && service(s, engine::INDEX)["cause"]["code"] == "sd.index.rebuild"
     });
@@ -513,8 +560,12 @@ fn the_import_goes_through_its_phases_on_their_own_scales_and_ends_done() {
         .unwrap();
     handle.join().unwrap();
 
-    // Rust listeners hear each snapshot as it is sent, and the job's last one is sent before `join` returns.
-    let snapshots: Vec<Value> = jobs.try_iter().filter(|s| s["id"] == id.0).collect();
+    // The job's last snapshot is sent before `join` returns, and `sent` delivers what Tauri queued.
+    let snapshots: Vec<Value> = jobs
+        .sent()
+        .into_iter()
+        .filter(|s| s["id"] == id.0)
+        .collect();
     let mut phases: Vec<String> = Vec::new();
     let mut last = (String::new(), 0u64);
     let mut uncancellable = false;
@@ -555,7 +606,7 @@ fn a_quiet_job_runs_until_the_window_cancels_it() {
     let jobs = events(&app, "paddock://jobs");
     let id = call(&main, false, "demo_job_start", json!({ "kind": "quiet" })).unwrap();
     let id = id.as_u64().unwrap();
-    wait_for(&jobs, "the quiet job running", |s| {
+    jobs.wait_for("the quiet job running", |s| {
         s["id"] == id && s["state"] == "running"
     });
     let status = call(&main, false, "demo_status", json!({})).unwrap();
@@ -564,7 +615,7 @@ fn a_quiet_job_runs_until_the_window_cancels_it() {
         call(&main, true, "job_cancel", json!({ "id": id })).unwrap(),
         true
     );
-    let end = wait_for(&jobs, "the quiet job's end", |s| {
+    let end = jobs.wait_for("the quiet job's end", |s| {
         s["id"] == id && s["state"] == "cancelled"
     });
     assert_eq!(end["reason"], "user", "{end}");
@@ -638,7 +689,7 @@ fn the_tray_shows_what_needs_attention_and_repairs_it_through_the_shell() {
         json!({ "service": "sd.engine" }),
     )
     .unwrap();
-    wait_for(&health, "the engine's outage", |s| {
+    health.wait_for("the engine's outage", |s| {
         service(s, engine::ENGINE)["state"] == "down"
     });
     let id = call(&tray, false, "demo_job_start", json!({ "kind": "quiet" })).unwrap();
@@ -654,7 +705,7 @@ fn the_tray_shows_what_needs_attention_and_repairs_it_through_the_shell() {
         json!({ "service": "sd.engine" }),
     )
     .unwrap();
-    wait_for(&health, "the engine's recovery", |s| {
+    health.wait_for("the engine's recovery", |s| {
         service(s, engine::ENGINE)["state"] == "ok"
     });
     let refused = call(
@@ -806,4 +857,31 @@ fn composed(
         launch,
         paddock_window::tauri::HeadlessTray,
     )
+}
+
+/// CI run 10810 (job 76198): a health event the app sent never reached the test. Tauri's Rust-side event bus (2.12,
+/// `event/listener.rs`, `Listeners::emit_filter`) does not deliver an emit that finds the handlers' lock taken by another
+/// thread: it queues it, and only a later emit that finds a handler replays the queue. Another thread sends events no Rust
+/// listener hears (as a repair thread sends its notifications), and every ping must still reach the test's wait.
+#[test]
+fn an_event_that_collides_with_another_threads_emit_still_reaches_the_wait() {
+    use std::sync::atomic::AtomicBool;
+    let dir = tempfile::tempdir().unwrap();
+    let app = app(dir.path());
+    let pings = events(&app, "paddock-test://ping");
+    let stop = Arc::new(AtomicBool::new(false));
+    let noise = {
+        let (h, stop) = (app.handle().clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                h.emit("paddock-test://noise", ()).unwrap();
+            }
+        })
+    };
+    for i in 0..5000u32 {
+        app.emit("paddock-test://ping", i).unwrap();
+        pings.wait_for("the ping", |v| *v == json!(i));
+    }
+    stop.store(true, Ordering::SeqCst);
+    noise.join().unwrap();
 }

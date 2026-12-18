@@ -7,7 +7,6 @@ use paddock_download::TransportError;
 use paddock_secrets::{MemorySecrets, Secrets};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// A poster that holds every request until the test lets it go.
 struct Gate {
@@ -22,7 +21,7 @@ impl HttpPoster for Gate {
             .release
             .lock()
             .unwrap()
-            .recv_timeout(Duration::from_secs(30));
+            .recv_timeout(paddock_testkit::HANG_GUARD);
         Ok(PostResponse {
             status: 200,
             retry_after: None,
@@ -77,7 +76,7 @@ fn next(r: &Rig) -> ChannelsEvent {
     loop {
         let e = r
             .events
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the test reports");
         if matches!(e, ChannelsEvent::Test { .. }) {
             return e;
@@ -281,7 +280,7 @@ fn a_channel_is_tested_once_at_a_time_and_only_a_few_run_at_once() {
     });
     let r = rig_with(gate, Arc::new(FakeMail::new()));
     r.control.test(webhook("a", false)).unwrap();
-    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    entered.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     let e = r.control.test(webhook("a", false)).unwrap_err();
     assert_eq!((e.code, e.retryable), (ErrorCode::Busy, true));
     assert_eq!(r.control.running(), 1);
@@ -290,7 +289,7 @@ fn a_channel_is_tested_once_at_a_time_and_only_a_few_run_at_once() {
     // Fill the pool: MAX_TESTS gated tests, one more is refused.
     for i in 0..MAX_TESTS {
         r.control.test(webhook(&format!("c{i}"), false)).unwrap();
-        entered.recv_timeout(Duration::from_secs(30)).unwrap();
+        entered.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     }
     assert_eq!(
         r.control.test(webhook("extra", false)).unwrap_err().code,
@@ -313,7 +312,7 @@ fn cancel_at_exit_still_lets_every_test_report() {
     });
     let r = rig_with(gate, Arc::new(FakeMail::new()));
     r.control.test(webhook("a", false)).unwrap();
-    entered.recv_timeout(Duration::from_secs(30)).unwrap();
+    entered.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     r.control.cancel();
     release_tx.send(()).unwrap();
     assert!(matches!(next(&r), ChannelsEvent::Test { .. }));
@@ -361,7 +360,7 @@ fn a_running_test_reports_each_attempt_and_wait_and_the_numbers_only_go_up() {
     let id = r.control.test(webhook("w", false)).unwrap();
     let mut seen = Vec::new();
     let end = loop {
-        match r.events.recv_timeout(Duration::from_secs(30)).unwrap() {
+        match r.events.recv_timeout(paddock_testkit::HANG_GUARD).unwrap() {
             ChannelsEvent::TestProgress {
                 test_id,
                 channel_id,

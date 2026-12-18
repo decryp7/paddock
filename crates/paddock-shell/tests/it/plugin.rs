@@ -610,7 +610,7 @@ fn the_background_service_brings_its_commands_health_entry_and_start_at_login_sw
             std::time::Instant::now() < deadline,
             "the switch registered nothing"
         );
-        let _ = rx.recv_timeout(std::time::Duration::from_secs(1));
+        let _ = rx.recv_timeout(paddock_testkit::HANG_GUARD);
     }
     // A tray popover may look but not change it.
     let tray = window(&app, "tray");

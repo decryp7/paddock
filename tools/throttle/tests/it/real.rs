@@ -745,7 +745,7 @@ fn a_silent_idle_command_is_ended_by_stall_and_the_line_names_its_class_limit_an
     let (code, _o, e) = heavy_out(&w, &["run", "--no-gate", "--stall", "2", "H", "--", "sh", "-c", "sleep 60"], &[]);
     assert_eq!(code, 81, "{e}");
     assert!(
-        e.contains("hung: no output and no CPU for 2 s (class other, default 1800 s, provisional"),
+        e.contains("hung: no output, CPU or I/O for 2 s (class other, default 1800 s, provisional"),
         "the line names the class, the limit and the basis: {e}"
     );
 }

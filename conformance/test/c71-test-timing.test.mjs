@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { againstBaseline, baselineGrowth, retriesWithoutFlakyFailure, lineHash, rustTimingSites, rustWaitSites, rustRaceSites, tsRaceSites, tsWaitSites, shrinkBaseline, timingSites, tsTimingSites } from '../src/checks/C71-test-timing.mjs';
+import { againstBaseline, baselineGrowth, retriesWithoutFlakyFailure, lineHash, rustTimingSites, rustWaitSites, rustLocalClockSites, rustTestFiles, rustRaceSites, tsRaceSites, tsWaitSites, shrinkBaseline, timingSites, tsTimingSites } from '../src/checks/C71-test-timing.mjs';
 import { findingsOf, makeApp } from './helpers.mjs';
 
 const ts = (t) => tsTimingSites(t).map((s) => s.line);
@@ -263,12 +263,12 @@ test('C71 waits: the ADR 0071 condition wait, a guard of 40 s or more, a fake se
 test('C71 waits through the runner: a new site is an error naming the condition wait, the baseline passes known ones and grows never', async () => {
   const bad = '    wait_until(|| up(), Duration::from_secs(10));\n';
   const source = `fn t() {\n${bad}}\n`;
-  const files = { 'paddock.conformance.json': JSON.stringify({ app: 'demo', timingLint: true }), 'crates/x/tests/it/a.rs': source };
+  const files = { 'paddock.conformance.json': JSON.stringify({ app: 'demo', timingLint: true }), 'apps/x/tests/it/a.rs': source };
   const f = await findingsOf('C71', makeApp(files), { options: { git: (a) => { if (a[0] === 'show') throw new Error('fatal: path does not exist'); return 'abc\n'; } } });
-  assert.deepEqual(f.map((x) => [x.severity, x.file, x.line]), [['error', 'crates/x/tests/it/a.rs', 2]]);
+  assert.deepEqual(f.map((x) => [x.severity, x.file, x.line]), [['error', 'apps/x/tests/it/a.rs', 2]]);
   assert.match(f[0].message, /fixed Duration/);
   assert.match(f[0].fix, /wait_ready_or_exit|wait_until|ADR 0071/);
-  const known = { sites: [{ file: 'crates/x/tests/it/a.rs', line: 2, hash: lineHash(bad) }] };
+  const known = { sites: [{ file: 'apps/x/tests/it/a.rs', line: 2, hash: lineHash(bad) }] };
   const withBaseline = makeApp({ ...files, 'conformance/baselines/C71-waits.json': JSON.stringify(known) });
   const git = (base) => (a) => { if (a[0] === 'show') { if (base === null) throw new Error('fatal: path does not exist'); return JSON.stringify(base); } return 'abc\n'; };
   assert.deepEqual(await findingsOf('C71', withBaseline, { options: { git: git(known) } }), []);
@@ -364,4 +364,77 @@ test('C71 races (Rust): the wait\'s own return value, a turbofish, the receiver 
   assert.deepEqual(races(t('    wait_until("up", || s.info().state == Up);\n    // conformance: ordered — set before the state\n    assert_eq!(s.info().other, 3);')), [], 'a waiver above the assertion');
   assert.deepEqual(races(t('    wait_until("up", || s.info().state == Up);\n    // conformance: ordered\n    assert_eq!(s.info().other, 3);')).length, 1, 'a waiver needs its reason');
   assert.deepEqual(races(t('    let n = wait_until("up", || s.info().state == Up);\n    assert_eq!(s.info().other, 3);')), [3], 'a bound name the assertion does not use');
+});
+
+const clocks = (t, o = { wholeFileIsTest: true }) => rustLocalClockSites(t, o).map((s) => s.line);
+
+test('C71 one wait value: any Duration of its own given to a wait in test code is a local wait clock, whatever its size', () => {
+  const t = (body) => `fn t() {\n${body}\n}\n`;
+  assert.deepEqual(clocks(t('    let m = rx.recv_timeout(Duration::from_secs(60));')), [2], 'a long literal is still a clock of its own');
+  assert.deepEqual(clocks(t('    let m = rx.recv_timeout(Duration::from_millis(500));')), [2]);
+  assert.deepEqual(clocks(t('    child.wait_timeout(Duration::from_secs(5))?;')), [2]);
+  assert.deepEqual(clocks(t('    let (g, _) = cv.wait_timeout_while(g, Duration::from_secs(60), |s| !*s).unwrap();')), [2]);
+  assert.deepEqual(clocks(t('    assert!(poll_until_within(Duration::from_secs(30), || up()));')), [2]);
+  assert.deepEqual(clocks(t('    let lock = slot.take_within(&path, Duration::from_secs(3600))?;')), [2], 'a *_within helper of the code under test too');
+  assert.deepEqual(clocks(t('    spec.connect_window = Duration::from_secs(60);')), [2], 'a start setting');
+  assert.deepEqual(clocks(t('    wait_until(\n        || up(),\n        Duration::from_secs(30),\n    );')), [2], 'a call over several lines is one site');
+  const local = 'const GUARD: Duration = Duration::from_secs(30);\nfn t() {\n    rx.recv_timeout(GUARD).unwrap();\n}\n';
+  assert.deepEqual(clocks(local), [1, 3], 'a local constant given to a wait: its definition and its use');
+  assert.deepEqual(clocks('fn a() {\n    rx.recv_timeout(Duration::from_secs(10));\n}\n', { wholeFileIsTest: false }), [], 'not test code');
+  assert.deepEqual(clocks(t('    s.set_read_timeout(Some(Duration::from_secs(5)))?;\n    assert!(b.close_gracefully(Duration::from_secs(5)));')), [2, 3], 'a socket timeout and a graceful close');
+  const named = 'const GUARD: Duration = Duration::from_secs(30);\nconst T: Duration = Duration::from_secs(9);\nfn t() {\n    let h = History::new(dir, GUARD);\n    let k = Thing::new(T);\n}\n';
+  assert.deepEqual(clocks('const HANG_GUARD: Duration = Duration::from_secs(10);\nfn t() {\n    rx.recv_timeout(HANG_GUARD);\n}\n'), [1, 3], 'a local HANG_GUARD shadows the shared one');
+  assert.deepEqual(clocks(named), [1], 'a constant named as a bound is one wherever it is used; another name only where a wait takes it');
+});
+
+test('C71 one wait value: the shared HANG_GUARD, the kit helpers, a fake clock, a window under test and an unrelated Duration pass', () => {
+  const t = (body) => `fn t() {\n${body}\n}\n`;
+  assert.deepEqual(clocks(t('    let m = rx.recv_timeout(HANG_GUARD);')), []);
+  assert.deepEqual(clocks(t('    let m = paddock_testkit::wait::recv("the reply", &rx);')), []);
+  assert.deepEqual(clocks(t('    let v = wait_for("the file", || read());')), []);
+  assert.deepEqual(clocks(t('    let m = rx.recv_timeout(paddock_testkit::HANG_GUARD.saturating_sub(began.elapsed()));')), []);
+  assert.deepEqual(clocks(t('    wait_until_within("x", Duration::from_secs(10), &FakeClock::new());')), []);
+  assert.deepEqual(clocks(t('    // conformance: expiry-under-test — nothing may arrive in this window\n    assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());')), []);
+  assert.deepEqual(clocks(t('    clock.advance(Duration::from_secs(60));\n    let age = Duration::from_secs(3600);')), [], 'a fake clock step and a value are not waits');
+  assert.deepEqual(clocks(t('    let got = wait_free(&mut held, &mut Fake(Duration::ZERO), Duration::from_secs(600), &mut log);')), [], 'a fake clock of the test');
+  assert.deepEqual(clocks(t('    let got = rx.take_within(&clock, Duration::from_secs(3600), || {});')), [], 'a call on the test\'s clock');
+  assert.deepEqual(clocks(t('    // conformance: tick — the serve loop wakes to look at its stop flag\n    s.set_read_timeout(Some(Duration::from_millis(100)))?;')), [], 'a loop\'s own tick');
+  assert.deepEqual(clocks(t('    // conformance: tick\n    s.set_read_timeout(Some(Duration::from_millis(100)))?;')), [3], 'a waiver names its reason');
+  assert.deepEqual(clocks('const LIFE: Duration = HANG_GUARD.saturating_mul(2);\nfn t() {\n    cv.wait_timeout_while(g, LIFE, |()| true);\n}\n'), [], 'a constant made from the shared value');
+  assert.deepEqual(clocks(t('    assert!(retry_within(HANG_GUARD, Duration::from_millis(50), || done()));')), [], 'the pace of a retry is not a bound');
+  assert.deepEqual(clocks(t('    assert!(retry_within(Duration::from_secs(10), Duration::from_millis(50), || done()));')), [2], 'its bound is');
+  const step = 'const STEP: Duration = Duration::from_secs(5);\nfn t() {\n    clock.advance(STEP);\n}\n';
+  assert.deepEqual(clocks(step), [], 'a constant never given to a wait');
+  assert.deepEqual(clocks(t('    // rx.recv_timeout(Duration::from_secs(10));\n    let s = "recv_timeout(Duration::from_secs(1))";')), []);
+});
+
+test('C71 one wait value through the runner: no baseline, an error in crates/ and tools/; apps/ keeps the older rule until 3b-2', async () => {
+  const bad = '    rx.recv_timeout(Duration::from_secs(60)).unwrap();\n';
+  const source = `fn t() {\n${bad}}\n`;
+  const files = { 'paddock.conformance.json': JSON.stringify({ app: 'demo', timingLint: true }), 'crates/x/tests/it/a.rs': source, 'tools/y/tests/it/b.rs': source, 'apps/z/tests/it/c.rs': source };
+  const none = { git: (a) => { if (a[0] === 'show') throw new Error('fatal: path does not exist'); return 'abc\n'; } };
+  const f = await findingsOf('C71', makeApp(files), { options: none });
+  assert.deepEqual(f.map((x) => [x.severity, x.file, x.line]), [['error', 'crates/x/tests/it/a.rs', 2], ['error', 'tools/y/tests/it/b.rs', 2]]);
+  assert.match(f[0].message, /wait clock of its own/);
+  assert.match(f[0].fix, /HANG_GUARD/);
+  const known = { sites: [{ file: 'crates/x/tests/it/a.rs', line: 2, hash: lineHash(bad) }] };
+  const listed = makeApp({ ...files, 'conformance/baselines/C71-waits.json': JSON.stringify(known) });
+  const same = { git: (a) => (a[0] === 'show' ? JSON.stringify(known) : 'abc\n') };
+  assert.ok((await findingsOf('C71', listed, { options: same })).some((x) => x.severity === 'error' && x.file === 'crates/x/tests/it/a.rs'), 'no baseline lets a site in crates/ or tools/ pass');
+});
+
+test('C71 one wait value: test files are tests/ and benches/ and modules declared behind #[cfg(test)], not a program module named *_tests.rs or one a test-support feature builds', () => {
+  const tree = {
+    'crates/a/src/lib.rs': '#[cfg(all(unix, any(test, feature = "test-support")))]\npub mod fake;\npub mod ci_tests;\n#[cfg(test)]\nmod tests;\n#[cfg(test)]\n#[path = "os/probe_tests.rs"]\nmod probe_tests;\n',
+    'crates/a/src/ci_tests.rs': 'pub fn run() {}\n',
+    'crates/a/src/fake.rs': 'pub fn f() {}\n',
+    'crates/a/src/tests.rs': 'mod helpers;\n',
+    'crates/a/src/tests/helpers.rs': 'fn h() {}\n',
+    'crates/a/src/os/probe_tests.rs': 'fn p() {}\n',
+    'crates/a/src/tauri/mod.rs': '#[cfg(all(test, unix))]\nmod os_tests;\n',
+    'crates/a/src/tauri/os_tests.rs': 'fn o() {}\n',
+    'crates/a/tests/it/main.rs': 'mod x;\n',
+  };
+  const got = [...rustTestFiles(Object.keys(tree), (f) => tree[f])].sort();
+  assert.deepEqual(got, ['crates/a/src/os/probe_tests.rs', 'crates/a/src/tauri/os_tests.rs', 'crates/a/src/tests.rs', 'crates/a/src/tests/helpers.rs', 'crates/a/tests/it/main.rs']);
 });

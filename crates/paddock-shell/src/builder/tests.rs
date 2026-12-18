@@ -183,7 +183,7 @@ fn an_app_item_can_have_its_own_handler_without_a_window() {
     paddock_window::tauri::after_plugin_hook(app.handle(), move |_| {
         let _ = tx.send(());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(30))
+    rx.recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the deferred work ran");
     assert!(
         app.get_webview_window("main").is_none(),
@@ -475,7 +475,7 @@ fn wait_for_main(app: &tauri::App<MockRuntime>) {
     paddock_window::tauri::after_plugin_hook(app.handle(), move |_| {
         let _ = tx.send(());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(30))
+    rx.recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the deferred work ran");
     assert!(
         app.get_webview_window("main").is_some(),

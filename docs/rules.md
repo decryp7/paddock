@@ -568,8 +568,11 @@ Amendments of the same date, no new number: the member gate runs each member's a
     finding that no waiver clears (rule 83; ADR 0117). *Why:* OS-scoped tests (ER-52) cut Windows time by 46%, and an OS
     dropped without a reason is a hole in the net.
 89. **Every test run goes through the bounded runner** (ER-32, ER-51; amended (user, 2026-11-24)): `cargo nextest run` with the
-    workspace's `.config/nextest.toml`, which gives every test a per-test timeout (`slow-timeout` with `terminate-after`) and one
-    process per test, as common practice does (nextest, Go's `go test -timeout`, Bazel's test sizes). The guard hook refuses plain
+    workspace's `.config/nextest.toml`, which gives every test the one hang guard (`slow-timeout = { period = "60s", terminate-after = 15 }`:
+    a SLOW note at 60 s, a stop at 15 minutes, the same for every test, user decisions 693 and 707) and one process per test, as common practice does (nextest, Go's `go test -timeout`, Bazel's test sizes). Inside a test every
+    wait uses the one hang detector `HANG_GUARD` (defined once in `paddock_env::hang_guard`, re-exported by `paddock_testkit`; user
+    decision 711): no `Duration` of a test's own given to a wait and no local timeout constant (C71, "one wait value"; crates/ and tools/
+    now, apps/ after its sweep). The guard hook refuses plain
     `cargo test` (`cargo test --doc` and `--no-run` stay allowed), and a test in tools/paddock-dev reads every CI line through the CI
     model and fails on one. Progress comes from the job record (ADR 0118) and ADR 0119's required bounds; no watchdog wrapper
     runs around nextest. A helper a test leaves running ends with its test (`paddock_env::lifeline`), and a leftover child is ended by

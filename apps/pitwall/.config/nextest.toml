@@ -4,9 +4,12 @@
 # around a shared outside resource (a real browser, a port) is a test group here, not only a static Mutex.
 
 [profile.default]
-# Bounded: a test still running after two minutes (four periods) is stopped and fails (ER-21, conformance C114); a test
-# that needs longer is a named override with a `# waiver:` line, not a longer default.
-slow-timeout = { period = "30s", terminate-after = 4 }
+# One hang guard for every test, the same for all (user decisions 693 and 707; ER-12): a test still running after 60 s is reported as
+# SLOW (a note that fails nothing, again every 60 s), and one still running after 15 minutes (15 periods) is stopped and fails. A time
+# limit is a hang detector, never a speed limit: no test has a number of its own (conformance C114), and every profile inherits this.
+# Measured cause of the 15 minutes: on a busy runner healthy tests ran 4 to 11 times their quiet time (runs 10407, 10759, 10762: the
+# release-isolation probe 4.8 / 19.4 / 52.6 s, the golden planner test 174 s and over 300 s).
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # CI: every failure reported, one retry that still fails the run (ER-12: flaky-result = "fail"), a JUnit report.
 [profile.ci]
@@ -17,11 +20,6 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# The time budget of one test (rule 40): reported SLOW every 60 s and stopped, failing the run, after 300 s. A test that
-# needs longer is a waiver below: an override with a `# waiver:` line saying why (conformance/test/ci-actions.test.mjs).
-# A hang detector, not a speed limit (ER-12): 300 s with a wide margin. Measured cause of the raised limit: runs 9530 and 9532 (Windows, 16
-# threads, 3 jobs at once) took healthy 2-6 s tests up to 60 s, so a 60 s limit failed tests that were not hung.
-slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 path = "junit.xml"

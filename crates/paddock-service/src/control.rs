@@ -861,7 +861,7 @@ mod tests {
             let cause = c2.health_repair().unwrap_err();
             let _ = tx.send((run, cause));
         });
-        let got = rx.recv_timeout(Duration::from_secs(10));
+        let got = rx.recv_timeout(paddock_testkit::HANG_GUARD);
         drop(held);
         let (run, cause) = got.expect("Repair queued behind the start's wait");
         t.join().unwrap();

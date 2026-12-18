@@ -1028,6 +1028,7 @@ fn macos_registers_a_daemon_plist_that_runs_the_protected_copy() {
     let err = Installer::new(&layout, &mut files, backend.as_mut(), &mut os)
         .with_waits(Waits {
             gone: Duration::ZERO,
+            // conformance: expiry-under-test — the fake backend pauses without sleeping: the install counts its polls of the fake launchd and fails
             start: Duration::from_secs(2),
             poll: Duration::from_secs(1),
         })

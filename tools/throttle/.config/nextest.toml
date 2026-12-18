@@ -1,6 +1,11 @@
 # cargo-nextest settings for throttle (its own workspace). Every test is bounded: a test that waits fails, it never hangs.
 [profile.default]
-slow-timeout = { period = "20s", terminate-after = 3 }
+# One hang guard for every test, the same for all (user decisions 693 and 707; ER-12): a test still running after 60 s is reported as
+# SLOW (a note that fails nothing, again every 60 s), and one still running after 15 minutes (15 periods) is stopped and fails. A time
+# limit is a hang detector, never a speed limit: no test has a number of its own (conformance C114), and every profile inherits this.
+# Measured cause of the 15 minutes: on a busy runner healthy tests ran 4 to 11 times their quiet time (runs 10407, 10759, 10762: the
+# release-isolation probe 4.8 / 19.4 / 52.6 s, the golden planner test 174 s and over 300 s).
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
@@ -10,6 +15,3 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# A hang detector, not a speed limit (ER-12): 300 s with a wide margin, as every other workspace (the cause of the raised limit: runs 9530 and
-# 9532, Windows, 16 threads and 3 jobs at once took healthy 2-6 s tests up to 60 s).
-slow-timeout = { period = "60s", terminate-after = 5 }

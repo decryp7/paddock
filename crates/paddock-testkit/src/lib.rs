@@ -97,7 +97,7 @@ pub use stand_in::{
     Actions, Case, Exec, Files, Installed, Invocation, MAX_SLEEP, Spawn, StandIn, template_literal,
 };
 pub use wait::{
-    HANG_GUARD, Look, Progress, StallGuard, guarded, poll_for, poll_until_within, recv,
-    recv_within, retry_within, wait_for, wait_for_within, wait_progressing, wait_until,
-    wait_until_within,
+    HANG_GUARD, Look, Progress, Seen, StallGuard, guarded, poll_for, poll_until_within, recv,
+    recv_where, recv_where_within, recv_within, retry_within, wait_for, wait_for_seen,
+    wait_for_within, wait_progressing, wait_until, wait_until_within,
 };

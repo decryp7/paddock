@@ -28,22 +28,12 @@ real-browser = { max-threads = 1 }
 duck-heavy = { max-threads = 2 }
 
 [profile.default]
-# A test still running after 30 s is reported as SLOW (and again every 30 s); one still running after two minutes (four
-# periods) is stopped and fails instead of letting a hang stall the run. Conformance C114 checks every workspace has this
-# bound; a test that legitimately needs longer is a named override with a `# waiver:` line, not a longer default.
-slow-timeout = { period = "30s", terminate-after = 4 }
-
-# Class build (crates/paddock-testkit/src/build_cost.rs): a test that starts a compiler or a `cargo build` has the name prefix `build_`
-# (`paddock_testkit::build_cost::charge` fails a test of another name under nextest; tools/paddock-dev/tests/it/build_cost.rs checks the
-# places that start a build and this override). The health tests build `debrief-store-worker` when it is missing (a `cargo test -p debrief-app`
-# without a workspace build). In the default profile, so the ci profile inherits it; before the others, as the first override that sets a
-# slow-timeout wins.
-# waiver: the build class's budget, a hang backstop and not a performance limit (ER-12), from the cold time of docs/benchmarks.md "2026-11-28,
-# test build cost class": `cargo build -q -p debrief-store-worker` took 412.3 s from a fresh build folder with no sccache (Mac mini of 14 cores
-# at a 1-minute load of 7 to 20). 1800 s is 4.4x that.
-[[profile.default.overrides]]
-filter = 'test(/(^|::)build_[^:]*$/)'
-slow-timeout = { period = "60s", terminate-after = 30 }
+# One hang guard for every test, the same for all (user decisions 693 and 707; ER-12): a test still running after 60 s is reported as
+# SLOW (a note that fails nothing, again every 60 s), and one still running after 15 minutes (15 periods) is stopped and fails. A time
+# limit is a hang detector, never a speed limit: no test has a number of its own (conformance C114), and every profile inherits this.
+# Measured cause of the 15 minutes: on a busy runner healthy tests ran 4 to 11 times their quiet time (runs 10407, 10759, 10762: the
+# release-isolation probe 4.8 / 19.4 / 52.6 s, the golden planner test 174 s and over 300 s).
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 [[profile.default.overrides]]
 filter = '''
@@ -73,19 +63,6 @@ test-group = 'real-browser'
 filter = 'package(debrief-app) & kind(lib)'
 test-group = 'app-plugin-processes'
 
-# waiver: the same tests as the ci profile's waivers below (a real browser's start; the DuckDB store's whole-workspace suites; the
-# catalogue's bound test): they outlast two minutes on a loaded host, so the default profile gives them 300 s (a default override also applies
-# under `--profile ci` and wins over the ci limit, so it is never shorter than that: conformance `shortCiOverrides`).
-[[profile.default.overrides]]
-filter = "package(chromium-driver) & binary(it) & test(/^real_browser::/)"
-slow-timeout = { period = "30s", terminate-after = 10 }
-
-# waiver: the DuckDB store's whole-workspace suites and the catalogue's bound test, as the ci profile's waiver below (47-81 s in CI 6381, longer
-# under load); 300 s, as above.
-[[profile.default.overrides]]
-filter = "package(debrief-store-duck) & binary(it) & (test(/^differential::answers_like_the_workspace_/) | test(/^analysis::analyses_match_the_workspace_/) | test(/^regress_1_2::building_the_catalogue_keeps_its_unsaved_rows_bounded$/))"
-slow-timeout = { period = "30s", terminate-after = 10 }
-
 # CI (.gitea/workflows/debrief.yml (repo root)): every failure reported, one retry that still fails the run (ER-12), a JUnit report.
 [profile.ci]
 # ADR 0103 (D2): a test whose child still holds its output 500 ms after the test ended is reported as LEAK. Report-only (ER-41):
@@ -95,42 +72,36 @@ fail-fast = false
 retries = 1
 flaky-result = "fail"
 failure-output = "immediate-final"
-# The time budget of one test (Paddock rule 40, as crates/.config/nextest.toml): reported SLOW after 30 s and stopped,
-# failing the run, after 90 s, so a hung test costs a minute and a half instead of five (CI 6381: a hang in long_ops held
-# the Linux run for 300 s). A test that needs longer is a waiver below: an override with a `# waiver:` line saying why;
-# conformance/test/ci-actions.test.mjs checks both. The longest other tests took 30-40 s on CI (6381).
-# A hang detector, not a speed limit (ER-12): 300 s with a wide margin. Measured cause of the raised limit: runs 9530 and 9532 (Windows, 16
-# threads, 3 jobs at once) took healthy 2-6 s tests up to 60 s, so a 60 s limit failed tests that were not hung.
-slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.ci.junit]
 # Written to <target>/nextest/ci/junit.xml.
 path = "junit.xml"
 
 # A profile's own overrides are matched before the default profile's, so this one wins over `retries = 2` above (the
-# group and timeouts still apply).
+# groups and the one guard still apply).
 [[profile.ci.overrides]]
 filter = 'all()'
 retries = 1
 
-# waiver: the DuckDB store answers every query and analysis of the sample workspaces like the reference engine, one profile
+# The DuckDB store answers every query and analysis of the sample workspaces like the reference engine, one profile
 # per test (47-81 s in CI 6381).
 # Two at a time (duck-heavy) since CI 7822 stopped three of five at 180 s: under load the slowest took 34-39 s grouped and 48 s
 # all at once (docs/performance.md, "The store's waived suites under load", 2026-11-09).
 # Then made cheaper (CI 7825 still took 84-142 s of them): under load large_folder 46-63 s -> 6 s, differential 23-32 s ->
 # 18-23 s (docs/performance.md, "The store's slow tests made cheaper", 2026-11-09). large_folder left the waiver then: about
-# 6 s under load, well inside the 90 s default.
+# 6 s under load.
 # The catalogue's unsaved-rows bound (regress_1_2) builds the catalogue of 100 000 events: 12 s quiet, 37 s locally at a load of
 # about 20, 46-61 s for 300 000 events on the CI Mac and past 90 s beside another job (CI 7961). It judges itself on progress
 # (ADR 0071, `paddock_testkit::guarded`, as paddock-dev's live scans): it fails with its own message when the corpus, the import
 # and the catalogue's committed rows all stand still for 60 s, so a hang is named and a slow host is not called one. The 180 s
-# here was only the backstop; the ci profile's 300 s is the backstop now, and the group keeps it to two such suites at a time.
+# here was only the backstop; the one 15-minute guard of the default profile is the backstop now (user decision 693), and the group keeps
+# it to two such suites at a time.
 [[profile.ci.overrides]]
 filter = "package(debrief-store-duck) & binary(it) & (test(/^differential::answers_like_the_workspace_/) | test(/^analysis::analyses_match_the_workspace_/) | test(/^regress_1_2::building_the_catalogue_keeps_its_unsaved_rows_bounded$/))"
 test-group = 'duck-heavy'
 
 # Benchmarks (`cargo nextest run --profile bench ...`, the commands of docs/performance.md): ignored tests that measure a large
-# corpus (idle windows of 130 s, a 600 s catalogue wait, minutes of import) and would be stopped by the default profile's two-minute
+# corpus (idle windows of 130 s, a 600 s catalogue wait, minutes of import) and could pass the default profile's 15-minute
 # bound. Bounded all the same: a bench that waits on something that never comes is stopped after 30 minutes (60 s x 30). The
 # profile's own override is matched before the default profile's, so this limit wins over their shorter ones.
 [profile.bench]

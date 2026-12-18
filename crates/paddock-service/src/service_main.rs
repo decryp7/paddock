@@ -907,7 +907,7 @@ mod tests {
         };
         // The control handler's part: the stop begins (checkpoint 1) and the flag is set.
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(30)).unwrap().state,
+            rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap().state,
             ScmState::Running
         );
         status.stop_pending();
@@ -915,7 +915,7 @@ mod tests {
         let mut checkpoints = Vec::new();
         while checkpoints.len() < 3 {
             let report = rx
-                .recv_timeout(Duration::from_secs(30))
+                .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the stop is reported again");
             assert_eq!(report.state, ScmState::StopPending);
             checkpoints.push(report.checkpoint);

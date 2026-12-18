@@ -15,7 +15,6 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::mpsc;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 
 struct Lines;
 #[derive(serde::Deserialize)]
@@ -160,7 +159,7 @@ fn a_change_goes_to_every_window_and_health_goes_down_then_the_repair_reloads() 
         json!("bad.toml")
     );
     let ev = rx
-        .recv_timeout(Duration::from_secs(30))
+        .recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the change event");
     assert_eq!(ev["kinds"][0]["health"]["level"], json!("degraded"));
     let health = r.app.state::<Arc<Registry>>();

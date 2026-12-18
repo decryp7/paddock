@@ -310,9 +310,9 @@ fn a_bad_url_in_the_wire_is_invalid_not_a_panic() {
         headers: &[],
         body: &[],
         user_agent: "x",
-        connect_timeout: Duration::from_secs(1),
-        timeout: Some(Duration::from_secs(1)),
-        response_timeout: Duration::from_secs(1),
+        connect_timeout: paddock_testkit::HANG_GUARD,
+        timeout: Some(paddock_testkit::HANG_GUARD),
+        response_timeout: paddock_testkit::HANG_GUARD,
         body_timeout: None,
     };
     assert!(matches!(wire.send(&req), Err(NetError::Invalid(_))));
@@ -327,9 +327,9 @@ fn wire_request(url: &str, reach: Reach, lan: LanAccess) -> WireRequest<'_> {
         headers: &[],
         body: &[],
         user_agent: "x",
-        connect_timeout: Duration::from_secs(1),
-        timeout: Some(Duration::from_secs(1)),
-        response_timeout: Duration::from_secs(1),
+        connect_timeout: paddock_testkit::HANG_GUARD,
+        timeout: Some(paddock_testkit::HANG_GUARD),
+        response_timeout: paddock_testkit::HANG_GUARD,
         body_timeout: None,
     }
 }

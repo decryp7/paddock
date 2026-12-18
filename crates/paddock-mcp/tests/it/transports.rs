@@ -182,7 +182,7 @@ impl Conn {
 }
 
 /// How long a test client waits for a line or the end of its connection before failing.
-const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(10);
+use paddock_testkit::HANG_GUARD;
 
 fn listener() -> TcpListener {
     TcpListener::bind("127.0.0.1:0").unwrap()
@@ -259,9 +259,7 @@ fn stopping_ends_a_connection_whose_client_stays_connected_and_silent() {
         let _ = done_tx.send(());
     });
     assert!(
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(20))
-            .is_ok(),
+        done_rx.recv_timeout(paddock_testkit::HANG_GUARD).is_ok(),
         "stop did not return while a client stayed connected"
     );
     stopper.join().unwrap();

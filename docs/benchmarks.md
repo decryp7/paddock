@@ -4757,3 +4757,17 @@ between both halves; the Linux idle share across a day.
 - **Notes:** the gain of the change is that ready-check, `merge member` and the queue now merge as the replay does, instead of as a clone that never ran
   `./dev hooks install`; the 78 left are real code and registration lists (B3 to B5 of the study). Not measured: ready-check itself over the 39 branches
   (the branches are gone or moved); the claim that the missing driver caused `append_merge` red in trains bt and bu (see the commit body).
+
+### 2026-12-18, The one wait value (test/one-wait-value, user decision 711)
+
+- **Question:** how long may one wait in a test take on the busiest machine before it is a hang, so one value bounds every wait
+  (`paddock_env::hang_guard::HANG_GUARD`, re-exported as `paddock_testkit::HANG_GUARD`)?
+- **Source:** recorded runs, not a new measurement: CI run 10812, job 76232 (crate job, windows-latest, the busiest runner): the storage
+  adapter test waited 30 s of its own for a job's event and failed with `Timeout` after 52.5 s, every test of the binary took about
+  52 s in that job, and the retry passed in 17.6 s (commit 11c15271ae). Runs 10407 and 10762: healthy tests at 4 to 11 times their quiet
+  time on a busy runner (commit 5dd22cafa0).
+- **Value:** 300 s, more than five times the slowest whole test of that job (so more than five times any wait inside it), and under half
+  of nextest's 15-minute stop (60 s x 15, C114), so two chained waits that both hang still fail with the wait's own message. A wait in a
+  passing test ends when its condition holds: the value costs time only on a real hang.
+- **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
+  an upper bound of each wait in it).
