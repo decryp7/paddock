@@ -3,10 +3,8 @@
 - Status: **Accepted** (user, 2026-12-18, decisions 693, 699, 700, 707, 711, 742 and 743, and the clock split of the TOML plan review
   accepted in 748; written for decision 760 (a)). 711 replaces 707 (a).
 - Enforcing checks (ER-6):
-  - built on main: C114 (every Cargo workspace bounds every test in nextest's default profile; its main text still allows overrides up to
-    3600 s);
-  - held on branch `ci/fair-share` (`8396815f15`): C114 rewritten to one guard for all tests (`period = "60s"`, `terminate-after = 15`, no
-    override sets its own), and the tree-progress hang detector `crates/paddock-proc/src/hang.rs`;
+  - built on main (`ci/fair-share` landed as `8396815f15` the same day): C114, one guard for all tests (`period = "60s"`,
+    `terminate-after = 15`, no override sets its own), and the tree-progress hang detector `crates/paddock-proc/src/hang.rs`;
   - held on branch `test/one-wait-value` (`59a94c7e6b`, 3b): the one in-test wait value in `paddock-testkit/src/wait.rs` and C71's
     rule "one wait value": in `crates/` and `tools/`, any `Duration` literal given to a wait and any local timeout constant in test code is
     an error, with no baseline (`apps/` keeps C71's older budget rule until its sweep, branch 3b-2);
@@ -18,7 +16,7 @@
   [0031-patience-superseded-in-part-2026-12-16](amendments/0031-patience-superseded-in-part-2026-12-16.md),
   [0071](0071-ready-or-exit-never-a-fixed-start-budget.md), [0103](0103-tests-bound-each-step-on-progress-and-reap-every-process-they-start.md);
   ER-12, ER-27, ER-32, ER-33.
-- Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`; `ci/fair-share` = `8396815f15`;
+- Evidence heads (ADR 0091), read 2026-12-18: `origin/main` = `3e847a782d86ec645d66bb1ac291f512bbb5b94a`, then `8396815f15` (`ci/fair-share` landed);
   `test/one-wait-value` = `59a94c7e6b`. No claim here is about released code.
 
 ## Context
