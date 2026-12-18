@@ -1367,6 +1367,10 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
                     "::notice::local-sccache: the server on port {} is ours but runs other settings and nothing compiles through it; stopping it and starting it with the current ones",
                     server_port(env)
                 );
+                // Accepted loss (sccache #2819): with two cache levels a level-2 write still in flight can be cancelled by --stop-server. This
+                // stop happens only when nothing compiles through the server (no child, the request counter unmoved over the window), so at
+                // most a write that finished after that last look is lost, and its entry is built again at its next miss. Waiting for the
+                // stats to settle longer would only delay the repair of a server that serves the wrong cache.
                 let _ = server.call("--stop-server").run(env, &mut std::io::sink());
                 continue;
             }
