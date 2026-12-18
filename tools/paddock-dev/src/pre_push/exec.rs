@@ -2013,6 +2013,14 @@ mod tests {
         let file = lock_file_options().open(&path).unwrap();
         let t0 = 1_000_000u64;
         write_holder_record(&file, "clippy a", t0).unwrap();
+        let cap = ROW_CAP + CAP_GRACE;
+        let later = t0 + 70 * 60;
+        // Read with no lock held: on Windows a lock (LockFileEx) also keeps other handles from reading the file (error 33).
+        let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
+        assert!(
+            !before.live,
+            "stamped at the folder lock, 70 minutes old: past the cap, the bug: {before:?}"
+        );
         let held = BuildLock {
             held: Some(
                 paddock_env::held_lock::HeldLock::try_lock(file, paddock_env::held_lock::Mode::Exclusive)
@@ -2020,14 +2028,8 @@ mod tests {
                     .expect("free"),
             ),
         };
-        let cap = ROW_CAP + CAP_GRACE;
-        let later = t0 + 70 * 60;
-        let before = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later, cap);
-        assert!(
-            !before.live,
-            "stamped at the folder lock, 70 minutes old: past the cap, the bug: {before:?}"
-        );
         held.restamp("clippy a", later);
+        drop(held);
         let after = build_holder_view(&std::fs::read_to_string(&path).unwrap(), later + 60, cap);
         assert!(after.live && after.holders.len() == 1, "stamped when its slot was taken: {after:?}");
     }
