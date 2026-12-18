@@ -152,26 +152,25 @@ mod tests {
         let held = HeldLock::try_lock(open(&p), Mode::Exclusive)
             .unwrap()
             .unwrap();
-        assert!(
-            HeldLock::try_lock(open(&p), Mode::Exclusive)
-                .unwrap()
-                .is_none()
+        // The reads go through the shared wait (C181), though a HeldLock is free at once once released (the spawn test below).
+        let path = p.as_path();
+        let held_for = |mode| move || is_held(open(path), mode).unwrap();
+        paddock_testkit::lock::await_held(
+            "a held lock excludes another exclusive handle",
+            held_for(Mode::Exclusive),
         );
-        assert!(is_held(open(&p), Mode::Shared).unwrap());
+        paddock_testkit::lock::await_held("and a shared one", held_for(Mode::Shared));
         held.release().unwrap();
-        assert!(!is_held(open(&p), Mode::Exclusive).unwrap());
+        paddock_testkit::lock::await_free("a released lock is free", held_for(Mode::Exclusive));
         let held = HeldLock::lock(open(&p), Mode::Exclusive).unwrap();
         drop(held);
         let a = HeldLock::try_lock(open(&p), Mode::Shared).unwrap().unwrap();
         let b = HeldLock::try_lock(open(&p), Mode::Shared).unwrap().unwrap();
-        assert!(
-            is_held(open(&p), Mode::Exclusive).unwrap(),
-            "two shared holders exclude an exclusive one"
+        paddock_testkit::lock::await_held(
+            "two shared holders exclude an exclusive one",
+            held_for(Mode::Exclusive),
         );
-        assert!(
-            !is_held(open(&p), Mode::Shared).unwrap(),
-            "and admit another shared one"
-        );
+        paddock_testkit::lock::await_free("and admit another shared one", held_for(Mode::Shared));
         drop((a, b));
     }
 
