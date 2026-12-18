@@ -5636,3 +5636,20 @@ it, and `allGone` deciding on a second sample of `ps` that disagreed with the fi
 failed test also left its parent process running, which held node --test open with no end (ER-51). Now the pid file is written by
 rename, leaders and parents exit on the test's word (SIGUSR2, stdin), one sample decides, a failed `ps` throws instead of reading as
 "gone", and an `after` hook ends every parent a test spawned.
+
+## A full drain pool closed refused MCP clients undrained, and drains that had not run yet filled it (2026-12-19, ER-12, ER-28)
+
+CI run 10915, job 77753 (`crate (windows-latest)`): `paddock-mcp::it transports::a_client_turned_down_for_lack_of_places_reads_the_refusal_not_a_reset`
+failed at attempt 48 of 50 with os error 10053 (`ConnectionAborted`) on the first read, before the refusal, and passed on its retry. The
+branch under test changed only `paddock-env` and `paddock-testkit` code that paddock-mcp never calls. Every busy refusal starts a drain
+thread under one of 16 drain places; the client of each attempt leaves at once, but on a loaded runner the drain threads had not run yet,
+so they still held their places when the next refusals came, and with none left the listener closed the connection at once with the key
+line unread. A close with received data pending resets the connection (RFC 1122 §4.2.2.13), and the reset discarded the refusal. The same
+class was fixed three times before (2026-11-07 the first drain, 6ce5d6953 and 29990de5f a separate pool of 16), each time by giving more
+places; ADR 0072 I19 had listed the "closed at once" path as at risk. Both ways on macOS: a unit test that holds every place with refused
+clients (drains that have not run) and gates the late client's key line in failed 50 of 50 runs on the old code (reset after the refusal)
+and passed 200 of 200 runs with the fix.
+
+**Rule:** a refusal that finds every drain place taken waits for one to be given back (`DrainPool::take_within`, bounded by the drain time
+and the stop) instead of closing undrained: lagging drain threads slow the next accept, never reset a client. A bound that exists to
+limit threads is met by waiting, not by dropping the work on the floor.
