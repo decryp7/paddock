@@ -134,7 +134,7 @@ fn a_silent_idle_command_is_ended_as_hung_with_its_whole_tree_and_a_namesake_is_
     let _ = &kid;
     let (code, e) = finish(g);
     assert_eq!(code, exit::HUNG, "{e}");
-    assert!(e.contains("hung: no output and no CPU for 1 s"), "{e}");
+    assert!(e.contains("hung: no output, CPU or I/O for 1 s"), "{e}");
     let summary = e
         .lines()
         .find(|l| l.contains("summary:"))

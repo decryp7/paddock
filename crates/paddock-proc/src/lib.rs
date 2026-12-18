@@ -57,6 +57,7 @@ mod command;
 pub mod console;
 mod detach;
 pub mod guardian;
+pub mod hang;
 pub mod hint;
 mod identity;
 pub mod installed;
@@ -130,7 +131,7 @@ pub use login::{
 /// The process-start counter of budget tests: `starts::assert_starts(1, || ...)` (counted in [`command`]; `paddock_env::starts`).
 pub use paddock_env::starts;
 pub use run::{
-    DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, RunError, run_bounded,
+    DEFAULT_MAX_OUTPUT, Limits, MAX_INPUT, Outcome, Output, RunError, SPIN, STALL, run_bounded,
     run_bounded_noting, run_bounded_with_input, run_bounded_with_input_noting,
 };
 pub use runstate::{RunState, run_state};
@@ -147,10 +148,11 @@ pub use tree::{
     terminate,
 };
 pub use usage::{
-    CpuSample, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Row, Table, descendants,
-    identity, listing_started, parent_of, parse_pss, process_memory, read_children, read_pss,
-    snapshot, table_from, table_of_listing, table_reads, tree_cpu_time, tree_cpu_time_from,
-    tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of, tree_memory_with,
+    CpuSample, Listed, MAX_TREE, OsSource, ProcEntry, ProcessSource, Progress, Row, Table,
+    descendants, identity, listing_started, parent_of, parse_pss, process_memory, read_children,
+    read_pss, snapshot, table_from, table_of_listing, table_reads, tree_cpu_time,
+    tree_cpu_time_from, tree_cpu_time_of, tree_memory, tree_memory_from, tree_memory_of,
+    tree_memory_with, tree_progress, tree_progress_from,
 };
 pub use waited::{Sink, run_waited, run_waited_cancellable, run_waited_noting};
 pub use warm::warm_up;
