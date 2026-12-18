@@ -71,6 +71,10 @@ pub fn record_owner(dir: &Path, owner: &str, worktree: &Path) -> Result<(), Stri
 /// and the .NET real-runtime test.
 pub const TEST_TMP_CONTAINER: &str = "tt";
 
+/// The owner recorded on a worktree's test temp folder. `safe_remove` reads it: inside such a folder a git repository the test kit
+/// marked as a fixture (`paddock_env::test_fixture`) is the kit's scratch, not anyone's work.
+pub const TEST_TMP_OWNER: &str = "dev:test-tmp";
+
 /// The longest test temp folder, in bytes, that leaves room for the longest socket name in `$TMPDIR` (about 40 bytes) under the
 /// 104-byte `sun_path` cap, a separator and the terminating NUL. A longer one is refused ([`test_tmp`] says so), never used.
 pub const TEST_TMP_MAX_LEN: usize = 60;
@@ -112,7 +116,7 @@ fn test_tmp_capped(worktree: &Path, env: &dyn Fn(&str) -> Option<String>, max_le
             dir.as_os_str().len()
         ));
     }
-    record_owner(&dir, "dev:test-tmp", worktree)?;
+    record_owner(&dir, TEST_TMP_OWNER, worktree)?;
     Ok(Some(dir))
 }
 
