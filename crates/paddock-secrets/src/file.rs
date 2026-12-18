@@ -309,14 +309,18 @@ fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError
             path.display()
         )));
     }
+    // The names of the open file, by its handle, on every OS (the family's one reader, paddock_env::handle_info).
+    let links = paddock_env::handle_info::HandleInfo::of(file)
+        .map_err(|e| io("the secret file's names could not be counted", e))?
+        .links;
+    if let Some(e) = link_refusal(path, links) {
+        return Err(e);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if insecure(&meta) {
             return Err(SecretsError::InsecureFile(path.display().to_string()));
-        }
-        if let Some(e) = link_refusal(path, meta.nlink()) {
-            return Err(e);
         }
         let dir = path
             .parent()
@@ -330,11 +334,6 @@ fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError
     let _ = me;
     #[cfg(windows)]
     {
-        let links = windows::link_count(file)
-            .map_err(|e| io("the secret file's names could not be counted", e))?;
-        if let Some(e) = link_refusal(path, links) {
-            return Err(e);
-        }
         // Owner and DACL of the open handle, not of the path, which could be swapped in between.
         let (owner, aces) = windows::file_security(file)
             .map_err(|e| io("the secret file's access list could not be read", e))?;

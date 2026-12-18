@@ -361,13 +361,33 @@ pub fn compute_for(
     root: &Path,
     tool_dir: &str,
 ) -> Result<InputHash, CliError> {
+    compute_at(exec, env, vars, root, tool_dir, "HEAD")
+}
+
+/// [`compute_for`] over the inputs as commit `rev` holds them (`git ls-tree <rev>`), with the toolchain of the checkout at `root`: the
+/// hash of another commit's tool, for example `origin/main`'s, which `./dev land` runs the push check with (user decision 758). The
+/// `dirty` flag still describes the checkout's own files, so it is only meaningful for `HEAD`.
+pub fn compute_at(
+    exec: &dyn Exec,
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: &[(String, String)],
+    root: &Path,
+    tool_dir: &str,
+    rev: &str,
+) -> Result<InputHash, CliError> {
     let tool = root.join(tool_dir);
-    let list = std::fs::read_to_string(tool.join("inputs.txt")).map_err(|e| {
-        CliError::failure(format!("{tool_dir}/inputs.txt could not be read: {e}.")).with_hint("Run ./dev inside the Paddock repository.")
-    })?;
+    // The input list is the commit's own: another commit may hash other paths.
+    let list = if rev == "HEAD" {
+        std::fs::read_to_string(tool.join("inputs.txt")).map_err(|e| {
+            CliError::failure(format!("{tool_dir}/inputs.txt could not be read: {e}."))
+                .with_hint("Run ./dev inside the Paddock repository.")
+        })?
+    } else {
+        exec.run("git", &["show", &format!("{rev}:{tool_dir}/inputs.txt")], root, None)?
+    };
     let inputs = parse_inputs(&list)?;
     let (compiler, flags) = toolchain(exec, env, vars, root, &tool)?;
-    let mut git_args: Vec<&str> = vec!["ls-tree", "HEAD", "--"];
+    let mut git_args: Vec<&str> = vec!["ls-tree", rev, "--"];
     git_args.extend(inputs.iter().map(String::as_str));
     let tree = exec.run("git", &git_args, root, None)?;
     let hash = exec
@@ -634,6 +654,55 @@ mod tests {
             ..fake
         };
         assert!(!compute(&clean, &|_: &str| None, &[], d.path()).unwrap().dirty);
+    }
+
+    /// `./dev land` runs the push check with main's tool (user decision 758): the hash of another commit is the hash its own checkout
+    /// gives, read from that commit's tree and input list, never from the files checked out.
+    #[test]
+    fn the_hash_at_another_commit_is_the_hash_that_commit_gives_as_head() {
+        struct GitAndRustc;
+        impl Exec for GitAndRustc {
+            fn run(&self, program: &str, args: &[&str], cwd: &Path, stdin: Option<&[u8]>) -> Result<String, CliError> {
+                if program == "rustc" {
+                    return Ok("commit-hash: c1\nrelease: 1.0\n".into());
+                }
+                Real.run(program, args, cwd, stdin)
+            }
+        }
+        let d = repo();
+        let root = d.path();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git()
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("tools/paddock-dev/a.rs"), "one\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        let first = git(&["rev-parse", "HEAD"]);
+        let at_first = compute(&GitAndRustc, &|_: &str| None, &[], root).unwrap().hash;
+        std::fs::write(root.join("tools/paddock-dev/a.rs"), "two\n").unwrap();
+        // The newer commit hashes one more input: the older commit's own list is the one read.
+        std::fs::write(root.join("tools/paddock-dev/inputs.txt"), "tools/paddock-dev\ncrates/a\ncrates/b\n").unwrap();
+        git(&["commit", "-qam", "two"]);
+        let head = compute(&GitAndRustc, &|_: &str| None, &[], root).unwrap();
+        let back = compute_at(&GitAndRustc, &|_: &str| None, &[], root, "tools/paddock-dev", &first).unwrap();
+        assert_eq!(back.hash, at_first, "the older commit's hash, read at it");
+        assert_ne!(head.hash, at_first, "positive control: the commits' tools differ");
+        assert_eq!(back.inputs, ["tools/paddock-dev", "crates/a"], "its own input list");
     }
 
     #[test]
