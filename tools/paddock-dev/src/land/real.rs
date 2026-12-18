@@ -665,14 +665,20 @@ impl Ports for Real {
     fn clean(&mut self, branch: &str) -> Result<String, String> {
         let root = self.root.clone();
         let mut said = Vec::new();
-        // The landing worktree first: it is this run's own, detached at main's new tip.
+        // The landing worktree first: it is this run's own, detached at main's new tip. `worktree add` locked it, and `drop` refuses a
+        // locked worktree: released (by its owner, this run) and then dropped, which still refuses uncommitted or unpushed work.
         if let Some(wt) = self.worktree.take() {
             let wt_text = wt.display().to_string();
-            let ran = self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], GIT_MAX)?;
+            let released = self.own("worktree-release", &root, &["worktree", "release", &wt_text], GIT_MAX)?;
+            let ran = if released.code == Some(0) {
+                self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], GIT_MAX)?
+            } else {
+                released
+            };
             if ran.code == Some(0) {
                 said.push(format!("dropped {wt_text}"));
             } else {
-                said.push(format!("kept {wt_text}: {}", ran.why("worktree drop")));
+                said.push(format!("kept {wt_text}: {}", ran.why("worktree release and drop")));
             }
         }
         let ran = self.own(
