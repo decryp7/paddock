@@ -3,7 +3,8 @@
 // and 736), with the same inputs as the app's own release workflow.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { failedJobNames, verdict } from '../ci/release-verdict.mjs';
@@ -82,8 +83,19 @@ test('a push the plan said to build, with no installers, is a warning that says 
   assert.match(v.line, /proves nothing about the release path/);
 });
 
-/** Runs a workflow's shell snippet with bash and only `env` (and PATH); its standard output. */
-const runSnippet = (snippet, env) => spawnSync('bash', ['-c', snippet], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } }).stdout.trim();
+/** Runs a workflow's shell snippet with bash and only `env` (and PATH); what it wrote to $GITHUB_OUTPUT (a file in a temporary folder of
+ *  its own, removed after: in the CI container of run 10806 the same writes to /dev/stdout came back empty). */
+function runSnippet(snippet, env) {
+  const dir = mkdtempSync(join(tmpdir(), 'release-verdict-'));
+  try {
+    const out = join(dir, 'output');
+    const r = spawnSync('bash', ['-c', snippet], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env, GITHUB_OUTPUT: out } });
+    assert.equal(r.status, 0, r.stderr);
+    return readFileSync(out, 'utf8').trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 const GATE_IF = "needs.installers-gate.outputs.run == 'true'";
 const listed = (app) => `contains(fromJSON(needs.installers-gate.outputs.apps), '${app}')`;
@@ -101,7 +113,7 @@ function installerRuns(cond, { run, apps }) {
 /** The installers-gate's decision step, run with bash: its outputs for the gate job's list, the cache hit and the train skip. */
 function gateDecides({ apps, hit = '', trainSkip = '' }) {
   const step = stepsOf(job(loadWorkflow('nightly.yml'), 'installers-gate')).find((st) => st.id === 'decide');
-  const out = runSnippet(`GITHUB_OUTPUT=/dev/stdout; ${step.run}`, { APPS: apps, HIT: hit, TRAIN_SKIP: trainSkip });
+  const out = runSnippet(`${step.run}`, { APPS: apps, HIT: hit, TRAIN_SKIP: trainSkip });
   return Object.fromEntries(out.split('\n').filter((l) => /^(run|apps)=/.test(l)).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
 }
 
@@ -144,7 +156,7 @@ test('the gate job reads the list through ./dev ci installers-plan, the register
   const at = steps.findIndex((st) => st.id === 'installers');
   assert.ok(at > steps.findIndex((st) => st.id === 'plan'), 'after the plan action, which makes ./dev ready');
   assert.match(steps[at].run, /apps=\$\(\.\/dev ci installers-plan --ref "\$GITHUB_REF"\)/);
-  const keyOf = (apps) => runSnippet(`GITHUB_OUTPUT=/dev/stdout; ${steps[at].run.replace(/^apps=\$\(.*\)$/m, `apps='${apps}'`)}`, {}).split('\n').find((l) => l.startsWith('key='));
+  const keyOf = (apps) => runSnippet(`${steps[at].run.replace(/^apps=\$\(.*\)$/m, `apps='${apps}'`)}`, {}).split('\n').find((l) => l.startsWith('key='));
   assert.equal(keyOf('[]'), 'key=none');
   assert.equal(keyOf('["dyno","pitwall"]'), 'key=dyno+pitwall');
 });
@@ -190,7 +202,7 @@ test('debrief.yml builds its installers only on its tag, a bundles run or while 
   assert.equal(expr(plan.outputs.installers), 'steps.installers.outputs.build');
   const step = stepsOf(plan).find((st) => st.id === 'installers');
   assert.match(step.run, /apps=\$\(\.\/dev ci installers-plan --ref "\$GITHUB_REF"\)/);
-  const build = (apps, bundles) => runSnippet(`GITHUB_OUTPUT=/dev/stdout; ${step.run.replace(/^apps=\$\(.*\)$/m, `apps='${apps}'`)}`, { BUNDLES: bundles }).split('\n').find((l) => l.startsWith('build='));
+  const build = (apps, bundles) => runSnippet(`${step.run.replace(/^apps=\$\(.*\)$/m, `apps='${apps}'`)}`, { BUNDLES: bundles }).split('\n').find((l) => l.startsWith('build='));
   assert.equal(build('[]', 'false'), 'build=false', 'not preparing: no installers on main or at night');
   assert.equal(build('["pitwall"]', 'false'), 'build=false', 'another app preparing');
   assert.equal(build('["debrief"]', 'false'), 'build=true', 'preparing, or its tag (installers-plan names it)');
