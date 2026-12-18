@@ -215,6 +215,12 @@ pub fn blind_of(parsed: &Parsed, text: &str) -> Vec<String> {
     }
 }
 
+/// The limits of the `git grep` of the read candidates: no wall clock (user decisions 699 and 711). On a loaded runner one grep
+/// outlived a 60 s limit and was ended (CI run 10812, job 76228, Windows); only a tree that stops moving is a hang.
+pub(crate) fn grep_limits() -> paddock_proc::Limits {
+    paddock_proc::Limits::hang_guarded().max_output(1 << 24)
+}
+
 impl CodeExtractor {
     /// The `.rs` files that may read a path: one `git grep -l` over the tracked tree at `rev` (`None`: the working tree, files
     /// mode).
@@ -228,14 +234,15 @@ impl CodeExtractor {
             cmd.arg(rev);
         }
         cmd.args(["--", "*.rs"]);
-        let out = paddock_proc::run_bounded(
-            cmd,
-            paddock_proc::Limits::new(std::time::Duration::from_secs(60)).max_output(1 << 24),
-        )
-        .map_err(|e| e.to_string())?;
+        let out = paddock_proc::run_bounded(cmd, grep_limits()).map_err(|e| e.to_string())?;
         let code = match out.outcome {
             paddock_proc::Outcome::Exited(s) => s.code(),
-            _ => None,
+            other => {
+                return Err(format!(
+                    "git grep was ended before it finished ({other:?}): {}",
+                    out.stderr_text().trim()
+                ));
+            }
         };
         grep_files(code, &out.stdout_text(), &out.stderr_text(), out.truncated, rev)
     }

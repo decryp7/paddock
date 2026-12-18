@@ -286,6 +286,18 @@ fn symlink_refusal(path: &Path) -> SecretsError {
     ))
 }
 
+/// The refusal of an open secret that has `links` names, on every OS. A second name is refused (a hard link made elsewhere could
+/// change or keep the secret). One name, or none (a writer renamed the next value over the file after it was opened, so the handle
+/// holds a whole earlier value: a link count of 0 on Unix, a pending name on Windows), is read.
+fn link_refusal(path: &Path, links: u64) -> Option<SecretsError> {
+    (links > 1).then(|| {
+        SecretsError::Failed(format!(
+            "{} has more than one name (a hard link), so it is not trusted; remove the other names or the file and store the secret again",
+            path.display()
+        ))
+    })
+}
+
 /// The checks on the open file: a regular file, owner-only, owned by `me` (the user running the app, Unix), of a sane size.
 fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError> {
     let meta = file
@@ -303,11 +315,8 @@ fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError
         if insecure(&meta) {
             return Err(SecretsError::InsecureFile(path.display().to_string()));
         }
-        if meta.nlink() != 1 {
-            return Err(SecretsError::Failed(format!(
-                "{} has more than one name (a hard link), so it is not trusted; remove the other names or the file and store the secret again",
-                path.display()
-            )));
+        if let Some(e) = link_refusal(path, meta.nlink()) {
+            return Err(e);
         }
         let dir = path
             .parent()
@@ -321,6 +330,11 @@ fn check_open(path: &Path, file: &fs::File, me: u32) -> Result<u64, SecretsError
     let _ = me;
     #[cfg(windows)]
     {
+        let links = windows::link_count(file)
+            .map_err(|e| io("the secret file's names could not be counted", e))?;
+        if let Some(e) = link_refusal(path, links) {
+            return Err(e);
+        }
         // Owner and DACL of the open handle, not of the path, which could be swapped in between.
         let (owner, aces) = windows::file_security(file)
             .map_err(|e| io("the secret file's access list could not be read", e))?;
@@ -953,8 +967,48 @@ mod tests {
         }
     }
 
-    /// Review P2-2: a second name for the secret (a hard link someone kept) is refused.
-    #[cfg(unix)]
+    /// Regression (macOS 2026-12-18 in a push check, Windows 2026-11-09): `two_threads_setting_one_name_never_leave_a_half_written_file`
+    /// read "has more than one name (a hard link)". A reader opened the secret, a writer then renamed the next value over it,
+    /// and the handle's file had no name left (a link count of 0), which the check took for a second name. A file that lost its
+    /// name after it was opened holds a whole earlier value and is read; only a second name is refused. Every OS.
+    #[test]
+    fn a_secret_replaced_after_it_was_opened_is_read_not_refused() {
+        let d = private_tempdir();
+        let f = SecretFile::new(d.path().join("admin.key"));
+        f.write(&s("old")).unwrap();
+        let open = open_secret(f.path()).unwrap().unwrap();
+        f.write(&s("new")).unwrap();
+        #[cfg(unix)]
+        let me = current_user();
+        #[cfg(not(unix))]
+        let me = 0;
+        check_open(f.path(), &open, me).unwrap();
+        // The old handle still holds the whole earlier value (review P2-2).
+        let mut t = String::new();
+        (&open).read_to_string(&mut t).unwrap();
+        assert_eq!(t, "old");
+        assert_eq!(f.read().unwrap(), Some(s("new")));
+    }
+
+    /// The rule both reads follow, on every OS: only a second name is refused.
+    #[test]
+    fn only_a_second_name_is_refused() {
+        let p = Path::new("admin.key");
+        assert!(
+            link_refusal(p, 0).is_none(),
+            "replaced after it was opened: read"
+        );
+        assert!(link_refusal(p, 1).is_none());
+        assert!(
+            link_refusal(p, 2)
+                .unwrap()
+                .to_string()
+                .contains("more than one name")
+        );
+    }
+
+    /// Review P2-2: a second name for the secret (a hard link someone kept) is refused, on every OS (Windows counts the names
+    /// with `GetFileInformationByHandleEx`; run 10816 showed a hard-linked secret read on Windows).
     #[test]
     fn a_hard_linked_secret_is_refused() {
         let d = private_tempdir();

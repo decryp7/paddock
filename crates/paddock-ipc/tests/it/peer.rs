@@ -1333,6 +1333,7 @@ fn a_cancel_that_cannot_be_queued_closes_the_link() {
 /// that spent 6 s of 10 s waiting for room times out 4 s after it was sent, not 10 s.
 #[test]
 fn a_calls_timeout_is_shared_by_the_wait_for_room_and_the_wait_for_the_answer() {
+    const DRAINED: &[u8] = b"drained";
     let (p, mut io, clock, stop, filler) = full_queue_peer(false);
     let (tx, rx) = mpsc::channel();
     {
@@ -1354,6 +1355,35 @@ fn a_calls_timeout_is_shared_by_the_wait_for_room_and_the_wait_for_the_answer() 
         }
     }
     filler.join().unwrap();
+    // The gate: frames queued after the call, as the filler's last push can be (CI run 10803). A second filler keeps the
+    // queue full until it waits for room beside the call's wait for its answer.
+    let late_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let late = {
+        let (p, late_stop) = (p.clone(), late_stop.clone());
+        std::thread::spawn(move || {
+            while !late_stop.load(Ordering::SeqCst) && p.push(vec![0u8; 1 << 20]).is_ok() {}
+        })
+    };
+    assert!(
+        clock.wait_for_waiters(2, GUARD),
+        "the call never waited for its answer beside a full queue"
+    );
+    late_stop.store(true, Ordering::SeqCst);
+    // A cancel finds room only once the writer has taken every frame queued before it. The test reads on its own thread
+    // (so the fillers' last pushes can land) until a marker pushed after both stopped: the writer took the marker, so the
+    // queue is empty and nothing else pushes.
+    let reader = std::thread::spawn(move || {
+        loop {
+            if let Frame::Push { body } = read_frame_raw(&mut io)
+                && body == DRAINED
+            {
+                break io;
+            }
+        }
+    });
+    late.join().unwrap();
+    p.push(DRAINED.to_vec()).unwrap();
+    let _io = reader.join().unwrap();
     assert!(
         clock.wait_for_waiters(1, GUARD),
         "the call never waited for its answer"

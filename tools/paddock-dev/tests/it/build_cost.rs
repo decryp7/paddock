@@ -1,8 +1,8 @@
 //! The build cost class (`paddock_testkit::build_cost`, docs/benchmarks.md "test build cost class"): a test that starts a compiler or a
-//! `cargo build` has the name prefix `build_`, and each Cargo workspace that has such a test gives the class its own time budget in the
-//! default profile of its `.config/nextest.toml`.
+//! `cargo build` has the name prefix `build_`. The class has no time budget of its own: every test has the one 15-minute guard of its
+//! workspace's `.config/nextest.toml` (user decisions 693 and 707; conformance C114).
 //!
-//! Two checks keep it true, both read with the tools' own parsers (`syn`, the TOML parser; ER-42):
+//! One check keeps it true, read with the tools' own parser (`syn`; ER-42):
 //!
 //! - **Every place that starts a build charges the class.** The places are the functions that call `TestCommand::cargo_build` (which
 //!   only prepares the command: it counts when the function also runs one, with `status`, `output` or `spawn`) or the plugin kit's
@@ -10,12 +10,10 @@
 //!   name lacks the prefix (exact, at run time, warm or cold). Known false negatives: a build started by another way (a plain `Command` of
 //!   `cargo` or `rustc`, a program that builds, such as `cargo paddock-plugin build`) is charged by hand where it is known (the test kit's
 //!   own process test and the plugin CLI's `cli` helper); C123 keeps every such `Command` a `TestCommand`.
-//! - **Every workspace with a charge has the class override** with the one filterset and a budget over the ci profile's default.
 //!
 //! The scan reads the whole tree, so its tests are class `tree` (ADR 0121); the positive controls are plain.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use paddock_testkit::build_cost::FILTER;
 use std::path::{Path, PathBuf};
 use syn::visit::Visit;
 
@@ -123,56 +121,6 @@ fn uncharged(path: &str, text: &str) -> Vec<String> {
     }
 }
 
-/// What a workspace's nextest configuration says about the class.
-#[derive(Debug, PartialEq, Eq)]
-enum Class {
-    /// No override of the default profile has the class's filterset.
-    Missing,
-    /// The override has no `slow-timeout`, or one that is not over the ci profile's.
-    NoRoom { class: u64, ci: u64 },
-    /// The class has its budget (seconds).
-    Budget(u64),
-}
-
-fn budget(t: Option<&toml::Value>) -> Option<u64> {
-    let t = t?.as_table()?;
-    Some(t.get("period")?.as_str()?.strip_suffix('s')?.parse::<u64>().ok()? * u64::try_from(t.get("terminate-after")?.as_integer()?).ok()?)
-}
-
-/// The class's state in the text of a `.config/nextest.toml`.
-fn class_of(config: &str) -> Class {
-    let doc: toml::Table = config.parse().expect("the nextest configuration parses");
-    let profile = |name: &str| doc.get("profile").and_then(|p| p.get(name));
-    let ci = budget(profile("ci").and_then(|p| p.get("slow-timeout"))).unwrap_or(0);
-    let found = profile("default")
-        .and_then(|p| p.get("overrides"))
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|o| o.get("filter").and_then(toml::Value::as_str) == Some(FILTER));
-    let Some(found) = found else { return Class::Missing };
-    match budget(found.get("slow-timeout")) {
-        Some(class) if class > ci => Class::Budget(class),
-        other => Class::NoRoom {
-            class: other.unwrap_or(0),
-            ci,
-        },
-    }
-}
-
-/// The nearest `.config/nextest.toml` above `file` (a path relative to `root`), as a path relative to `root`.
-fn config_of(root: &Path, file: &str) -> Option<String> {
-    let mut dir = Path::new(file).parent();
-    while let Some(d) = dir {
-        let candidate = d.join(".config/nextest.toml");
-        if root.join(&candidate).is_file() {
-            return Some(candidate.to_string_lossy().replace('\\', "/"));
-        }
-        dir = d.parent();
-    }
-    None
-}
-
 /// The tracked Rust files of the code (not the fixtures of tests, which hold samples that need not parse).
 fn code_files(root: &Path) -> Vec<String> {
     let out = paddock_proc::command("git")
@@ -229,31 +177,6 @@ fn tree_every_function_that_starts_a_build_charges_the_build_class() {
     }
 }
 
-#[test]
-fn tree_every_workspace_that_charges_the_build_class_has_its_override() {
-    let root = root();
-    let (_, sites) = scan_tree(&root);
-    let mut configs: Vec<String> = Vec::new();
-    let mut findings = Vec::new();
-    for (file, _) in &sites {
-        match config_of(&root, file) {
-            Some(c) if !configs.contains(&c) => configs.push(c),
-            Some(_) => {}
-            None => findings.push(format!("{file}: no .config/nextest.toml above it")),
-        }
-    }
-    for c in &configs {
-        match class_of(&std::fs::read_to_string(root.join(c)).unwrap()) {
-            Class::Budget(_) => {}
-            other => findings.push(format!(
-                "{c}: the default profile has no override with `filter = '{FILTER}'` and a slow-timeout over the ci profile's ({other:?})"
-            )),
-        }
-    }
-    assert!(findings.is_empty(), "{}", findings.join("\n"));
-    assert!(configs.len() >= 3, "the crates and two apps charge the class: {configs:?}");
-}
-
 /// Positive control: a function that starts a build without the charge is found, with it is not, in every shape the scan reads.
 #[test]
 fn the_scan_finds_a_build_started_without_the_charge_and_accepts_one_with_it() {
@@ -290,23 +213,4 @@ fn the_scan_finds_a_build_started_without_the_charge_and_accepts_one_with_it() {
         1,
         "a file that does not parse is a finding, never a pass"
     );
-}
-
-/// Positive control: the class state of a configuration is read with the TOML parser.
-#[test]
-fn the_class_override_is_read_from_the_configuration_and_a_budget_under_the_ci_profile_is_refused() {
-    let ci = "[profile.ci]\nslow-timeout = { period = \"30s\", terminate-after = 2 }\n";
-    let with = |budget: &str| format!("{ci}\n[[profile.default.overrides]]\nfilter = '{FILTER}'\nslow-timeout = {budget}\n");
-    assert_eq!(class_of(ci), Class::Missing);
-    assert_eq!(class_of(&with("{ period = \"60s\", terminate-after = 5 }")), Class::Budget(300));
-    assert_eq!(
-        class_of(&with("{ period = \"30s\", terminate-after = 2 }")),
-        Class::NoRoom { class: 60, ci: 60 }
-    );
-    // The same filter in the ci profile's own overrides is not the default profile's.
-    let other =
-        format!("{ci}\n[[profile.ci.overrides]]\nfilter = '{FILTER}'\nslow-timeout = {{ period = \"60s\", terminate-after = 5 }}\n");
-    assert_eq!(class_of(&other), Class::Missing);
-    let no_budget = format!("{ci}\n[[profile.default.overrides]]\nfilter = '{FILTER}'\n");
-    assert_eq!(class_of(&no_budget), Class::NoRoom { class: 0, ci: 60 });
 }

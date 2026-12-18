@@ -500,3 +500,12 @@ fn a_declared_runtime_read_turns_a_computed_import_into_edges_and_undeclared_it_
     unresolved_of(&g, &mut z, &dangling, &tracked);
     assert_eq!(z.unresolved.len(), 1);
 }
+
+/// Regression (CI run 10812, job 76228): the grep of the read candidates was ended by a 60 s clock on a loaded Windows runner
+/// ("git grep failed (exit status None)"). It has no wall clock now; only a tree that stops moving or spins ends it.
+#[test]
+fn the_grep_of_the_read_candidates_is_ended_by_no_clock() {
+    let l = super::grep_limits();
+    assert_eq!(l.timeout, std::time::Duration::MAX, "a wall clock ends the grep");
+    assert!(l.stall.is_some() && l.spin.is_some(), "the grep has no hang guard: {l:?}");
+}
