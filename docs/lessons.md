@@ -5152,6 +5152,17 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
+## Five nextest runs, one `junit.xml`: a flaky test lost from the results (2026-12-18, run 10803, user decision 738, ER-33)
+- **What happened.** Run 10803's `crate (ubuntu-latest, 1/3)` job was graded not measured: "the nextest results show no failing or flaky test but the log names
+  one". The first nextest run had a test that failed and passed on its retry (`FLKY-FL`), and the results file did not have it.
+- **Cause.** Not the adapter (`results_adapt.rs` reads `flakyFailure` as FLAKY). The job runs nextest's `ci` profile five times in `crates/` (the main run, then
+  four runs with optional features off), and each run writes the same `<build folder>/nextest/ci/junit.xml`; the `job-record` action found only the last one
+  (129 tests). The reader was right to refuse a grade.
+- **Fix.** `./dev ci test-results keep --label <l>` renames the report of the run that ended to `junit-<l>.xml` before the next run; the crate job keeps each,
+  goes on after a red run and fails at the end; `job-record` reads `junit*.xml`. Guard: `results_adapt::tests::tree_a_job_that_runs_nextest_more_than_once_keeps_each_runs_report`
+  (a job that writes results and runs the `ci` profile more than once keeps every report but the last). Replay shape `results-overwritten-flaky` (run 10803).
+- **Class (ER-21).** One fixed output path written by several runs of one tool in one job (the same as the Playwright reports before `playwright-<n>.json`).
+
 ## A stopped `ci rule54` left its running record and landing-held read the tip as not held for ever (2026-12-18, user decision 738, rule 53)
 - **What happened.** A `ci rule54` waiter was stopped. It left `<state>/rule54/<sha>.running.json` (and its `.lock`), and `ci landing-held` read the tip as
   "has not finished" however long ago the command died, though the release runs it dispatched had finished on the server.
