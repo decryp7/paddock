@@ -146,10 +146,8 @@ pub fn sink() -> (Arc<ChannelSink>, Receiver<Envelope>) {
 pub fn until_end(rx: &Receiver<Envelope>) -> Vec<AssistantEvent> {
     let mut out = vec![];
     loop {
-        let e = rx
-            .recv_timeout(paddock_testkit::HANG_GUARD)
-            .expect("the turn never ended")
-            .event;
+        // The shared hang guard (user decision 711), never a local clock.
+        let e = paddock_testkit::wait::recv("the turn's next event", rx).event;
         let end = matches!(
             e,
             AssistantEvent::Done { .. } | AssistantEvent::Error { .. }
@@ -168,10 +166,7 @@ pub fn until(
 ) -> Vec<AssistantEvent> {
     let mut out = vec![];
     loop {
-        let e = rx
-            .recv_timeout(paddock_testkit::HANG_GUARD)
-            .expect("the event never came")
-            .event;
+        let e = paddock_testkit::wait::recv("the event waited for", rx).event;
         let hit = want(&e);
         out.push(e);
         if hit {

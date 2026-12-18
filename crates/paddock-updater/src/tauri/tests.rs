@@ -160,8 +160,18 @@ fn invoke(w: &WebviewWindow<MockRuntime>, cmd: &str, body: Value) -> Result<Valu
     get_ipc_response(w, request).map(|b| b.deserialize::<Value>().unwrap())
 }
 
+/// The event the waits send to replay what Tauri queued (see [`Statuses::settle`]); only the tests listen to it.
+const NUDGE: &str = "paddock-test://nudge";
+
 /// Every status event, in order.
-fn statuses(app: &App) -> mpsc::Receiver<Value> {
+struct Statuses {
+    app: ::tauri::AppHandle<MockRuntime>,
+    rx: mpsc::Receiver<Value>,
+    /// How often this listener of [`NUDGE`] ran.
+    nudged: Arc<std::sync::atomic::AtomicU64>,
+}
+
+fn statuses(app: &App) -> Statuses {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
     app.listen_any(STATUS_EVENT, move |e| {
@@ -170,19 +180,41 @@ fn statuses(app: &App) -> mpsc::Receiver<Value> {
             .unwrap()
             .send(serde_json::from_str::<Value>(e.payload()).unwrap());
     });
-    rx
+    let nudged = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let n = nudged.clone();
+    app.listen_any(NUDGE, move |_| {
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    Statuses {
+        app: app.handle().clone(),
+        rx,
+        nudged,
+    }
 }
 
-/// Waits (event-driven, bounded) for a status whose phase is `kind`.
-fn wait_for(rx: &mpsc::Receiver<Value>, kind: &str) -> Value {
-    loop {
-        let s = rx
-            .recv_timeout(paddock_testkit::HANG_GUARD)
-            .unwrap_or_else(|_| panic!("no '{kind}' status"));
-        if s["phase"]["kind"] == kind {
-            return s;
+impl Statuses {
+    /// Makes Tauri deliver every event sent before this call. Tauri's Rust-side event bus (2.12, `event/listener.rs`,
+    /// `Listeners::emit_filter`) queues an emit that finds the handlers' lock taken by another thread, and only a later emit that
+    /// finds a handler replays the queue: a status a job thread sent while the check job's thread sent its jobs events (which no
+    /// Rust listener hears) waited for an emit that never came (CI run 10819, job 76325, Windows, both tries "no 'ready' status").
+    /// This sends [`NUDGE`], which has a listener, until that listener ran: then everything queued before it was replayed.
+    fn settle(&self) {
+        use ::tauri::Emitter;
+        let before = self.nudged.load(std::sync::atomic::Ordering::SeqCst);
+        // A try fails only while another thread holds the lock for one emit of its own.
+        while self.nudged.load(std::sync::atomic::Ordering::SeqCst) == before {
+            self.app.emit(NUDGE, ()).unwrap();
         }
     }
+}
+
+/// Waits for a status whose phase is `kind`: each look settles Tauri's queue first, and the bound is the shared hang guard
+/// (user decision 711). The verdict is the status, never the time.
+fn wait_for(st: &Statuses, kind: &str) -> Value {
+    paddock_testkit::wait::wait_for(&format!("a '{kind}' status"), || {
+        st.settle();
+        st.rx.try_iter().find(|s| s["phase"]["kind"] == kind)
+    })
 }
 
 #[test]
