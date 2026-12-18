@@ -1,0 +1,712 @@
+//! The real world of `./dev land` ([`super::Ports`]): git in the invoking checkout and in a landing worktree of its own, the Gitea API
+//! through the one landing reader, and the tool's own commands. No decision lives here; they are in the parent module.
+//!
+//! Which binary runs what (user decision 758): the push check runs with MAIN's built tool binary (`<tool cache>/bin/<hash of
+//! origin/main's tool inputs>/paddock-dev-*`), never the branch's own `./dev`; every other command runs with this tool itself (the
+//! integrator starts `./dev land` from a checkout of main). The sccache server is never stopped or restarted here (user decision 723).
+//! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
+
+use super::{CiState, Faults, Gates, Held, Ports, Rule54};
+use crate::ci_runs::client::Client;
+use crate::ci_runs::{rule54, verdict};
+use crate::input_hash;
+use crate::wait::CurlHttp;
+use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// The longest one plain git call takes (a fetch, an ls-remote, a merge without hooks): a hang detector, far above the seconds they take.
+pub const GIT_MAX: Duration = Duration::from_secs(600);
+
+/// The most bytes of a step's log read back for its error line.
+const TAIL: usize = 64 * 1024;
+
+/// The real ports.
+pub struct Real {
+    /// The invoking checkout.
+    pub root: PathBuf,
+    /// The bound of each long step (a wait, a dispatch, rule 54, a push whose hook runs the due rows).
+    pub max: Duration,
+    /// Where each step's log goes.
+    pub logs: PathBuf,
+    /// The Gitea server and repository.
+    pub server: String,
+    /// The repository.
+    pub repo: String,
+    /// This tool's binary, for its own commands.
+    pub tool: PathBuf,
+    /// The landing worktree of the branch being landed.
+    worktree: Option<PathBuf>,
+    seq: u32,
+    /// The log of the last child, named in its error.
+    last_log: Option<PathBuf>,
+}
+
+/// A child's end: its exit code (`None` when it timed out) and its log.
+struct Ran {
+    code: Option<i32>,
+    log: PathBuf,
+}
+
+impl Ran {
+    fn text(&self) -> String {
+        let bytes = std::fs::read(&self.log).unwrap_or_default();
+        let from = bytes.len().saturating_sub(TAIL);
+        String::from_utf8_lossy(&bytes[from..]).into_owned()
+    }
+
+    /// The `::error::` lines of its output, else its last non-empty line, with the log's path.
+    fn why(&self, what: &str) -> String {
+        let text = self.text();
+        let errors: Vec<&str> = text.lines().filter(|l| l.contains("::error::")).collect();
+        let line = if errors.is_empty() {
+            text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string()
+        } else {
+            errors.join(" | ")
+        };
+        let ended = match self.code {
+            Some(c) => format!("exit {c}"),
+            None => "timed out".into(),
+        };
+        format!("{what} ended {ended}: {} (log {})", line.trim(), self.log.display())
+    }
+}
+
+/// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
+pub fn slug(branch: &str) -> String {
+    branch
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '-' })
+        .collect()
+}
+
+/// The remote refs a landed `branch` leaves, from `git ls-remote --heads` lines: the branch, its trials, its sync refs and its rule 54
+/// throwaways. Listed for the user's delete script; this tool never deletes a ref.
+pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
+    let exact = [format!("refs/heads/{branch}"), format!("refs/heads/trial/{branch}")];
+    let prefixes = [format!("refs/heads/sync/{branch}/"), format!("refs/heads/trial/sync/{branch}/")];
+    // `throwaway/rule54-<slug>-<the tip's 9 hex digits>-<apps>` ([`crate::ci_runs::rule54::throwaway_ref`]): the digits tell this branch's
+    // throwaways from those of a branch whose name only starts with this one.
+    let throwaway = format!(
+        "refs/heads/{}{}-",
+        crate::ci_runs::dispatch::RULE54_PREFIX,
+        slug(branch).trim_matches('-')
+    );
+    let is_throwaway = |r: &str| {
+        r.strip_prefix(throwaway.as_str())
+            .is_some_and(|rest| rest.len() > 10 && rest.as_bytes()[..9].iter().all(u8::is_ascii_hexdigit) && rest.as_bytes()[9] == b'-')
+    };
+    let mut out: Vec<String> = ls_remote
+        .lines()
+        .filter_map(|l| l.split_whitespace().nth(1))
+        .filter(|r| exact.iter().any(|e| e == r) || prefixes.iter().any(|p| r.starts_with(p.as_str())) || is_throwaway(r))
+        .map(str::to_string)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The gates rule 54 runs with (decided before it starts): off only when it builds something and the counting run tested every app it
+/// builds, the reading `landing-held` holds a gates-off record by ([`crate::ci_runs::rule54::landing_state`], decision 382); otherwise on.
+pub fn gates_for(targets: &[String], tested: &std::collections::BTreeSet<String>) -> Gates {
+    if !targets.is_empty() && targets.iter().all(|t| tested.contains(t)) {
+        Gates::Off
+    } else {
+        Gates::On
+    }
+}
+
+/// The apps a `ci rule54 --dry-run --json` answer would dispatch (its `apps` with a workflow and no `skipped` verdict).
+pub fn rule54_targets(json: &serde_json::Value) -> Result<Vec<String>, String> {
+    let apps = json["apps"].as_array().ok_or("the rule 54 plan has no `apps` list")?;
+    Ok(apps
+        .iter()
+        .filter(|a| a["workflow"].is_string() && a["verdict"] != "skipped")
+        .filter_map(|a| a["app"].as_str().map(str::to_string))
+        .collect())
+}
+
+impl Real {
+    /// The real ports over the checkout at `root`, the step logs under `logs`.
+    pub fn new(root: PathBuf, max: Duration, logs: PathBuf, server: String, repo: String, tool: PathBuf) -> Real {
+        Real {
+            root,
+            max,
+            logs,
+            server,
+            repo,
+            tool,
+            worktree: None,
+            seq: 0,
+            last_log: None,
+        }
+    }
+
+    fn wt(&self) -> Result<&Path, String> {
+        self.worktree
+            .as_deref()
+            .ok_or_else(|| "no landing worktree yet (prepare did not run)".to_string())
+    }
+
+    /// Runs `program args` in `cwd`, its whole output into the next step log, at most `timeout`. Prompts are off (a fetch or push never
+    /// waits on a password prompt); the environment is the caller's, so `GITEA_TOKEN` reaches the tool's own commands and never a
+    /// command line.
+    fn child(&mut self, name: &str, program: &Path, args: &[&str], cwd: &Path, timeout: Duration) -> Result<Ran, String> {
+        self.seq += 1;
+        std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
+        let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
+        let mut cmd = paddock_proc::command(program);
+        cmd.args(args)
+            .current_dir(cwd)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
+        eprintln!(
+            "land: {} {} (in {}, at most {}; log {})",
+            program.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            args.join(" "),
+            cwd.display(),
+            crate::wait::fmt_duration(timeout),
+            log.display()
+        );
+        let outcome = run_waited(cmd, timeout, Sink::File(log.clone())).map_err(|e| format!("{name} could not start: {e}"))?;
+        self.last_log = Some(log.clone());
+        let code = match outcome {
+            ProcOutcome::Exited(s) => Some(s.code().unwrap_or(-1)),
+            ProcOutcome::TimedOut | ProcOutcome::OutputCap => None,
+        };
+        Ok(Ran { code, log })
+    }
+
+    fn git(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        self.child(name, Path::new("git"), args, cwd, timeout)
+    }
+
+    /// A git call that must succeed: its standard output and error, trimmed.
+    fn git_ok(&mut self, name: &str, cwd: &Path, args: &[&str]) -> Result<String, String> {
+        let ran = self.git(name, cwd, args, GIT_MAX)?;
+        if ran.code == Some(0) {
+            Ok(ran.text().trim().to_string())
+        } else {
+            Err(ran.why(&format!("git {}", args.join(" "))))
+        }
+    }
+
+    fn own(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        let tool = self.tool.clone();
+        self.child(name, &tool, args, cwd, timeout)
+    }
+
+    fn rev(&mut self, rev: &str) -> Result<String, String> {
+        let root = self.root.clone();
+        let out = self.git_ok(
+            "rev-parse",
+            &root,
+            &["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")],
+        )?;
+        let sha = out.lines().last().unwrap_or("").trim().to_string();
+        if sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(sha)
+        } else {
+            Err(format!("{rev} did not resolve to a commit ({out:?})"))
+        }
+    }
+
+    fn client_token(&self) -> Result<String, String> {
+        crate::ci_runs::token().map_err(|e| e.text().to_string())
+    }
+
+    /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build). `Err` names the next step.
+    fn main_tool(&self) -> Result<PathBuf, String> {
+        let env = |k: &str| std::env::var(k).ok();
+        let vars: Vec<(String, String)> = crate::process_env::vars().collect();
+        let h = input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", "origin/main")
+            .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))?;
+        if input_hash::EMBEDDED == Some(h.hash.as_str()) {
+            return crate::tool_cache::self_exe().map_err(|e| e.to_string());
+        }
+        let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+        let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
+        let found = std::fs::read_dir(&dir).ok().and_then(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-")) && p.is_file())
+        });
+        found.ok_or_else(|| {
+            format!(
+                "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
+                 which builds it, then land again",
+                h.hash,
+                dir.display()
+            )
+        })
+    }
+
+    fn worktree_root(&mut self) -> Result<PathBuf, String> {
+        let root = self.root.clone();
+        let ran = self.git("worktree-root", &root, &["config", "--get", "paddock.worktreeRoot"], GIT_MAX)?;
+        let configured = ran.text().trim().to_string();
+        if ran.code == Some(0) && !configured.is_empty() {
+            return Ok(PathBuf::from(configured));
+        }
+        std::env::var("PADDOCK_WORKTREE_ROOT")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| "no worktree root: set `git config paddock.worktreeRoot <dev-targets>/wt` (docs/dev-setup.md)".into())
+    }
+}
+
+impl Ports for Real {
+    fn fetch(&mut self) -> Result<String, String> {
+        let root = self.root.clone();
+        self.git_ok("fetch", &root, &["fetch", "--quiet", "origin"])?;
+        self.rev("refs/remotes/origin/main")
+    }
+
+    fn head(&mut self, branch: &str) -> Result<String, String> {
+        self.rev(&format!("refs/remotes/origin/{branch}"))
+            .map_err(|e| format!("origin has no branch {branch} ({e}): push it first"))
+    }
+
+    fn holds(&mut self, head: &str, main: &str) -> Result<bool, String> {
+        let root = self.root.clone();
+        let ran = self.git("is-ancestor", &root, &["merge-base", "--is-ancestor", main, head], GIT_MAX)?;
+        match ran.code {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(ran.why("git merge-base --is-ancestor")),
+        }
+    }
+
+    fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String> {
+        let name = format!("land-{}", slug(branch));
+        let path = self.worktree_root()?.join(&name);
+        if path.join(".git").exists() {
+            // An earlier landing of this branch left it (a stop touches nothing more): used again only when it is clean.
+            let status = self.git_ok("status", &path, &["status", "--porcelain", "--untracked-files=no"])?;
+            if !status.is_empty() {
+                return Err(format!(
+                    "the landing worktree {} has uncommitted changes: read them, then remove it with `./dev worktree drop {}`",
+                    path.display(),
+                    path.display()
+                ));
+            }
+            self.git_ok("checkout", &path, &["checkout", "--quiet", "--detach", head])?;
+        } else {
+            let root = self.root.clone();
+            let owner = format!("integrator:land-{}", slug(branch));
+            let ran = self.own(
+                "worktree-add",
+                &root,
+                &["worktree", "add", &name, "--detach", "--base", head, "--owner", &owner],
+                self.max,
+            )?;
+            if ran.code != Some(0) {
+                return Err(ran.why("worktree add"));
+            }
+        }
+        self.worktree = Some(path);
+        Ok(())
+    }
+
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String> {
+        let wt = self.wt()?.to_path_buf();
+        let subject = format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]);
+        let ran = self.git(
+            "merge-main",
+            &wt,
+            &["merge", "--no-ff", "--no-edit", "-m", &subject, main],
+            self.max,
+        )?;
+        if ran.code != Some(0) {
+            let conflicted = self
+                .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
+                .unwrap_or_default();
+            // The merge is undone, so the worktree is left as it was (a stop touches nothing more).
+            if let Err(e) = self.git_ok("merge-abort", &wt, &["merge", "--abort"]) {
+                eprintln!("::warning::land: `git merge --abort` in {} failed: {e}", wt.display());
+            }
+            return Err(if conflicted.is_empty() {
+                ran.why("git merge")
+            } else {
+                format!("conflict in: {}", conflicted.lines().collect::<Vec<_>>().join(", "))
+            });
+        }
+        self.git_ok("rev-parse", &wt, &["rev-parse", "HEAD"])
+    }
+
+    fn merge_check(&mut self, head: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
+        if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
+    }
+
+    fn push_check(&mut self, _head: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let tool = self.main_tool()?;
+        eprintln!("land: the push check runs with main's tool {}", tool.display());
+        let ran = self.child("push-check", &tool, &["check", "--pre-push"], &wt, self.max)?;
+        if ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(ran.why("check --pre-push (main's tool)"))
+        }
+    }
+
+    fn push_branch(&mut self, branch: &str, _head: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let refspec = format!("HEAD:refs/heads/{branch}");
+        let ran = self.git("push-branch", &wt, &["push", "origin", &refspec], self.max)?;
+        if ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(ran.why("git push (branch)"))
+        }
+    }
+
+    fn ci_state(&mut self, head: &str) -> CiState {
+        let token = match self.client_token() {
+            Ok(t) => t,
+            Err(e) => return CiState::NotMeasured(e),
+        };
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        // A run of the head still going is waited on, never dispatched again.
+        let page = match client.runs_page_where(1, &format!("head_sha={head}")) {
+            Ok(p) => p,
+            Err(e) => return CiState::NotMeasured(format!("the runs of {head} could not be listed: {e}")),
+        };
+        if let Some(r) = page
+            .runs
+            .iter()
+            .filter(|r| r.workflow() == "ci.yml" && r.status != "completed")
+            .max_by_key(|r| r.id)
+        {
+            return CiState::Running { run: r.id };
+        }
+        let any_ci = page.runs.iter().any(|r| r.workflow() == "ci.yml");
+        let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
+        match verdict::verdict_landing_at(&mut client, "ci.yml", head, &root) {
+            verdict::Verdict::Green { run } | verdict::Verdict::GreenWithFixItems { run, .. } => CiState::Green { run },
+            verdict::Verdict::Red { run: Some(run), reason } => CiState::Red { run, reason },
+            verdict::Verdict::Red { run: None, reason } => CiState::NoRun(reason),
+            verdict::Verdict::NotMeasured(why) if !any_ci => CiState::NoRun(why),
+            verdict::Verdict::NotMeasured(why) => CiState::NotMeasured(why),
+        }
+    }
+
+    fn dispatch(&mut self, branch: &str, _head: &str) -> Result<u64, String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let ran = self.own(
+            "dispatch",
+            &wt,
+            &["ci", "dispatch", "ci.yml", "--ref", branch, "--max", &max],
+            self.max,
+        )?;
+        let run = ran
+            .text()
+            .lines()
+            .rev()
+            .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()));
+        match (ran.code, run) {
+            (Some(0), Some(run)) => Ok(run),
+            _ => Err(ran.why("ci dispatch")),
+        }
+    }
+
+    fn wait(&mut self, run: u64) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let ran = self.own(
+            &format!("wait-{run}"),
+            &wt,
+            &["wait", "--ci-run", &run.to_string(), "--max", &max],
+            self.max + Duration::from_secs(120),
+        )?;
+        // A run that ended red ends the wait non-zero too: it ended, and the verdict reader judges it.
+        if ran.text().contains(&format!("run {run} finished:")) {
+            Ok(())
+        } else {
+            Err(ran.why("wait --ci-run"))
+        }
+    }
+
+    fn faults(&mut self, run: u64) -> Faults {
+        let token = match self.client_token() {
+            Ok(t) => t,
+            Err(e) => return Faults::Unreadable(e),
+        };
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        let read = match rule54::read_run(&mut client, run) {
+            Ok(r) => r,
+            Err(e) => return Faults::Unreadable(e),
+        };
+        let page = format!("{}/{}/actions/runs/{run}", self.server.trim_end_matches('/'), self.repo);
+        if let Some(j) = read.failed.iter().find(|j| !j.fault.is_infra()) {
+            return Faults::Real {
+                job: j.name.clone(),
+                error: j.error.clone(),
+                url: format!("{page} (job {})", j.id),
+            };
+        }
+        if !read.unsettled.is_empty() {
+            return Faults::Unreadable(format!("jobs that did not settle: {}", read.unsettled.join(", ")));
+        }
+        if read.failed.is_empty() || read.unread > 0 {
+            return Faults::Unreadable(format!(
+                "run {run} is red but {} of its failed jobs could be read",
+                if read.failed.is_empty() {
+                    "none".to_string()
+                } else {
+                    format!("only {}", read.failed.len())
+                }
+            ));
+        }
+        Faults::Infra(
+            read.failed
+                .iter()
+                .map(|j| format!("{}: {}", j.name, j.fault.next_step().unwrap_or_else(|| "infra".into())))
+                .collect(),
+        )
+    }
+
+    fn rerun(&mut self, run: u64) -> Result<(), String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let (attempt, alone) = {
+            let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+            let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
+            let read = rule54::read_run(&mut client, run)?;
+            // A job whose own state or runner was at fault is rerun alone (Gitea's per-job rerun), as `ci rule54` does.
+            let alone = match read.failed.as_slice() {
+                [one] if one.fault.reruns_alone() => Some(one.id),
+                _ => None,
+            };
+            (info.run_attempt, alone)
+        };
+        rule54::rerun_failed_jobs(&mut http, &self.server, &self.repo, &token, run, attempt, alone)
+    }
+
+    fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {
+        let wt = self.wt()?.to_path_buf();
+        let train = format!("origin/{branch}");
+        let ran = self.own(
+            "rule54-plan",
+            &wt,
+            &["ci", "rule54", "--train", &train, "--dry-run", "--json"],
+            self.max,
+        )?;
+        if ran.code != Some(0) {
+            return Err(ran.why("ci rule54 --dry-run"));
+        }
+        let text = ran.text();
+        let json = text
+            .lines()
+            .rev()
+            .find_map(|l| {
+                serde_json::from_str::<serde_json::Value>(l.trim())
+                    .ok()
+                    .filter(serde_json::Value::is_object)
+            })
+            .ok_or_else(|| ran.why("ci rule54 --dry-run --json (no JSON answer)"))?;
+        let targets = rule54_targets(&json)?;
+        let tested = crate::ci_runs::tested_apps(&self.server, &self.repo, "ci.yml", run);
+        let gates = gates_for(&targets, &tested);
+        eprintln!(
+            "land: rule 54 builds [{}]; run {run} tested [{}]: gates {gates:?}",
+            targets.join(", "),
+            tested.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+        Ok(gates)
+    }
+
+    fn rule54(&mut self, branch: &str, _head: &str, gates: Gates) -> Rule54 {
+        let wt = match self.wt() {
+            Ok(w) => w.to_path_buf(),
+            Err(e) => return Rule54::NotMeasured(e),
+        };
+        let train = format!("origin/{branch}");
+        let max = crate::wait::fmt_duration(self.max);
+        let flag = match gates {
+            Gates::On => "--gates",
+            Gates::Off => "--no-gates",
+        };
+        let ran = match self.own(
+            "rule54",
+            &wt,
+            &["ci", "rule54", "--train", &train, "--max", &max, flag],
+            self.max + Duration::from_secs(600),
+        ) {
+            Ok(r) => r,
+            Err(e) => return Rule54::NotMeasured(e),
+        };
+        let lines: Vec<String> = ran
+            .text()
+            .lines()
+            .filter(|l| {
+                [": green", ": red", ": accepted", ": not measured", ": skipped"]
+                    .iter()
+                    .any(|w| l.contains(w))
+            })
+            .map(str::to_string)
+            .collect();
+        let summary = if lines.is_empty() {
+            ran.why("ci rule54")
+        } else {
+            format!("{} (log {})", lines.join(" | "), ran.log.display())
+        };
+        match ran.code {
+            Some(0) => Rule54::Held(summary),
+            Some(5) => Rule54::Red(summary),
+            _ => Rule54::NotMeasured(summary),
+        }
+    }
+
+    fn landing_held(&mut self, head: &str) -> Held {
+        let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
+        match crate::pre_push::landing_held::landing_of(&self.server, &self.repo, "ci.yml", head, &root) {
+            crate::pre_push::train_split::Landing::Landable => Held::Landable,
+            crate::pre_push::train_split::Landing::Refused(w) => Held::Refused(w),
+            crate::pre_push::train_split::Landing::NotHeld(w) => Held::NotHeld(w),
+        }
+    }
+
+    fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
+        let wt = self.wt()?.to_path_buf();
+        // A plain push: the server refuses anything but a fast-forward of main, and the pre-push hook holds it on landing-held.
+        let refspec = format!("{head}:refs/heads/main");
+        let ran = self.git("push-main", &wt, &["push", "origin", &refspec], self.max)?;
+        if ran.code == Some(0) {
+            Ok(())
+        } else {
+            Err(ran.why("git push (main)"))
+        }
+    }
+
+    fn remote_main(&mut self) -> Result<String, String> {
+        let root = self.root.clone();
+        let out = self.git_ok("ls-remote", &root, &["ls-remote", "origin", "refs/heads/main"])?;
+        out.lines()
+            .find_map(|l| l.split_whitespace().next().filter(|s| s.len() == 40).map(str::to_string))
+            .ok_or_else(|| format!("git ls-remote gave no main: {out:?}"))
+    }
+
+    fn fix_items(&mut self, head: &str, run: u64) -> Result<String, String> {
+        let root = self.root.clone();
+        let root_text = root.display().to_string();
+        let ran = self.own(
+            "fix-items",
+            &root,
+            &[
+                "ci",
+                "fix-items",
+                "--workflow",
+                "ci.yml",
+                "--sha",
+                head,
+                "--run",
+                &run.to_string(),
+                "--root",
+                &root_text,
+            ],
+            GIT_MAX,
+        )?;
+        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        if ran.code == Some(0) {
+            Ok(format!("{last} (in {root_text})"))
+        } else {
+            Err(ran.why("ci fix-items"))
+        }
+    }
+
+    fn clean(&mut self, branch: &str) -> Result<String, String> {
+        let root = self.root.clone();
+        let mut said = Vec::new();
+        // The landing worktree first: it is this run's own, detached at main's new tip.
+        if let Some(wt) = self.worktree.take() {
+            let wt_text = wt.display().to_string();
+            let ran = self.own("worktree-drop", &root, &["worktree", "drop", &wt_text], GIT_MAX)?;
+            if ran.code == Some(0) {
+                said.push(format!("dropped {wt_text}"));
+            } else {
+                said.push(format!("kept {wt_text}: {}", ran.why("worktree drop")));
+            }
+        }
+        let ran = self.own(
+            "worktree-clean",
+            &root,
+            &["worktree", "clean", "--landed", branch, "--member", branch],
+            GIT_MAX,
+        )?;
+        let last = ran.text().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+        if ran.code != Some(0) {
+            return Err(format!("{}; {}", said.join("; "), ran.why("worktree clean --landed")));
+        }
+        said.push(format!("{last} (log {})", ran.log.display()));
+        Ok(said.join("; "))
+    }
+
+    fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
+        let root = self.root.clone();
+        let out = self.git_ok("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
+        Ok(leftover_refs(&out, branch))
+    }
+}
+
+/// Where a run's step logs and events go: `<state>/land/<run id>/`.
+pub fn run_folder(root: &Path, id: &str) -> PathBuf {
+    crate::git::state_dir(root).join("land").join(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn the_leftover_refs_are_the_branch_its_trials_syncs_and_throwaways_and_nothing_else() {
+        let ls = "\
+a1\trefs/heads/ci/one-command-land
+a2\trefs/heads/trial/ci/one-command-land
+a3\trefs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo
+a4\trefs/heads/sync/ci/one-command-land/abc1234
+a5\trefs/heads/ci/one-command-land-2
+a6\trefs/heads/throwaway/rule54-ci-one-command-land-2-123456789-x
+a7\trefs/heads/main
+";
+        let got = leftover_refs(ls, "ci/one-command-land");
+        assert_eq!(
+            got,
+            [
+                "refs/heads/ci/one-command-land",
+                "refs/heads/sync/ci/one-command-land/abc1234",
+                "refs/heads/throwaway/rule54-ci-one-command-land-8396815f1-shell-demo",
+                "refs/heads/trial/ci/one-command-land",
+            ],
+            "neither the other branch ci/one-command-land-2 nor its throwaway is listed: {got:?}"
+        );
+    }
+
+    #[test]
+    fn rule_54_runs_gates_off_only_when_the_counting_run_tested_every_app_it_builds() {
+        let set = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let apps = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        // Today's double pass: the demos ran gates off, the counting run had not tested them, landing-held refused, a gated pass followed.
+        assert_eq!(gates_for(&apps(&["shell-demo", "workbench-demo"]), &set(&[])), Gates::On);
+        assert_eq!(
+            gates_for(&apps(&["shell-demo", "workbench-demo"]), &set(&["shell-demo"])),
+            Gates::On
+        );
+        assert_eq!(gates_for(&apps(&["shell-demo"]), &set(&["shell-demo", "dyno"])), Gates::Off);
+        assert_eq!(gates_for(&[], &set(&["dyno"])), Gates::On, "nothing to build: the default");
+        let plan = serde_json::json!({"apps": [
+            {"app": "shell-demo", "workflow": "shell-demo-release.yml", "verdict": "not measured"},
+            {"app": "dyno", "workflow": null, "verdict": "skipped"},
+        ]});
+        assert_eq!(rule54_targets(&plan).unwrap(), ["shell-demo"]);
+        assert!(rule54_targets(&serde_json::json!({})).is_err());
+    }
+}

@@ -35,6 +35,7 @@ Commands:
   plan              The CI planner: which projects a change reaches and the CI matrix (the port of the retired scripts/affected.mjs; the arguments are its: <base> [<head>], --files a,b, --all, --ci [--app x], --explain, and --since-run <run>). It prints no JSON object: `--json` is refused
   merge             Merge checks
   branches          Pushed branches (user decision 423)
+  land              Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment
   gen               Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
   hook              Claude Code hooks (ADR 0083). Run by the installed copy, never through `./dev`
   setup             Make a new or moved development PC ready by configuration alone (ER-62): the site settings from Gitea's repository variables, the S3 keys, the worktree root, the git hooks, then a checklist of the S3 probe, the disk, the load. `--check` only verifies
@@ -908,7 +909,7 @@ Options:
       --workflow <WORKFLOW>  The workflow file whose runs are read (`ci.yml`)
       --sha <SHA>            The full 40-hex commit id that landed
       --nightly              File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job
-      --run <RUN>            With `--nightly`: this nightly run instead of the newest
+      --run <RUN>            With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer run of the same commit, such as the push to main, never stands in its way; user decision 758)
       --root <ROOT>          The checkout whose docs/lessons.md is written (default: the current folder)
       --repo <REPO>          The repository [default: decryp7/paddock]
       --server <SERVER>      The Gitea server [default: https://dev.decryptology.net]
@@ -2675,6 +2676,22 @@ Options:
       --base <BASE>  What "in main" means [default: origin/main]
       --trials       Also ask for a green trial of each branch without a pass record (one request per branch; needs the CI server)
   -h, --help         Print help
+
+=== land
+Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote; the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces, never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment
+
+Usage: dev land [OPTIONS] <BRANCH>...
+
+Arguments:
+  <BRANCH>...  The branches on origin, landed in this order
+
+Options:
+      --json             Write exactly one JSON object to standard output (errors included)
+      --max <DURATION>   The bound of each long step (a wait on a run, a dispatch waiting for a busy runner, rule 54, a push whose hook runs the due rows), for example 3h. Every wait ends [default: 3h]
+      --dry-run          Print what each branch would take (merge or not, a reused verdict or a dispatch) and change nothing on origin or in any worktree (it fetches and keeps its step logs)
+      --repo <REPO>      The repository [default: decryp7/paddock]
+      --server <SERVER>  The Gitea server [default: https://dev.decryptology.net]
+  -h, --help             Print help
 
 === gen
 Generated and pinned files (ER-40): the registry docs/generators.toml and the checks it declares
