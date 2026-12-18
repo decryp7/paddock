@@ -161,7 +161,7 @@ mod tests {
             let _ = go.recv();
             writer.push(format!("INFO {END_MARKER} id=a1 drain=eof"));
         });
-        assert!(log.wait_for_end_lines_since(0, 1, Duration::from_secs(30)));
+        assert!(log.wait_for_end_lines_since(0, 1, paddock_testkit::HANG_GUARD));
         assert_eq!(
             end_lines(&log.since(0)).len(),
             1,
@@ -170,7 +170,7 @@ mod tests {
         go_tx.send(()).unwrap();
         t.join().unwrap();
         assert!(
-            log.wait_for_end_lines_since(0, 2, Duration::from_secs(30)),
+            log.wait_for_end_lines_since(0, 2, paddock_testkit::HANG_GUARD),
             "an extra line is seen once it is written"
         );
     }
@@ -180,7 +180,8 @@ mod tests {
     fn a_missing_end_line_is_not_waited_for_past_the_guard() {
         let log = LogCapture::new();
         log.push(format!("INFO {END_MARKER} id=a1 drain=eof"));
-        assert!(log.wait_for_end_lines_since(0, 1, Duration::from_secs(30)));
+        assert!(log.wait_for_end_lines_since(0, 1, paddock_testkit::HANG_GUARD));
+        // conformance: expiry-under-test — the line never comes: the wait must end at its own bound with false
         assert!(!log.wait_for_end_lines_since(0, 2, Duration::from_millis(50)));
     }
 }

@@ -14,7 +14,6 @@ use ::tauri::{Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use serde_json::{Value, json};
 use std::sync::Mutex;
 use std::sync::mpsc;
-use std::time::Duration;
 
 type App = ::tauri::App<MockRuntime>;
 
@@ -164,7 +163,7 @@ fn recent_lists_are_recorded_listed_regranted_and_announced() {
         .grant("main", &file, Access::Read, GrantSource::Dialog)
         .unwrap();
     opened(r.app.handle(), "projects", &granted, Some("Alpha"));
-    let lists = changed.recv_timeout(Duration::from_secs(10)).unwrap();
+    let lists = changed.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     assert_eq!(lists.entries("projects")[0].name.as_deref(), Some("Alpha"));
     // Opening the same path again changes nothing... except the time, which the lists record: still announced.
     let listed = invoke(&main, "files_recent_list", json!({})).unwrap();
@@ -192,7 +191,7 @@ fn recent_lists_are_recorded_listed_regranted_and_announced() {
         json!({ "list": "projects", "path": granted.text() }),
     )
     .unwrap();
-    assert!(changed.recv_timeout(Duration::from_secs(10)).is_ok());
+    assert!(changed.recv_timeout(paddock_testkit::HANG_GUARD).is_ok());
     invoke(
         &main,
         "files_recent_remove",
@@ -200,9 +199,9 @@ fn recent_lists_are_recorded_listed_regranted_and_announced() {
     )
     .unwrap();
     opened(r.app.handle(), "projects", &granted, None);
-    assert!(changed.recv_timeout(Duration::from_secs(10)).is_ok());
+    assert!(changed.recv_timeout(paddock_testkit::HANG_GUARD).is_ok());
     invoke(&main, "files_recent_clear", json!({ "list": "projects" })).unwrap();
-    assert!(changed.recv_timeout(Duration::from_secs(10)).is_ok());
+    assert!(changed.recv_timeout(paddock_testkit::HANG_GUARD).is_ok());
     invoke(&main, "files_recent_clear", json!({ "list": "projects" })).unwrap();
     assert!(
         changed.try_recv().is_err(),
@@ -289,7 +288,7 @@ fn dropped_files_are_granted_to_the_window_and_announced_and_closing_forgets() {
         &w2.as_ref().window(),
         &drop(vec![log.clone(), t.path().join("missing")]),
     );
-    let got = dropped.recv_timeout(Duration::from_secs(10)).unwrap();
+    let got = dropped.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     assert_eq!(got.paths, vec![s(&crate::path::canonical(&log).unwrap())]);
     assert!(invoke(&w2, "read_it", json!({ "path": s(&log) })).is_ok());
     assert!(

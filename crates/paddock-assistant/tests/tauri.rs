@@ -101,12 +101,8 @@ fn a_question_returns_at_once_and_the_answer_arrives_as_events_in_every_window()
     )
     .unwrap();
     let id = ack["conversationId"].as_str().unwrap().to_string();
-    end_rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .unwrap();
-    end_rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .unwrap();
+    end_rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
+    end_rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     for h in &heard {
         let types: Vec<String> = h
             .lock()
@@ -268,8 +264,7 @@ fn a_write_waits_for_the_approval_command() {
     )
     .unwrap();
     loop {
-        if rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap()["type"] == "approvalNeeded"
-        {
+        if rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap()["type"] == "approvalNeeded" {
             break;
         }
     }
@@ -288,7 +283,7 @@ fn a_write_waits_for_the_approval_command() {
     )
     .unwrap();
     loop {
-        if rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap()["type"] == "done" {
+        if rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap()["type"] == "done" {
             break;
         }
     }
@@ -319,7 +314,7 @@ fn a_conversation_that_cannot_be_deleted_is_a_failed_command() {
         }
     });
     let ack = invoke(&w, "assistant_send", json!({"request": {"text": "q"}})).unwrap();
-    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     let e = invoke(
         &w,
         "assistant_delete",
@@ -375,7 +370,7 @@ fn a_sink_wrap_sees_every_event_and_passes_it_on() {
         }
     });
     invoke(&w, "assistant_send", json!({"request": {"text": "q"}})).unwrap();
-    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap();
     assert!(
         seen.load(std::sync::atomic::Ordering::SeqCst) >= 3,
         "started, delta and done went through the wrap"

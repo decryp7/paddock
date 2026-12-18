@@ -179,6 +179,7 @@ mod tests {
             ),
             (
                 Config {
+                    // conformance: expiry-under-test — the value is the config under test (shorter than the tick); nothing waits
                     ready_timeout: Duration::from_millis(100),
                     ..d
                 },
