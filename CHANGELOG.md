@@ -21,6 +21,12 @@ Conventional Commits; one semver tag for the whole repo.
   a fast-forward push of main confirmed with `ls-remote`; the counting run's fix items; the landed worktrees dropped; the leftover remote refs
   listed, never deleted. Several branches land in order, each merging the newest main; the first that does not land stops the queue. Every step
   writes start and end CLEF events (one id, UTC) beside its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- `./dev land` follow-up (decisions 766 a and 772 b): the steps that read the merged tree's own registers (the push check's `gates-register`
+  and `goldens` rows, through the new `check --pre-push --tree-tool <bin>`; rule 54's plan and run; `landing-held`) run with the merged
+  tree's own tool (its `./dev --print-binary`), the rest with main's, and each step's end event names its tools and hashes; a conflict with
+  main skips only that branch (exit 4) and the queue goes on; no branch starts inside the quiet window (`git config paddock.landQuietWindow`,
+  UTC, default `20:15-22:30`); no failed-only round when only a merge of main changed the head; `ci rule54 --train origin/<b>` fetches the
+  branch before reading its tip.
 - After a red full run on any branch, the next full dispatch waits for a green failed-only round (the failed-first guard, no longer trains only);
   `./dev land` runs that round itself before the full run, and `./dev ci dispatch --trial` makes the next trial after a red trial its
   failed-only round. `ci fix-items --run <id>` judges a landing on its counting run alone.

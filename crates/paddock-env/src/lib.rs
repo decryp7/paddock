@@ -46,6 +46,7 @@ pub mod file_time;
 mod folder;
 pub mod handle_info;
 pub mod hang_guard;
+pub mod held_lock;
 pub mod home_guard;
 pub mod lifeline;
 pub mod not_measured;

@@ -1238,6 +1238,33 @@ fn usage(msg: impl Into<String>) -> CliError {
     CliError::usage(msg).with_hint("Run `./dev ci rule54 --help`.")
 }
 
+/// How long the fetch of the train's one ref may take: a hang detector, far above the seconds it takes.
+const TIP_FETCH_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The commit `train` names: for `origin/<branch>` the branch is fetched from origin first (that one ref, bounded, prompts off), so a
+/// stale remote-tracking ref never names an old tip (2026-12-18: `--dry-run` printed c33636d35 for a branch already at b1ff00c316);
+/// any other ref is read as the checkout at `root` has it.
+pub fn train_tip(root: &std::path::Path, train: &str) -> Result<String, String> {
+    if let Some(branch) = train.strip_prefix("origin/") {
+        let spec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        let mut cmd = crate::git_env::git();
+        cmd.arg("-C")
+            .arg(root)
+            .args(["fetch", "--quiet", "--no-tags", "origin", &spec])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GCM_INTERACTIVE", "never");
+        let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(TIP_FETCH_MAX))
+            .map_err(|e| format!("git fetch of {branch} could not run: {e}"))?;
+        if !out.success() {
+            return Err(format!("git fetch origin {branch} failed: {}", out.stderr_text().trim()));
+        }
+    }
+    crate::git::Git::new(root)
+        .text(&["rev-parse", "--verify", &format!("{train}^{{commit}}")])
+        .map(|t| t.trim().to_string())
+        .map_err(|e| e.to_string())
+}
+
 /// The plan of one run: what would be dispatched, in order.
 fn plan_text(train: &str, tip: &str, git_ref: &str, targets: &[Target], skipped: &[(String, String)], gates: bool) -> String {
     let mut out = format!("rule 54 for {train} ({}): throwaway ref {git_ref}\n", tip.get(..9).unwrap_or(tip));
@@ -1325,13 +1352,11 @@ pub fn command(a: &Rule54Args) -> Result<Report, CliError> {
         return Err(usage(format!("--max {} is out of range: use 1s to 24h.", a.max)));
     }
     let git = crate::git::Git::new(&root);
-    let tip = git
-        .bytes(&["rev-parse", "--verify", &format!("{}^{{commit}}", a.train)])
-        .map(|b| String::from_utf8_lossy(&b).trim().to_string())
-        .map_err(|e| {
-            CliError::failure(format!("the train {} is not in this checkout: {e}", a.train))
-                .with_hint("Run `git fetch origin` in the integrator's worktree, then give the train branch or origin/<train>.")
-        })?;
+    let tip = train_tip(&root, &a.train).map_err(|e| {
+        CliError::failure(format!("the tip of the train {} cannot be read: {e}", a.train))
+            .with_hint("Push the train to origin, or give a ref of this checkout; nothing was dispatched.")
+    })?;
+    eprintln!("rule54: the train {} is at {tip}", a.train);
     // Everything the judgement rests on is read at the tip, never from the working checkout.
     let src = AtRev {
         git: &git,

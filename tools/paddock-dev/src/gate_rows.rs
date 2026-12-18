@@ -87,6 +87,10 @@ pub struct RowKind {
     pub static_first: bool,
     /// Where the row may run besides the Mac ([`Remote`]); read through [`remote_of`].
     pub remote: Remote,
+    /// A self-check row (decision 766 a): it reads the tree's own registers (the gate register, the generators and their goldens), so
+    /// when the caller names the tree's own tool (`--tree-tool`, `./dev land` on a merged tree) the row runs with that tool, which knows
+    /// every key the tree's registers use; every other row stays with the program that plans it. Read through [`runs_with_tree_tool`].
+    pub tree_tool: bool,
 }
 
 const fn fixed(name: &'static str) -> RowKind {
@@ -104,6 +108,7 @@ const fn fixed(name: &'static str) -> RowKind {
         advisory_at_push: false,
         static_first: false,
         remote: Remote::No,
+        tree_tool: false,
     }
 }
 
@@ -134,6 +139,7 @@ pub const ROWS: &[RowKind] = &[
         reads: Reads::Base,
         sync: Sync::Required,
         static_first: true,
+        tree_tool: true,
         ..fixed("gates-register")
     },
     // Decision 229 (2026-12-03): the host-target Clippy runs for an inactive app too, beside its Windows Clippy (decision 218).
@@ -154,6 +160,7 @@ pub const ROWS: &[RowKind] = &[
     RowKind {
         sync: Sync::Present,
         main_push: true,
+        tree_tool: true,
         ..fixed("goldens")
     },
     RowKind {
@@ -288,6 +295,11 @@ pub fn ci_home(id: &str) -> Option<&'static CiHome> {
 pub fn kind_of(id: &str) -> Option<&'static RowKind> {
     ROWS.iter()
         .find(|k| id == k.name || (k.per_workspace && id.strip_prefix(k.name).is_some_and(|rest| rest.starts_with(' '))))
+}
+
+/// Whether the row `id` runs with the tree's own tool when the caller names one ([`RowKind::tree_tool`]).
+pub fn runs_with_tree_tool(id: &str) -> bool {
+    kind_of(id).is_some_and(|k| k.tree_tool)
 }
 
 /// The kind named `name` exactly (a first word of an id, or a whole fixed id).

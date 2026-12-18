@@ -9,10 +9,11 @@
 //! A missing file is an empty map. A file that cannot be read as a map is an error, never an empty map: falling back to
 //! "nobody owns anything" would let the next claim take over a worktree that an agent holds.
 
+use paddock_env::held_lock::{Attempt, HeldLock, Mode};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -302,19 +303,23 @@ impl OwnerStore {
             .open(&lock_path)
             .map_err(|e| OwnerError::Io(format!("Opening {}", lock_path.display()), e))?;
         let started = Instant::now();
-        loop {
-            match lock.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < self.wait => std::thread::sleep(LOCK_POLL),
-                Err(TryLockError::WouldBlock) => {
+        let mut lock = lock;
+        let _lock = loop {
+            match HeldLock::attempt(lock, Mode::Exclusive) {
+                Ok(Attempt::Held(held)) => break held,
+                Ok(Attempt::Busy(back)) if started.elapsed() < self.wait => {
+                    lock = back;
+                    std::thread::sleep(LOCK_POLL);
+                }
+                Ok(Attempt::Busy(_)) => {
                     // The holder writes its name just after it takes the lock, so a waiter can read an empty or partial name while the
                     // file is being written; that only shortens the name in this message, never the lock's behaviour.
                     let holder = std::fs::read_to_string(self.holder_file()).unwrap_or_default();
                     return Err(OwnerError::LockTimeout(lock_path, holder.trim().to_string(), self.wait));
                 }
-                Err(TryLockError::Error(e)) => return Err(OwnerError::Io(format!("Locking {}", lock_path.display()), e)),
+                Err(e) => return Err(OwnerError::Io(format!("Locking {}", lock_path.display()), e)),
             }
-        }
+        };
         // Say who holds it (the file is only written by the holder, and removed again when it lets go).
         let holder = format!(
             "pid {} running `{what}` since {}",
@@ -322,7 +327,7 @@ impl OwnerStore {
             super::note::format_utc(super::note::now_secs())
         );
         let _ = std::fs::write(self.holder_file(), holder.as_bytes());
-        // Dropped before `lock`, so the lock is still held while the holder file goes; the lock is released when `lock` is dropped.
+        // Dropped before `_lock`, so the lock is still held while the holder file goes; the lock is released when `_lock` is dropped.
         let _forget = ForgetHolder(self.holder_file());
         let before = self.read()?;
         let mut map = before.clone();
@@ -460,7 +465,7 @@ mod tests {
             .truncate(false)
             .open(s.lock_file())
             .unwrap();
-        held.lock().unwrap();
+        let held = HeldLock::lock(held, Mode::Exclusive).unwrap();
         std::fs::write(
             s.holder_file(),
             "pid 4242 running `worktree add (confirm)` since 2026-11-10T00:00:00Z",

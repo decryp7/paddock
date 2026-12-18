@@ -665,6 +665,34 @@ fn the_throwaway_commit_is_the_tip_plus_one_change_to_the_active_file_and_is_pus
     assert!(message.contains("Paddock-Rule54-Tip: ") && message.contains(&tip), "{message}");
 }
 
+/// 2026-12-18: `ci rule54 --train origin/<b> --dry-run` printed the old head c33636d35 for a branch already at b1ff00c316, because it read
+/// the checkout's remote-tracking ref without fetching. The tip of `origin/<b>` is fetched from origin first.
+#[test]
+fn the_tip_of_an_origin_train_is_fetched_never_read_from_a_stale_tracking_ref() {
+    let t = template();
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, work) = (dir.path().join("origin.git"), dir.path().join("work"));
+    paddock_testkit::git_fixture::copy_tree(&t.join("origin.git"), &origin);
+    paddock_testkit::git_fixture::copy_tree(&t.join("work"), &work);
+    let cfg = work.join(".git").join("config");
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(&cfg, text.replace(&escaped(&t.join("origin.git")), &escaped(&origin))).unwrap();
+    let old = git_in(&work, &["rev-parse", "refs/remotes/origin/main"]);
+    // origin moves on without this checkout seeing it: one commit on top, made in the bare repository itself.
+    let tree = git_in(&origin, &["rev-parse", "main^{tree}"]);
+    let new = git_in(&origin, &["commit-tree", &tree, "-p", "main", "-m", "a newer tip"]);
+    git_in(&origin, &["update-ref", "refs/heads/main", &new]);
+    assert_eq!(
+        git_in(&work, &["rev-parse", "refs/remotes/origin/main"]),
+        old,
+        "control: the tracking ref is stale"
+    );
+    assert_eq!(train_tip(&work, "origin/main").unwrap(), new, "the tip origin has now");
+    // A local ref is read as the checkout has it (nothing to fetch).
+    assert_eq!(train_tip(&work, "main").unwrap(), old);
+    assert!(train_tip(&work, "origin/no-such-branch").is_err());
+}
+
 // ---- the run of the whole command, with scripted ports ----
 
 #[derive(Default)]
@@ -1181,7 +1209,7 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert!(err.contains("not an app"), "{err}");
     let (code, _, err) = cli(&["--train", "no-such-ref-anywhere", "--apps", "dyno", "--dry-run"]);
     assert_eq!(code, Exit::Failure.code(), "{err}");
-    assert!(err.contains("not in this checkout"), "{err}");
+    assert!(err.contains("cannot be read"), "{err}");
     let (code, _, _) = cli(&["--train", "HEAD", "--apps", "dyno", "--all"]);
     assert_eq!(code, Exit::Usage.code());
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "dyno", "--max", "0s", "--dry-run"]);

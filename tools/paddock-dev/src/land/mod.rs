@@ -5,7 +5,8 @@
 //!
 //! 1. Fetch (bounded, prompts off) and read `origin/main` and `origin/<branch>`.
 //! 2. When the branch lacks main: merge it in a landing worktree of its own (a merge commit), run the merge check against both parents
-//!    and the push check with MAIN's tool binary (never the branch's own `./dev`), and push the branch (a fast-forward of it).
+//!    and the push check with MAIN's tool binary (never the branch's own `./dev`; its self-check rows with the merged tree's own tool,
+//!    decision 766 a), and push the branch (a fast-forward of it). A conflict skips only this branch (decision 772 b).
 //! 3. Reuse the landing verdict of the exact head when it is green; wait on a run of the head that is still going; otherwise dispatch ONE
 //!    full `ci.yml` run and wait on it (one bounded wait). A red run whose failed jobs are all infrastructure faults
 //!    ([`crate::ci_runs::infra`], the one classifier) has its failed jobs rerun once; any other red stops the landing with its job, first
@@ -35,6 +36,50 @@ pub const MAX_ROUNDS: usize = 3;
 
 /// How many times one round reads the CI state of a head (dispatch, wait, one rerun, wait): a bound on the loop, far above its need.
 pub const MAX_CI_LOOKS: usize = 8;
+
+/// The quiet window when `git config paddock.landQuietWindow` names none: `HH:MM-HH:MM` in UTC (ER-62: the same answer on any machine),
+/// 04:15 to 06:30 at UTC+8, around the nightly's cron (`3 21 * * *` UTC; a test keeps the cron inside it).
+pub const DEFAULT_QUIET_WINDOW_UTC: &str = "20:15-22:30";
+
+/// The git configuration key of the quiet window (machine configuration, ER-62).
+pub const QUIET_WINDOW_KEY: &str = "paddock.landQuietWindow";
+
+/// The quiet window `HH:MM-HH:MM` (UTC) as minutes of the day, start included and end excluded; it may wrap midnight.
+pub fn parse_window(text: &str) -> Result<(u32, u32), String> {
+    let clock = |t: &str| -> Option<u32> {
+        let (h, m) = t.trim().split_once(':')?;
+        let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    let bad = || format!("{QUIET_WINDOW_KEY} is {text:?}: give HH:MM-HH:MM in UTC, for example {DEFAULT_QUIET_WINDOW_UTC}");
+    let (from, to) = text.trim().split_once('-').ok_or_else(bad)?;
+    let (from, to) = (clock(from).ok_or_else(bad)?, clock(to).ok_or_else(bad)?);
+    if from == to {
+        return Err(bad());
+    }
+    Ok((from, to))
+}
+
+fn hhmm(m: u32) -> String {
+    format!("{:02}:{:02}", m / 60 % 24, m % 60)
+}
+
+/// Why nothing starts at UTC minute-of-day `now` in `window`, or `None` outside it.
+pub fn window_refusal((from, to): (u32, u32), now: u32) -> Option<String> {
+    let inside = if from < to {
+        now >= from && now < to
+    } else {
+        now >= from || now < to
+    };
+    inside.then(|| {
+        format!(
+            "it is {} UTC, inside the quiet window {} to {} UTC ({QUIET_WINDOW_KEY}): no CI dispatch starts now",
+            hhmm(now),
+            hhmm(from),
+            hhmm(to)
+        )
+    })
+}
 
 /// The steps, in the order a landing takes them: the name each event carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +112,8 @@ pub enum Step {
     Rule54Gates,
     /// Rule 54.
     Rule54,
+    /// The quiet window, asked before a branch starts.
+    QuietWindow,
     /// `ci landing-held`.
     LandingHeld,
     /// The push of main to the head.
@@ -99,6 +146,7 @@ impl Step {
             Step::Rerun => "rerun",
             Step::Rule54Gates => "rule54-gates",
             Step::Rule54 => "rule54",
+            Step::QuietWindow => "quiet-window",
             Step::LandingHeld => "landing-held",
             Step::PushMain => "push-main",
             Step::Confirm => "confirm",
@@ -190,6 +238,24 @@ pub enum Rule54 {
     NotMeasured(String),
 }
 
+/// A failed-only round that is due: the red run it reruns, and the commit the branch's last full red run tested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    /// The red run the round reruns (`since_run`).
+    pub run: u64,
+    /// The commit of the last full red run.
+    pub head: String,
+}
+
+/// What the merge of main into a branch made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Merge {
+    /// The merge commit (the new head).
+    Made(String),
+    /// Main conflicts with the branch in these files; the merge was undone and the landing worktree is clean, with no merge in progress.
+    Conflict(String),
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -200,8 +266,9 @@ pub trait Ports {
     fn holds(&mut self, head: &str, main: &str) -> Result<bool, String>;
     /// Makes (or finds) the landing worktree of `branch` at `head`.
     fn prepare(&mut self, branch: &str, head: &str) -> Result<(), String>;
-    /// Merges `main` into the landing worktree (a merge commit); the new head. `Err` on a conflict, with the paths.
-    fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String>;
+    /// Merges `main` into the landing worktree: the merge commit, or the conflicting files with the merge undone. `Err` when the merge
+    /// could not run or the worktree could not be left clean.
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
     /// The push check of `head` with main's tool binary. `Err` with the failed row.
@@ -216,7 +283,12 @@ pub trait Ports {
     fn wait(&mut self, run: u64) -> Result<(), String>;
     /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
     /// decision 759), `None` when no round is due.
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String>;
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String>;
+    /// Whether it is now inside the quiet window (`Some`: why); `Err` when the setting cannot be read.
+    fn quiet_window(&mut self) -> Result<Option<String>, String>;
+    /// Whether `to` differs from `from` only by merges of main (`from` is `to`, or on its first-parent line past merges of main only):
+    /// the walk rule 54's member records use ([`crate::ci_runs::rule54::member::chain`]).
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String>;
     /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
     fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
     /// Whether finished `run` ended green.
@@ -241,6 +313,9 @@ pub trait Ports {
     fn clean(&mut self, branch: &str) -> Result<String, String>;
     /// The remote refs `branch` left (the branch, its trial and throwaway refs).
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String>;
+    /// The tool binaries the steps since the last call ran (each with its hash and whose it is: main's, or the merged tree's own,
+    /// decision 766 a), for the step's end event; the list is emptied.
+    fn take_tools(&mut self) -> Vec<String>;
 }
 
 /// How one branch ended.
@@ -274,6 +349,17 @@ pub enum Ended {
         /// The next step for a person.
         next: String,
     },
+    /// The branch conflicts with main (user decision 772 b): only it is skipped, the landing worktree is left clean, and the queue goes on.
+    Skipped {
+        /// The branch.
+        branch: String,
+        /// The step.
+        step: Step,
+        /// The cause, as seen.
+        why: String,
+        /// The next step for a person.
+        next: String,
+    },
     /// The branch's head is already in main (it landed earlier): nothing to do, and the queue goes on.
     AlreadyLanded {
         /// The branch.
@@ -299,6 +385,10 @@ pub enum StopKind {
     Refused,
     /// Nothing could be measured.
     NotMeasured,
+    /// Only this branch is set aside (a conflict with main, user decision 772 b): the queue goes on.
+    Skipped,
+    /// The queue waits for a time it may run (the quiet window): nothing was started for this branch.
+    Held,
 }
 
 impl StopKind {
@@ -308,6 +398,8 @@ impl StopKind {
             StopKind::Red => "red",
             StopKind::Refused => "refused",
             StopKind::NotMeasured => "not measured",
+            StopKind::Skipped => "skipped",
+            StopKind::Held => "held",
         }
     }
 }
@@ -333,26 +425,42 @@ fn short(sha: &str) -> &str {
 }
 
 /// Runs `f` as `step`: a start event, then an end event with the outcome and the detail `f` returns (`Ok`) or the stop (`Err`).
-fn traced<T>(ev: &mut Events, step: Step, branch: &str, what: &str, f: impl FnOnce() -> Result<(T, String), Stop>) -> Result<T, Stop> {
+fn traced<T>(
+    ports: &mut dyn Ports,
+    ev: &mut Events,
+    step: Step,
+    branch: &str,
+    what: &str,
+    f: impl FnOnce(&mut dyn Ports) -> Result<(T, String), Stop>,
+) -> Result<T, Stop> {
+    // A tool a step outside this helper started (the fix items, the clean-up) is logged on its own, never charged to this step.
+    let earlier = ports.take_tools();
+    if !earlier.is_empty() {
+        ev.note(&format!("tools used before {step}: {}", earlier.join("; ")));
+    }
     let span = ev.start(step, branch, what);
-    match f() {
+    let r = f(ports);
+    let tools = ports.take_tools();
+    match r {
         Ok((v, detail)) => {
-            ev.end(span, Outcome::Ok, &detail);
+            ev.end_with_tools(span, Outcome::Ok, &detail, &tools);
             Ok(v)
         }
         Err(s) => {
             let outcome = match s.kind {
                 StopKind::NotMeasured => Outcome::NotMeasured,
+                StopKind::Skipped | StopKind::Held => Outcome::Skipped,
                 StopKind::Red | StopKind::Refused => Outcome::Failed,
             };
-            ev.end(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next));
+            ev.end_with_tools(span, outcome, &format!("{}: {}; next: {}", s.kind.word(), s.why, s.next), &tools);
             Err(s)
         }
     }
 }
 
-/// Lands `branches` one by one, in the given order, each merging the newest main; the first branch that stops ends the queue, and the
-/// branches after it are not touched (they are reported as not started).
+/// Lands `branches` one by one, in the given order, each merging the newest main. A branch that conflicts with main is skipped and the
+/// queue goes on (user decision 772 b); the first branch that stops (a red, a refusal, not measured) ends the queue, and the branches
+/// after it are not touched (they are reported as not started).
 pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], dry_run: bool) -> Vec<Ended> {
     let mut out = Vec::new();
     ev.note(&format!(
@@ -365,9 +473,48 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
         let ended = if dry_run {
             plan_one(ports, ev, branch, i)
         } else {
-            land_one(ports, ev, branch)
+            // Between branches, never in the middle of one: inside the quiet window the queue stops here.
+            match traced(
+                ports,
+                ev,
+                Step::QuietWindow,
+                branch,
+                "is it inside the quiet window?",
+                |p| match p.quiet_window() {
+                    Ok(None) => Ok(((), "outside: the branch may start".into())),
+                    Ok(Some(why)) => Err(stop(
+                        Step::QuietWindow,
+                        StopKind::Held,
+                        why,
+                        format!(
+                            "run `./dev land {}` again after the window ends; nothing of {branch} was started",
+                            branches[i..].join(" ")
+                        ),
+                    )),
+                    Err(e) => Err(stop(
+                        Step::QuietWindow,
+                        StopKind::NotMeasured,
+                        e,
+                        format!(
+                            "fix `git config {QUIET_WINDOW_KEY}` (HH:MM-HH:MM in UTC) or unset it for the default {DEFAULT_QUIET_WINDOW_UTC}"
+                        ),
+                    )),
+                },
+            ) {
+                Ok(()) => land_one(ports, ev, branch),
+                Err(s) => Ended::Stopped {
+                    branch: branch.clone(),
+                    step: s.step,
+                    kind: s.kind,
+                    why: s.why,
+                    next: s.next,
+                },
+            }
         };
         let stopped = matches!(ended, Ended::Stopped { .. });
+        if let Ended::Skipped { why, .. } = &ended {
+            ev.note(&format!("{branch} is skipped ({why}); the queue goes on"));
+        }
         out.push(ended);
         if stopped {
             let rest: Vec<&str> = branches[i + 1..].iter().map(String::as_str).collect();
@@ -384,6 +531,12 @@ pub fn land_queue(ports: &mut dyn Ports, ev: &mut Events, branches: &[String], d
 pub fn land_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Ended {
     match land_inner(ports, ev, branch) {
         Ok(done) => done,
+        Err(s) if s.kind == StopKind::Skipped => Ended::Skipped {
+            branch: branch.to_string(),
+            step: s.step,
+            why: s.why,
+            next: s.next,
+        },
         Err(s) => Ended::Stopped {
             branch: branch.to_string(),
             step: s.step,
@@ -408,20 +561,20 @@ fn not_measured(step: Step) -> impl Fn(String) -> Stop {
 fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<Ended, Stop> {
     let mut merged_any = false;
     for round in 1..=MAX_ROUNDS {
-        let main = traced(ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", || {
-            ports
-                .fetch()
+        let main = traced(ports, ev, Step::Fetch, branch, "git fetch origin (bounded, prompts off)", |p| {
+            p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
                 .map_err(not_measured(Step::Fetch))
         })?;
         let (head, holds) = traced(
+            ports,
             ev,
             Step::Head,
             branch,
             &format!("origin/{branch} and whether it holds main"),
-            || {
-                let head = ports.head(branch).map_err(not_measured(Step::Head))?;
-                let holds = ports.holds(&head, &main).map_err(not_measured(Step::Head))?;
+            |p| {
+                let head = p.head(branch).map_err(not_measured(Step::Head))?;
+                let holds = p.holds(&head, &main).map_err(not_measured(Step::Head))?;
                 let detail = format!(
                     "head {} {} main {}",
                     short(&head),
@@ -442,9 +595,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
                 sha: head,
             });
         }
-        traced(ev, Step::Prepare, branch, "the landing worktree at the head", || {
-            ports
-                .prepare(branch, &head)
+        traced(ports, ev, Step::Prepare, branch, "the landing worktree at the head", |p| {
+            p.prepare(branch, &head)
                 .map(|()| ((), String::new()))
                 .map_err(not_measured(Step::Prepare))
         })?;
@@ -453,11 +605,12 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
         let run = counting_run(ports, ev, branch, &head)?;
         rule54(ports, ev, branch, &head, run)?;
         traced(
+            ports,
             ev,
             Step::LandingHeld,
             branch,
             &format!("ci landing-held --sha {head}"),
-            || match ports.landing_held(&head) {
+            |p| match p.landing_held(&head) {
                 Held::Landable => Ok(((), "landable".into())),
                 Held::Refused(why) => Err(stop(
                     Step::LandingHeld,
@@ -474,9 +627,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             },
         )?;
         // Main again, right before the push: a main that moved while this branch was tested is merged and tested again.
-        let now = traced(ev, Step::Fetch, branch, "main again before the push", || {
-            ports
-                .fetch()
+        let now = traced(ports, ev, Step::Fetch, branch, "main again before the push", |p| {
+            p.fetch()
                 .map(|m| (m.clone(), format!("origin/main {}", short(&m))))
                 .map_err(not_measured(Step::Fetch))
         })?;
@@ -492,12 +644,13 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             }
         }
         traced(
+            ports,
             ev,
             Step::PushMain,
             branch,
             &format!("push {} to main (fast-forward)", short(&head)),
-            || {
-                ports.push_main(&head, &now).map(|()| ((), String::new())).map_err(|e| {
+            |p| {
+                p.push_main(&head, &now).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushMain,
                     StopKind::Refused,
@@ -507,8 +660,8 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
             })
             },
         )?;
-        traced(ev, Step::Confirm, branch, "git ls-remote origin refs/heads/main", || {
-            let remote = ports.remote_main().map_err(not_measured(Step::Confirm))?;
+        traced(ports, ev, Step::Confirm, branch, "git ls-remote origin refs/heads/main", |p| {
+            let remote = p.remote_main().map_err(not_measured(Step::Confirm))?;
             if remote == head {
                 Ok(((), format!("main is {}", short(&head))))
             } else {
@@ -576,31 +729,37 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str) -> Result<En
 /// Step 2: main merged into the branch, checked with main's tool, and the branch pushed.
 fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Result<String, Stop> {
     let head = traced(
+        ports,
         ev,
         Step::MergeMain,
         branch,
         &format!("merge origin/main {} into {branch}", short(main)),
-        || {
-            ports
-                .merge_main(branch, main)
-                .map(|h| (h.clone(), format!("merge commit {}", short(&h))))
-                .map_err(|e| {
-                    stop(
-                        Step::MergeMain,
-                        StopKind::Red,
-                        e,
-                        "the merge conflicts: the branch's author merges origin/main and pushes; nothing was pushed",
-                    )
-                })
+        |p| match p.merge_main(branch, main) {
+            Ok(Merge::Made(h)) => Ok((h.clone(), format!("merge commit {}", short(&h)))),
+            Ok(Merge::Conflict(files)) => Err(stop(
+                Step::MergeMain,
+                StopKind::Skipped,
+                format!("main {} conflicts with it in: {files}", short(main)),
+                format!(
+                    "merge origin/main in its own worktree, resolve the conflict, run its gates, push it, then name {branch} to `./dev land` again; the landing worktree was left clean and nothing was pushed"
+                ),
+            )),
+            Err(e) => Err(stop(
+                Step::MergeMain,
+                StopKind::Red,
+                e,
+                "the merge could not be made: read the step log; nothing was pushed",
+            )),
         },
     )?;
     traced(
+        ports,
         ev,
         Step::MergeCheck,
         branch,
         &format!("merge check {} against both parents", short(&head)),
-        || {
-            ports.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
+        |p| {
+            p.merge_check(&head).map(|()| ((), "clean".into())).map_err(|e| {
                 stop(
                     Step::MergeCheck,
                     StopKind::Red,
@@ -611,12 +770,13 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         },
     )?;
     traced(
+        ports,
         ev,
         Step::PushCheck,
         branch,
         &format!("push check of {} with main's tool", short(&head)),
-        || {
-            ports.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
+        |p| {
+            p.push_check(&head).map(|()| ((), "passed".into())).map_err(|e| {
                 stop(
                     Step::PushCheck,
                     StopKind::Red,
@@ -627,12 +787,13 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
         },
     )?;
     traced(
+        ports,
         ev,
         Step::PushBranch,
         branch,
         &format!("push {} to {branch} (fast-forward)", short(&head)),
-        || {
-            ports.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
+        |p| {
+            p.push_branch(branch, &head).map(|()| ((), String::new())).map_err(|e| {
                 stop(
                     Step::PushBranch,
                     StopKind::Refused,
@@ -652,12 +813,13 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
     let mut waited: Vec<u64> = Vec::new();
     for _ in 0..MAX_CI_LOOKS {
         let state = traced(
+            ports,
             ev,
             Step::Verdict,
             branch,
             &format!("the landing verdict of {}", short(head)),
-            || {
-                let s = ports.ci_state(head);
+            |p| {
+                let s = p.ci_state(head);
                 let detail = format!("{s:?}");
                 Ok((s, detail))
             },
@@ -694,16 +856,23 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                     ));
                 }
                 failed_only_round(ports, ev, branch, head)?;
+                window_note(ports, ev, branch);
                 ev.note(&format!(
                     "no counting run of {} ({why}): dispatching one full ci.yml run",
                     short(head)
                 ));
-                let run = traced(ev, Step::Dispatch, branch, &format!("ci dispatch ci.yml --ref {branch}"), || {
-                    ports
-                        .dispatch(branch, head)
-                        .map(|r| (r, format!("run {r}")))
-                        .map_err(not_measured(Step::Dispatch))
-                })?;
+                let run = traced(
+                    ports,
+                    ev,
+                    Step::Dispatch,
+                    branch,
+                    &format!("ci dispatch ci.yml --ref {branch}"),
+                    |p| {
+                        p.dispatch(branch, head)
+                            .map(|r| (r, format!("run {r}")))
+                            .map_err(not_measured(Step::Dispatch))
+                    },
+                )?;
                 dispatched = Some(run);
                 wait(ports, ev, branch, run)?;
                 waited.push(run);
@@ -714,9 +883,14 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         "run {run} is red only on infrastructure faults ({}): rerunning its failed jobs once",
                         seen.join("; ")
                     ));
-                    traced(ev, Step::Rerun, branch, &format!("rerun the failed jobs of run {run}"), || {
-                        ports.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun))
-                    })?;
+                    traced(
+                        ports,
+                        ev,
+                        Step::Rerun,
+                        branch,
+                        &format!("rerun the failed jobs of run {run}"),
+                        |p| p.rerun(run).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                    )?;
                     reran = true;
                     wait(ports, ev, branch, run)?;
                     waited.push(run);
@@ -769,36 +943,67 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
 
 /// User decision 759: when the branch's last full run is red, the new head's failed-only round goes first; only a green round lets the
 /// full run go (ER-8: it stays required). A red round stops with its first error; one whose failed jobs are all infrastructure faults is
-/// rerun once, as a full run is.
+/// rerun once, as a full run is. No round when the head differs from the red run's commit only by merges of main: nothing of the branch's
+/// own changed, so the full run goes at once (ER-10's failed-first is for a fix).
 fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
     let due = traced(
+        ports,
         ev,
         Step::Round,
         branch,
         "is a failed-only round due (the last full run red)?",
-        || {
-            ports
-                .failed_first(branch, head)
+        |p| {
+            p.failed_first(branch, head)
                 .map(|d| {
+                    let detail = d.as_ref().map_or("no: the last full run is green, or there is none".into(), |r| {
+                        format!("yes: run {} is red (the full red run tested {})", r.run, short(&r.head))
+                    });
+                    (d, detail)
+                })
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let Some(due) = due else { return Ok(()) };
+    let only_main = traced(
+        ports,
+        ev,
+        Step::Round,
+        branch,
+        &format!("does {} differ from {} only by merges of main?", short(head), short(&due.head)),
+        |p| {
+            p.only_main_merges(&due.head, head)
+                .map(|b| {
                     (
-                        d,
-                        d.map_or("no: the last full run is green, or there is none".into(), |r| {
-                            format!("yes: run {r} is red")
-                        }),
+                        b,
+                        if b {
+                            "yes".into()
+                        } else {
+                            "no: the branch changed something of its own".into()
+                        },
                     )
                 })
                 .map_err(not_measured(Step::Round))
         },
     )?;
-    let Some(red) = due else { return Ok(()) };
+    if only_main {
+        ev.note(&format!(
+            "{} differs from {} (red run {}) only by merges of main: no failed-only round, the full run goes at once",
+            short(head),
+            short(&due.head),
+            due.run
+        ));
+        return Ok(());
+    }
+    let red = due.run;
+    window_note(ports, ev, branch);
     let round = traced(
+        ports,
         ev,
         Step::Round,
         branch,
         &format!("ci dispatch ci.yml --ref {branch} --input since_run={red}"),
-        || {
-            ports
-                .dispatch_round(branch, head, red)
+        |p| {
+            p.dispatch_round(branch, head, red)
                 .map(|r| (r, format!("round {r}")))
                 .map_err(not_measured(Step::Round))
         },
@@ -816,9 +1021,14 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
                     "round {round} is red only on infrastructure faults ({}): rerunning once",
                     seen.join("; ")
                 ));
-                traced(ev, Step::Rerun, branch, &format!("rerun the failed jobs of round {round}"), || {
-                    ports.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun))
-                })?;
+                traced(
+                    ports,
+                    ev,
+                    Step::Rerun,
+                    branch,
+                    &format!("rerun the failed jobs of round {round}"),
+                    |p| p.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun)),
+                )?;
                 reran = true;
             }
             Faults::Infra(seen) => {
@@ -852,10 +1062,22 @@ fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head:
     }
 }
 
+/// Before a dispatch in the middle of a landing: the window is asked and logged, and the landing goes on (it stops only between branches).
+fn window_note(ports: &mut dyn Ports, ev: &mut Events, branch: &str) {
+    match ports.quiet_window() {
+        Ok(None) => {}
+        Ok(Some(why)) => ev.note(&format!(
+            "{branch}: {why}; this dispatch is mid-landing, so the landing goes on (the queue stops before the next branch)"
+        )),
+        Err(e) => ev.note(&format!(
+            "{branch}: the quiet window could not be read before a dispatch ({e}); the landing goes on"
+        )),
+    }
+}
+
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
-    traced(ev, Step::Wait, branch, &format!("wait --ci-run {run}"), || {
-        ports
-            .wait(run)
+    traced(ports, ev, Step::Wait, branch, &format!("wait --ci-run {run}"), |p| {
+        p.wait(run)
             .map(|()| ((), format!("run {run} ended")))
             .map_err(not_measured(Step::Wait))
     })
@@ -864,23 +1086,24 @@ fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Resul
 /// Step 4: rule 54 once, with its gates decided first.
 fn rule54(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str, run: u64) -> Result<(), Stop> {
     let gates = traced(
+        ports,
         ev,
         Step::Rule54Gates,
         branch,
         &format!("rule 54's gates from what run {run} tested"),
-        || {
-            ports
-                .rule54_gates(branch, head, run)
+        |p| {
+            p.rule54_gates(branch, head, run)
                 .map(|g| (g, format!("{g:?}")))
                 .map_err(not_measured(Step::Rule54Gates))
         },
     )?;
     traced(
+        ports,
         ev,
         Step::Rule54,
         branch,
         &format!("ci rule54 --train {branch} (gates {gates:?})"),
-        || match ports.rule54(branch, head, gates) {
+        |p| match p.rule54(branch, head, gates) {
             Rule54::Held(lines) => Ok(((), lines)),
             Rule54::Red(lines) => Err(stop(
                 Step::Rule54,
@@ -921,6 +1144,11 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
             };
         }
     };
+    match ports.quiet_window() {
+        Ok(None) => {}
+        Ok(Some(why)) => lines.push(format!("quiet window: {why}: a real run would stop before this branch")),
+        Err(e) => lines.push(format!("quiet window: not measured: {e}")),
+    }
     if place > 0 {
         lines.push(format!(
             "after the {place} branch(es) before it land, main moves: it merges that main and gets a new run"
@@ -947,8 +1175,13 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                     format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
                 }
                 CiState::NoRun(why) => match ports.failed_first(branch, &head) {
-                    Ok(Some(red)) => format!(
-                        "verdict: none ({why}); the last full run {red} is red: a failed-only round (since_run={red}) first, then one full ci.yml run"
+                    Ok(Some(due)) if ports.only_main_merges(&due.head, &head) == Ok(true) => format!(
+                        "verdict: none ({why}); the last full run {} is red but the head differs from it only by merges of main: one full ci.yml run, no failed-only round",
+                        due.run
+                    ),
+                    Ok(Some(due)) => format!(
+                        "verdict: none ({why}); the last full run {} is red: a failed-only round (since_run={}) first, then one full ci.yml run",
+                        due.run, due.run
                     ),
                     _ => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
                 },

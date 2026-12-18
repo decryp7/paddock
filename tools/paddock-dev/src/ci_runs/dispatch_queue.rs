@@ -42,6 +42,7 @@ use crate::http::Http;
 use crate::wait::{Clock, Outcome, Poll, Probe, fmt_duration, wait_for};
 use paddock_ci_config::settings::declared::PADDOCK_CI_QUEUE_ROOT;
 use paddock_ci_config::settings::{EnvFn, Settings};
+use paddock_env::held_lock::{HeldLock, Mode};
 use paddock_proc::{ProcessId, StartTime};
 use std::fs::File;
 use std::io::Write;
@@ -177,11 +178,13 @@ impl Queue {
             .write(true)
             .open(&made)
             .map_err(|e| format!("{}: {e}", made.display()))?;
-        file.try_lock().map_err(|e| format!("{}: cannot be locked ({e})", made.display()))?;
+        let lock = HeldLock::try_lock(file, Mode::Exclusive)
+            .map_err(|e| format!("{}: cannot be locked ({e})", made.display()))?
+            .ok_or_else(|| format!("{}: cannot be locked (another handle holds it)", made.display()))?;
         let path = self.dir.join(seen.file_name());
         std::fs::rename(&made, &path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Ticket {
-            _lock: Some(file),
+            _lock: Some(lock),
             path,
             seen,
             kept: false,
@@ -210,14 +213,14 @@ impl Queue {
                 // Removed by its holder between the listing and now.
                 continue;
             };
-            match file.try_lock() {
-                Ok(()) => {
+            match HeldLock::try_lock(file, Mode::Exclusive) {
+                Ok(Some(_held)) => {
                     // Nobody holds it: its holder ended. We hold the lock now, so no one else acts on this file.
                     let _ = std::fs::remove_file(&path);
                     scan.taken_over.push(seen);
                 }
-                Err(std::fs::TryLockError::WouldBlock) => scan.live.push(seen),
-                Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
+                Ok(None) => scan.live.push(seen),
+                Err(e) => return Err(format!("{}: {e}", path.display())),
             }
         }
         scan.live.sort_by_key(|s| (s.seq, s.holder.pid()));
@@ -229,7 +232,7 @@ impl Queue {
 #[derive(Debug)]
 pub struct Ticket {
     /// Holds the kernel lock for as long as it is open (never read: closing it is its use).
-    _lock: Option<File>,
+    _lock: Option<HeldLock>,
     path: PathBuf,
     seen: Seen,
     /// Set by a test that stands in for a killed holder: its file stays.
