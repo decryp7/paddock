@@ -1,3 +1,4 @@
+// ci-runs-reader: ./dev land waits on a run still going, reads a finished run's conclusion and failed jobs (rerun once on infra), and the failed-first guard's chain; its verdict is the one landing reader (verdict_landing_at)
 //! The real world of `./dev land` ([`super::Ports`]): git in the invoking checkout and in a landing worktree of its own, the Gitea API
 //! through the one landing reader, and the tool's own commands. No decision lives here; they are in the parent module.
 //!

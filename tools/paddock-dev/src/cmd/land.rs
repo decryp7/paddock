@@ -198,7 +198,8 @@ mod tests {
             next: "n".into(),
         };
         let asked = ["a".to_string(), "b".to_string()];
-        let folder = std::path::Path::new("/x");
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
         for (kind, code) in [(StopKind::Red, 5), (StopKind::Refused, 5), (StopKind::NotMeasured, 6)] {
             let r = report(&[stopped(kind)], &asked, "id", folder);
             assert_eq!(r.exit.code(), code);

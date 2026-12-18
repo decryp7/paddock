@@ -1,3 +1,4 @@
+// ci-runs-reader: a builder's trial after a red trial reads the trial ref's runs through the failed-first guard's reader (read_train, trial_round), never for a verdict
 use crate::ci_runs::{SERVER, dispatch, dispatch_guards, dispatch_queue, find_root, landing, reservation, time, token_from, trial};
 use crate::cmd::{Flow, Io};
 use crate::wait::CurlHttp;
