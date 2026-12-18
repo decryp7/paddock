@@ -205,8 +205,9 @@ test('the sccache step uses the local disk: the runner home on a host, /sccache 
   assert.match(host, /^SCCACHE_DIR=.*\/\.paddock-ci\/sccache-s1$/m, 'the slot\'s own cache: one sccache server per local cache');
   assert.match(host, /^SCCACHE_CACHE_SIZE=10G$/m, 'the host budget (40 GB) divided between the 4 slots');
   assert.match(runSccacheStep({ PADDOCK_CI_SLOT: 's2', PADDOCK_CI_SLOTS: '3', PADDOCK_CI_SCCACHE_GB: '60' }), /^SCCACHE_DIR=.*\/sccache-s2$\n(?:.*\n)*?^SCCACHE_CACHE_SIZE=20G$/m);
-  assert.match(host, /^SCCACHE_SERVER_PORT=4227$/m);
-  assert.match(runSccacheStep({ PADDOCK_CI_SLOT: 's2' }), /^SCCACHE_SERVER_PORT=4228$/m, "a concurrent job's slot has a server of its own");
+  // User decision 677: a unix socket in the job's own folder, no port (run 10728: one port for every Linux job collided).
+  assert.match(host, /^SCCACHE_SERVER_UDS=.*\/paddock-sccache\.sock$/m);
+  assert.doesNotMatch(host, /SCCACHE_SERVER_PORT/);
   assert.match(host, /^SCCACHE_IGNORE_SERVER_IO_ERROR=1$/m);
   assert.match(host, /^CARGO_INCREMENTAL=0$/m);
   assert.doesNotMatch(host, /REDIS/);

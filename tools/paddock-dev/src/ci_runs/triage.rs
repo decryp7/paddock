@@ -29,6 +29,7 @@
 use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
 use super::infra::{self, Fault};
+use super::job_record;
 use super::logfind;
 use super::results;
 use crate::job_outcome::JobOutcome;
@@ -463,6 +464,18 @@ fn read_job_ends(
     }
 }
 
+/// The note for a job whose record counts an out-of-memory kill (`oom_kill` above 0 in its `metrics`), with its memory peak when it has one.
+fn oom_note(job: &str, metrics: Option<&Value>) -> Option<String> {
+    let n = metrics?.get("oom_kill")?.as_u64().filter(|n| *n > 0)?;
+    let peak = metrics?
+        .get("memory_peak_mb")
+        .and_then(Value::as_u64)
+        .map_or_else(String::new, |p| format!(", peak {p} MB"));
+    Some(format!(
+        "job {job:?}: {n} process(es) were killed for lack of memory (oom_kill in its result record{peak}); a failure with exit 137 or \"Killed\" is this, not a failed test"
+    ))
+}
+
 /// The finished runs of a workflow on main other than the triaged one, newest first, read a page of the run list at a time as they
 /// are needed (at most [`BASELINE_PAGES`] pages).
 struct MainRuns<'a> {
@@ -663,6 +676,8 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
         .timed_jobs(run.id)?
         .ok_or_else(|| format!("the server has no job list for run {}", run.id))?;
     let mut skipped_jobs = 0;
+    // Jobs whose own result record counts an out-of-memory kill: a failure of exit 137 or "Killed" there is this, not a failed test.
+    let mut oom_notes: Vec<String> = Vec::new();
     let mut classifier = infra::Classifier::default();
     let mut failed: Vec<FailedJob<'_>> = Vec::new();
     // The jobs to triage: failures, cancels, jobs that never finished or ended in an unknown word. A pass and a skip have
@@ -690,10 +705,16 @@ pub fn collect(client: &mut Client, req: &Request, log: &mut dyn FnMut(&str)) ->
             Ok((n, r, f)) => (Ok(n), r, f),
             Err(why) => (Err(why), BTreeSet::new(), Fault::Real),
         };
+        // per-item: one named record lookup per failed job; a run has a few failed jobs.
+        if let job_record::Found::Record(rec) = job_record::fetch(client, run.id, run.run_attempt.max(1), &j.name)
+            && let Some(note) = oom_note(&j.name, rec.metrics.as_ref())
+        {
+            oom_notes.push(note);
+        }
         failed.push((j, names, retried, fault));
     }
     let failed_names: BTreeSet<String> = failed.iter().map(|(j, _, _, _)| j.name.clone()).collect();
-    let mut gaps = Vec::new();
+    let mut gaps = oom_notes;
     // The baseline.
     let mut main_runs = MainRuns::new(run.workflow(), run.id);
     let base_run = match req.against {
@@ -1188,6 +1209,33 @@ mod tests {
         assert_eq!(j["counts"]["already_failing"], 1);
         assert_eq!(j["counts"]["new"], 2);
         assert_eq!(j["baseline"]["run"], 7941);
+    }
+
+    #[test]
+    fn a_failed_job_whose_record_counts_an_oom_kill_gets_a_note_naming_it_and_one_without_gets_none() {
+        let api = "https://gitea.invalid/api/v1/repos/example/paddock/actions";
+        let record = |oom: u64| job_record::JobRecord {
+            job: MAC.into(),
+            run: 7961,
+            attempt: 1,
+            status: "failure".into(),
+            steps: vec![],
+            ended: "2026-11-29T10:00:00Z".into(),
+            metrics: Some(serde_json::json!({"oom_kill": oom, "memory_peak_mb": 900})),
+        };
+        for (oom, noted) in [(2, true), (0, false)] {
+            let mut f = fake();
+            crate::ci_runs::testutil::serve_record(&mut f, api, 9001, &record(oom));
+            let r = triage_with(f, 7961, None);
+            let note = r.gaps.iter().find(|g| g.contains("oom_kill"));
+            assert_eq!(note.is_some(), noted, "{oom}: {:?}", r.gaps);
+            if let Some(n) = note {
+                assert!(
+                    n.contains(MAC) && n.contains("2 process(es)") && n.contains("900 MB") && n.contains("exit 137"),
+                    "{n}"
+                );
+            }
+        }
     }
 
     #[test]

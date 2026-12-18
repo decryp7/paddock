@@ -82,6 +82,8 @@ fn one(e: &Prerequisite, blocked_by: Option<&str>, host: &dyn Host) -> Verdict {
         return Verdict::NotMeasured(format!("it needs {b}, which is not ready"));
     }
     match (&e.scope, &e.check) {
+        // A start check only looks, and `./dev start-check` is the one command that asks it; `worktree ready` never runs it.
+        (Scope::Start, _) | (_, Check::Start(_)) => Verdict::NotMeasured("it is a start check: run `./dev start-check`".to_string()),
         (Scope::MachineTool, Check::Command { argv, expect }) => match host.probe(argv) {
             Ok(out) if out.contains(expect.as_str()) => Verdict::Current,
             Ok(out) => Verdict::NotMeasured(format!("`{}` said {:?}, not {expect:?}", argv.join(" "), out.trim())),

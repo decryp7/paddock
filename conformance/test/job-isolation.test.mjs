@@ -126,7 +126,7 @@ test('two jobs on one host get different slots from the OS-lock holder, and each
   assert.equal(a.exported().TMPDIR, a.temp, 'TMPDIR is the runner\'s per-job folder');
   assert.equal(b.exported().PADDOCK_JOB_TEMP, b.temp);
   // The job's start marker (decision 398): the job-record action reads only test reports newer than it, never an earlier job's.
-  assert.ok(existsSync(join(a.temp, '.job-start')) && existsSync(join(b.temp, '.job-start')), 'job-tmpdir.sh setup marks the start of the job in its temp folder');
+  assert.ok(!existsSync(join(a.temp, '.job-start')) && !existsSync(join(b.temp, '.job-start')), 'job-tmpdir.sh setup makes no start marker: the one is `ci build-jobs`, at $RUNNER_TEMP/.job-start (nobody read this copy since)');
   const sock = a.exported().PADDOCK_SOCKET_BASE;
   assert.ok(sock && sock.startsWith(join(h.root, 'sockets', 'pd-')) && existsSync(sock), 'a short socket folder of the job (job-tmpdir.sh)');
   assert.notEqual(sock, b.exported().PADDOCK_SOCKET_BASE, 'one per job');

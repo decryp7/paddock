@@ -4,6 +4,14 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### The job's test reports are read again (user decisions 398, 634, 677, 688; run 10753)
+- Every job makes its start marker `$RUNNER_TEMP/.job-start` in `ci build-jobs` (and its shell twin), and `ci test-results write` reads it through
+  `--since-job-start`: nextest's JUnit and vitest's JSON of a job were thrown away on every OS because only `job-tmpdir` made a marker. A job whose
+  every report is left out prints a `::warning::`. `@decryp7/paddock-e2e`: `resultsReporters()` writes Playwright's JSON below `RUNNER_TEMP`
+  (was `PADDOCK_JOB_TEMP`, set in no Linux job), and the writer reads the same folder (`--runner-reports`).
+- The job's own sccache server listens on a unix socket in its job folder (`SCCACHE_SERVER_UDS`; Windows keeps the slot's port); `./dev start-check`
+  asks the machine before a job (own network, results service). The machine's shared sccache server has one owner (user decision 723): gates, checks and every other command only use it and start it when it is absent, and a mismatch is one warning; `./dev sccache restart` is the only code that stops it, after it waits until nothing compiles.
+
 ### No limits about a machine in our tooling (user decisions 605 to 607, 612, 613, 624, 625, 648, 652)
 - No job, thread or worker number is set by our tooling in any environment, local or CI: `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`,
   `RUST_TEST_THREADS` and the Vitest and Playwright worker variables are left to each tool's own default, the operating system shares

@@ -652,6 +652,122 @@ pub(crate) fn start_stamp(backend: &Backend, basedirs: &[(String, String)]) -> S
     format!("bases={bases}\nprefix={prefix}\n")
 }
 
+/// The setup format this tool writes. It lives in its own file ([`format_file`]), never in the stamp: every older `./dev` compares the stamp
+/// text as a whole, so a new line in it would make old and new tools restart the server in turns. A recorded format above this one was
+/// written by a newer tool: an older tool never replaces what it set up (user decision 634). No file: an older tool's, format 1.
+const STAMP_FORMAT: u32 = 2;
+
+/// The file beside the stamp that holds the format of the tool that started the server.
+fn format_file(run: &Path) -> PathBuf {
+    run.join("start-format")
+}
+
+/// Whether the server in `run` was started by a newer tool than this one.
+pub(crate) fn newer_setup(run: &Path) -> bool {
+    std::fs::read_to_string(format_file(run))
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        .is_some_and(|f| f > STAMP_FORMAT)
+}
+
+/// The size past which `sccache.log` moves aside before one of our starts (the server holds the file open, so only a start can move it).
+const LOG_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Moves `log` to `<log>.1` (the one old copy) when it is larger than `limit`.
+fn rotate_log(log: &Path, limit: u64) {
+    if std::fs::metadata(log).is_ok_and(|m| m.len() > limit) {
+        let old = PathBuf::from(format!("{}.1", log.display()));
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(log, old);
+    }
+}
+
+/// The `Compile requests` counter of `--show-adv-stats`: it moves while something compiles through the server.
+fn compile_requests(stats: &str) -> Option<u64> {
+    stats
+        .lines()
+        .find_map(|l| l.trim_start().strip_prefix("Compile requests ").and_then(|r| r.trim().parse().ok()))
+}
+
+/// Whether the command line of the listener is a `sccache` binary of this tool's home, in any version folder (`<tools>/<version>/sccache`,
+/// as `ps` shows it: the binary, with or without arguments). A longer name (`sccache-other`) or the shim folder is another program.
+fn is_our_program(command: &str, tools_sccache: &Path) -> bool {
+    let dir = tools_sccache.to_string_lossy();
+    let Some(rest) = command.strip_prefix(dir.as_ref()).and_then(|r| r.strip_prefix('/')) else {
+        return false;
+    };
+    let Some((version, binary)) = rest.split_once('/') else {
+        return false;
+    };
+    !version.is_empty()
+        && binary
+            .strip_prefix("sccache")
+            .is_some_and(|after| after.is_empty() || after.starts_with(' '))
+}
+
+/// The process that listens on 127.0.0.1:`port` (`lsof`, read-only), on Unix; `None` when it cannot be told (nothing is then ours, ER-33).
+fn listener_pid(port: u16) -> Option<String> {
+    let out = tool_output("lsof", &["-nP".into(), format!("-iTCP:{port}"), "-sTCP:LISTEN".into(), "-t".into()])?;
+    out.lines().next().map(|l| l.trim().to_string()).filter(|p| !p.is_empty())
+}
+
+/// One read-only look at the machine: a program's standard output, `None` when it could not run, failed or printed nothing (Windows too).
+fn tool_output(program: &str, args: &[String]) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    let mut cmd = paddock_proc::command(program);
+    cmd.args(args);
+    paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024))
+        .ok()
+        .filter(|o| o.success())
+        .map(|o| o.stdout_text())
+}
+
+/// The command line of the process that listens on the port (`ps`).
+fn listener_command(port: u16) -> Option<String> {
+    let pid = listener_pid(port)?;
+    tool_output("ps", &["-o".into(), "command=".into(), "-p".into(), pid]).map(|c| c.trim().to_string())
+}
+
+/// What `pgrep -P <pid>` says about the children of the listener: busy unless it ended by itself with exit code 1 and printed nothing (pgrep's
+/// "no process matched"). A time-out, exit 2 or 3 (a bad call, an internal error), a signal, or anything else is busy: a server is never
+/// stopped on a guess.
+fn children_busy(exit: Option<i32>, timed_out: bool, stdout: &str) -> bool {
+    !(exit == Some(1) && !timed_out && stdout.trim().is_empty())
+}
+
+/// Whether the listener has a child process: a compiler the server started for a build that goes through it. When it cannot be told, it is
+/// taken as busy.
+fn listener_has_children(port: u16) -> bool {
+    let Some(pid) = listener_pid(port) else { return true };
+    let mut cmd = paddock_proc::command("pgrep");
+    cmd.args(["-P", &pid]);
+    match paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(Duration::from_secs(10)).max_output(64 * 1024)) {
+        Ok(o) => {
+            let (exit, timed_out) = match o.outcome {
+                paddock_proc::Outcome::Exited(s) => (s.code(), false),
+                paddock_proc::Outcome::TimedOut => (None, true),
+                _ => (None, false),
+            };
+            children_busy(exit, timed_out, &o.stdout_text())
+        }
+        Err(_) => true,
+    }
+}
+
+/// What [`prepare_look`] asks of the machine beyond the sccache binary: tests give fakes, [`prepare_in`] the real ones.
+struct Look<'a> {
+    /// The command line of the listener on a port.
+    program_of: &'a dyn Fn(u16) -> Option<String>,
+    /// Whether the listener on a port has a child process.
+    has_children: &'a dyn Fn(u16) -> bool,
+    /// Where the notices and warnings go (the real one prints them to standard error).
+    say: &'a dyn Fn(&str),
+    /// How long the request counter is watched to tell an idle server from a busy one.
+    idle_window: Duration,
+}
+
 /// Whether a running server of ours is stopped and started again: it is ours (by its stats) and what it started with is not what
 /// this call wants (a recorded stamp that differs, or none: an older server, once).
 pub(crate) fn must_restart(ours: bool, recorded: Option<&str>, wanted: &str) -> bool {
@@ -1024,6 +1140,23 @@ pub fn prepare(env: &HashMap<String, String>, install: Install) -> Outcome {
 /// [`prepare`] for the repository `cwd` is in: its worktrees are the server's base folders. The tests pass a folder of their own,
 /// so no test reads the machine's real worktree list (ER-14, ER-46).
 fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>) -> Outcome {
+    let real = listener_command;
+    let kids = listener_has_children;
+    let say = |l: &str| eprintln!("{l}");
+    prepare_look(
+        env,
+        install,
+        cwd,
+        &Look {
+            program_of: &real,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::from_secs(1),
+        },
+    )
+}
+
+fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Path>, look: &Look<'_>) -> Outcome {
     if let Some(why) = declined(env) {
         return off(why, false);
     }
@@ -1113,20 +1246,16 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
     } else {
         String::new()
     };
-    // At most two starts: a server whose startup write check failed once stays read-only for its whole life (sccache 0.19.0
-    // `RemoteStorage::check`), so it is stopped and started once more; still read-only, the wrapper is off.
-    let mut restarted = false;
-    let mut upgraded = false;
-    let mut rebased = false;
+    // This path only uses the server and starts it when it is absent; it never stops or restarts one (user decision 723: the machine's
+    // server has one owner, `./dev sccache restart`). A server that does not match is used as it is, with one warning.
     let stamp = start_stamp(&backend, &basedirs);
-    loop {
+    'once: {
         let start_log = run.join(format!("start-{}.log", std::process::id()));
         // The server outlives this process and would hold a pipe open, so its starter writes to a file.
         let mut started_here = false;
         // A server already listening is not started again: the start would only fail with "Address in use" and write that to the
         // running server's error log, the log every warning names (247 times in two days, docs/research/2026-11-19-sccache.md).
-        // After a restart of our own server the port is started without asking.
-        let start = if !restarted && !upgraded && !rebased && listening(env) {
+        let start = if listening(env) {
             Ok(crate::ci_tool::Ran {
                 success: true,
                 how: "already listening".into(),
@@ -1134,6 +1263,8 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
                 stderr: String::new(),
             })
         } else {
+            // The server holds its log open, so only one of our starts can move a log that grew past its limit.
+            rotate_log(&log, LOG_LIMIT);
             server
                 .call("--start-server")
                 .output(Output::File(start_log.clone()))
@@ -1148,6 +1279,7 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         if started_here {
             // What this server started with, so a later call can tell when the worktree list or the prefix changed.
             let _ = std::fs::write(stamp_file(&run), &stamp);
+            let _ = std::fs::write(format_file(&run), format!("{STAMP_FORMAT}\n"));
         }
         let stats = server.call("--show-adv-stats").run(env, &mut std::io::sink());
         let (start, stats) = match (start, stats) {
@@ -1171,45 +1303,45 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             }
         };
         let _ = start;
-        // A plain-disk server on this tool's own folder, while this run wants the chain: it was started when the store was down (an `auto`
-        // run that fell back), so it is replaced once, now that the store answers; left alone, every later build would be uncached
-        // for good (the server never exits on its own).
-        if !upgraded
-            && let Backend::Tiered { dir, .. } = &backend
-            && location(&stats.stdout) == Some(format!("Local disk: \"{}\"", dir.strip_suffix("-s3").unwrap_or(dir)))
-        {
-            upgraded = true;
-            eprintln!(
-                "::notice::local-sccache: the server on port {} runs the plain local disk (it was started while the shared store was down); stopping it and starting it with the store behind the disk",
-                server_port(env)
-            );
-            let _ = server.call("--stop-server").run(env, &mut std::io::sink());
-            continue;
-        }
-        // The base folders and the key prefix are read once, at the server's start. A server of ours (by its stats, with the prefix it
-        // was started with or the one older servers used) that started with another list is stopped through its own client and
-        // started again; builds meanwhile keep going (`SCCACHE_IGNORE_SERVER_IO_ERROR`). Only `./dev sccache env`: a gate's path
-        // never restarts a server another build may be using.
-        if !rebased && !started_here && matches!(install, Install::OnDemand) {
-            let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
-            let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
-            let ours = backend.matches_stats(&stats.stdout)
-                || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats.stdout))
-                || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats.stdout);
-            if must_restart(ours, recorded.as_deref(), &stamp) {
-                rebased = true;
-                eprintln!(
-                    "::notice::local-sccache: the server on port {} was started with other base folders or another key prefix (a worktree came or went, or the prefix changed); stopping it and starting it with the current ones",
-                    server_port(env)
-                );
-                let _ = server.call("--stop-server").run(env, &mut std::io::sink());
-                continue;
-            }
+        // A server of ours that no longer matches what this run wants is never stopped here (user decision 723): one warning names the
+        // mismatch and the explicit command that puts it right.
+        // - a plain-disk server on this tool's own folder while this run wants the chain: it was started while the store was down;
+        // - a server started with other base folders or another key prefix (a worktree came or went, or the prefix changed).
+        let plain_for_chain = matches!(&backend, Backend::Tiered { dir, .. }
+            if location(&stats.stdout) == Some(format!("Local disk: \"{}\"", dir.strip_suffix("-s3").unwrap_or(dir))));
+        let recorded = std::fs::read_to_string(stamp_file(&run)).ok();
+        let recorded_prefix = recorded.as_deref().and_then(|r| r.lines().find_map(|l| l.strip_prefix("prefix=")));
+        let ours_by_stats = backend.matches_stats(&stats.stdout)
+            || recorded_prefix.is_some_and(|p| with_prefix(&backend, p).matches_stats(&stats.stdout))
+            || with_prefix(&backend, LEGACY_PREFIX).matches_stats(&stats.stdout);
+        if !started_here && plain_for_chain {
+            (look.say)(&mismatch_notice(
+                env,
+                "it runs the plain local disk (it was started while the shared store was down)",
+            ));
+        } else if !started_here && must_restart(ours_by_stats, recorded.as_deref(), &stamp) {
+            (look.say)(&mismatch_notice(
+                env,
+                "it was started with other base folders or another key prefix (a worktree came or went, or the prefix changed)",
+            ));
         }
         // An `auto` run that fell back to the disk (the store is down now) keeps a server of ours that already runs the chain: its
         // second level fails soft (`l0`), and stopping it would throw away a working cache.
         let keeps_chain = matches!(&backend, Backend::Local { dir, .. } if fallback.is_some() && chain_on(&stats.stdout, dir));
-        if !backend.matches_stats(&stats.stdout) && !keeps_chain {
+        // A server that runs our own pinned binary is ours whatever its stats say (an older tool started it with other settings and no
+        // stamp: the stats cannot tell that from somebody else's sccache with a local disk). Idle, it is stopped and started with these
+        // settings; busy, a gate path or a newer setup, it is used as it is, a build is never left uncached for it (user decision 634).
+        let tools = tool_cache::home(env).map(|h| h.join("tools").join("sccache")).unwrap_or_default();
+        let port = server_port(env).parse::<u16>().ok();
+        let ours_by_program = !backend.matches_stats(&stats.stdout)
+            && !keeps_chain
+            && !plain_for_chain
+            && port.and_then(look.program_of).is_some_and(|c| is_our_program(&c, &tools));
+        if ours_by_program || plain_for_chain {
+            if !plain_for_chain {
+                (look.say)(&mismatch_notice(env, "it is ours but runs other settings"));
+            }
+        } else if !backend.matches_stats(&stats.stdout) && !keeps_chain {
             return off(
                 format!(
                     "the sccache server on port {} does not use this cache ({}); it is not touched. Next: stop it yourself (`sccache --stop-server`) or leave the wrapper off. {where_log}",
@@ -1220,24 +1352,19 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
             );
         }
         if cache_mode(&stats.stdout) != Some("ReadOnly") {
-            break;
+            break 'once;
         }
         if !started_here {
             // Another agent's or the user's server: stopping it would break their caching. Reads still hit, so it is kept.
             eprintln!("{}", already_running_read_only_warning(env, &log));
-            break;
+            break 'once;
         }
-        if restarted {
-            return off(
-                format!(
-                    "the sccache server came up read-only twice: its startup write check against the cache failed, and sccache 0.19.0 keeps that result for the server's whole life, so no compile would be stored. {where_log}. Next: read the log for the failed write (the bucket, the key's rights, the folder's permissions), fix it, then `sccache --stop-server`"
-                ),
-                true,
-            );
-        }
-        restarted = true;
-        eprintln!("local-sccache: the server came up read-only; stopping it (this call started it) and starting it once more");
-        let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+        return off(
+            format!(
+                "the sccache server this call started came up read-only: its startup write check against the cache failed, and sccache 0.19.0 keeps that result for the server's whole life, so no compile would be stored. {where_log}. Next: read the log for the failed write (the bucket, the key's rights, the folder's permissions), fix it, then `./dev sccache restart`"
+            ),
+            true,
+        );
     }
     eprintln!(
         "local-sccache: sccache {SCCACHE_VERSION} on, {}{}, ready in {:.1} s; server log {}",
@@ -1267,6 +1394,122 @@ fn prepare_in(env: &HashMap<String, String>, install: Install, cwd: Option<&Path
         vars: ready_vars(&bin, &backend, &basedirs),
         bin,
     })
+}
+
+/// The one warning for a server of ours that does not match this run (user decision 723): it is used as it is, this call never stops it,
+/// and the next step is the one command that may.
+fn mismatch_notice(env: &HashMap<String, String>, why: &str) -> String {
+    format!(
+        "::warning::local-sccache: the sccache server on port {} does not match this run: {why}. It is used as it is (builds still go through it); this call never stops a server. Next: run `./dev sccache restart` when you can, it waits until nothing compiles.",
+        server_port(env)
+    )
+}
+
+/// Whether nothing compiles through the server right now: the listener has no child process and its request counter did not move over
+/// `window`. A counter that cannot be read is not idle (a server is never stopped on a guess, ER-33).
+fn idle_now(server: &Server<'_>, env: &HashMap<String, String>, look: &Look<'_>, port: u16) -> bool {
+    if (look.has_children)(port) {
+        return false;
+    }
+    let first = server.call("--show-adv-stats").run(env, &mut std::io::sink());
+    std::thread::sleep(look.idle_window);
+    let second = server.call("--show-adv-stats").run(env, &mut std::io::sink());
+    match (first, second) {
+        (Ok(a), Ok(b)) if a.success && b.success => {
+            matches!((compile_requests(&a.stdout), compile_requests(&b.stdout)), (Some(x), Some(y)) if x == y)
+        }
+        _ => false,
+    }
+}
+
+/// `./dev sccache restart`: THE ONE place that stops our sccache server (user decision 723: the machine's server has one owner; gates, checks
+/// and every other command only use it and start it when it is absent; an audit, `no_other_code_stops_the_server`, bans every other
+/// `--stop-server` in this file). It waits until nothing compiles through the server (no child of the listener, the request counter
+/// unmoved), at most `max`; still busy then, it says so and leaves the server running. Only a server of ours is stopped (the listener runs our
+/// pinned binary), and never one a newer tool set up. The server is then started with the current settings.
+/// Accepted loss (sccache #2819): with two cache levels a level-2 write in flight can be cancelled by the stop; only a write that finished
+/// after the last look can be lost, and its entry is built again at its next miss.
+pub fn restart(env: &HashMap<String, String>, max: Duration) -> Result<String, String> {
+    let real = listener_command;
+    let kids = listener_has_children;
+    let say = |l: &str| eprintln!("{l}");
+    restart_with(
+        env,
+        max,
+        &Look {
+            program_of: &real,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::from_secs(1),
+        },
+        Duration::from_secs(10),
+    )
+}
+
+fn restart_with(env: &HashMap<String, String>, max: Duration, look: &Look<'_>, unbind_wait: Duration) -> Result<String, String> {
+    if let Some(why) = declined(env) {
+        return Err(format!("no server is managed here: {why}"));
+    }
+    let bin = ensure_binary(env, Install::OnDemand).map_err(|e| format!("sccache {SCCACHE_VERSION} is not available: {e}"))?;
+    let run = run_folder(env)?;
+    std::fs::create_dir_all(&run).map_err(|e| format!("cannot make the server's folder {}: {e}", run.display()))?;
+    let port = server_port(env);
+    if listening(env) {
+        let port_n: u16 = port.parse().map_err(|_| format!("`{port}` is not a port"))?;
+        let tools = tool_cache::home(env)?.join("tools").join("sccache");
+        if !port_n_is_ours(look, port_n, &tools) {
+            return Err(format!(
+                "the server on port {port} is not ours (it does not run a sccache binary of this tool's home); it is not touched"
+            ));
+        }
+        if newer_setup(&run) {
+            return Err(format!(
+                "the server on port {port} was started by a newer tool; an older one never replaces it. Run `./dev sccache restart` from the newer checkout"
+            ));
+        }
+        let backend = Backend::Local {
+            dir: cache_dir(env)?,
+            size: cache_size(env),
+        };
+        let server = Server {
+            bin: &bin,
+            run: &run,
+            backend: &backend,
+            creds: None,
+            log_level: "warn".into(),
+            basedirs: Vec::new(),
+        };
+        let started = std::time::Instant::now();
+        while !idle_now(&server, env, look, port_n) {
+            if started.elapsed() >= max {
+                return Err(format!(
+                    "the server on port {port} was still busy after {} s (a compile runs through it); it is left running. Run `./dev sccache restart` again when the builds are done",
+                    max.as_secs()
+                ));
+            }
+            std::thread::sleep(look.idle_window.max(Duration::from_millis(50)));
+        }
+        // The program is asked once more right before the stop: the port may have changed hands while this waited.
+        if !port_n_is_ours(look, port_n, &tools) {
+            return Err(format!("the server on port {port} is not ours any more; it is not touched"));
+        }
+        let _ = server.call("--stop-server").run(env, &mut std::io::sink());
+        let gone = std::time::Instant::now();
+        while listening(env) && gone.elapsed() < unbind_wait {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    match prepare_look(env, Install::OnDemand, std::env::current_dir().ok().as_deref(), look) {
+        Outcome::Ready(r) => Ok(format!(
+            "the sccache server on port {port} runs the current settings ({} variable(s) for builds)",
+            r.vars.len()
+        )),
+        Outcome::Off { reason, .. } => Err(reason),
+    }
+}
+
+fn port_n_is_ours(look: &Look<'_>, port: u16, tools: &Path) -> bool {
+    (look.program_of)(port).is_some_and(|c| is_our_program(&c, tools))
 }
 
 /// The one warning for a server that was already running (not started by this call) and is read-only: it is somebody else's, so it
@@ -1700,32 +1943,47 @@ mod tests {
             .collect()
     }
 
+    /// What `prepare` says to the person, collected: the outcome and the notices.
     #[cfg(unix)]
-    #[test]
-    fn a_server_that_comes_up_read_only_is_stopped_and_started_once_more() {
-        let (_h, e, bin) = fake(1, None);
-        assert!(matches!(prepare(&e, Install::Never), Outcome::Ready(_)));
-        assert_eq!(calls(&bin), ["--start-server", "--stop-server", "--start-server"]);
+    fn prepare_say(env: &HashMap<String, String>, install: Install) -> (Outcome, Vec<String>) {
+        let said = std::cell::RefCell::new(Vec::new());
+        let say = |l: &str| said.borrow_mut().push(l.to_string());
+        let real = listener_command;
+        let kids = listener_has_children;
+        let out = prepare_look(
+            env,
+            install,
+            None,
+            &Look {
+                program_of: &real,
+                has_children: &kids,
+                say: &say,
+                idle_window: Duration::ZERO,
+            },
+        );
+        (out, said.into_inner())
     }
 
+    /// User decision 723: a server this call started that came up read-only is not stopped here either; the wrapper is off, the cause and the
+    /// log are named, and the next step is the explicit restart.
     #[cfg(unix)]
     #[test]
-    fn a_server_that_is_read_only_twice_turns_the_wrapper_off_and_names_the_cause_and_the_log() {
-        let (h, e, bin) = fake(2, None);
+    fn a_server_that_comes_up_read_only_turns_the_wrapper_off_names_the_cause_and_the_restart_and_is_never_stopped() {
+        let (h, e, bin) = fake(1, None);
         match prepare(&e, Install::Never) {
             Outcome::Off { reason, warn } => {
                 assert!(warn);
                 assert!(
-                    reason.contains("read-only twice") && reason.contains("keeps that result"),
+                    reason.contains("came up read-only") && reason.contains("keeps that result"),
                     "{reason}"
                 );
                 let log = h.path().join("sccache-run/sccache.log");
                 assert!(reason.contains(&log.display().to_string()), "the log path is named: {reason}");
-                assert!(reason.contains("Next:"), "{reason}");
+                assert!(reason.contains("./dev sccache restart"), "{reason}");
             }
             Outcome::Ready(_) => panic!("a read-only server stores nothing"),
         }
-        assert_eq!(calls(&bin), ["--start-server", "--stop-server", "--start-server"], "no third start");
+        assert_eq!(calls(&bin), ["--start-server"], "one start, no stop");
     }
 
     /// ER-45: a gate (`Install::Never`) never writes the shim; with none it is off, with the next step.
@@ -2667,7 +2925,7 @@ mod tests {
     /// (it is this tool's own: its folder is the plain one this tool uses) instead of leaving every build uncached for good.
     #[cfg(unix)]
     #[test]
-    fn a_plain_disk_server_started_while_the_store_was_down_is_replaced_when_it_is_back() {
+    fn a_plain_disk_server_started_while_the_store_was_down_is_kept_and_warned_about_when_it_is_back() {
         use paddock_testkit::{Actions, Case, StandIn};
         let home = tempfile::tempdir().unwrap();
         let mut e = s3_env(home.path(), free_port());
@@ -2706,18 +2964,25 @@ mod tests {
         // 1. The store is down: the plain disk, and a server on it.
         assert_eq!(dir_of(&prepare(&e, Install::Never)), plain);
         assert!(!calls(&installed).contains(&"--stop-server".to_string()));
-        // 2. The store is back: the plain server is stopped and started again with the chain.
+        // 2. The store is back: the plain server is NOT stopped by a gate or a check (user decision 723); one warning names the mismatch and
+        // `./dev sccache restart`.
         let (port, served) = health_server("200 OK");
         e.insert("PADDOCK_SCCACHE_S3_ENDPOINT".into(), format!("127.0.0.1:{port}"));
-        let up = prepare(&e, Install::Never);
-        assert_eq!(dir_of(&up), format!("{plain}-s3"), "now the chain's disk folder");
-        let c = calls(&installed);
-        assert_eq!(c.iter().filter(|a| *a == "--stop-server").count(), 1, "one stop: {c:?}");
-        assert_eq!(
-            &c[c.len() - 2..],
-            ["--stop-server", "--start-server"],
-            "stopped, then started with the chain: {c:?}"
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+        let (up, said) = prepare_say(&e, Install::OnDemand);
+        assert!(matches!(up, Outcome::Ready(_)), "{up:?}");
+        assert!(
+            !calls(&installed).contains(&"--stop-server".to_string()),
+            "no stop: {:?}",
+            calls(&installed)
         );
+        assert!(
+            said.iter()
+                .any(|l| l.contains("plain local disk") && l.contains("./dev sccache restart")),
+            "{said:?}"
+        );
+        drop(listener);
         served.join().unwrap();
     }
 
@@ -2916,13 +3181,9 @@ mod tests {
     /// `old-...` made the restart test red on the dev machine, whose real list it read (run of 2026-12-09).
     #[cfg(unix)]
     #[test]
-    fn the_restart_records_the_repositorys_worktrees_even_when_one_is_named_old() {
-        let (_h, mut e, bin) = fake(0, None);
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
+    fn the_start_records_the_repositorys_worktrees_even_when_one_is_named_old() {
+        let (_h, e, bin) = fake(0, None);
         let run = run_folder(&e).unwrap();
-        std::fs::create_dir_all(&run).unwrap();
-        std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
         let t = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(t.path()).unwrap();
         let main = root.join("main");
@@ -2934,8 +3195,8 @@ mod tests {
         assert!(matches!(prepare_in(&e, Install::OnDemand, Some(&main)), Outcome::Ready(_)));
         assert_eq!(
             calls(&bin),
-            ["--stop-server", "--start-server"],
-            "stopped, then started with the current list"
+            ["--start-server"],
+            "no server runs: started with the current list (a running one is never stopped here)"
         );
         let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
         let line = recorded.lines().find(|l| l.starts_with("bases=")).unwrap();
@@ -2943,7 +3204,6 @@ mod tests {
             line.contains("old-shots") && line != "bases=/old",
             "the repository's own list is recorded: {recorded}"
         );
-        drop(listener);
     }
 
     #[test]
@@ -3004,24 +3264,28 @@ mod tests {
     /// own client (`--stop-server`, never a kill) and starts it again with the current list, once; the next call leaves it alone.
     #[cfg(unix)]
     #[test]
-    fn a_server_started_with_other_bases_is_restarted_once_through_its_own_client() {
+    fn a_server_started_with_other_bases_is_left_running_by_a_gate_and_a_check_and_warned_about() {
         let (_h, mut e, bin) = fake(0, None);
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         e.insert("SCCACHE_SERVER_PORT".into(), listener.local_addr().unwrap().port().to_string());
         let run = run_folder(&e).unwrap();
         std::fs::create_dir_all(&run).unwrap();
         std::fs::write(stamp_file(&run), "bases=/old\nprefix=\n").unwrap();
-        assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
+        for install in [Install::OnDemand, Install::Never] {
+            let (out, said) = prepare_say(&e, install);
+            assert!(matches!(out, Outcome::Ready(_)), "{out:?}");
+            assert_eq!(calls(&bin), Vec::<String>::new(), "no stop, no start: the server stays as it is");
+            assert!(
+                said.iter()
+                    .any(|l| l.contains("other base folders") && l.contains("./dev sccache restart") && l.starts_with("::warning::")),
+                "{said:?}"
+            );
+        }
         assert_eq!(
-            calls(&bin),
-            ["--stop-server", "--start-server"],
-            "stopped, then started with the current list"
+            std::fs::read_to_string(stamp_file(&run)).unwrap(),
+            "bases=/old\nprefix=\n",
+            "the stamp is not touched either"
         );
-        let recorded = std::fs::read_to_string(stamp_file(&run)).unwrap();
-        assert!(!recorded.contains("bases=/old"), "the new list is recorded: {recorded}");
-        assert!(matches!(prepare(&e, Install::OnDemand), Outcome::Ready(_)));
-        assert_eq!(calls(&bin), ["--stop-server", "--start-server"], "unchanged: no second restart");
-        // The positive control: a recorded list that equals the current one is what stops the restarts.
         drop(listener);
     }
     /// Cargo reads `.cargo/config.toml` of every folder above the one it runs in, so a file beside the worktrees puts the wrapper into every
@@ -3107,5 +3371,353 @@ mod tests {
             std::fs::read_to_string(run.join("launcher")).unwrap(),
             main.join("dev").display().to_string()
         );
+    }
+
+    // ---- user decision 634: our own server puts itself right ----
+
+    /// A server that runs on the port of a test: held by the test, so `listening` sees it and nothing else can take the port.
+    #[cfg(unix)]
+    struct Running {
+        _held: std::net::TcpListener,
+        env: HashMap<String, String>,
+        bin: paddock_testkit::Installed,
+        _home: tempfile::TempDir,
+    }
+
+    /// A fake sccache answering for a server that runs on another disk folder than the one this call wants. Before `--stop-server` its
+    /// stats say `/other` and count `before` compile requests (`after_first_look` on the second look: a busy server); after it, the wanted
+    /// folder.
+    #[cfg(unix)]
+    fn running_on_another_folder(busy: bool) -> Running {
+        use paddock_testkit::{Actions, Case, StandIn};
+        let home = tempfile::tempdir().unwrap();
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut e = env(&[("PATH", "/usr/bin:/bin"), ("PADDOCK_DEV_HOME", home.path().to_str().unwrap())]);
+        e.insert("SCCACHE_SERVER_PORT".into(), held.local_addr().unwrap().port().to_string());
+        let plain = home.path().join("cache").display().to_string();
+        e.insert("SCCACHE_DIR".into(), plain.clone());
+        let bin = install_path(&e).unwrap();
+        let dir = bin.parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&dir).unwrap();
+        let (stopped, looked) = (dir.join("stopped"), dir.join("looked"));
+        let stats = |folder: &str, requests: u32| {
+            Actions::new().stdout_with(&format!(
+                "Compile requests                      {requests}\nEffective cache mode            ReadWrite\nCache location                  Local disk: \"{folder}\""
+            ))
+        };
+        let mut fake = StandIn::new(&dir, "sccache")
+            .records_args()
+            .stdout("sccache 0.20.1")
+            .when_args(&["--start-server"], Actions::new())
+            .when_args(&["--stop-server"], Actions::new().writes(&stopped, ""))
+            .when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_exists(&stopped),
+                stats(&plain, 0),
+            );
+        if busy {
+            // The first look finds 5 requests, every later one 9: something is compiling through it.
+            fake = fake
+                .when(
+                    &Case::new()
+                        .args_start_with(&["--show-adv-stats"])
+                        .file_missing(&stopped)
+                        .file_exists(&looked),
+                    stats("/other", 9),
+                )
+                .when(
+                    &Case::new()
+                        .args_start_with(&["--show-adv-stats"])
+                        .file_missing(&stopped)
+                        .file_missing(&looked),
+                    stats("/other", 5).writes(&looked, ""),
+                );
+        } else {
+            fake = fake.when(
+                &Case::new().args_start_with(&["--show-adv-stats"]).file_missing(&stopped),
+                stats("/other", 5),
+            );
+        }
+        let installed = fake.install().unwrap();
+        write_shim(installed.program()).unwrap();
+        Running {
+            _held: held,
+            env: e,
+            bin: installed,
+            _home: home,
+        }
+    }
+
+    /// What `ps` shows for the listener: the real form of our server is its binary with no arguments.
+    #[cfg(unix)]
+    fn look_as(program: String) -> impl Fn(u16) -> Option<String> {
+        move |_| Some(program.clone())
+    }
+
+    #[cfg(unix)]
+    fn go(r: &Running, install: Install, program: &str) -> Outcome {
+        go_with(r, install, &look_as(program.to_string()), false)
+    }
+
+    /// [`go`] with the program lookup given and whether the listener has child processes (a compile running through it).
+    #[cfg(unix)]
+    fn go_with(r: &Running, install: Install, who: &dyn Fn(u16) -> Option<String>, children: bool) -> Outcome {
+        let kids = move |_: u16| children;
+        let say = |_: &str| {};
+        let look = Look {
+            program_of: who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        prepare_look(&r.env, install, None, &look)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_of_ours_with_other_settings_is_left_running_and_warned_about_by_every_path_that_is_not_the_restart() {
+        for busy in [false, true] {
+            for install in [Install::OnDemand, Install::Never] {
+                let r = running_on_another_folder(busy);
+                let bin = r.bin.program().display().to_string();
+                let said = std::cell::RefCell::new(Vec::new());
+                let say = |l: &str| said.borrow_mut().push(l.to_string());
+                let who = look_as(bin.clone());
+                let kids = |_: u16| busy;
+                let out = prepare_look(
+                    &r.env,
+                    install,
+                    None,
+                    &Look {
+                        program_of: &who,
+                        has_children: &kids,
+                        say: &say,
+                        idle_window: Duration::ZERO,
+                    },
+                );
+                assert!(matches!(out, Outcome::Ready(_)), "builds go on: {out:?}");
+                assert_eq!(calls(&r.bin), Vec::<String>::new(), "never stopped (busy {busy}, {install:?})");
+                assert!(
+                    said.borrow()
+                        .iter()
+                        .any(|l| l.contains("does not match") && l.contains("./dev sccache restart")),
+                    "{:?}",
+                    said.borrow()
+                );
+            }
+        }
+    }
+
+    /// The explicit restart waits for an in-flight compile: it stops the server only after the listener had no child for a look, and says
+    /// so and leaves it running when the compile outlasts `--max`.
+    #[cfg(unix)]
+    #[test]
+    fn the_explicit_restart_waits_for_an_in_flight_compile_then_stops_once() {
+        let r = running_on_another_folder(false);
+        let bin = r.bin.program().display().to_string();
+        let asked = std::cell::Cell::new(0u32);
+        let kids = |_: u16| {
+            asked.set(asked.get() + 1);
+            asked.get() <= 3
+        };
+        let who = look_as(bin);
+        let say = |_: &str| {};
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let done = restart_with(&r.env, Duration::from_secs(30), &look, Duration::ZERO);
+        assert!(done.is_ok(), "{done:?}");
+        assert!(asked.get() >= 4, "it looked again and again while a compile ran: {}", asked.get());
+        assert_eq!(calls(&r.bin), ["--stop-server"], "one stop, after the compile ended");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_explicit_restart_leaves_a_server_with_a_compile_running_past_its_max_and_says_so() {
+        let r = running_on_another_folder(false);
+        let bin = r.bin.program().display().to_string();
+        let kids = |_: u16| true;
+        let who = look_as(bin);
+        let say = |_: &str| {};
+        let look = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let err = restart_with(&r.env, Duration::from_millis(200), &look, Duration::ZERO).unwrap_err();
+        assert!(err.contains("still busy") && err.contains("left running"), "{err}");
+        assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_explicit_restart_never_stops_a_server_that_is_not_ours_or_was_set_up_by_a_newer_tool() {
+        let r = running_on_another_folder(false);
+        let kids = |_: u16| false;
+        let say = |_: &str| {};
+        let other = look_as("/usr/local/bin/some-other-sccache".to_string());
+        let look = Look {
+            program_of: &other,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let err = restart_with(&r.env, Duration::from_secs(5), &look, Duration::ZERO).unwrap_err();
+        assert!(err.contains("not ours"), "{err}");
+        let run = run_folder(&r.env).unwrap();
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(format_file(&run), format!("{}\n", STAMP_FORMAT + 1)).unwrap();
+        let who = look_as(r.bin.program().display().to_string());
+        let ours = Look {
+            program_of: &who,
+            has_children: &kids,
+            say: &say,
+            idle_window: Duration::ZERO,
+        };
+        let err = restart_with(&r.env, Duration::from_secs(5), &ours, Duration::ZERO).unwrap_err();
+        assert!(err.contains("newer tool"), "{err}");
+        assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    /// The audit that bans every other stop (user decision 723): the file holds one `--stop-server` call outside its tests, inside `restart_with`.
+    #[test]
+    fn no_other_code_stops_the_server() {
+        let text = include_str!("local_sccache.rs");
+        let production = &text[..text.find("#[cfg(test)]\nmod tests").unwrap()];
+        let at: Vec<usize> = production.match_indices("call(\"--stop-server\")").map(|(i, _)| i).collect();
+        assert_eq!(at.len(), 1, "exactly one stop in production code: {at:?}");
+        let start = production.find("fn restart_with").unwrap();
+        let end = production.find("fn port_n_is_ours").unwrap();
+        assert!(at[0] > start && at[0] < end, "and it is `restart_with`'s");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_that_is_not_our_program_is_still_neither_used_nor_touched() {
+        let r = running_on_another_folder(false);
+        for install in [Install::OnDemand, Install::Never] {
+            match go(&r, install, "/usr/local/bin/some-other-sccache") {
+                Outcome::Off { reason, warn } => assert!(warn && reason.contains("does not use this cache"), "{reason}"),
+                Outcome::Ready(_) => panic!("not ours"),
+            }
+        }
+        assert_eq!(calls(&r.bin), Vec::<String>::new());
+    }
+
+    /// Every older `./dev` compares the stamp text as a whole, so this tool writes it byte for byte as they do (the format lives in its own
+    /// file): a stamp of the old code is what this tool wants, and so gives no restart.
+    #[test]
+    fn the_stamp_is_the_old_codes_text_and_a_stamp_of_the_old_code_gives_no_restart() {
+        let local = Backend::Local {
+            dir: "/c".into(),
+            size: "1G".into(),
+        };
+        let bases = [("SCCACHE_BASEDIRS".to_string(), "/w/a:/w/b".to_string())];
+        assert_eq!(start_stamp(&local, &bases), "bases=/w/a:/w/b\nprefix=\n");
+        let old_code_wrote = "bases=/w/a:/w/b\nprefix=\n";
+        assert!(!must_restart(true, Some(old_code_wrote), &start_stamp(&local, &bases)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn listener_command_reads_the_command_line_of_the_process_listening_on_a_private_port_and_whether_it_has_children() {
+        // The listener is this test process itself, on a port it holds: no sccache, no real server, no cache. It needs `lsof` and `ps`, which
+        // the Linux CI image lacks (run 10765): not measured there, never a pass (ER-33).
+        // conformance: real-scan — the test asks `lsof` about its own held port on a private port; no worktree scan, nothing of the machine's
+        if ["lsof", "ps"].iter().any(|t| paddock_proc::command(t).arg("-h").output().is_err()) {
+            paddock_testkit::not_measured!("lsof or ps is not installed here", "run it on a machine that has both");
+        }
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let command = listener_command(port).expect("lsof and ps see this process");
+        assert!(command.contains("paddock_dev"), "the test program of this crate: {command}");
+        assert!(!listener_has_children(port), "a test process has no child here");
+        let mut child = paddock_proc::command("sleep").arg("30").spawn().unwrap();
+        let busy = listener_has_children(port);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(busy, "a child process of the listener is a compile running through it");
+        // Nothing listens on a port nobody holds: not measured, so never ours and (for children) taken as busy.
+        let free = free_port();
+        assert!(listener_command(free).is_none() && listener_has_children(free));
+    }
+
+    #[test]
+    fn no_child_means_pgrep_ended_by_itself_with_exit_1_and_everything_else_is_busy() {
+        assert!(!children_busy(Some(1), false, ""), "pgrep's no match");
+        assert!(!children_busy(Some(1), false, "\n"));
+        for (exit, timed_out, out) in [
+            (Some(0), false, "123\n"),
+            (Some(1), false, "123\n"),
+            (Some(2), false, ""),
+            (Some(3), false, ""),
+            (None, true, ""),
+            (None, false, ""),
+            (Some(1), true, ""),
+        ] {
+            assert!(children_busy(exit, timed_out, out), "{exit:?} {timed_out} {out:?}");
+        }
+    }
+
+    #[test]
+    fn the_listener_is_ours_when_it_runs_a_sccache_binary_of_the_tool_home_in_any_version_and_stats_give_the_request_count() {
+        let tools = Path::new("h/tools/sccache");
+        for ours in [
+            "h/tools/sccache/0.20.1/sccache",
+            "h/tools/sccache/0.19.0/sccache",
+            "h/tools/sccache/0.20.1/sccache --start-server",
+        ] {
+            assert!(is_our_program(ours, tools), "{ours}");
+        }
+        for other in [
+            "h/tools/sccache/0.20.1/sccache-other",
+            "h/tools/sccache/0.20.1/shim/sccache",
+            "h/tools/sccache-x/0.20.1/sccache",
+            "usr/local/bin/sccache",
+            "",
+        ] {
+            assert!(!is_our_program(other, tools), "{other}");
+        }
+        assert_eq!(
+            compile_requests("Compile requests                      12\nCache hits 3\n"),
+            Some(12)
+        );
+        assert_eq!(compile_requests("nothing"), None);
+    }
+
+    /// The limit itself (a mutation of its arithmetic was missed): 64 MiB, so a log a little under stays and one a little over moves.
+    #[test]
+    fn the_logs_limit_is_64_mib() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("sccache.log");
+        let sparse = |len: u64| std::fs::File::create(&log).unwrap().set_len(len).unwrap();
+        sparse(63 * 1024 * 1024);
+        rotate_log(&log, LOG_LIMIT);
+        assert!(log.exists(), "63 MiB stays");
+        sparse(65 * 1024 * 1024);
+        rotate_log(&log, LOG_LIMIT);
+        assert!(!log.exists() && d.path().join("sccache.log.1").exists(), "65 MiB moves aside");
+    }
+
+    #[test]
+    fn the_server_log_moves_aside_once_it_passes_its_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("sccache.log");
+        std::fs::write(&log, vec![b'x'; 100]).unwrap();
+        rotate_log(&log, 100);
+        assert!(log.exists() && !d.path().join("sccache.log.1").exists(), "at the limit it stays");
+        std::fs::write(&log, vec![b'x'; 101]).unwrap();
+        std::fs::write(d.path().join("sccache.log.1"), "older").unwrap();
+        rotate_log(&log, 100);
+        assert!(!log.exists(), "the next start writes a fresh one");
+        assert_eq!(
+            std::fs::metadata(d.path().join("sccache.log.1")).unwrap().len(),
+            101,
+            "one old copy, the older one is gone"
+        );
+        rotate_log(&log, 100); // no file: nothing happens
     }
 }

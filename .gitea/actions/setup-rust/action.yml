@@ -13,6 +13,9 @@ inputs:
   tauri-linux-deps:
     description: "Install the Linux libraries Tauri needs (webkit2gtk, gtk, rsvg, appindicator); ignored on other systems."
     default: "false"
+  start-needs:
+    description: "The start checks this job declares (`./dev start-check --needs`, entries with scope = \"start\" in docs/prerequisites.toml), comma-separated; empty: none. Linux only (a job container's own network). A job asks only for what it needs (user decision 688)."
+    default: "own-network"
   sccache-backend:
     description: "s3 (the default: the local disk first, the shared RustFS store behind it; the local disk alone, with a ::notice:: naming the cause, when S3 cannot be used: no secret passed, the endpoint down, a failed health check, or a release or tag run, which never reads the shared store), local (sccache's disk cache only: the job slot's kept folder sccache-s<n> on a host runner, /sccache in a container when that mount exists), auto (Redis when an endpoint is set, else local) or redis (the endpoint is required). The dispatch input `sccache_backend` of ci.yml overrides it for one run (a measurement); no repository variable switches it (user decision 2026-11-21; docs/research/2026-11-19-sccache.md section 8)."
     default: ${{ github.event.inputs.sccache_backend || 's3' }}
@@ -132,6 +135,17 @@ runs:
           if bash "${{ github.action_path }}/../../../conformance/ci/dev-tool-cache.sh" no-download; then export PADDOCK_DEV_DOWNLOAD=0; fi
           bash "${{ github.action_path }}/../../../dev" ci setup-rust --help >/dev/null
         fi
+    # The machine is asked before the job spends time on it (user decision 688; tools/paddock-dev/src/start_check): one command, the needs
+    # declared here, one line per need. A need that stops the job ends it with `::error::infra: start check failed`, which the verdict reader
+    # classifies as an infrastructure fault (only the failed jobs are rerun); a need that cannot be told here is a warning.
+    - name: Start check
+      if: steps.kit.outputs.kit == 'dev' && runner.os == 'Linux' && inputs.start-needs != ''
+      shell: bash
+      env:
+        NEEDS: ${{ inputs.start-needs }}
+      run: |
+        if [ -n "${PADDOCK_DEV:-}" ]; then DEVCMD=("$PADDOCK_DEV"); else DEVCMD=(bash "${{ github.action_path }}/../../../dev"); fi
+        "${DEVCMD[@]}" start-check --needs "$NEEDS"
     - name: Compile cache and Tauri libraries
       if: steps.kit.outputs.kit == 'dev'
       shell: bash
@@ -219,13 +233,16 @@ runs:
           echo "::error::sccache-backend is redis but sccache-redis-endpoint is empty (set the Gitea variable SCCACHE_REDIS_ENDPOINT)"; exit 1
         fi
         # CI's own server: a host runner may run a developer's sccache on the default port 4226 with its own backend, which
-        # would silently ignore the settings below. sccache-stats stops this port's server, never the default one. On a host
-        # each job slot has its own port (job-isolation's ports.txt: 4227 for s1, 4228 for s2, ...), so a concurrent job's start (which
-        # stops the server first) or its sccache-stats (which stops it last) never takes this job's server away.
+        # would silently ignore the settings below. sccache-stats stops this job's own server, never the default one. Each job has
+        # its own address (below), so a concurrent job's start (which stops the server first) or its sccache-stats (which stops it
+        # last) never takes this job's server away.
         iso="${{ github.action_path }}/../../../conformance/ci/job-isolation.sh"
-        PORT=4227
-        if [ "$RUNNER_OS" != Linux ]; then PORT="$(bash "$iso" port sccache)"; fi
-        export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
+        # Where the server listens (user decision 677; the Rust twin is tools/paddock-dev/src/sccache_endpoint.rs): a unix socket in the
+        # job's own folder, so two jobs on one network never share a number (run 10728: every Linux job used port 4227). Windows has no
+        # unix sockets in sccache; there, and for a socket path over 100 bytes, the slot's own port.
+        SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
+        if [ "$RUNNER_OS" != Windows ] && [ "${#SOCK}" -le 100 ]; then ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"; else ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"; fi
+        export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
         SETTINGS=()
         if [ "$BACKEND" = redis ] || { [ "$BACKEND" = auto ] && [ -n "$REDIS_ENDPOINT" ]; }; then
           export SCCACHE_REDIS_ENDPOINT="$REDIS_ENDPOINT" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
@@ -364,7 +381,7 @@ runs:
           # sccache hashes every CARGO_* variable into its key: the same two as local_sccache::CI_KEY_ENV (the Rust implementation).
           echo "CARGO_TERM_COLOR=always"
           echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-          echo "SCCACHE_SERVER_PORT=$PORT"
+          echo "$ENDPOINT"
           # Windows: cargo's legacy build-dir layout. Cargo 1.100 passes one -L per indirect dependency and falls back to an @argfile
           # past CreateProcessW's 32,767 characters; sccache 0.19 expands that file and cannot start rustc (os error 206, run 8027,
           # mozilla/sccache#2787). The same line as LEGACY_BUILD_DIR_LAYOUT in tools/paddock-dev/src/ci_setup_rust.rs.

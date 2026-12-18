@@ -568,7 +568,8 @@ pub fn read_failures(
             None => {
                 let log = read.as_ref().ok().and_then(|l| l.as_deref());
                 match classifier.classify(client, j, log) {
-                    fault @ (super::infra::Fault::RunnerLost(_) | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT)) => {
+                    fault @ (super::infra::Fault::RunnerLost(_)
+                    | super::infra::Fault::Infra(super::infra::DISK_ACCESS_WHAT | super::infra::START_CHECK_WHAT)) => {
                         red.push(format!("job {:?}: {fault}", j.name))
                     }
                     _ => failed.push(FailedJob {

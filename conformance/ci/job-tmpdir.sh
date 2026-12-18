@@ -75,10 +75,6 @@ cmd_setup() {
   local t mixed native base
   t="$(job_temp)"
   [ -d "$t" ] || { echo "::error::job-tmpdir: the per-job temp folder $t of the runner does not exist" >&2; exit 1; }
-  # The job's start marker (user decision 398): the `job-record` action takes a test report (nextest's JUnit, vitest's JSON, kept in a build
-  # folder that outlives the job) only when it is newer than this file, so an earlier job's report is never read as this job's. A temp folder
-  # the runner moved (macOS, below) gets the marker again in its new place.
-  : > "$t/.job-start" || { echo "::error::job-tmpdir: cannot write the job start marker in $t" >&2; exit 1; }
   if [ "${RUNNER_OS:-}" = Windows ]; then
     mixed="$t"
     native="$t"
@@ -102,7 +98,6 @@ cmd_setup() {
   elif [ "${RUNNER_OS:-}" = macOS ]; then
     echo "job-tmpdir: temp folder $t is the runner's own: its volume is internal (or diskutil could not tell)" >&2
   fi
-  [ -e "$t/.job-start" ] || : > "$t/.job-start" || { echo "::error::job-tmpdir: cannot write the job start marker in $t" >&2; exit 1; }
   base="${PADDOCK_SOCKET_BASE:-}"
   if [ -n "$base" ]; then
     if ! ours "$base"; then
@@ -122,6 +117,18 @@ cmd_setup() {
   echo "job-tmpdir: temp folders in $t; sockets in $base" >&2
 }
 
+# Stops the sccache server that listens on the socket a job left in its socket folder (user decision 677) before the folder is deleted: a
+# server whose socket is gone keeps running and cannot be reached again. Best effort; the pinned copy of the tool cache first, else PATH.
+stop_sccache_in() {
+  local sock="$1/paddock-sccache.sock" bin=sccache f
+  [ -e "$sock" ] || return 0
+  # The first pinned copy in the tool cache (whatever version it is: this script holds no version of its own), else the one on PATH.
+  for f in "${RUNNER_TOOL_CACHE:-/nonexistent}"/sccache/*/sccache; do
+    if [ -x "$f" ]; then bin="$f"; break; fi
+  done
+  SCCACHE_SERVER_UDS="$sock" "$bin" --stop-server >/dev/null 2>&1 || true
+}
+
 cmd_remove() {
   [ "${RUNNER_OS:-}" != Windows ] || return 0
   local base="${PADDOCK_SOCKET_BASE:-}" j="${PADDOCK_JOB_TEMP:-}" iroot
@@ -137,6 +144,7 @@ cmd_remove() {
     echo "::error::job-tmpdir: will not remove $base: not a folder of this job (a real folder of this user under $root, named pd-*)" >&2
     exit 1
   fi
+  stop_sccache_in "$base"
   rm -rf "$base"
 }
 
@@ -159,6 +167,7 @@ cmd_sweep() {
     [ -f "$b/.owner" ] || continue
     owner="$(head -n 1 "$b/.owner")"
     if [ -n "$owner" ] && [ ! -e "$owner" ]; then
+      stop_sccache_in "$b"
       rm -rf "$b"
       echo "job-tmpdir: removed $b (the job folder $owner is gone)" >&2
     fi

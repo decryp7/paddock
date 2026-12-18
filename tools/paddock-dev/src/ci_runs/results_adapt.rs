@@ -192,6 +192,12 @@ pub struct WriteArgs {
     /// (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read.
     #[arg(long)]
     pub newer_than: Option<PathBuf>,
+    /// The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`).
+    #[arg(long)]
+    pub since_job_start: bool,
+    /// Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder).
+    #[arg(long)]
+    pub runner_reports: bool,
     /// The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`.
     #[arg(long)]
     pub job_name: Option<String>,
@@ -225,6 +231,39 @@ fn stale(file: &std::path::Path, marker: Option<&std::path::Path>) -> Option<Str
 /// `dev ci test-results write`. Several files of one tool (a job that runs the tool more than once) are one tool's lines with one
 /// `end` line, so the count check still holds.
 pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
+    write_with(a, std::env::var_os("RUNNER_TEMP").map(PathBuf::from).as_deref())
+}
+
+/// [`write`] with the runner's temp folder given (the marker of `--since-job-start` is below it).
+pub fn write_with(a: &WriteArgs, runner_temp: Option<&std::path::Path>) -> Result<Report, CliError> {
+    // The Playwright reports the job's reporter left in the runner's temp folder, in file-name order.
+    let mut playwright = a.playwright.clone();
+    if a.runner_reports
+        && let Some(folder) = runner_temp.map(crate::ci_build_jobs::test_results_folder)
+    {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(folder)
+            .map(|d| {
+                d.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("playwright-") && n.ends_with(".json"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort();
+        playwright.extend(found);
+    }
+    let marker = if a.since_job_start {
+        // No runner temp folder is a marker that does not exist: nothing proves the reports.
+        Some(crate::ci_build_jobs::job_start_marker(
+            runner_temp.unwrap_or(std::path::Path::new("no-runner-temp")),
+        ))
+    } else {
+        a.newer_than.clone()
+    };
     let fail = |what: String| {
         CliError::failure(format!("test-results write: {what}"))
             .with_hint("The job's result is unaffected; the readers read the job's log for the tests of this job.")
@@ -234,13 +273,13 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
     let mut left_out = Vec::new();
     for (tool, files) in [
         (Tool::Nextest, &a.nextest),
-        (Tool::Playwright, &a.playwright),
+        (Tool::Playwright, &playwright),
         (Tool::Vitest, &a.vitest),
     ] {
         let mut mine: Vec<Line> = Vec::new();
         let mut read_any = false;
         for f in files {
-            if let Some(why) = stale(f, a.newer_than.as_deref()) {
+            if let Some(why) = stale(f, marker.as_deref()) {
                 left_out.push(why);
                 continue;
             }
@@ -283,11 +322,17 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             .map_err(|e| fail(format!("{}: {e}", out.display())))?;
     }
     let skipped: String = left_out.iter().map(|w| format!("test results: {w}\n")).collect();
-    let text = if lines.is_empty() {
-        format!("{skipped}test results: no native report read; the readers read the log\n")
+    let text = if lines.is_empty() && !left_out.is_empty() {
+        // The job ran tests (reports exist) and every one was thrown away: a counted warning, never a quiet line (run 10753).
+        format!(
+            "{skipped}::warning::test-results: every native report was left out ({} file(s), reasons above); the readers read the log for this job's tests\n",
+            left_out.len()
+        )
+    } else if lines.is_empty() {
+        "test results: no native report read; the readers read the log\n".to_string()
     } else {
         format!(
-            "test results written: {} ({} line(s) from {})\n",
+            "{skipped}test results written: {} ({} line(s) from {})\n",
             path.display(),
             lines.len(),
             seen.join(", ")
@@ -366,6 +411,8 @@ mod tests {
             job_name: None,
             attempt: None,
             newer_than: marker,
+            since_job_start: false,
+            runner_reports: false,
             output: None,
         };
         // Stale: nothing is written, and the report says which file was left out.
@@ -393,6 +440,8 @@ mod tests {
             vitest: vec![],
             dir: out.clone(),
             newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
@@ -415,11 +464,159 @@ mod tests {
             vitest: vec![],
             dir: dir.join("o2"),
             newer_than: None,
+            since_job_start: false,
+            runner_reports: false,
             job_name: Some("ui (ubuntu-latest)".into()),
             attempt: Some(2),
             output: Some(outputs.clone()),
         };
         write(&none).unwrap();
         assert!(!dir.join("o2").exists());
+    }
+
+    /// The marker path is the job's start step's own (`ci_build_jobs::job_start_marker`): a job that passed it has the marker, new reports are
+    /// read and a report of an earlier job on a kept build folder is left out; with every report left out the writer says so as a warning.
+    #[test]
+    fn since_job_start_reads_the_new_report_leaves_out_the_old_one_and_warns_when_everything_was_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        let (old, new) = (d.join("old-junit.xml"), d.join("new-junit.xml"));
+        std::fs::write(&old, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+        let temp = d.join("runner-temp");
+        std::fs::create_dir_all(&temp).unwrap();
+        crate::ci_build_jobs::mark_job_start(temp.to_str()).unwrap();
+        std::fs::write(&new, include_str!("../../tests/ci-runs/nextest-junit-r1.xml")).unwrap();
+        let args = |files: Vec<PathBuf>, out: &str| WriteArgs {
+            nextest: files,
+            playwright: vec![],
+            vitest: vec![],
+            dir: d.join(out),
+            job_name: None,
+            attempt: None,
+            newer_than: None,
+            since_job_start: true,
+            runner_reports: false,
+            output: None,
+        };
+        let r = write_with(&args(vec![old.clone(), new.clone()], "both"), Some(&temp)).unwrap();
+        assert!(d.join("both").join(RESULTS_FILE).exists(), "the new report is read");
+        assert!(
+            r.text.contains("older than the job's start") && !r.text.contains("::warning::"),
+            "{}",
+            r.text
+        );
+        let r = write_with(&args(vec![old], "none"), Some(&temp)).unwrap();
+        assert!(!d.join("none").exists());
+        assert!(
+            r.text.contains("::warning::test-results: every native report was left out"),
+            "{}",
+            r.text
+        );
+        // A job that never passed the start step has no marker: nothing proves the reports, and that is a warning, never a quiet line.
+        let bare = tempfile::tempdir().unwrap();
+        let r = write_with(&args(vec![new], "nomarker"), Some(bare.path())).unwrap();
+        assert!(
+            !d.join("nomarker").exists() && r.text.contains("::warning::") && r.text.contains("no job start marker"),
+            "{}",
+            r.text
+        );
+        // No reports at all (the job ran no test tool): nothing to warn about.
+        let r = write_with(&args(vec![], "empty"), Some(&temp)).unwrap();
+        assert!(!r.text.contains("::warning::"), "{}", r.text);
+    }
+
+    /// Every job that writes test results (uses the `job-record` action) also passes a step that makes the job's start marker (the
+    /// `build-jobs` action or `setup-rust`, which runs `ci build-jobs`): without it the writer finds no marker and throws every report away
+    /// (run 10753: the Linux jobs and the Mac's alike).
+    #[test]
+    fn tree_every_job_that_writes_test_results_passes_the_step_that_makes_the_start_marker() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(root.join(".gitea/workflows")).unwrap().flatten() {
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            let Some(at) = text.find("\njobs:\n") else { continue };
+            let mut name = String::new();
+            let mut body: Vec<&str> = Vec::new();
+            let mut jobs: Vec<(String, String)> = Vec::new();
+            for line in text[at + 7..].lines() {
+                let top = line
+                    .strip_prefix("  ")
+                    .filter(|r| r.ends_with(':') && !r.starts_with(' ') && !r.starts_with('#'));
+                if let Some(n) = top {
+                    jobs.push((std::mem::replace(&mut name, n.trim_end_matches(':').to_string()), body.join("\n")));
+                    body.clear();
+                } else {
+                    body.push(line);
+                }
+            }
+            jobs.push((name, body.join("\n")));
+            for (job, body) in jobs.iter().filter(|(_, b)| b.contains("actions/job-record")) {
+                checked += 1;
+                assert!(
+                    body.contains("actions/build-jobs") || body.contains("actions/setup-rust"),
+                    "{}: job `{job}` writes test results but passes no step that makes the job's start marker (the build-jobs action or setup-rust)",
+                    entry.file_name().to_string_lossy()
+                );
+            }
+        }
+        assert!(checked >= 10, "the contract saw {checked} jobs: the reader is broken");
+    }
+
+    /// The reporter writes below the runner's temp folder and the writer reads the same folder (`--runner-reports`): the folder name is the
+    /// one definition, and the TypeScript reporter, the action and `job-tmpdir` agree with it.
+    #[test]
+    fn the_playwright_reporters_folder_is_the_runner_temp_one_in_the_reporter_the_writer_and_the_action() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let folder = crate::ci_build_jobs::test_results_folder(std::path::Path::new("rt"));
+        let name = folder.file_name().unwrap().to_str().unwrap();
+        let reporter = std::fs::read_to_string(root.join("ui/projects/paddock-e2e/src/env.ts")).unwrap();
+        assert!(
+            reporter.contains("env['RUNNER_TEMP']") && reporter.contains(&format!("'{name}'")),
+            "the reporter writes to <RUNNER_TEMP>/{name}"
+        );
+        assert!(
+            !reporter.contains("env['PADDOCK_JOB_TEMP']"),
+            "no job temp folder is read by the reporter"
+        );
+        let action = std::fs::read_to_string(root.join(".gitea/actions/job-record/action.yml")).unwrap();
+        assert!(
+            action.contains("--runner-reports") && !action.contains("PADDOCK_JOB_TEMP"),
+            "the action asks the writer, with no path of its own"
+        );
+        let tmpdir = std::fs::read_to_string(root.join("conformance/ci/job-tmpdir.sh")).unwrap();
+        assert!(
+            !tmpdir.contains(".job-start\" ||"),
+            "job-tmpdir makes no marker of its own: the one is ci build-jobs'"
+        );
+        // The behaviour: a report in the folder is read, one elsewhere is not.
+        let tmp = tempfile::tempdir().unwrap();
+        let runner = tmp.path().join("runner-temp");
+        std::fs::create_dir_all(crate::ci_build_jobs::test_results_folder(&runner)).unwrap();
+        crate::ci_build_jobs::mark_job_start(runner.to_str()).unwrap();
+        let report = include_str!("../../tests/ci-runs/playwright-json-list.json");
+        std::fs::write(crate::ci_build_jobs::test_results_folder(&runner).join("playwright-7.json"), report).unwrap();
+        let args = |out: &str, on: bool| WriteArgs {
+            nextest: vec![],
+            playwright: vec![],
+            vitest: vec![],
+            dir: tmp.path().join(out),
+            job_name: None,
+            attempt: None,
+            newer_than: None,
+            since_job_start: true,
+            runner_reports: on,
+            output: None,
+        };
+        write_with(&args("on", true), Some(&runner)).unwrap();
+        assert!(tmp.path().join("on").join(RESULTS_FILE).exists(), "the reporter's file is read");
+        write_with(&args("off", false), Some(&runner)).unwrap();
+        assert!(!tmp.path().join("off").exists());
     }
 }

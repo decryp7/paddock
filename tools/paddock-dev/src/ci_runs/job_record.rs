@@ -57,6 +57,8 @@ pub struct JobRecord {
     pub steps: Vec<StepResult>,
     /// When the record was written, RFC 3339 UTC.
     pub ended: String,
+    /// The numbers the job kept (`sccache-stats`: memory peak, `oom_kill`, cache hits), when it kept any.
+    pub metrics: Option<Value>,
 }
 
 /// What the record says about the job.
@@ -93,7 +95,7 @@ pub enum Lost {
 impl JobRecord {
     /// The record as JSON.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "version": VERSION,
             "job": self.job,
             "run": self.run,
@@ -101,7 +103,11 @@ impl JobRecord {
             "status": self.status,
             "steps": self.steps.iter().map(|s| json!({"name": s.name, "outcome": s.outcome})).collect::<Vec<_>>(),
             "ended": self.ended,
-        })
+        });
+        if let Some(m) = &self.metrics {
+            v["metrics"] = m.clone();
+        }
+        v
     }
 
     /// A record from its text; anything short of the whole shape is an error.
@@ -143,6 +149,7 @@ impl JobRecord {
             status: string("status")?,
             steps,
             ended: string("ended")?,
+            metrics: v.get("metrics").filter(|m| m.is_object()).cloned(),
         })
     }
 
@@ -428,6 +435,11 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
             a.run, a.attempt
         )));
     }
+    // The numbers this job kept (`sccache-stats`: memory peak, oom kills, cache hits), so the record has them when the log is cut.
+    let metrics = std::fs::read_to_string(a.dir.join(crate::ci_host::sccache_stats::METRICS_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|m| m.as_object().is_some_and(|o| !o.is_empty()));
     let record = JobRecord {
         job: a.job_name.clone(),
         run: a.run,
@@ -437,6 +449,7 @@ pub fn write(a: &WriteArgs) -> Result<Report, CliError> {
         ended: jiff::Timestamp::try_from(paddock_env::clock::Clock::system_time(&paddock_env::clock::SystemClock))
             .unwrap_or(jiff::Timestamp::UNIX_EPOCH)
             .to_string(),
+        metrics,
     };
     let file = a.dir.join(RECORD_FILE);
     let text = serde_json::to_string(&record.to_json()).map_err(|e| fail(e.to_string()))?;
@@ -490,6 +503,7 @@ mod tests {
                 })
                 .collect(),
             ended: "2026-11-29T10:00:00Z".into(),
+            metrics: None,
         }
     }
 
@@ -790,5 +804,43 @@ mod tests {
         };
         assert!(write(&bad).is_err());
         assert!(!d.path().join("bad").exists());
+    }
+
+    #[test]
+    fn the_values_the_job_kept_are_in_its_record_and_a_job_with_none_has_no_key() {
+        let d = tempfile::tempdir().unwrap();
+        let args = |dir: &std::path::Path| WriteArgs {
+            job_name: "ui".into(),
+            status: "success".into(),
+            steps: "{}".into(),
+            dir: dir.to_path_buf(),
+            run: 5,
+            attempt: 1,
+            output: None,
+        };
+        write(&args(d.path())).unwrap();
+        let bare: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert!(bare.get("metrics").is_none(), "{bare}");
+        std::fs::write(
+            d.path().join(crate::ci_host::sccache_stats::METRICS_FILE),
+            r#"{"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12}"#,
+        )
+        .unwrap();
+        write(&args(d.path())).unwrap();
+        let with: Value = serde_json::from_str(&std::fs::read_to_string(d.path().join(RECORD_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            with["metrics"],
+            serde_json::json!({"memory_peak_mb": 500, "oom_kill": 1, "cache_hits": 12})
+        );
+        // The reader still reads it (an unknown key is ignored).
+        assert!(JobRecord::parse(&serde_json::to_string(&with).unwrap()).is_ok());
+        // The action writes the record into the folder the metrics are kept in.
+        let action =
+            std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.gitea/actions/job-record/action.yml"))
+                .unwrap();
+        assert!(
+            action.contains(&format!("\"$RUNNER_TEMP/{}\"", crate::ci_host::sccache_stats::METRICS_DIR)),
+            "the two folders agree"
+        );
     }
 }

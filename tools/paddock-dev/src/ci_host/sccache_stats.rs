@@ -1,6 +1,7 @@
 //! `dev ci sccache-stats`: prints `sccache --show-stats` (the hit rate) in the job log and stops the job's own server (the port
 //! of the `sccache-stats` action; the last step of a job, with `if: always()`). Does nothing when sccache is absent. A server on
-//! the default port is never stopped: only CI's own server, whose port setup-rust sets (`SCCACHE_SERVER_PORT`).
+//! the default port is never stopped: only CI's own server, whose address setup-rust sets (`SCCACHE_SERVER_UDS`, or `SCCACHE_SERVER_PORT`
+//! on Windows: [`crate::sccache_endpoint`]).
 //!
 //! A job whose cache missed everywhere gets one `::warning::` ([`miss_warning`]; report-only, no deadline).
 //! A job on a kept build folder whose few executed requests all missed gets one `::notice::` ([`warm_label`]): its 0% is not a fault.
@@ -176,7 +177,7 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
     // never ran) the default port may hold a developer's server on a host runner, whose numbers would print as the job's.
     let cause = match step.var(crate::ci_setup_rust::STATE_VAR).and_then(|v| v.strip_prefix("off:")) {
         Some(c) => Some(c.to_string()),
-        None if step.var("SCCACHE_SERVER_PORT").is_none() => Some("setup-rust set no server port".to_string()),
+        None if !has_own_server(&step) => Some("setup-rust set no server address".to_string()),
         None => None,
     };
     if let Some(cause) = cause {
@@ -194,6 +195,13 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
     match ran {
         Ok(r) if r.success => {
             step.say(r.stdout.trim_end());
+            keep_metrics(
+                &step,
+                &[
+                    ("cache_hits", stat(&r.stdout, "Cache hits")),
+                    ("cache_misses", stat(&r.stdout, "Cache misses")),
+                ],
+            );
             let leg = format!(
                 "{}/{}",
                 step.var("GITHUB_WORKFLOW").unwrap_or("?"),
@@ -220,11 +228,38 @@ pub fn run(env: &HashMap<String, String>, out: &mut dyn Write) -> i32 {
     0
 }
 
-/// The job's own memory use at its end, from its cgroup (v2): the peak, the current use and the `oom_kill` count of `memory.events`
-/// (ER-27, ER-33). A runner that is an LXC does not pass its own memory to the job containers (/proc/meminfo is the outer machine's),
-/// so the job's own cgroup is the only truthful reading. `oom_kill` above 0 says in words that a process was killed for lack of memory,
-/// so that kill is never read as a failed test (exit 137, "Killed"). Files that cannot be read are `not measured`, never a pass.
-pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
+/// The folder (below the runner's temp folder) the job-record action writes the record into, and the file the values of this step are kept in
+/// until `ci job-record write` reads them into the record (a test ties the folder to the action's text).
+pub const METRICS_DIR: &str = "job-record";
+/// The file in [`METRICS_DIR`]: one JSON object of numbers, merged by each writer of the job.
+pub const METRICS_FILE: &str = "job-metrics.json";
+
+/// Keeps numbers of this job for its result record, where the log (which the server sometimes cuts) is not the only place they are:
+/// merged into [`METRICS_FILE`] below the runner's temp folder. Nothing is written without that folder (a local run has no record), and a
+/// failure to write is no failure of the job.
+fn keep_metrics(step: &Step, values: &[(&str, Option<u64>)]) {
+    let Some(temp) = step.var("RUNNER_TEMP") else { return };
+    let file = Path::new(temp).join(METRICS_DIR).join(METRICS_FILE);
+    let mut kept: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    kept.extend(
+        values
+            .iter()
+            .filter_map(|(k, v)| v.map(|n| (k.to_string(), serde_json::Value::from(n)))),
+    );
+    if kept.is_empty() {
+        return;
+    }
+    let _ = file
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&file, serde_json::Value::Object(kept).to_string()));
+}
+
+/// The job's cgroup readings: peak and current use in MB, and the `oom_kill` count.
+fn memory_readings(cgroup: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
     let number = |file: &str| {
         std::fs::read_to_string(cgroup.join(file))
             .ok()
@@ -236,7 +271,15 @@ pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
             .find_map(|l| l.strip_prefix("oom_kill "))
             .and_then(|n| n.trim().parse::<u64>().ok())
     });
-    let (peak, current) = (mb("memory.peak"), mb("memory.current"));
+    (mb("memory.peak"), mb("memory.current"), oom_kill)
+}
+
+/// The job's own memory use at its end, from its cgroup (v2): the peak, the current use and the `oom_kill` count of `memory.events`
+/// (ER-27, ER-33). A runner that is an LXC does not pass its own memory to the job containers (/proc/meminfo is the outer machine's),
+/// so the job's own cgroup is the only truthful reading. `oom_kill` above 0 says in words that a process was killed for lack of memory,
+/// so that kill is never read as a failed test (exit 137, "Killed"). Files that cannot be read are `not measured`, never a pass.
+pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
+    let (peak, current, oom_kill) = memory_readings(cgroup);
     if peak.is_none() && current.is_none() && oom_kill.is_none() {
         return vec![
             "sccache-stats: not measured: memory.peak, memory.current and memory.events of this job's cgroup are not readable here".into(),
@@ -258,8 +301,15 @@ pub(super) fn memory_end_lines(cgroup: &Path) -> Vec<String> {
     lines
 }
 
+/// Whether setup-rust gave this job its own server an address (the socket, or on Windows the port): only then is a server this job's.
+fn has_own_server(step: &Step) -> bool {
+    [crate::sccache_endpoint::SOCKET_ENV, crate::sccache_endpoint::PORT_ENV]
+        .iter()
+        .any(|k| step.var(k).is_some())
+}
+
 /// What every job ends with, measured or not: the server's error log, the S3 guard's log and its stop, then the job's own server's stop
-/// (only when `stop_server`: a port in the environment of a job whose server never started is not this job's).
+/// (only when `stop_server`: an address in the environment of a job whose server never started is not this job's).
 fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     // Where the job's own cgroup (v2) is: a folder that exists only where there is one (Linux); `PADDOCK_CGROUP_DIR` moves it, so the
     // line is testable on any OS and the shell twin reads the same variable.
@@ -275,6 +325,11 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
         for line in memory_end_lines(&cgroup) {
             step.say(line);
         }
+        let (peak, current, oom_kill) = memory_readings(&cgroup);
+        keep_metrics(
+            step,
+            &[("memory_peak_mb", peak), ("memory_current_mb", current), ("oom_kill", oom_kill)],
+        );
     }
     // What the server logged as an error (setup-rust puts it in the job's temp folder when the S3 level is on): a failed S3 write
     // never fails a build, so this is where it shows (ER-27).
@@ -323,7 +378,7 @@ fn job_end(env: &HashMap<String, String>, step: &mut Step, stop_server: bool) {
     // The guard and the server that holds the S3 secret end here (ci_s3_guard::stop_job_cache; `ci isolation release` is the net).
     crate::ci_s3_guard::stop_job_cache(env, step.out);
     // Only CI's own server (setup-rust sets its port); a server on the default port is never stopped.
-    if stop_server && step.var("SCCACHE_SERVER_PORT").is_some() {
+    if stop_server && has_own_server(step) {
         let stop = ToolCall::new("sccache")
             .args(["--stop-server"])
             .pass(["SCCACHE_*"])
@@ -585,10 +640,31 @@ Multi-level cache levels              2
         assert_eq!(code, 0);
         assert_eq!(calls, "", "sccache is not called without the job's port");
         assert!(
-            out.contains("not measured: the job's server did not start (setup-rust set no server port)"),
+            out.contains("not measured: the job's server did not start (setup-rust set no server address)"),
             "{out}"
         );
         assert!(!out.contains("stats\n"), "no numbers are printed: {out}");
+    }
+
+    #[test]
+    fn a_server_on_the_jobs_own_socket_is_asked_and_stopped_like_one_on_its_own_port() {
+        let d = crate::ci_host::canonical_tempdir();
+        let calls = d.path().join("calls").display().to_string();
+        StandIn::new(d.path(), "sccache")
+            .answers(
+                Actions::new()
+                    .appends_with(&calls, "sccache {args} uds={env:SCCACHE_SERVER_UDS|} token={env:GITHUB_TOKEN|}\n")
+                    .stdout("Compile requests 3"),
+            )
+            .install()
+            .unwrap();
+        let (code, out, calls) = go(d.path(), &[("SCCACHE_SERVER_UDS", "/s/pd-1/paddock-sccache.sock")]);
+        assert_eq!(code, 0);
+        assert!(out.contains("Compile requests 3"), "{out}");
+        assert_eq!(
+            calls,
+            "sccache --show-stats uds=/s/pd-1/paddock-sccache.sock token=\nsccache --stop-server uds=/s/pd-1/paddock-sccache.sock token=\n"
+        );
     }
 
     #[test]
@@ -800,5 +876,69 @@ Multi-level cache levels              2
         // No guard variables: nothing is sent and nothing is said.
         let (_, out, _) = go(d.path(), &[]);
         assert!(!out.contains("timeout guard"), "{out}");
+    }
+
+    #[test]
+    fn the_memory_peak_the_oom_kills_and_the_cache_hits_are_kept_for_the_jobs_result_record() {
+        let d = crate::ci_host::canonical_tempdir();
+        let calls = d.path().join("calls").display().to_string();
+        StandIn::new(d.path(), "sccache")
+            .answers(
+                Actions::new()
+                    .appends_with(&calls, CALL_LINE)
+                    .stdout("Compile requests 15\nCache hits                            12\nCache misses                           3"),
+            )
+            .install()
+            .unwrap();
+        let cgroup = d.path().join("cgroup");
+        std::fs::create_dir_all(&cgroup).unwrap();
+        for (f, v) in [
+            ("memory.peak", "524288000\n"),
+            ("memory.current", "1048576\n"),
+            ("memory.events", "oom 1\noom_kill 1\n"),
+        ] {
+            std::fs::write(cgroup.join(f), v).unwrap();
+        }
+        let temp = d.path().join("runner-temp");
+        let vars = [
+            ("SCCACHE_SERVER_PORT", "4501"),
+            ("RUNNER_TEMP", temp.to_str().unwrap()),
+            ("PADDOCK_CGROUP_DIR", cgroup.to_str().unwrap()),
+        ];
+        let (code, _, _) = go(d.path(), &vars);
+        assert_eq!(code, 0);
+        let kept: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(temp.join(METRICS_DIR).join(METRICS_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            kept,
+            serde_json::json!({"memory_peak_mb": 500, "memory_current_mb": 1, "oom_kill": 1, "cache_hits": 12, "cache_misses": 3})
+        );
+        // Without a runner temp folder nothing is written (a local run has no record).
+        let (code, _, _) = go(d.path(), &vars[..1]);
+        assert_eq!(code, 0);
+    }
+
+    /// sccache #204 and #3095: a server that stopped (its own idle shutdown, a crash) answers nothing and its counters read zero; the job
+    /// record then has no cache numbers at all: not measured, never a zero that reads as "no hits" (ER-33).
+    #[test]
+    fn a_server_that_does_not_answer_leaves_no_cache_numbers_in_the_record() {
+        let d = crate::ci_host::canonical_tempdir();
+        let calls = d.path().join("calls").display().to_string();
+        StandIn::new(d.path(), "sccache")
+            .answers(Actions::new().appends_with(&calls, CALL_LINE).stderr("connection refused").exit(1))
+            .install()
+            .unwrap();
+        let temp = d.path().join("runner-temp");
+        let (code, out, _) = go(
+            d.path(),
+            &[("SCCACHE_SERVER_PORT", "4501"), ("RUNNER_TEMP", temp.to_str().unwrap())],
+        );
+        assert_eq!(code, 0);
+        assert!(out.contains("statistics are unavailable"), "{out}");
+        let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
+        assert!(
+            !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
+            "no hits are invented"
+        );
     }
 }

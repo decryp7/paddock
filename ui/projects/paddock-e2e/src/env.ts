@@ -71,12 +71,13 @@ export function isOn(value: string | undefined): boolean {
 }
 
 /**
- * Playwright's JSON reporter for the CI results file (user decision 398): in a CI job (`PADDOCK_JOB_TEMP` set by the `job-tmpdir`
- * action) one `playwright-<pid>.json` in `<job temp>/test-results`, which the `job-record` action turns into `results.jsonl`
- * (`./dev ci test-results write`) and uploads; nothing locally. Spread it into `reporter`; the `list` reporter stays for the log.
+ * Playwright's JSON reporter for the CI results file (user decision 398): in a CI job (`RUNNER_TEMP` set by the runner, on every OS and
+ * every job) one `playwright-<pid>.json` in `<runner temp>/test-results`, the one folder `./dev ci test-results write --runner-reports`
+ * reads (`ci_build_jobs::test_results_folder`; a test ties the two names) and turns into `results.jsonl` for the `job-record` action to
+ * upload; nothing locally. Spread it into `reporter`; the `list` reporter stays for the log.
  */
 export function resultsReporters(env: NodeJS.ProcessEnv = process.env): [string, { outputFile: string }][] {
-  const dir = env['PADDOCK_JOB_TEMP'];
+  const dir = env['RUNNER_TEMP'];
   if (!dir) return [];
   return [['json', { outputFile: join(dir, 'test-results', `playwright-${process.pid}.json`) }]];
 }

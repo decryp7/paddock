@@ -13,6 +13,7 @@ Commands:
   throttle-install  Install the `throttle` binary of a release into `<dev-targets>/throttle/bin`: downloads the asset for this OS, checks its SHA256SUMS entry, renames it into place, records the version
   load              One line for the coordinator: start, hold or stop for new agents, from the load, the free disk of the dev-targets folder and the CI queue (ER-24)
   places            The machine's dev folders, derived from `git config paddock.worktreeRoot` (docs/dev-setup.md): dev-targets, dev-disk, vm-data, lock-root and main-checkout; `--get <name>` prints one, `--pinned` ignores every environment variable
+  start-check       Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
   probe             The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
   coverage-gate     The line-coverage gate over an lcov file: `coverage-gate <lcov.info> [minimum percent]` (default 90); the security code's 99% target is report-only
   svg-drift         The SVG drift check (ER-40): re-exports every tracked `.drawio` with the pinned draw.io and fails when a committed SVG differs by more than the host's fonts
@@ -360,6 +361,8 @@ Options:
       --vitest <VITEST>          vitest's JSON report files; a missing file is skipped
       --dir <DIR>                The folder `results.jsonl` is written to
       --newer-than <NEWER_THAN>  The job's start marker (`$PADDOCK_JOB_TEMP/.job-start`, made by `job-tmpdir.sh setup`): a report not newer than it is an earlier job's (the build folder is kept between jobs) and is left out; a marker that does not exist proves nothing, so no report is read
+      --since-job-start          The same, with the marker at the path the job's first step makes ([`crate::ci_build_jobs::job_start_marker`] below `$RUNNER_TEMP`)
+      --runner-reports           Also read every `playwright-*.json` of [`crate::ci_build_jobs::test_results_folder`] below `$RUNNER_TEMP` (the reporter's folder)
       --job-name <JOB_NAME>      The job's display name: with `--attempt`, the artifact's name is written to the step outputs as `name`
       --attempt <ATTEMPT>        The run attempt
       --output <OUTPUT>          The step outputs file (`$GITHUB_OUTPUT`): `path` (empty when no report existed) and `name` are appended
@@ -1374,6 +1377,17 @@ Options:
       --repo <REPO>  The repository (default: the current folder's)
   -h, --help         Print help
 
+=== start-check
+Asks this machine whether a job may start: each need the job declares (`--needs`, ids of docs/prerequisites.toml with `scope = "start"`) is looked at once; one line per need and, on a failure, one `::error::infra: start check failed` line with the cause and the next step. Exit 1 when a need that stops the job failed, else 0 (what could not be told is a warning). The same command in CI and locally
+
+Usage: dev start-check [OPTIONS] --needs <NEEDS>
+
+Options:
+      --json           Write exactly one JSON object to standard output (errors included)
+      --needs <NEEDS>  The needs to check, comma-separated or repeated
+      --root <ROOT>    The checkout whose register is read (default: the top of the git checkout of the current folder)
+  -h, --help           Print help
+
 === probe
 The diagnostics that read this machine for real (ER-14, rule 117): `list` them, `run` one by name, never in CI. A test never does this
 
@@ -2059,7 +2073,8 @@ The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` 
 Usage: dev sccache [OPTIONS] <COMMAND>
 
 Commands:
-  env  Print `export` lines for the shell: `eval "$(./dev sccache env)"`
+  env      Print `export` lines for the shell: `eval "$(./dev sccache env)"`
+  restart  Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2073,6 +2088,16 @@ Usage: dev sccache env [OPTIONS]
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== sccache restart
+Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
+
+Usage: dev sccache restart [OPTIONS]
+
+Options:
+      --json            Write exactly one JSON object to standard output (errors included)
+      --max <DURATION>  The longest to wait for the server to be idle, for example 10m [default: 10m]
+  -h, --help            Print help
 
 === deps
 The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once

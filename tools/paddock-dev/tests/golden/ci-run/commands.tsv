@@ -84,7 +84,8 @@ app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo n
 app	workbench-demo	ubuntu-latest		node scripts/demo-release.mjs workbench-demo version
 app	workbench-demo	ubuntu-latest		npm run workbench-demo:build -w ui
 job	conformance			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	conformance			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	conformance			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "conformance (checks, release scripts)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	conformance			"${DEVCMD[@]}" start-check --needs "own-network"
 job	conformance			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	conformance			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "conformance (checks, release scripts)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	conformance			*) continue
@@ -112,6 +113,8 @@ job	conformance			DIR="$(bash "$iso" path sccache)"
 job	conformance			DIR="$(cygpath -w "$DIR")"
 job	conformance			DIR="$MOUNT/sccache-$LANE"
 job	conformance			DIR="${RUNNER_TEMP:-/tmp}/sccache"
+job	conformance			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
+job	conformance			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
 job	conformance			EXT=tar.gz
 job	conformance			EXT=zip
 job	conformance			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
@@ -135,8 +138,6 @@ job	conformance			PATH="$PINNED:$PATH"
 job	conformance			PER=$((TOTAL / SLOTS
 job	conformance			PER=2
 job	conformance			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
-job	conformance			PORT="$(bash "$iso" port sccache)"
-job	conformance			PORT=4227
 job	conformance			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	conformance			SEP=":"
 job	conformance			SEP=";"
@@ -149,6 +150,7 @@ job	conformance			SIZE="${PER}G"
 job	conformance			SIZE=10G
 job	conformance			SIZE=20G
 job	conformance			SLOTS="$(bash "$iso" slots)"
+job	conformance			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
 job	conformance			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	conformance			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	conformance			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
@@ -166,7 +168,6 @@ job	conformance			UP=1
 job	conformance			USED="$(cg memory.current)"
 job	conformance			VERSION=0.20.1
 job	conformance			args+=(--nextest "$f"
-job	conformance			args+=(--playwright "$f"
 job	conformance			args+=(--vitest "$f"
 job	conformance			args=(
 job	conformance			bash "conformance/ci/dev-tool-cache.sh" key
@@ -201,6 +202,7 @@ job	conformance			done < /proc/meminfo
 job	conformance			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	conformance			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	conformance			echo "$DEST" >> "$GITHUB_PATH"
+job	conformance			echo "$ENDPOINT"
 job	conformance			echo "$kv"
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	conformance			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -234,7 +236,6 @@ job	conformance			echo "RUSTC_WRAPPER=sccache"
 job	conformance			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	conformance			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
 job	conformance			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	conformance			echo "SCCACHE_SERVER_PORT=$PORT"
 job	conformance			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	conformance			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	conformance			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
@@ -249,19 +250,17 @@ job	conformance			echo "setup-rust: compile cache through the $kit implementatio
 job	conformance			else
 job	conformance			exit 0
 job	conformance			exit 1
+job	conformance			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	conformance			export PADDOCK_DEV_DOWNLOAD=0
 job	conformance			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	conformance			export SCCACHE_CONF="$CONF"
 job	conformance			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
 job	conformance			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	conformance			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	conformance			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	conformance			for attempt in 1 2
 job	conformance			for c in 
-job	conformance			for f in "$from"/playwright-*.json
 job	conformance			for kv in "${SETTINGS[@]}"
 job	conformance			for name in "" stable
-job	conformance			from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
 job	conformance			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	conformance			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	conformance			iso="conformance/ci/job-isolation.sh"
@@ -300,7 +299,8 @@ job	conformance			{
 job	conformance			} >> "$GITHUB_ENV"
 job	conformance		conformance	npm test
 job	crates			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	crates			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	crates			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	crates			"${DEVCMD[@]}" start-check --needs "own-network"
 job	crates			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "crates (fmt, workspace hack, unused deps, coverage, deny)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	crates			*) continue
 job	crates			*) echo "::error::sccache-backend must be auto, redis, local or s3 (got '${{ github.event.inputs.sccache_backend || 's3' }}')"
@@ -325,6 +325,8 @@ job	crates			DIR="$(bash "$iso" path sccache)"
 job	crates			DIR="$(cygpath -w "$DIR")"
 job	crates			DIR="$MOUNT/sccache-$LANE"
 job	crates			DIR="${RUNNER_TEMP:-/tmp}/sccache"
+job	crates			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
+job	crates			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
 job	crates			EXT=tar.gz
 job	crates			EXT=zip
 job	crates			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
@@ -348,8 +350,6 @@ job	crates			PATH="$PINNED:$PATH"
 job	crates			PER=$((TOTAL / SLOTS
 job	crates			PER=2
 job	crates			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
-job	crates			PORT="$(bash "$iso" port sccache)"
-job	crates			PORT=4227
 job	crates			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	crates			SEP=":"
 job	crates			SEP=";"
@@ -362,6 +362,7 @@ job	crates			SIZE="${PER}G"
 job	crates			SIZE=10G
 job	crates			SIZE=20G
 job	crates			SLOTS="$(bash "$iso" slots)"
+job	crates			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
 job	crates			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	crates			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	crates			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
@@ -379,7 +380,6 @@ job	crates			UP=1
 job	crates			USED="$(cg memory.current)"
 job	crates			VERSION=0.20.1
 job	crates			args+=(--nextest "$f"
-job	crates			args+=(--playwright "$f"
 job	crates			args+=(--vitest "$f"
 job	crates			args=(
 job	crates			bash "conformance/ci/dev-tool-cache.sh" key
@@ -413,6 +413,7 @@ job	crates			done < /proc/meminfo
 job	crates			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	crates			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	crates			echo "$DEST" >> "$GITHUB_PATH"
+job	crates			echo "$ENDPOINT"
 job	crates			echo "$kv"
 job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	crates			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -446,7 +447,6 @@ job	crates			echo "RUSTC_WRAPPER=sccache"
 job	crates			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	crates			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
 job	crates			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	crates			echo "SCCACHE_SERVER_PORT=$PORT"
 job	crates			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	crates			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	crates			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
@@ -461,19 +461,17 @@ job	crates			echo "setup-rust: compile cache through the $kit implementation"
 job	crates			else
 job	crates			exit 0
 job	crates			exit 1
+job	crates			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	crates			export PADDOCK_DEV_DOWNLOAD=0
 job	crates			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	crates			export SCCACHE_CONF="$CONF"
 job	crates			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
 job	crates			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	crates			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	crates			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	crates			for attempt in 1 2
 job	crates			for c in 
-job	crates			for f in "$from"/playwright-*.json
 job	crates			for kv in "${SETTINGS[@]}"
 job	crates			for name in "" stable
-job	crates			from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
 job	crates			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	crates			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	crates			iso="conformance/ci/job-isolation.sh"
@@ -518,8 +516,9 @@ job	crates		crates	cargo hakari verify
 job	crates		crates	cargo llvm-cov nextest --profile ci --workspace --all-features --ignore-filename-regex '(paddock-window/src/tauri|paddock-panels/src/tauri|paddock-updater/src/tauri|paddock-secrets/src/os|paddock-diag/src/tauri|paddock-files/src/tauri|paddock-service/src|paddock-watch/src|paddock-metrics/src|paddock-health/src/tauri|paddock-siblings/src|paddock-power/src)/native\.rs$|paddock-proc/src/testchild\.rs$|paddock-setup/src/(main\.rs|native/.*)$|paddock-chromium/src/fake\.rs$|paddock-ipc/src/bin/test_child\.rs$|paddock-ipc/src/testing/.*\.rs$|paddock-dialogs/src/probe\.rs$|paddock-plugin-test/src/bin/(fixture|fixture_v1|misbehaving)\.rs$|paddock-plugin-api/src/entry\.rs$|paddock-plugin-test/src/process\.rs$|cargo-paddock-plugin/src/main\.rs$|paddock-ipc/src/endpoint/(unix|windows)\.rs$|paddock-service/src/privileged/trust_real/windows\.rs$' --lcov --output-path lcov.info
 job	crates		crates	cargo machete $(ls -d paddock-*/ | grep -v '^paddock-workspace-hack/$'
 job	e2e			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 1/2)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
-job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 2/2)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 1/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	e2e			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "reference apps (shard 2/2)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	e2e			"${DEVCMD[@]}" start-check --needs "own-network"
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 1/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "reference apps (shard 2/2)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	e2e			*) continue
@@ -544,6 +543,8 @@ job	e2e			DIR="$(bash "$iso" path sccache)"
 job	e2e			DIR="$(cygpath -w "$DIR")"
 job	e2e			DIR="$MOUNT/sccache-$LANE"
 job	e2e			DIR="${RUNNER_TEMP:-/tmp}/sccache"
+job	e2e			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
+job	e2e			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
 job	e2e			EXT=tar.gz
 job	e2e			EXT=zip
 job	e2e			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
@@ -567,8 +568,6 @@ job	e2e			PATH="$PINNED:$PATH"
 job	e2e			PER=$((TOTAL / SLOTS
 job	e2e			PER=2
 job	e2e			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
-job	e2e			PORT="$(bash "$iso" port sccache)"
-job	e2e			PORT=4227
 job	e2e			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	e2e			SEP=":"
 job	e2e			SEP=";"
@@ -581,6 +580,7 @@ job	e2e			SIZE="${PER}G"
 job	e2e			SIZE=10G
 job	e2e			SIZE=20G
 job	e2e			SLOTS="$(bash "$iso" slots)"
+job	e2e			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
 job	e2e			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	e2e			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	e2e			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
@@ -598,7 +598,6 @@ job	e2e			UP=1
 job	e2e			USED="$(cg memory.current)"
 job	e2e			VERSION=0.20.1
 job	e2e			args+=(--nextest "$f"
-job	e2e			args+=(--playwright "$f"
 job	e2e			args+=(--vitest "$f"
 job	e2e			args=(
 job	e2e			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
@@ -636,6 +635,7 @@ job	e2e			done < /proc/meminfo
 job	e2e			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	e2e			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	e2e			echo "$DEST" >> "$GITHUB_PATH"
+job	e2e			echo "$ENDPOINT"
 job	e2e			echo "$kv"
 job	e2e			echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)"
 job	e2e			echo "- npm cache: not measured (the step did not run)"
@@ -671,7 +671,6 @@ job	e2e			echo "RUSTC_WRAPPER=sccache"
 job	e2e			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	e2e			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
 job	e2e			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	e2e			echo "SCCACHE_SERVER_PORT=$PORT"
 job	e2e			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	e2e			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	e2e			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
@@ -687,19 +686,17 @@ job	e2e			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_
 job	e2e			else
 job	e2e			exit 0
 job	e2e			exit 1
+job	e2e			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	e2e			export PADDOCK_DEV_DOWNLOAD=0
 job	e2e			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	e2e			export SCCACHE_CONF="$CONF"
 job	e2e			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
 job	e2e			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	e2e			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	e2e			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	e2e			for attempt in 1 2
 job	e2e			for c in 
-job	e2e			for f in "$from"/playwright-*.json
 job	e2e			for kv in "${SETTINGS[@]}"
 job	e2e			for name in "" stable
-job	e2e			from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
 job	e2e			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	e2e			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	e2e			iso="conformance/ci/job-isolation.sh"
@@ -742,7 +739,8 @@ job	e2e		ui	npx playwright test --shard=2/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=1/2
 job	e2e		ui	npx playwright test -c projects/paddock-e2e/selftest/playwright.config.ts --project=chromium --shard=2/2
 job	tools			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	tools			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	tools			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "tools and shared scripts" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	tools			"${DEVCMD[@]}" start-check --needs "own-network"
 job	tools			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	tools			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "tools and shared scripts" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	tools			*) continue
@@ -768,6 +766,8 @@ job	tools			DIR="$(bash "$iso" path sccache)"
 job	tools			DIR="$(cygpath -w "$DIR")"
 job	tools			DIR="$MOUNT/sccache-$LANE"
 job	tools			DIR="${RUNNER_TEMP:-/tmp}/sccache"
+job	tools			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
+job	tools			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
 job	tools			EXT=tar.gz
 job	tools			EXT=zip
 job	tools			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
@@ -791,8 +791,6 @@ job	tools			PATH="$PINNED:$PATH"
 job	tools			PER=$((TOTAL / SLOTS
 job	tools			PER=2
 job	tools			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
-job	tools			PORT="$(bash "$iso" port sccache)"
-job	tools			PORT=4227
 job	tools			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	tools			SEP=":"
 job	tools			SEP=";"
@@ -805,6 +803,7 @@ job	tools			SIZE="${PER}G"
 job	tools			SIZE=10G
 job	tools			SIZE=20G
 job	tools			SLOTS="$(bash "$iso" slots)"
+job	tools			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
 job	tools			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	tools			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	tools			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
@@ -822,7 +821,6 @@ job	tools			UP=1
 job	tools			USED="$(cg memory.current)"
 job	tools			VERSION=0.20.1
 job	tools			args+=(--nextest "$f"
-job	tools			args+=(--playwright "$f"
 job	tools			args+=(--vitest "$f"
 job	tools			args=(
 job	tools			bash "conformance/ci/dev-tool-cache.sh" key
@@ -859,6 +857,7 @@ job	tools			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/v
 job	tools			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	tools			dpkg-deb -x "$RUNNER_TEMP/drawio.deb" "$RUNNER_TEMP/drawio"
 job	tools			echo "$DEST" >> "$GITHUB_PATH"
+job	tools			echo "$ENDPOINT"
 job	tools			echo "$kv"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: LOST ($(printf '%s' "$out" | tr '\n' ' '))" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 job	tools			echo "- sccache lane $PADDOCK_CI_SLOT: held to the end" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
@@ -896,7 +895,6 @@ job	tools			echo "RUSTC_WRAPPER=sccache"
 job	tools			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	tools			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
 job	tools			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	tools			echo "SCCACHE_SERVER_PORT=$PORT"
 job	tools			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	tools			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	tools			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
@@ -911,19 +909,17 @@ job	tools			echo "setup-rust: compile cache through the $kit implementation"
 job	tools			else
 job	tools			exit 0
 job	tools			exit 1
+job	tools			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	tools			export PADDOCK_DEV_DOWNLOAD=0
 job	tools			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	tools			export SCCACHE_CONF="$CONF"
 job	tools			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
 job	tools			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	tools			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	tools			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	tools			for attempt in 1 2
 job	tools			for c in 
-job	tools			for f in "$from"/playwright-*.json
 job	tools			for kv in "${SETTINGS[@]}"
 job	tools			for name in "" stable
-job	tools			from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
 job	tools			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	tools			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	tools			iso="conformance/ci/job-isolation.sh"
@@ -965,7 +961,8 @@ job	tools			v=${v%%$'\n'*
 job	tools			{
 job	tools			} >> "$GITHUB_ENV"
 job	ui			"$PADDOCK_DEV" ci setup-rust --sccache-backend "${{ github.event.inputs.sccache_backend || 's3' }}" --sccache-redis-db "" --tauri-linux-deps "false"
-job	ui			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --newer-than "${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/.job-start" --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	ui			"$root/dev" ci test-results write ${args[@]+"${args[@]}"} --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --attempt "${RUN_ATTEMPT:-1}" --since-job-start --runner-reports --dir "$RUNNER_TEMP/test-results-out" --output "$GITHUB_OUTPUT"
+job	ui			"${DEVCMD[@]}" start-check --needs "own-network"
 job	ui			"${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci old-versions --base "origin/main"
 job	ui			"${PADDOCK_WORKSPACE:-$GITHUB_WORKSPACE}/dev" ci job-record write --job-name "ui (tokens, contrast, components, entry points, publish dry run, ESLint preset, icons)" --status "${{ inputs.status }}" --steps "${{ inputs.steps }}" --dir "$RUNNER_TEMP/job-record" --run "‹github.run_id›" --attempt "${RUN_ATTEMPT:-1}" --output "$GITHUB_OUTPUT"
 job	ui			*) continue
@@ -990,6 +987,8 @@ job	ui			DIR="$(bash "$iso" path sccache)"
 job	ui			DIR="$(cygpath -w "$DIR")"
 job	ui			DIR="$MOUNT/sccache-$LANE"
 job	ui			DIR="${RUNNER_TEMP:-/tmp}/sccache"
+job	ui			ENDPOINT="SCCACHE_SERVER_PORT=$(bash "$iso" port sccache)"
+job	ui			ENDPOINT="SCCACHE_SERVER_UDS=$SOCK"
 job	ui			EXT=tar.gz
 job	ui			EXT=zip
 job	ui			GOT=$(sha256sum "$dl/$NAME.$EXT" | cut -d' ' -f1
@@ -1013,8 +1012,6 @@ job	ui			PATH="$PINNED:$PATH"
 job	ui			PER=$((TOTAL / SLOTS
 job	ui			PER=2
 job	ui			PINNED="${RUNNER_TOOL_CACHE:-$HOME/.cache}/sccache/0.20.1"
-job	ui			PORT="$(bash "$iso" port sccache)"
-job	ui			PORT=4227
 job	ui			SEEN="cores $CORES, $MEM${USED:+, memory.current of this job $USED MB}"
 job	ui			SEP=":"
 job	ui			SEP=";"
@@ -1027,6 +1024,7 @@ job	ui			SIZE="${PER}G"
 job	ui			SIZE=10G
 job	ui			SIZE=20G
 job	ui			SLOTS="$(bash "$iso" slots)"
+job	ui			SOCK="${PADDOCK_SOCKET_BASE:-${TMPDIR:-${RUNNER_TEMP:-${TEMP:-/tmp}}}}/paddock-sccache.sock"
 job	ui			SUM=505324daad5fcbb1a3cab5d57d26ef42baf4d10b236df7de93a008196f1f2230
 job	ui			SUM=c9f6c5a3ae84d9da0956b28c357a365827bda33f3383647fc0b67484c74a5ea9
 job	ui			SUM=ca500a01139e9af8d5f5a5e69b6a0dd941ed79ed3399a91cc35bba484fe732fa
@@ -1044,7 +1042,6 @@ job	ui			UP=1
 job	ui			USED="$(cg memory.current)"
 job	ui			VERSION=0.20.1
 job	ui			args+=(--nextest "$f"
-job	ui			args+=(--playwright "$f"
 job	ui			args+=(--vitest "$f"
 job	ui			args=(
 job	ui			bash "$r" line Angular "‹steps.angular-cache.outputs.cache-primary-key›" "‹steps.angular-cache.outputs.cache-hit›" "‹steps.angular-cache.outputs.cache-matched-key›" pending
@@ -1081,6 +1078,7 @@ job	ui			done < /proc/meminfo
 job	ui			done < <(find "$root" -maxdepth 6 -path '*/.angular/vitest-results/vitest-*.json' 2>/dev/null | sort -u
 job	ui			done < <({ [ -n "${PADDOCK_BUILD_FOLDER:-}" ] && find "$PADDOCK_BUILD_FOLDER" -maxdepth 4 -path '*/nextest/ci/junit.xml'; find "$root" -maxdepth 6 -path '*/target/nextest/ci/junit.xml'; } 2>/dev/null | sort -u
 job	ui			echo "$DEST" >> "$GITHUB_PATH"
+job	ui			echo "$ENDPOINT"
 job	ui			echo "$kv"
 job	ui			echo "- npm and Angular caches: skipped (the Actions cache service did not answer the job's probe)"
 job	ui			echo "- npm cache: not measured (the step did not run)"
@@ -1116,7 +1114,6 @@ job	ui			echo "RUSTC_WRAPPER=sccache"
 job	ui			echo "Rust toolchain  (from rust-toolchain.toml)"
 job	ui			echo "Rust toolchain $name from the Paddock CI image (components: ${COMPONENTS:-none})"
 job	ui			echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
-job	ui			echo "SCCACHE_SERVER_PORT=$PORT"
 job	ui			echo "__CARGO_TEMPORARY_BUILD_DIR_NEW_LAYOUT_OPT_OUT=1"
 job	ui			echo "kit=$kit" >> "$GITHUB_OUTPUT"
 job	ui			echo "no ./dev binary is pinned for this job (PADDOCK_DEV), and this path never builds one" > "$LANE_ERR"
@@ -1132,19 +1129,17 @@ job	ui			echo "version=$(node --version 2>/dev/null || echo none)" >> "$GITHUB_O
 job	ui			else
 job	ui			exit 0
 job	ui			exit 1
+job	ui			export "$ENDPOINT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	ui			export PADDOCK_DEV_DOWNLOAD=0
 job	ui			export SCCACHE_BASEDIRS="$BASES" SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 job	ui			export SCCACHE_CONF="$CONF"
 job	ui			export SCCACHE_DIR="$DIR" SCCACHE_CACHE_SIZE="$SIZE"
 job	ui			export SCCACHE_REDIS_ENDPOINT="" SCCACHE_REDIS_DB="${REDIS_DB:-5}"
-job	ui			export SCCACHE_SERVER_PORT="$PORT" SCCACHE_IGNORE_SERVER_IO_ERROR=1
 job	ui			for P in "${PADDOCK_WORKSPACE:-}" "${GITHUB_WORKSPACE:-}" "${PADDOCK_BUILD_FOLDER:-}"
 job	ui			for attempt in 1 2
 job	ui			for c in 
-job	ui			for f in "$from"/playwright-*.json
 job	ui			for kv in "${SETTINGS[@]}"
 job	ui			for name in "" stable
-job	ui			from="${PADDOCK_JOB_TEMP:-$RUNNER_TEMP}/test-results"
 job	ui			have=$(RUSTUP_TOOLCHAIN=$name rustc --version 2>/dev/null | awk '{print $2}'
 job	ui			installed=$(RUSTUP_TOOLCHAIN=$name rustup component list --installed 2>/dev/null || true
 job	ui			iso="conformance/ci/job-isolation.sh"

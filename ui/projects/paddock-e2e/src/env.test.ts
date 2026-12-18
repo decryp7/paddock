@@ -40,9 +40,9 @@ test('the root of the derivation is the git top level, from any folder below it'
   assert.equal(repoRoot('/'), '/');
 });
 
-test('the JSON results reporter writes into the job temp folder in CI and is off locally (user decision 398)', () => {
-  assert.deepEqual(resultsReporters({}), [], 'no job temp folder: no extra reporter');
-  const [[name, options]] = resultsReporters({ PADDOCK_JOB_TEMP: '/job/tmp' });
+test('the JSON results reporter writes into the runner temp folder in CI and is off locally (user decision 398)', () => {
+  assert.deepEqual(resultsReporters({}), [], 'no runner temp folder: no extra reporter');
+  const [[name, options]] = resultsReporters({ RUNNER_TEMP: '/job/tmp' });
   assert.equal(name, 'json');
   assert.match(options.outputFile, /^\/job\/tmp\/test-results\/playwright-\d+\.json$/, 'the folder and name the job-record action collects');
 });
