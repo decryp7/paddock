@@ -5152,6 +5152,17 @@ bare-pid or recorded-start judgement without `Gone`, and `create_new(true)` on a
 - **Class (ER-21).** A guard written for one key (the target) while the failure came from the actor (one agent, many waits). Earlier instances of "stacked waiters": the
   per-target lock (43c43031f, 5c3ee8c7a) and the `pgrep -f` loops it replaced.
 
+## A stopped `ci rule54` left its running record and landing-held read the tip as not held for ever (2026-12-18, user decision 738, rule 53)
+- **What happened.** A `ci rule54` waiter was stopped. It left `<state>/rule54/<sha>.running.json` (and its `.lock`), and `ci landing-held` read the tip as
+  "has not finished" however long ago the command died, though the release runs it dispatched had finished on the server.
+- **Cause.** The reader judged the running record by the file's existence. Nothing in it said who ran it or what it had dispatched.
+- **Fix.** The running record names its owner (pid and start time, `paddock_proc::ProcessId`) and each dispatched run (`record::dispatched`, through the
+  `Ports::sent` hook). `landing_state_with` reads it as still going while the owner is not proven gone; once the owner is gone it reads each dispatched run's
+  result from the server and judges it as the command would (`real::finished`: unfinished, unreadable or infra-only red is not measured). The reader never
+  deletes the file. The `.lock` is a kernel lock, freed when its holder ends, so a left file holds nothing. Test:
+  `rule54::tests::a_running_record_whose_owner_is_gone_is_read_from_the_dispatched_runs_and_a_live_one_is_still_going`.
+- **Class (ER-21).** A state file judged by its existence instead of its owner (rule 53; the same class as rule 105's owned records).
+
 ## A newer `./dev wait` ended the running one: "superseded by pid" (2026-12-18, user decision 738, ER-32)
 - **What happened.** Three agents' waits on 2026-12-18 ended `superseded by pid:<n>` (exit 6) when another wait started in the same worktree: the wait each of them
   relied on measured nothing, and the work behind it stalled.
