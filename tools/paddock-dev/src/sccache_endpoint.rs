@@ -63,9 +63,19 @@ pub fn choose(
     if unix && socket.as_os_str().len() <= MAX_SOCKET_PATH {
         return Ok(Endpoint::Socket(socket));
     }
+    // A socket that did not fit is named in the error: sccache #2541 fails such a path in the server with "path must be shorter than SUN_LEN".
+    let too_long = (unix && socket.as_os_str().len() > MAX_SOCKET_PATH)
+        .then(|| {
+            format!(
+                "the socket path {} is {} bytes, over the {MAX_SOCKET_PATH} a unix socket can bind (sccache #2541); ",
+                socket.display(),
+                socket.as_os_str().len()
+            )
+        })
+        .unwrap_or_default();
     slot_port().map(Endpoint::Port).map_err(|why| {
         format!(
-            "no address for the job's sccache server: {why}. Next step: give the job a short temp folder (job-tmpdir sets PADDOCK_SOCKET_BASE) or a slot with a port; the job builds without the compile cache until then"
+            "no address for the job's sccache server: {too_long}{why}. Next step: give the job a short temp folder (job-tmpdir sets PADDOCK_SOCKET_BASE) or a slot with a port; the job builds without the compile cache until then"
         )
     })
 }
@@ -116,6 +126,25 @@ mod tests {
             choose(false, Some(Path::new("s")), Path::new("t"), slot).unwrap(),
             Endpoint::Port(4229)
         );
+    }
+
+    /// sccache #2541: a socket path over the platform's limit fails in the server with "path must be shorter than SUN_LEN". A path over
+    /// [`MAX_SOCKET_PATH`] bytes is never handed to sccache; with no slot port to fall back to, the one error names the path, its length and the limit.
+    #[test]
+    fn a_socket_path_over_100_bytes_is_refused_with_its_length_and_the_limit_when_there_is_no_slot() {
+        let long = PathBuf::from("a".repeat(95));
+        let err = choose(true, None, &long, no_slot).unwrap_err();
+        let path = long.join(SOCKET_FILE);
+        assert!(
+            err.contains(&path.display().to_string()) && err.contains(&format!("{} bytes", path.as_os_str().len())) && err.contains("100"),
+            "{err}"
+        );
+        assert!(
+            err.contains("job-tmpdir sets PADDOCK_SOCKET_BASE"),
+            "the next step: a short folder: {err}"
+        );
+        // A path that fits is never refused.
+        assert!(choose(true, None, Path::new("t"), no_slot).is_ok());
     }
 
     #[test]
