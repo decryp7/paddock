@@ -8,6 +8,7 @@
   check lands report-only (ER-41). Written for user decision 107 (2026-11-27: split tools/paddock-dev's tests into units the ADR 0116
   test cache can skip). Revision 1 recommended (d) and (e); revision 2 recorded them as accepted; revision 3 (this text) records the
   review and the simplification. It took number 0125 as train 2026-11-27-y landed (the `NEW-` rule of AGENTS.md).
+- Amendment 2026-12-18, proposed (decision 736 (4), with ADR [0132](0132-each-check-runs-once-per-input-reuse-by-strict-key-in-branch-and-landing-runs-only.md)): D1 is superseded; paddock-dev leaves the never-cached list once it is tree-keyed: [amendments/0125-paddock-dev-leaves-never-cached-once-tree-keyed-2026-12-18.md](amendments/0125-paddock-dev-leaves-never-cached-once-tree-keyed-2026-12-18.md).
 - Date: 2026-11-27
 - Related: ADR [0116](0116-a-test-target-whose-inputs-did-not-change-reuses-its-pass.md) (the test-result cache: one target per Cargo
   package, `test_cache/key.rs` `Target`), ADR [0117](0117-the-repository-graph-is-the-one-model-and-every-plan-is-a-query.md) (the
