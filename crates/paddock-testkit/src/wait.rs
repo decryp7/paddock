@@ -2,15 +2,16 @@
 //! real time here and the bound is a hang guard, not a verdict: a test that passes or fails never depends on how long it took,
 //! only a condition that never holds fails, with the name of what was waited for.
 //!
-//! Two chained waits in one failing test can together pass nextest's 60 s kill, which then ends the test without this message.
+//! Every wait in a test is bounded by the one value [`HANG_GUARD`] (user decision 711): a test has no wait clock of its own (conformance
+//! C71, "one wait value"). Two chained waits that both hang still end before nextest's 15-minute stop, each with its own message.
 //!
 //! This crate owns real time for tests (conformance C71 skips it); a test calls these instead of `thread::sleep`.
 
 use std::time::{Duration, Instant};
 
-/// The default bound: over any loaded runner's slowest correct wait and under CI's 60 s test kill, so a real hang fails with
-/// its own message instead of being killed first.
-pub const HANG_GUARD: Duration = Duration::from_secs(40);
+/// The one hang detector of every wait in a test: its value and the measurement behind it are in [`paddock_env::hang_guard`], its one
+/// definition (user decision 711).
+pub use paddock_env::hang_guard::HANG_GUARD;
 
 /// The first poll interval and the longest one: the interval doubles from the first to the last (also the pace of
 /// `paddock_testkit_start`'s waits).
