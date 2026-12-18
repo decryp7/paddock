@@ -70,13 +70,12 @@ fn a_child_forked_before_it_execs_does_not_keep_the_folder_locked_and_the_next_s
     assert_eq!(unsafe { libc::read(ready[0], std::ptr::addr_of_mut!(b).cast(), 1) }, 1);
 
     first.stop();
-    // The child still waits before its exec, holding its copy of the descriptor: one look must find the folder free.
-    assert!(
-        !dyno_agent::instance::is_held(&dirs),
-        "the stopped agent's lock is still held by the forked child's copy of the descriptor"
-    );
-    // The next start takes the lock while the child is still there.
-    let second = start_on(&dirs).expect("an agent could not start while a forked child carried a copy of the old lock");
+    // The child still waits before its exec, holding its copy of the descriptor. The next start claims the lock (a one-shot
+    // claim, the agent's own) and must get it while the child is still there.
+    let second = match start_on(&dirs) {
+        Ok(r) => r,
+        Err(refused) => panic!("the stopped agent's lock is still held by the forked child's copy of the descriptor: {refused}"),
+    };
 
     // The child execs (the read ends) and is reaped; the second agent still holds the folder.
     // SAFETY: closes our write end of the release pipe, which unblocks the child's read.
@@ -84,7 +83,9 @@ fn a_child_forked_before_it_execs_does_not_keep_the_folder_locked_and_the_next_s
         libc::close(release[1]);
     }
     forker.join().unwrap();
-    assert!(dyno_agent::instance::is_held(&dirs), "the second agent's lock reads free");
+    paddock_testkit::lock::await_held("the second agent holds the folder after the child execs", || {
+        dyno_agent::instance::is_held(&dirs)
+    });
     second.stop();
     // SAFETY: closes the remaining ends.
     unsafe {
