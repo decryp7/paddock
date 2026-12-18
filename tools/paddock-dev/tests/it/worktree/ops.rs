@@ -835,6 +835,123 @@ fn drop_refuses_commits_that_are_on_no_remote_and_allows_them_once_pushed() {
     );
 }
 
+/// A worktree `w1` of agent A with one commit no remote has, and a bundle at `root/<name>.bundle` of the given refs made in it.
+fn local_only_worktree(fx: &Fixture) -> std::path::PathBuf {
+    let path = fx.path("w1");
+    let r = fx.dev(&[
+        "worktree",
+        "add",
+        "w1",
+        "-b",
+        "w1",
+        "--base",
+        "origin/main",
+        "--owner",
+        "a:b",
+        "--agent",
+        "agent-A",
+    ]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    fx.commit_in(&path, "f.txt");
+    path
+}
+
+fn bundle_of(fx: &Fixture, from: &std::path::Path, name: &str, refs: &[&str]) -> std::path::PathBuf {
+    let file = fx.root.join(format!("{name}.bundle"));
+    let mut args = vec!["bundle", "create", "-q", p(&file)];
+    args.extend_from_slice(refs);
+    fx.git(from, &args);
+    file
+}
+
+#[test]
+fn drop_with_kept_in_accepts_commits_that_only_a_bundle_holds() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "holds", &["w1"]);
+    let tip = fx.git(&path, &["rev-parse", "HEAD"]);
+    let plain = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A"]);
+    assert_eq!(plain.code, 4, "without a bundle the commit still refuses: {}", plain.err);
+    let plan = fx.dev(&[
+        "worktree",
+        "drop",
+        p(&path),
+        "--agent",
+        "agent-A",
+        "--kept-in",
+        p(&bundle),
+        "--dry-run",
+    ]);
+    assert_eq!(plan.code, 0, "{} {}", plan.json, plan.err);
+    assert!(path.exists(), "a dry run removes nothing");
+    assert_eq!(plan.json["removed"], false, "{}", plan.json);
+    let ok = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(ok.code, 0, "{} {}", ok.json, ok.err);
+    assert!(!path.exists());
+    assert_eq!(ok.json["kept_in"]["commits"], 1, "{}", ok.json);
+    assert!(
+        ok.json["kept_in"]["covered"][0].as_str().unwrap().starts_with(&tip[..12]),
+        "{}",
+        ok.json
+    );
+    assert!(
+        ok.json["kept_in"]["bundle"].as_str().unwrap().ends_with("holds.bundle"),
+        "{}",
+        ok.json
+    );
+    assert!(
+        fx.git_ok(&fx.primary, &["rev-parse", "--verify", "-q", "refs/heads/w1"]),
+        "drop keeps the branch"
+    );
+    assert!(
+        fx.git(&fx.primary, &["for-each-ref", "refs/kept"]).is_empty(),
+        "the check leaves no ref in the repository"
+    );
+}
+
+#[test]
+fn drop_with_kept_in_still_refuses_a_bundle_that_lacks_the_commit() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "lacks", &["main"]);
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("bundle"), "{}", r.err);
+    assert!(path.exists());
+}
+
+#[test]
+fn drop_with_kept_in_refuses_a_bundle_that_is_not_one_and_a_path_that_is_not_a_file() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let junk = fx.root.join("junk.bundle");
+    std::fs::write(&junk, "not a bundle\n").unwrap();
+    let missing = fx.root.join("missing.bundle");
+    for (what, b) in [("junk", &junk), ("missing", &missing), ("a folder", &fx.root)] {
+        let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(b)]);
+        assert_eq!(r.code, 4, "{what}: {} {}", r.json, r.err);
+        assert!(path.exists(), "{what}");
+    }
+}
+
+#[test]
+fn drop_with_kept_in_keeps_every_other_refusal() {
+    let fx = Fixture::new();
+    let path = local_only_worktree(&fx);
+    let bundle = bundle_of(&fx, &path, "holds", &["w1"]);
+    std::fs::write(path.join("dirty.txt"), "d\n").unwrap();
+    let r = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(r.code, 4, "{} {}", r.json, r.err);
+    assert!(r.err.contains("uncommitted"), "{}", r.err);
+    assert!(path.exists());
+    // A commit made after the bundle was written is not in it.
+    std::fs::remove_file(path.join("dirty.txt")).unwrap();
+    fx.commit_in(&path, "later.txt");
+    let late = fx.dev(&["worktree", "drop", p(&path), "--agent", "agent-A", "--kept-in", p(&bundle)]);
+    assert_eq!(late.code, 4, "{} {}", late.json, late.err);
+    assert!(path.exists());
+}
+
 #[test]
 fn a_corrupt_owner_map_stops_claims_and_is_not_overwritten() {
     let fx = Fixture::new();

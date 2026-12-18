@@ -19,6 +19,7 @@ pub mod build_dir;
 pub mod expiry;
 pub mod git;
 pub mod inventory;
+pub mod kept_in;
 pub mod note;
 pub mod ops;
 pub mod overlap;
@@ -43,8 +44,8 @@ pub enum WorktreeCommand {
     /// Unlock a worktree and forget its owner (its owner, or the coordinator).
     Release(PathArgs),
     /// Remove your own worktree, or any unlocked unowned one (after `release`), whoever calls; refuses unpushed commits and
-    /// uncommitted changes.
-    Drop(PathArgs),
+    /// uncommitted changes. `--kept-in <bundle>` lets commits no remote has go when that git bundle holds them; `--dry-run` shows the plan.
+    Drop(DropArgs),
     /// Every worktree: branch, lock note, owner, lock age, merged, dirty and in use.
     List(ListArgs),
     /// Remove worktrees that are unlocked, merged, clean and not in use (never rm, never force), with their recorded build
@@ -132,6 +133,22 @@ pub struct PathArgs {
     common: Common,
 }
 
+/// `drop`'s arguments.
+#[derive(Args)]
+pub struct DropArgs {
+    /// The worktree.
+    path: PathBuf,
+    /// A git bundle that holds the commits no remote has (checked with `git bundle verify`; the worktree's HEAD must be in it).
+    /// Every other refusal stays.
+    #[arg(long, value_name = "BUNDLE")]
+    kept_in: Option<PathBuf>,
+    /// Check everything and say what would be removed; remove nothing.
+    #[arg(long)]
+    dry_run: bool,
+    #[command(flatten)]
+    common: Common,
+}
+
 /// `list`'s arguments.
 #[derive(Args)]
 pub struct ListArgs {
@@ -198,9 +215,8 @@ fn repo_of(repo: Option<&PathBuf>) -> Result<git::Repo, CliError> {
 pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
     let (common, ..) = match &c {
         WorktreeCommand::Add(a) => (&a.common, ()),
-        WorktreeCommand::Claim(a) | WorktreeCommand::Reassign(a) | WorktreeCommand::Release(a) | WorktreeCommand::Drop(a) => {
-            (&a.common, ())
-        }
+        WorktreeCommand::Claim(a) | WorktreeCommand::Reassign(a) | WorktreeCommand::Release(a) => (&a.common, ()),
+        WorktreeCommand::Drop(a) => (&a.common, ()),
         WorktreeCommand::List(a) => (&a.common, ()),
         WorktreeCommand::Clean(a) => (&a.common, ()),
         WorktreeCommand::BuildDir(a) => (&a.common, ()),
@@ -237,7 +253,15 @@ pub fn command(c: WorktreeCommand) -> Result<Report, CliError> {
         WorktreeCommand::Claim(a) => ops::claim(&repo, &caller, &a.path),
         WorktreeCommand::Reassign(a) => ops::reassign(&repo, &caller, &a.path),
         WorktreeCommand::Release(a) => ops::release(&repo, &caller, &a.path),
-        WorktreeCommand::Drop(a) => ops::drop_own(&repo, &caller, &a.path),
+        WorktreeCommand::Drop(a) => ops::drop_own(
+            &repo,
+            &caller,
+            &a.path,
+            &ops::DropOptions {
+                kept_in: a.kept_in.as_deref(),
+                dry_run: a.dry_run,
+            },
+        ),
         WorktreeCommand::List(a) => inventory::list(&repo, &a.base),
         WorktreeCommand::Clean(a) => {
             let landed = a.landed.map(|train| inventory::Landed { train, members: a.members });
