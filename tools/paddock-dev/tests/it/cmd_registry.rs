@@ -237,6 +237,46 @@ fn rustfmt_walk(dir: &Path, entries: &[&str]) -> (Vec<PathBuf>, bool) {
     (seen, out.status.success())
 }
 
+/// The `.rs` files under `root/src` (but `test_sleeper.rs`) that rustfmt, started in `root` from `entries`, never visits, relative to
+/// `root`. Both sides are compared resolved ([`paddock_env::winpath::real`]): rustfmt names each file by its canonical path (through a
+/// link, the target; on Windows the spelling `canonicalize` gives), never by the spelling `root` was given in.
+fn missed_by_rustfmt(root: &Path, entries: &[&str]) -> Vec<String> {
+    let real = |p: &Path| paddock_env::winpath::real(p).unwrap_or_else(|e| panic!("{} cannot be resolved: {e}", p.display()));
+    let root = real(root);
+    let (seen, _) = rustfmt_walk(&root, entries);
+    let seen: std::collections::BTreeSet<PathBuf> = seen.iter().map(|p| real(&root.join(p))).collect();
+    let mut all = Vec::new();
+    rust_files(&root.join("src"), &mut all);
+    all.retain(|p| !p.ends_with("test_sleeper.rs"));
+    all.iter()
+        .map(|p| real(p))
+        .filter(|p| !seen.contains(p))
+        .map(|p| p.strip_prefix(&root).unwrap().display().to_string())
+        .collect()
+}
+
+/// A crate whose folder is reached through a link is walked in full: rustfmt names each file it visits by its real path, so the
+/// comparison must not depend on how the crate's folder is spelled (nightly 10759, Windows: every file of `src` was reported missed,
+/// because the spelling there differs from rustfmt's).
+#[cfg(unix)]
+#[test]
+fn a_crate_reached_through_a_link_is_walked_in_full() {
+    let d = tempfile::tempdir().unwrap();
+    let real = d.path().join("real");
+    std::fs::create_dir_all(real.join("src")).unwrap();
+    std::fs::write(real.join("src/lib.rs"), "mod a;\n").unwrap();
+    std::fs::write(real.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+    let link = d.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert_eq!(missed_by_rustfmt(&link, &["src/lib.rs"]), Vec::<String>::new());
+    // Positive control: a file no `mod` names is reported.
+    std::fs::write(real.join("src/orphan.rs"), "pub fn o() {}\n").unwrap();
+    assert_eq!(
+        missed_by_rustfmt(&link, &["src/lib.rs"]),
+        vec![Path::new("src").join("orphan.rs").display().to_string()]
+    );
+}
+
 /// The fmt row is not blind to `src/cmd`: rustfmt, started from the crate's entry files, visits every file under `src/cmd`, `src/` and
 /// `tests/it/`. Positive controls (ER-33): in a temporary crate a module declared by `mod` is visited and its unformatted text fails
 /// `--check`, and one reachable only through `include!` is not visited (the blindness this test exists to catch).
@@ -256,17 +296,10 @@ fn rustfmt_walks_every_module_and_an_unformatted_one_fails() {
     );
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (seen, _) = rustfmt_walk(root, &["src/lib.rs", "src/main.rs", "tests/it/main.rs"]);
-    let seen: std::collections::BTreeSet<PathBuf> = seen.iter().cloned().collect();
-    let mut all = Vec::new();
-    rust_files(&root.join("src"), &mut all);
-    all.retain(|p| !p.ends_with("test_sleeper.rs"));
-    assert!(all.iter().filter(|p| p.starts_with(root.join("src/cmd"))).count() > 100);
-    let missed: Vec<String> = all
-        .iter()
-        .filter(|p| !seen.contains(*p))
-        .map(|p| p.strip_prefix(root).unwrap().display().to_string())
-        .collect();
+    let mut cmd_files = Vec::new();
+    rust_files(&root.join("src/cmd"), &mut cmd_files);
+    assert!(cmd_files.len() > 100);
+    let missed = missed_by_rustfmt(root, &["src/lib.rs", "src/main.rs", "tests/it/main.rs"]);
     assert!(
         missed.is_empty(),
         "rustfmt never reads these files (declared only through an include!?): {missed:?}"

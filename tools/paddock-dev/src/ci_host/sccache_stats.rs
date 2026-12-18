@@ -917,4 +917,28 @@ Multi-level cache levels              2
         let (code, _, _) = go(d.path(), &vars[..1]);
         assert_eq!(code, 0);
     }
+
+    /// sccache #204 and #3095: a server that stopped (its own idle shutdown, a crash) answers nothing and its counters read zero; the job
+    /// record then has no cache numbers at all: not measured, never a zero that reads as "no hits" (ER-33).
+    #[test]
+    fn a_server_that_does_not_answer_leaves_no_cache_numbers_in_the_record() {
+        let d = crate::ci_host::canonical_tempdir();
+        let calls = d.path().join("calls").display().to_string();
+        StandIn::new(d.path(), "sccache")
+            .answers(Actions::new().appends_with(&calls, CALL_LINE).stderr("connection refused").exit(1))
+            .install()
+            .unwrap();
+        let temp = d.path().join("runner-temp");
+        let (code, out, _) = go(
+            d.path(),
+            &[("SCCACHE_SERVER_PORT", "4501"), ("RUNNER_TEMP", temp.to_str().unwrap())],
+        );
+        assert_eq!(code, 0);
+        assert!(out.contains("statistics are unavailable"), "{out}");
+        let kept = temp.join(METRICS_DIR).join(METRICS_FILE);
+        assert!(
+            !kept.exists() || !std::fs::read_to_string(&kept).unwrap().contains("cache_hits"),
+            "no hits are invented"
+        );
+    }
 }

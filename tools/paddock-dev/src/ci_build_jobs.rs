@@ -74,9 +74,11 @@ pub fn mark_job_start(runner_temp: Option<&str>) -> std::io::Result<()> {
     };
     let marker = job_start_marker(std::path::Path::new(temp));
     std::fs::create_dir_all(temp)?;
-    // The time is set, not left to the write: on NTFS truncating a file that is already empty does not change its modified time (run
-    // 10765, the Windows leg), so an old marker would have stayed old.
-    std::fs::File::create(marker)?.set_modified(std::time::SystemTime::now())
+    // Removed first, so the file is new and gets the file system's own time, the clock every later report is stamped with: truncating an
+    // old empty marker keeps its time on NTFS (run 10765, Windows), and setting the time from the program's clock puts the marker after a
+    // report written a moment later on a coarse-clock file system (run 10775, Linux).
+    let _ = std::fs::remove_file(&marker);
+    std::fs::File::create(marker).map(drop)
 }
 
 /// The command: one line on standard error, nothing written to `$GITHUB_ENV` or standard output.

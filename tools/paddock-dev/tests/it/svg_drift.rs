@@ -208,6 +208,9 @@ fn the_whole_check_prints_what_the_script_printed_on_each_recorded_repository() 
                 .replace(&shim, "<SHIM>")
                 .replace(&d.path().join("no-such-drawio").display().to_string(), "<SHIM>")
                 .replace(&tmp.display().to_string(), "<TMP>");
+            // The tool joins paths with the platform's separator (`<TMP>\svg-drift-<T>\0` on Windows); the script was recorded on
+            // Unix and its answers hold no `\` (nightly 10759 compared the two spellings).
+            let t = if cfg!(windows) { t.replace('\\', "/") } else { t };
             let t = regex::Regex::new("svg-drift-[A-Za-z0-9]{6}")
                 .unwrap()
                 .replace_all(&t, "svg-drift-<T>")
@@ -225,6 +228,8 @@ fn the_whole_check_prints_what_the_script_printed_on_each_recorded_repository() 
             .as_str()
             .unwrap()
             .replace("(scripts/svg-drift.mjs)", "(tools/paddock-dev/src/svg_drift.rs)");
+        // The mask above turns `\` into `/` on Windows: a recorded `\` would then never match there.
+        assert!(!want.contains('\\'), "{name}: a recorded answer holds a `\\`");
         assert_eq!(mask(format!("{}\n", lines.join("\n"))), want, "{name}");
         // The scratch folder is removed.
         assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{name}: scratch left behind");
