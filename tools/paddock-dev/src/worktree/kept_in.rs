@@ -49,7 +49,7 @@ impl Covered {
 
 /// The bundle path as the user gave it, made safe to use: it must exist and be a file. Returns the real path.
 pub fn bundle_file(given: &Path) -> Result<PathBuf, CliError> {
-    let real = std::fs::canonicalize(given).map_err(|e| {
+    let real = paddock_env::winpath::real(given).map_err(|e| {
         CliError::refused(format!("--kept-in {}: {e}; nothing was removed.", given.display()))
             .with_hint("Give the path of an existing git bundle file (`git bundle create <file> <refs>`).")
     })?;
@@ -65,10 +65,13 @@ pub fn bundle_file(given: &Path) -> Result<PathBuf, CliError> {
 /// Whether `bundle` holds the HEAD of the worktree `dir` (and so every commit no remote has). Err is a refusal that says why.
 pub fn check(dir: &Path, bundle: &Path) -> Result<Covered, CliError> {
     let bundle = bundle_file(bundle)?;
-    let b = bundle.display().to_string();
+    let shown = bundle.display().to_string();
+    // The form a program (git) is given on every OS.
+    let b = paddock_env::winpath::real_for_tools(&bundle)
+        .map_err(|e| CliError::refused(format!("--kept-in {shown} cannot be given to git: {e}; nothing was removed.")))?;
     let not_covered = |why: String| {
         CliError::refused(format!(
-            "the bundle {b} does not hold the commits of {}: {why}; nothing was removed.",
+            "the bundle {shown} does not hold the commits of {}: {why}; nothing was removed.",
             dir.display()
         ))
         .with_hint("Make a bundle of the branch (`git bundle create <file> <branch>`), or push the commits, then drop again.")
