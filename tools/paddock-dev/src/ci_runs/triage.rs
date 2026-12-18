@@ -24,7 +24,8 @@
 //! The flake history reads one app at a time, so the history covers the app of the run's workflow and of its `app <name>` jobs. Failures
 //! of shared jobs (`crate`, `paddock-dev`) have no flake history; the report says so.
 //!
-//! The classification ([`status_of`]) is pure; [`collect`] reads the server.
+//! The classification ([`status_of`]) is pure; [`collect`] reads the server. For each NEW failure, [`breaking::find`] names the last
+//! green and first red run on the run's ref and the commits between them (user decision 753).
 
 use super::client::{Client, RunInfo, TimedJob};
 use super::flakes::{self, Kind};
@@ -33,6 +34,8 @@ use super::job_record;
 use super::logfind;
 use super::results;
 use crate::job_outcome::JobOutcome;
+
+pub mod breaking;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 

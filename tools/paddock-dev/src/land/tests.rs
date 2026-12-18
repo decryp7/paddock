@@ -18,14 +18,20 @@ struct Fake {
     heads: VecDeque<String>,
     /// The (head, main) pairs where the head holds main.
     holds: Vec<(String, String)>,
-    merge: Result<String, String>,
+    merge: Result<Merge, String>,
     merge_check: Result<(), String>,
     push_check: Result<(), String>,
     ci: VecDeque<CiState>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
     /// The red run a failed-only round would rerun (decision 759), when one is due.
-    round_due: Option<u64>,
+    round_due: Option<Due>,
+    /// Whether the head differs from the red run's commit only by merges of main.
+    only_main: bool,
+    /// What each look at the quiet window says (`Some`: inside it, why).
+    window: VecDeque<Result<Option<String>, String>>,
+    /// The tools the steps ran since the last look (as the real ports name them).
+    tools: Vec<String>,
     /// Whether each failed-only round ended green.
     round_green: VecDeque<bool>,
     gates: Gates,
@@ -46,13 +52,16 @@ impl Default for Fake {
                 (MERGED.into(), MAIN.into()),
                 (MERGED.into(), MAIN2.into()),
             ],
-            merge: Ok(MERGED.into()),
+            merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
             push_check: Ok(()),
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
             dispatch: Ok(9),
             round_due: None,
+            only_main: false,
+            window: VecDeque::from([Ok(None)]),
+            tools: Vec::new(),
             round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
@@ -88,7 +97,7 @@ impl Ports for Fake {
         self.calls.push(format!("prepare {branch} {}", &head[..1]));
         Ok(())
     }
-    fn merge_main(&mut self, _: &str, main: &str) -> Result<String, String> {
+    fn merge_main(&mut self, _: &str, main: &str) -> Result<Merge, String> {
         self.calls.push(format!("merge {}", &main[..1]));
         self.merge.clone()
     }
@@ -98,6 +107,8 @@ impl Ports for Fake {
     }
     fn push_check(&mut self, _: &str) -> Result<(), String> {
         self.calls.push("push-check".into());
+        self.tools.push("main's tool m1".into());
+        self.tools.push("the merged tree's tool t1".into());
         self.push_check.clone()
     }
     fn push_branch(&mut self, branch: &str, head: &str) -> Result<(), String> {
@@ -116,9 +127,17 @@ impl Ports for Fake {
         self.calls.push(format!("wait {run}"));
         Ok(())
     }
-    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<u64>, String> {
+    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<Due>, String> {
         self.calls.push(format!("failed-first {branch}"));
-        Ok(self.round_due)
+        Ok(self.round_due.clone())
+    }
+    fn quiet_window(&mut self) -> Result<Option<String>, String> {
+        self.calls.push("window".into());
+        next(&mut self.window)
+    }
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
+        self.calls.push(format!("only-main {} {}", &from[..1], &to[..1]));
+        Ok(self.only_main)
     }
     fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, String> {
         self.calls.push(format!("round {branch} since {since}"));
@@ -138,14 +157,17 @@ impl Ports for Fake {
     }
     fn rule54_gates(&mut self, _: &str, _: &str, run: u64) -> Result<Gates, String> {
         self.calls.push(format!("gates {run}"));
+        self.tools.push("the merged tree's tool t1".into());
         Ok(self.gates)
     }
     fn rule54(&mut self, _: &str, _: &str, gates: Gates) -> Rule54 {
         self.calls.push(format!("rule54 {gates:?}"));
+        self.tools.push("the merged tree's tool t1".into());
         self.rule54.clone()
     }
     fn landing_held(&mut self, head: &str) -> Held {
         self.calls.push(format!("landing-held {}", &head[..1]));
+        self.tools.push("the merged tree's tool t1".into());
         self.held.clone()
     }
     fn push_main(&mut self, head: &str, _: &str) -> Result<(), String> {
@@ -167,6 +189,9 @@ impl Ports for Fake {
     }
     fn leftovers(&mut self, branch: &str) -> Result<Vec<String>, String> {
         Ok(vec![format!("refs/heads/{branch}")])
+    }
+    fn take_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools)
     }
 }
 
@@ -394,7 +419,7 @@ fn a_conflict_a_merge_finding_or_a_red_push_check_stops_before_anything_is_pushe
     let cases: [(Fake, Step); 3] = [
         (
             Fake {
-                merge: Err("conflict: a.rs".into()),
+                merge: Err("git merge refused: not something we can merge".into()),
                 ..lacks()
             },
             Step::MergeMain,
@@ -567,7 +592,7 @@ fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
 fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     let mut f = Fake {
         ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
-        round_due: Some(7),
+        round_due: Some(red7()),
         ..Fake::default()
     };
     let e = land(&mut f);
@@ -587,7 +612,7 @@ fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     // A red round stops: no full run, nothing pushed.
     let mut f = Fake {
         ci: VecDeque::from([CiState::NoRun("new head".into())]),
-        round_due: Some(7),
+        round_due: Some(red7()),
         round_green: VecDeque::from([false]),
         faults: VecDeque::from([Faults::Real {
             job: "crate (ubuntu-latest)".into(),
@@ -610,4 +635,207 @@ fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
     };
     assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
     assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
+}
+
+/// User decision 772 b (land-20261218142507-50339: fix/one-held-lock conflicted with main in two files and the six branches after it were
+/// never started): a conflict with main skips only that branch, with its next step, and the queue goes on; a red still stops everything.
+#[test]
+fn a_conflict_with_main_skips_only_that_branch_and_the_queue_goes_on() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        merge: Ok(Merge::Conflict("crates/paddock-env/src/lib.rs".into())),
+        ..Fake::default()
+    };
+    // The second branch already holds main, so it needs no merge.
+    f.heads = VecDeque::from([HEAD.to_string(), MERGED.to_string()]);
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert_eq!(out.len(), 2, "{out:?}");
+    match &out[0] {
+        Ended::Skipped { branch, why, next, .. } => {
+            assert_eq!(branch, "a");
+            assert!(why.contains("crates/paddock-env/src/lib.rs"), "{why}");
+            assert!(next.contains("merge origin/main in its own worktree"), "{next}");
+        }
+        e => panic!("not skipped: {e:?}"),
+    }
+    assert!(matches!(&out[1], Ended::Landed { branch, .. } if branch == "b"), "{out:?}");
+    assert!(
+        !f.calls.iter().any(|c| c == "merge-check" || c.starts_with("push-branch a")),
+        "nothing more for the skipped branch: {:?}",
+        f.calls
+    );
+    let skip_end = ev
+        .lines()
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .find(|v| v["Event"] == "end" && v["Step"] == "merge-main")
+        .unwrap();
+    assert_eq!(skip_end["Outcome"], "skipped", "{skip_end}");
+    // Control: a red stops the queue (the second branch is not started).
+    let mut f = Fake {
+        held: Held::Refused("red".into()),
+        ..Fake::default()
+    };
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert_eq!(out.len(), 1);
+}
+
+fn red7() -> Due {
+    Due {
+        run: 7,
+        head: MAIN.to_string(),
+    }
+}
+
+/// A failed-only round reruns what failed on a commit with a change of its own. When the head differs from the red run's commit only by
+/// merges of main (the reading rule 54's member records use), the red run's failures are not the branch's to prove fixed again: the full
+/// run goes at once. Any other head keeps ER-10's failed-first round.
+#[test]
+fn no_failed_only_round_when_only_a_merge_of_main_changed_the_head() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a merge of main".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        only_main: true,
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    assert!(has(&f, "only-main a b"), "the red run's commit against the head: {:?}", f.calls);
+    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
+    assert_eq!(f.calls.iter().filter(|c| c.starts_with("dispatch")).count(), 1);
+    assert!(
+        ev.lines().iter().any(|l| l.contains("only by merges of main")),
+        "the decision is logged"
+    );
+    // Control: a head with a change of its own keeps the round.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(red7()),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
+    assert!(has(&f, "round fix/x since 7"), "{:?}", f.calls);
+}
+
+/// A dispatch starts nothing inside the quiet window (default 20:15 to 22:30 UTC, 04:15 to 06:30 at UTC+8, around the nightly): the
+/// queue stops between branches, never in the middle of a landing, and says when to go on.
+#[test]
+fn inside_the_quiet_window_the_queue_stops_between_branches_never_mid_landing() {
+    let inside = || Ok(Some("it is 20:20 UTC, inside the quiet window 20:15 to 22:30 UTC".to_string()));
+    // Outside for the first branch, inside before the second: the first lands whole, the second is not started.
+    let mut f = Fake {
+        window: VecDeque::from([Ok(None), inside()]),
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string(), "b".to_string()], false);
+    assert!(matches!(&out[0], Ended::Landed { branch, .. } if branch == "a"), "{out:?}");
+    assert_eq!(out.len(), 2, "{out:?}");
+    match &out[1] {
+        Ended::Stopped {
+            branch, step, kind, next, ..
+        } => {
+            assert_eq!((branch.as_str(), *step, *kind), ("b", Step::QuietWindow, StopKind::Held));
+            assert!(next.contains("after"), "{next}");
+        }
+        e => panic!("{e:?}"),
+    }
+    assert!(!has(&f, "head b"), "nothing of b was touched: {:?}", f.calls);
+    // Inside the window in the middle of a landing (before its dispatch): the landing goes on, and it is logged.
+    let mut f = Fake {
+        window: VecDeque::from([Ok(None), inside()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let (mut ev, _) = events();
+    let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+    assert!(matches!(&out[0], Ended::Landed { run: 9, .. }), "{out:?}");
+    assert!(ev.lines().iter().any(|l| l.contains("mid-landing")), "logged");
+    // A window setting that cannot be read is not measured: nothing starts.
+    let mut f = Fake {
+        window: VecDeque::from([Err("paddock.landQuietWindow is \"x\"".to_string())]),
+        ..Fake::default()
+    };
+    let out = land_queue(&mut f, &mut ev, &["a".to_string()], false);
+    assert!(
+        matches!(
+            &out[0],
+            Ended::Stopped {
+                step: Step::QuietWindow,
+                kind: StopKind::NotMeasured,
+                ..
+            }
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_quiet_window_setting_parses_wraps_midnight_and_holds_the_nightly() {
+    assert_eq!(parse_window(DEFAULT_QUIET_WINDOW_UTC), Ok((20 * 60 + 15, 22 * 60 + 30)));
+    assert_eq!(parse_window(" 23:30-01:00 "), Ok((23 * 60 + 30, 60)));
+    for bad in ["", "20:15", "25:00-01:00", "20:15-20:15", "a-b", "20:60-21:00"] {
+        assert!(parse_window(bad).is_err(), "{bad:?}");
+    }
+    let w = (20 * 60 + 15, 22 * 60 + 30);
+    assert!(window_refusal(w, 20 * 60 + 15).is_some_and(|t| t.contains("22:30 UTC")));
+    assert!(window_refusal(w, 22 * 60 + 29).is_some());
+    assert_eq!(window_refusal(w, 22 * 60 + 30), None);
+    assert_eq!(window_refusal(w, 20 * 60 + 14), None);
+    let wrap = (23 * 60 + 30, 60);
+    assert!(window_refusal(wrap, 10).is_some() && window_refusal(wrap, 23 * 60 + 45).is_some());
+    assert_eq!(window_refusal(wrap, 120), None);
+    // The nightly's cron (ER-62: UTC, read from the workflow) lies inside the default window.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join(".gitea/workflows/nightly.yml")).unwrap();
+    let doc = paddock_ci_config::yaml::parse(&text).unwrap();
+    let cron = doc
+        .get("on")
+        .and_then(|o| o.get("schedule"))
+        .and_then(|s| s.items().first())
+        .and_then(|i| i.get_text("cron"))
+        .expect("the nightly has one schedule");
+    let mut f = cron.split_whitespace();
+    let (minute, hour): (u32, u32) = (f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap());
+    let default = parse_window(DEFAULT_QUIET_WINDOW_UTC).unwrap();
+    assert!(window_refusal(default, hour * 60 + minute).is_some(), "cron {cron:?}");
+}
+
+/// Decision 766 a: each step's end event names the tool binaries it ran, with whose they are and their hash, so a log shows which tool
+/// judged which step (land-20261218135240-79296 stopped on a register key main's tool did not know, and its log could not say so).
+#[test]
+fn each_step_names_the_tools_it_ran_in_its_end_event() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        ci: VecDeque::from([CiState::NoRun("none".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    let (mut ev, console) = events();
+    assert!(matches!(land_one(&mut f, &mut ev, "fix/x"), Ended::Landed { .. }));
+    let ends: Vec<serde_json::Value> = ev
+        .lines()
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+        .filter(|v| v["Event"] == "end")
+        .collect();
+    let tools_of = |step: &str| -> Vec<String> {
+        ends.iter().find(|v| v["Step"] == step).unwrap_or_else(|| panic!("no {step} end"))["Tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(tools_of("push-check"), ["main's tool m1", "the merged tree's tool t1"]);
+    for step in ["rule54-gates", "rule54", "landing-held"] {
+        assert_eq!(tools_of(step), ["the merged tree's tool t1"], "{step}");
+    }
+    assert!(tools_of("merge-main").is_empty(), "a step that ran no tool names none");
+    assert!(
+        console.borrow().iter().any(|l| l.contains("[with main's tool m1")),
+        "{:?}",
+        console.borrow()
+    );
 }

@@ -622,33 +622,135 @@ fn a_start_ended_by_the_time_limit_says_it_was_the_time_limit() {
     assert_eq!(b.ended_by(), EndedBy::TimeLimit);
 }
 
-#[test]
-fn after_the_start_a_page_list_the_browser_never_answers_fails_at_its_bound_on_the_clock() {
-    let f = Fixture::new(Mode::Obey, 1);
-    let clock = FakeClock::new();
-    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
-    b.start_page().unwrap();
+/// A CPU sampler that reads more CPU time at every look while `working` is set, the same time once it is cleared (a browser
+/// that started and then does nothing).
+fn working_until_cleared() -> (CpuSampler, Arc<AtomicBool>) {
+    let working = Arc::new(AtomicBool::new(true));
+    let (w, used) = (working.clone(), std::sync::atomic::AtomicU64::new(0));
+    let sampler: CpuSampler = Arc::new(move |_| {
+        if w.load(Ordering::SeqCst) {
+            used.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Duration::from_millis(used.load(Ordering::Relaxed)))
+    });
+    (sampler, working)
+}
+
+/// Moves `clock` on by `step` and waits until the watched wait looked at the browser after that, or ended (the look count and
+/// the end are the events; no sleep), so the next look judges the new time.
+fn advance_and_look(b: &Chromium, clock: &FakeClock, step: Duration, ended: &dyn Fn() -> bool) {
+    // A look that read the clock before it moved may be counted after: the second look after the move surely read the new time.
+    let seen = b.conn.looks();
+    clock.advance(step);
+    wait_until(
+        "a look at the browser after the clock moved, or the end of the wait",
+        || b.conn.looks() >= seen + 2 || ended(),
+    );
+}
+
+/// Holds the page list, counts the pages on another thread while `drive` moves the clock (it is told whether the count has
+/// ended), then releases the answers; returns what the count ended with.
+fn page_count_held(
+    f: &Fixture,
+    b: &Chromium,
+    drive: impl FnOnce(&dyn Fn() -> bool),
+) -> Result<usize> {
     f.fake.act(UserAction::HoldPageList).unwrap();
-    // The browser stays alive and working; only the bound of a command after the start ends the wait, on its clock.
-    let counted = std::thread::scope(|s| {
+    let ended = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
         let (tx, rx) = std::sync::mpsc::channel();
-        let b = &b;
+        let ended = &ended;
         s.spawn(move || {
-            let _ = tx.send(b.page_count());
+            let r = b.page_count();
+            ended.store(true, Ordering::SeqCst);
+            let _ = tx.send(r);
         });
         wait_until("the fake to hold the answer", || {
             f.fake.calls().iter().any(|c| c == "held Target.getTargets")
         });
-        assert!(rx.try_recv().is_err(), "it waits while the clock stands");
-        clock.advance(LATER_LIST);
-        let counted = rx.recv_timeout(paddock_testkit::HANG_GUARD);
-        // Answered before any assert can fail, so a failure never leaves the scope's thread waiting (it would hang the test).
+        drive(&|| ended.load(Ordering::SeqCst));
+        // Released before any result is read, so a failure never leaves the scope's thread waiting (it would hang the test).
         f.fake.act(UserAction::ReleaseAnswers).unwrap();
-        counted
+        rx.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the page count ends")
+    })
+}
+
+/// User decision 763 (CI run 10188, Windows: `every_helper_process_starts_on_the_first_try` and `a_new_tab_loads_a_page_at_once`
+/// ended with `Timeout("a command")`): a command after the start had a fixed 5 s or 10 s deadline, so a loaded machine's
+/// slow answer failed a browser that was working. It is now waited for while the browser makes progress: a minute on the
+/// clock without the answer still waits, and the answer that comes then is taken.
+#[test]
+fn after_the_start_a_page_list_the_browser_answers_late_is_taken_while_it_works() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
+    b.start_page().unwrap();
+    let counted = page_count_held(&f, &b, |ended| {
+        advance_and_look(&b, &clock, Duration::from_secs(60), ended);
+        assert!(
+            !ended(),
+            "a working browser is waited for past the old 5 s and 10 s deadlines"
+        );
     });
-    let counted =
-        counted.expect("a command after the start ends at its bound on the browser's clock");
-    assert!(matches!(counted, Err(Error::Timeout(_))), "{counted:?}");
+    assert_eq!(counted.unwrap(), 1);
+}
+
+/// A browser that stopped working (no answer, no DevTools message, no CPU time) ends the wait after the stall window on its
+/// clock, with the command named, not after a fixed deadline and not never.
+#[test]
+fn after_the_start_a_browser_that_stopped_working_ends_the_wait_as_stalled_on_the_clock() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let mut o = opts_on(&f, &clock);
+    let (sampler, working) = working_until_cleared();
+    o.cpu_sampler = Some(sampler);
+    let b = launch_on(&f, &clock, o).unwrap();
+    b.start_page().unwrap();
+    working.store(false, Ordering::SeqCst);
+    let counted = page_count_held(&f, &b, |ended| {
+        // The first reading of the process is its baseline; then nothing moves for the stall window.
+        advance_and_look(&b, &clock, Duration::from_secs(1), ended);
+        advance_and_look(
+            &b,
+            &clock,
+            paddock_proc::STALL - Duration::from_secs(2),
+            ended,
+        );
+        assert!(!ended(), "not stalled before the window is over");
+        // The look after this step judges the stall (decided before the look is counted, so the release cannot race it).
+        advance_and_look(&b, &clock, Duration::from_secs(3), ended);
+    });
+    assert!(
+        matches!(&counted, Err(Error::Stalled { method, spinning: false, .. }) if method == "Target.getTargets"),
+        "{counted:?}"
+    );
+}
+
+/// A browser that only uses CPU (no answer, no message, no I/O) is a loop: the wait ends after the spin window.
+#[test]
+fn after_the_start_a_browser_that_only_spins_ends_the_wait_after_the_spin_window() {
+    let f = Fixture::new(Mode::Obey, 1);
+    let clock = FakeClock::new();
+    let b = launch_on(&f, &clock, opts_on(&f, &clock)).unwrap();
+    b.start_page().unwrap();
+    let counted = page_count_held(&f, &b, |ended| {
+        // Each step's look reads more CPU (the busy sampler) and nothing else moves: a spin from the first look on.
+        let step = Duration::from_secs(60);
+        let mut moved = Duration::ZERO;
+        while !ended() {
+            assert!(
+                moved <= paddock_proc::SPIN + step,
+                "no end after the spin window"
+            );
+            advance_and_look(&b, &clock, step, ended);
+            moved += step;
+        }
+    });
+    assert!(
+        matches!(&counted, Err(Error::Stalled { spinning: true, .. })),
+        "{counted:?}"
+    );
 }
 
 #[test]

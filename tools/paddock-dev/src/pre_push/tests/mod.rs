@@ -44,6 +44,7 @@ fn facts() -> Facts {
         kept_targets: None,
         pitwall_tests: vec!["scripts/ci/a.test.mjs".into()],
         dev_exe: Ok("/x/dev".into()),
+        tree_exe: None,
         target_dir: Some("/t/".into()),
         inactive: Ok(BTreeSet::new()),
         test_filters: Default::default(),

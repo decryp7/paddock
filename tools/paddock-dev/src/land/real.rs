@@ -2,12 +2,16 @@
 //! The real world of `./dev land` ([`super::Ports`]): git in the invoking checkout and in a landing worktree of its own, the Gitea API
 //! through the one landing reader, and the tool's own commands. No decision lives here; they are in the parent module.
 //!
-//! Which binary runs what (user decision 758): the push check runs with MAIN's built tool binary (`<tool cache>/bin/<hash of
-//! origin/main's tool inputs>/paddock-dev-*`), never the branch's own `./dev`; every other command runs with this tool itself (the
-//! integrator starts `./dev land` from a checkout of main). The sccache server is never stopped or restarted here (user decision 723).
+//! Which binary runs what (user decisions 758 and 766 a): what touches shared state runs with main's tool: the push check with MAIN's
+//! built tool binary (`<tool cache>/bin/<hash of origin/main's tool inputs>/paddock-dev-*`), never the branch's own `./dev`, and the
+//! worktree, dispatch, wait, fix-item and clean-up commands with this tool itself (the integrator starts `./dev land` from a checkout of
+//! main). What reads the merged tree's own registers runs with the MERGED TREE's tool, built or fetched through that tree's own `./dev`
+//! wrapper (`./dev --print-binary`): the self-check rows of the push check (`--tree-tool`: the gate register and the goldens, the check
+//! lists among them), rule 54 (its plan and its run) and `landing-held`. Each step's end event names the tools it ran with their hashes
+//! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Faults, Gates, Held, Ports, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Ports, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -41,6 +45,10 @@ pub struct Real {
     seq: u32,
     /// The log of the last child, named in its error.
     last_log: Option<PathBuf>,
+    /// The tools the steps ran since the last [`Ports::take_tools`].
+    tools_used: Vec<String>,
+    /// The merged tree's own tool: the landing worktree's head it was resolved for, its binary and its embedded hash.
+    tree: Option<(String, PathBuf, String)>,
 }
 
 /// A child's end: its exit code (`None` when it timed out) and its log.
@@ -119,6 +127,15 @@ pub fn leftover_refs(ls_remote: &str, branch: &str) -> Vec<String> {
     out
 }
 
+/// What `ci landing-held`'s exit says (0 may land, 5 refused, 6 not held; anything else, a timeout included, is not held: ER-33).
+pub fn held_of(code: Option<i32>, why: String) -> Held {
+    match code {
+        Some(0) => Held::Landable,
+        Some(5) => Held::Refused(why),
+        _ => Held::NotHeld(why),
+    }
+}
+
 /// The gates rule 54 runs with (decided before it starts): off only when it builds something and the counting run tested every app it
 /// builds, the reading `landing-held` holds a gates-off record by ([`crate::ci_runs::rule54::landing_state`], decision 382); otherwise on.
 pub fn gates_for(targets: &[String], tested: &std::collections::BTreeSet<String>) -> Gates {
@@ -152,6 +169,8 @@ impl Real {
             worktree: None,
             seq: 0,
             last_log: None,
+            tools_used: Vec::new(),
+            tree: None,
         }
     }
 
@@ -211,7 +230,59 @@ impl Real {
 
     fn own(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
         let tool = self.tool.clone();
+        self.used(format!(
+            "this run's own tool (main's) {} ({})",
+            input_hash::EMBEDDED.unwrap_or("of unknown hash"),
+            tool.display()
+        ));
         self.child(name, &tool, args, cwd, timeout)
+    }
+
+    fn used(&mut self, what: String) {
+        if !self.tools_used.contains(&what) {
+            eprintln!("land: with {what}");
+            self.tools_used.push(what);
+        }
+    }
+
+    /// The merged tree's own tool (decision 766 a): built or fetched through the landing worktree's own `./dev` wrapper
+    /// (`./dev --print-binary`, which builds the binary for that tree's tool inputs when the cache lacks it), once per head.
+    fn tree_tool(&mut self) -> Result<PathBuf, String> {
+        let wt = self.wt()?.to_path_buf();
+        let head = self.git_ok("tree-head", &wt, &["rev-parse", "HEAD"])?;
+        if let Some((h, bin, hash)) = self.tree.clone()
+            && h == head
+        {
+            self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
+            return Ok(bin);
+        }
+        let ran = self.child("tree-tool", &wt.join("dev"), &["--print-binary"], &wt, self.max)?;
+        if ran.code != Some(0) {
+            return Err(ran.why("./dev --print-binary in the landing worktree (the merged tree's tool)"));
+        }
+        let text = ran.text();
+        let bin = text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && Path::new(l).is_file())
+            .map(PathBuf::from)
+            .ok_or_else(|| ran.why("./dev --print-binary named no binary"))?;
+        let said = self.child("tree-tool-hash", &bin, &["self", "hash"], &wt, GIT_MAX)?;
+        let hash = said
+            .text()
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("embedded ").map(|h| h.trim().to_string()))
+            .ok_or_else(|| said.why("self hash of the merged tree's tool (no `embedded` line)"))?;
+        self.tree = Some((head, bin.clone(), hash.clone()));
+        self.used(format!("the merged tree's tool {hash} ({})", bin.display()));
+        Ok(bin)
+    }
+
+    /// Runs the merged tree's own tool (decision 766 a).
+    fn tree_run(&mut self, name: &str, cwd: &Path, args: &[&str], timeout: Duration) -> Result<Ran, String> {
+        let bin = self.tree_tool()?;
+        self.child(name, &bin, args, cwd, timeout)
     }
 
     fn rev(&mut self, rev: &str) -> Result<String, String> {
@@ -233,14 +304,23 @@ impl Real {
         crate::ci_runs::token().map_err(|e| e.text().to_string())
     }
 
-    /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build). `Err` names the next step.
-    fn main_tool(&self) -> Result<PathBuf, String> {
+    /// MAIN's tool binary: the cached build of `origin/main`'s tool inputs (this binary when it is that build), recorded with its hash.
+    /// `Err` names the next step.
+    fn main_tool(&mut self) -> Result<PathBuf, String> {
+        let (path, hash) = self.main_tool_at()?;
+        self.used(format!("main's tool {hash} ({})", path.display()));
+        Ok(path)
+    }
+
+    fn main_tool_at(&self) -> Result<(PathBuf, String), String> {
         let env = |k: &str| std::env::var(k).ok();
         let vars: Vec<(String, String)> = crate::process_env::vars().collect();
         let h = input_hash::compute_at(&input_hash::Real, &env, &vars, &self.root, "tools/paddock-dev", "origin/main")
             .map_err(|e| format!("the hash of origin/main's tool could not be computed: {}", e.text()))?;
         if input_hash::EMBEDDED == Some(h.hash.as_str()) {
-            return crate::tool_cache::self_exe().map_err(|e| e.to_string());
+            return crate::tool_cache::self_exe()
+                .map(|p| (p, h.hash.clone()))
+                .map_err(|e| e.to_string());
         }
         let envmap: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
         let dir = crate::tool_cache::home(&envmap)?.join("bin").join(&h.hash);
@@ -249,7 +329,7 @@ impl Real {
                 .map(|e| e.path())
                 .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("paddock-dev-")) && p.is_file())
         });
-        found.ok_or_else(|| {
+        found.map(|p| (p, h.hash.clone())).ok_or_else(|| {
             format!(
                 "main's tool {} is not built here ({} has no paddock-dev binary): run `./dev self hash` once in a checkout of origin/main, \
                  which builds it, then land again",
@@ -319,7 +399,7 @@ impl Ports for Real {
         Ok(())
     }
 
-    fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String> {
+    fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String> {
         use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
         let wt = self.wt()?.to_path_buf();
         // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
@@ -369,20 +449,28 @@ impl Ports for Real {
         );
         let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
         match merged {
-            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(head),
+            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(Merge::Made(head)),
             Merged::Refused(ran) => {
                 let conflicted = self
                     .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
                     .unwrap_or_default();
-                // The merge is undone, so the worktree is left as it was (a stop touches nothing more).
-                if let Err(e) = self.git_ok("merge-abort", &wt, &["merge", "--abort"]) {
-                    eprintln!("::warning::land: `git merge --abort` in {} failed: {e}", wt.display());
+                // The merge is undone, so the worktree is left as it was: the queue goes on past a conflict (user decision 772 b), and
+                // the next landing uses this worktree again only when it is clean.
+                let aborted = self.git_ok("merge-abort", &wt, &["merge", "--abort"]);
+                let left = left_clean(self, &wt);
+                match (conflicted.is_empty(), aborted, left) {
+                    (_, Err(e), _) => Err(format!(
+                        "git merge refused ({}) and `git merge --abort` failed: {e}; the landing worktree {} needs a look",
+                        ran.err.trim(),
+                        wt.display()
+                    )),
+                    (_, Ok(_), Err(e)) => Err(format!(
+                        "the merge was aborted but the landing worktree {} is not clean: {e}",
+                        wt.display()
+                    )),
+                    (true, Ok(_), Ok(())) => Err(format!("git merge refused: {} (log {})", ran.err.trim(), log.display())),
+                    (false, Ok(_), Ok(())) => Ok(Merge::Conflict(conflicted.lines().collect::<Vec<_>>().join(", "))),
                 }
-                Err(if conflicted.is_empty() {
-                    format!("git merge refused: {} (log {})", ran.err.trim(), log.display())
-                } else {
-                    format!("conflict in: {}", conflicted.lines().collect::<Vec<_>>().join(", "))
-                })
             }
         }
     }
@@ -396,8 +484,12 @@ impl Ports for Real {
     fn push_check(&mut self, _head: &str) -> Result<(), String> {
         let wt = self.wt()?.to_path_buf();
         let tool = self.main_tool()?;
-        eprintln!("land: the push check runs with main's tool {}", tool.display());
-        let ran = self.child("push-check", &tool, &["check", "--pre-push"], &wt, self.max)?;
+        let tree = self.tree_tool()?.display().to_string();
+        eprintln!(
+            "land: the push check runs with main's tool {}; its self-check rows with the merged tree's tool {tree}",
+            tool.display()
+        );
+        let ran = self.child("push-check", &tool, &["check", "--pre-push", "--tree-tool", &tree], &wt, self.max)?;
         if ran.code == Some(0) {
             Ok(())
         } else {
@@ -476,17 +568,50 @@ impl Ports for Real {
         }
     }
 
-    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String> {
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<Due>, String> {
         let token = self.client_token()?;
         let mut http = CurlHttp;
         let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
         // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
         let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
         match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
-            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(_, newest_red)| newest_red)),
+            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(full, newest_red)| Due {
+                run: newest_red,
+                head: full.head.clone(),
+            })),
             dispatch_guards::Finding::NotMeasured(why) => Err(why),
             _ => Ok(None),
         }
+    }
+
+    fn quiet_window(&mut self) -> Result<Option<String>, String> {
+        let root = self.root.clone();
+        let ran = self.git("quiet-window", &root, &["config", "--get", super::QUIET_WINDOW_KEY], GIT_MAX)?;
+        let text = match ran.code {
+            Some(0) => ran.text().trim().to_string(),
+            // Exit 1: the key is not set.
+            Some(1) => super::DEFAULT_QUIET_WINDOW_UTC.to_string(),
+            _ => return Err(ran.why(&format!("git config --get {}", super::QUIET_WINDOW_KEY))),
+        };
+        let window = super::parse_window(&text)?;
+        let now = crate::ci_runs::rule54::window::now_utc();
+        let said = super::window_refusal(window, now);
+        eprintln!(
+            "land: quiet window {text} UTC, now minute {now} of the UTC day: {}",
+            if said.is_some() { "inside" } else { "outside" }
+        );
+        Ok(said)
+    }
+
+    fn only_main_merges(&mut self, from: &str, to: &str) -> Result<bool, String> {
+        let git = crate::git::Git::new(&self.root);
+        let chain = crate::ci_runs::rule54::member::chain(&git, to, &["refs/remotes/origin/main".to_string()])?;
+        eprintln!(
+            "land: {} and the commits it differs from only by merges of main: {}",
+            &to[..9.min(to.len())],
+            chain.iter().map(|c| &c[..9.min(c.len())]).collect::<Vec<_>>().join(" ")
+        );
+        Ok(chain.iter().any(|c| c == from))
     }
 
     fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
@@ -573,7 +698,7 @@ impl Ports for Real {
     fn rule54_gates(&mut self, branch: &str, _head: &str, run: u64) -> Result<Gates, String> {
         let wt = self.wt()?.to_path_buf();
         let train = format!("origin/{branch}");
-        let ran = self.own(
+        let ran = self.tree_run(
             "rule54-plan",
             &wt,
             &["ci", "rule54", "--train", &train, "--dry-run", "--json"],
@@ -614,7 +739,7 @@ impl Ports for Real {
             Gates::On => "--gates",
             Gates::Off => "--no-gates",
         };
-        let ran = match self.own(
+        let ran = match self.tree_run(
             "rule54",
             &wt,
             &["ci", "rule54", "--train", &train, "--max", &max, flag],
@@ -646,12 +771,16 @@ impl Ports for Real {
     }
 
     fn landing_held(&mut self, head: &str) -> Held {
-        let root = self.worktree.clone().unwrap_or_else(|| self.root.clone());
-        match crate::pre_push::landing_held::landing_of(&self.server, &self.repo, "ci.yml", head, &root) {
-            crate::pre_push::train_split::Landing::Landable => Held::Landable,
-            crate::pre_push::train_split::Landing::Refused(w) => Held::Refused(w),
-            crate::pre_push::train_split::Landing::NotHeld(w) => Held::NotHeld(w),
-        }
+        // The merged tree's own tool (decision 766 a): it reads the tree's rule 54 register and records with the keys the tree uses.
+        let wt = match self.wt() {
+            Ok(w) => w.to_path_buf(),
+            Err(e) => return Held::NotHeld(e),
+        };
+        let ran = match self.tree_run("landing-held", &wt, &["ci", "landing-held", "--sha", head], GIT_MAX) {
+            Ok(r) => r,
+            Err(e) => return Held::NotHeld(e),
+        };
+        held_of(ran.code, ran.why("ci landing-held"))
     }
 
     fn push_main(&mut self, head: &str, _old_main: &str) -> Result<(), String> {
@@ -740,6 +869,27 @@ impl Ports for Real {
         let out = self.git_ok("ls-remote-heads", &root, &["ls-remote", "--heads", "origin"])?;
         Ok(leftover_refs(&out, branch))
     }
+
+    fn take_tools(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.tools_used)
+    }
+}
+
+/// Whether the worktree at `wt` has no merge in progress and no uncommitted change to a tracked file.
+fn left_clean(r: &mut Real, wt: &Path) -> Result<(), String> {
+    let ran = r.git("merge-head", wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"], GIT_MAX)?;
+    if ran.code == Some(0) {
+        return Err("a merge is still in progress (MERGE_HEAD is there)".into());
+    }
+    let status = r.git_ok("status-after-abort", wt, &["status", "--porcelain", "--untracked-files=no"])?;
+    if status.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "uncommitted changes: {}",
+            status.lines().take(5).collect::<Vec<_>>().join("; ")
+        ))
+    }
 }
 
 /// The run folders kept under `<state>/land/` (docs/kept-folders.toml, entry pre-push-state): older ones are pruned at each start.
@@ -826,7 +976,9 @@ mod tests {
         git_in(dir, &["checkout", "-q", "--detach", "fix/x"]);
         let branch_tip = git_in(dir, &["rev-parse", "HEAD"]);
         let mut p = ports_at(dir, logs.path());
-        let head = p.merge_main("fix/x", &main).unwrap();
+        let Merge::Made(head) = p.merge_main("fix/x", &main).unwrap() else {
+            panic!("no merge commit")
+        };
         assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
         assert_eq!(
             git_in(dir, &["rev-parse", &format!("{head}^1")]),
@@ -840,8 +992,16 @@ mod tests {
         // The conflict: fix/y changed a.txt the other way.
         git_in(dir, &["checkout", "-q", "--detach", "fix/y"]);
         let before = git_in(dir, &["rev-parse", "HEAD"]);
-        let err = p.merge_main("fix/y", &main).unwrap_err();
-        assert!(err.contains("conflict in: a.txt"), "{err}");
+        let got = p.merge_main("fix/y", &main).unwrap();
+        assert_eq!(got, Merge::Conflict("a.txt".into()));
+        assert!(
+            crate::git_env::git()
+                .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+                .current_dir(dir)
+                .output()
+                .is_ok_and(|o| !o.status.success()),
+            "no merge in progress"
+        );
         assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), before, "nothing was committed");
         assert_eq!(
             git_in(dir, &["status", "--porcelain", "--untracked-files=no"]),
@@ -872,6 +1032,15 @@ a7\trefs/heads/main
             ],
             "neither the other branch ci/one-command-land-2 nor its throwaway is listed: {got:?}"
         );
+    }
+
+    #[test]
+    fn landing_held_is_read_from_its_exit_and_anything_but_0_or_5_is_not_held() {
+        assert_eq!(held_of(Some(0), "w".into()), Held::Landable);
+        assert_eq!(held_of(Some(5), "w".into()), Held::Refused("w".into()));
+        for code in [Some(6), Some(1), Some(2), None] {
+            assert_eq!(held_of(code, "w".into()), Held::NotHeld("w".into()), "{code:?}");
+        }
     }
 
     #[test]

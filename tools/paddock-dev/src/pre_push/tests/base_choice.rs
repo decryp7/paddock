@@ -257,6 +257,7 @@ fn graph_a_push_already_on_the_remote_without_evidence_runs_the_checks_instead_o
         no_reuse: false,
         overlap_since: None,
         slow_held_by: None,
+        tree_tool: None,
         set: Default::default(),
         cancel_ci_run: None,
         priority: Default::default(),

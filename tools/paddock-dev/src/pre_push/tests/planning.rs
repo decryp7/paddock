@@ -910,3 +910,42 @@ fn a_unreadable_conformance_line_makes_the_check_broken_not_passed() {
     let rows = run_all(&planned, &Fake::default());
     assert_eq!(render("h", &rows).exit, Exit::CheckBroken);
 }
+
+/// Decision 766 a: `./dev land` checks a merged tree whose registers may be newer than main's tool (land-20261218135240-79296 stopped on
+/// an unknown key of `docs/ci-rule54.toml`, one the branch added and main's tool did not know). The rows that read the
+/// tree's own registers (`gates-register`, `goldens`) run with the tree's own tool when one is named; every other row stays with this
+/// program.
+#[test]
+fn the_self_check_rows_run_with_the_trees_own_tool_when_one_is_named() {
+    let f = Facts {
+        tree_exe: Some("/tree/paddock-dev".into()),
+        goldens: Ok(vec!["check-lists".into()]),
+        ..facts()
+    };
+    let unrelated = json!({"conformance": false, "apps": [], "packages": {}});
+    let planned = plan_gates(&unrelated, &change(&["tools/paddock-dev/src/lib.rs"]), &f);
+    let program = |id: &str| {
+        run_gates(&planned)
+            .into_iter()
+            .find(|g| g.id == id)
+            .unwrap_or_else(|| panic!("{id} not planned: {planned:?}"))
+            .program
+            .clone()
+    };
+    assert_eq!(program("gates-register"), "/tree/paddock-dev");
+    assert_eq!(program("goldens"), "/tree/paddock-dev");
+    assert_eq!(program("registrations"), "/x/dev", "a row of shared state stays with this program");
+    assert_eq!(program("conformance"), "/x/dev");
+    // Control: with no tree tool named, every dev row is this program.
+    let plain = plan_gates(
+        &unrelated,
+        &change(&["tools/paddock-dev/src/lib.rs"]),
+        &Facts { tree_exe: None, ..f },
+    );
+    assert!(
+        run_gates(&plain)
+            .iter()
+            .filter(|g| g.id == "gates-register")
+            .all(|g| g.program == "/x/dev")
+    );
+}

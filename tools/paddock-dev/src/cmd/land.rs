@@ -7,13 +7,17 @@ use paddock_cli::{CliError, Exit, Report};
 pub const ORDER: u32 = 245;
 
 /// Land green branches on main, one by one in the order given, each merging the newest main (user decision 758): fetch; merge main
-/// into a branch that lacks it (merge check, push check with main's tool binary, a fast-forward push of the branch); reuse the green
+/// into a branch that lacks it (merge check, push check with main's tool binary and its self-check rows with the merged tree's own tool,
+/// a fast-forward push of the branch); rule 54 and landing-held with the merged tree's own tool (decision 766 a); reuse the green
 /// landing verdict of the exact head or dispatch ONE full ci.yml run and wait on it (an infrastructure fault is rerun once, any other
 /// red stops); rule 54 once with the gates landing-held will hold; landing-held; a fast-forward push of main confirmed with ls-remote;
 /// the counting run's fix items; the landed worktrees dropped; the remote refs left listed for your delete script. It never forces,
-/// never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more. Every step writes start
-/// and end events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all
-/// landed (or planned), 5 red or refused, 6 not measured. Needs GITEA_TOKEN (write scope) in the environment.
+/// never deletes a ref and stops at the first red, refusal or step it cannot measure, touching nothing more; a branch that conflicts
+/// with main is skipped (the landing worktree left clean) and the queue goes on (decision 772 b). Every step writes start and end
+/// events (UTC, one id) to `<git common dir>/paddock-pre-push/land/<run id>/events.clef` beside each step's log. Exit 0 all landed (or
+/// planned), 4 some skipped or held by the quiet window and nothing red, 5 red or refused, 6 not measured. No branch starts inside the
+/// quiet window (`git config paddock.landQuietWindow`, HH:MM-HH:MM in UTC, default 20:15-22:30): the queue stops between branches.
+/// Needs GITEA_TOKEN (write scope) in the environment.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The branches on origin, landed in this order.
@@ -112,6 +116,7 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
     let mut text = Vec::new();
     let mut exit = Exit::Ok;
     let mut data = Vec::new();
+    let mut skipped = Vec::new();
     for e in ended {
         match e {
             Ended::Landed {
@@ -146,9 +151,17 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
                 ));
                 exit = match kind {
                     StopKind::NotMeasured => Exit::NotMeasured,
-                    StopKind::Red | StopKind::Refused => Exit::Findings,
+                    // The quiet window: nothing went wrong, the rest waits for a time it may run.
+                    StopKind::Held => Exit::Refused,
+                    // A skip is its own `Ended`; a stop never carries the kind (kept for completeness).
+                    StopKind::Red | StopKind::Refused | StopKind::Skipped => Exit::Findings,
                 };
                 data.push(serde_json::json!({"branch": branch, "stopped": step.name(), "kind": kind.word(), "why": why, "next": next}));
+            }
+            Ended::Skipped { branch, step, why, next } => {
+                text.push(format!("::warning::{branch}: skipped at {step}: {why}"));
+                skipped.push(format!("  {branch}: {next}"));
+                data.push(serde_json::json!({"branch": branch, "skipped": step.name(), "why": why, "next": next}));
             }
             Ended::AlreadyLanded { branch, sha } => {
                 text.push(format!("{branch}: already in main at {sha}: nothing to land"));
@@ -159,6 +172,14 @@ fn report(ended: &[Ended], asked: &[String], id: &str, folder: &std::path::Path)
                 text.extend(lines.iter().map(|l| format!("  {l}")));
                 data.push(serde_json::json!({"branch": branch, "plan": lines}));
             }
+        }
+    }
+    if !skipped.is_empty() {
+        text.push(format!("skipped ({}), each with its next step:", skipped.len()));
+        text.extend(skipped.iter().cloned());
+        // A red or a not-measured stop says more; "some skipped" is its own code only when nothing else went wrong.
+        if exit == Exit::Ok {
+            exit = Exit::Refused;
         }
     }
     let not_started: Vec<&String> = asked.iter().skip(ended.len()).collect();
@@ -208,5 +229,33 @@ mod tests {
             assert_eq!(r.exit.code(), code);
             assert!(r.text.contains("not started: b") && r.text.contains("Next step: n"), "{}", r.text);
         }
+    }
+
+    #[test]
+    fn some_skipped_is_exit_4_listed_at_the_end_with_its_next_step_and_a_red_still_wins() {
+        let skipped = Ended::Skipped {
+            branch: "a".into(),
+            step: land::Step::MergeMain,
+            why: "conflict".into(),
+            next: "merge origin/main in its own worktree".into(),
+        };
+        let landed = Ended::AlreadyLanded {
+            branch: "b".into(),
+            sha: "x".into(),
+        };
+        let asked = ["a".to_string(), "b".to_string()];
+        let dir = tempfile::tempdir().unwrap();
+        let r = report(&[skipped.clone(), landed], &asked, "id", dir.path());
+        assert_eq!(r.exit.code(), 4);
+        let tail = r.text.lines().rev().nth(1).unwrap_or_default().to_string();
+        assert!(tail.contains("a: merge origin/main in its own worktree"), "{}", r.text);
+        let red = Ended::Stopped {
+            branch: "b".into(),
+            step: land::Step::Verdict,
+            kind: StopKind::Red,
+            why: "w".into(),
+            next: "n".into(),
+        };
+        assert_eq!(report(&[skipped, red], &asked, "id", dir.path()).exit.code(), 5);
     }
 }

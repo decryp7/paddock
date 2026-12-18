@@ -214,11 +214,9 @@ impl Fixture {
         }
     }
 
-    /// Waits until the `worktree add` of [`Fixture::fake_held_add`] is inside its git call, at most [`paddock_testkit::HANG_GUARD`].
+    /// Waits until the `worktree add` of [`Fixture::fake_held_add`] is inside its git call, bounded by the shared hang guard.
     pub fn wait_inside_add(&self, held: &HeldAdd) {
-        held.reached
-            .recv_timeout(paddock_testkit::HANG_GUARD)
-            .expect("the add never reached its git call");
+        paddock_testkit::wait::recv("the add reaching its git call", &held.reached);
         assert!(
             self.owners()["pending"].as_object().is_some_and(|m| !m.is_empty()),
             "the add reached git without a reservation"

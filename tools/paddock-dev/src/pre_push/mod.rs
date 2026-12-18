@@ -143,6 +143,10 @@ pub struct PrePushArgs {
     /// reads that record itself and leaves out exactly the rows it says passed; with no such record every row runs.
     #[arg(long)]
     pub slow_held_by: Option<String>,
+    /// The checked tree's own tool binary (decision 766 a; `./dev land` passes the merged tree's): the self-check rows, which read the
+    /// tree's own registers (`gates-register`, `goldens`), run with it; every row that touches shared state stays with this program.
+    #[arg(long, value_name = "PATH")]
+    pub tree_tool: Option<PathBuf>,
 }
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -592,6 +596,12 @@ fn command_in(
         node_env_problem(cfg!(windows) && work != root, &|p| std::fs::read_to_string(work.join(p)).ok())
     };
     facts.member_gate = args.member_gate;
+    facts.tree_exe = args.tree_tool.as_ref().map(|p| p.display().to_string());
+    if let Some(t) = &facts.tree_exe {
+        notes.push(format!(
+            "the self-check rows (gates-register, goldens) run with the tree's own tool {t} (decision 766 a)"
+        ));
+    }
     facts.priority = if real.priority {
         crate::priority::Priority::Train
     } else {
@@ -2120,6 +2130,7 @@ fn read_facts(root: &Path, plan: &Value, env: &HashMap<String, String>, ex: &dyn
         kept_targets: None,
         pitwall_tests: tests,
         dev_exe: ex.dev_program(),
+        tree_exe: None,
         target_dir: env.get("CARGO_TARGET_DIR").cloned(),
         inactive: Ok(Default::default()),
         test_filters: Default::default(),

@@ -4,6 +4,9 @@
 //! has dropped since.
 
 use crate::{Error, Result};
+use paddock_jobs::time::{Clock, SystemClock};
+use paddock_proc::Progress;
+use paddock_proc::hang::{HangWatch, Verdict};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::TcpStream;
@@ -47,6 +50,12 @@ struct Events {
 }
 
 struct Inner {
+    /// Every message the browser sent so far (answers and events, kept or not): the DevTools side of its progress.
+    received: AtomicU64,
+    /// How many times a watched wait looked at the browser's progress ([`Connection::call_watched`]; tests wait on it).
+    looks: AtomicU64,
+    /// What [`Connection::call_watched`] judges the browser by; [`Watch::default`] until the launcher sets it.
+    watch: Mutex<Watch>,
     pending: Mutex<HashMap<u64, Sender<std::result::Result<Value, String>>>>,
     events: Mutex<Events>,
     cv: Condvar,
@@ -65,6 +74,51 @@ const GONE_EVENTS: &[&str] = &[
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// What a command's answer is waited for with ([`Connection::call_watched`], user decision 763, on the shared hang machinery of
+/// decision 699): the browser's progress, the clock it is judged on, and the two limits of [`paddock_proc::hang`]. A command
+/// ends only when the browser made no progress (no answer, no DevTools message, no CPU time and no I/O of its process tree)
+/// for `stall`, or spun (CPU with no message and no I/O) for `spin`; a slow browser that works is never ended for being slow.
+#[derive(Clone)]
+pub struct Watch {
+    /// The browser's process tree, read at most once per sampling interval; `None`: not measured this time (never idle).
+    pub progress: Arc<dyn Fn() -> Option<Progress> + Send + Sync>,
+    /// The clock the stall is judged on (a fake clock in tests).
+    pub clock: Arc<dyn Clock>,
+    /// No progress for this long is a browser that stopped working ([`paddock_proc::STALL`]).
+    pub stall: Duration,
+    /// CPU alone for this long is a browser that spins ([`paddock_proc::SPIN`]).
+    pub spin: Duration,
+}
+
+impl Default for Watch {
+    /// A browser whose process this connection does not know (attached, not launched): only its DevTools messages show
+    /// progress, so a silent one is judged stalled after [`paddock_proc::STALL`] on the real clock.
+    fn default() -> Watch {
+        Watch {
+            progress: Arc::new(|| Some(Progress::default())),
+            clock: Arc::new(SystemClock),
+            stall: paddock_proc::STALL,
+            spin: paddock_proc::SPIN,
+        }
+    }
+}
+
+impl std::fmt::Debug for Watch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Watch")
+            .field("stall", &self.stall)
+            .field("spin", &self.spin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The longest real wait for an answer between two looks at the browser's progress (the answer itself ends it at once).
+const WATCH_SLICE: Duration = Duration::from_millis(100);
+
+/// A watched wait writes an info line when it has waited this long, and again each time the wait doubles: what it waits
+/// for, how long, and what moved meanwhile.
+const NOTE_AFTER: Duration = Duration::from_secs(5);
 
 /// One WebSocket connection to the browser endpoint. Dropping it ends the I/O thread.
 pub struct Connection {
@@ -90,6 +144,9 @@ impl Connection {
         let (ws, _) = tungstenite::client::client_with_config(req, stream, Some(cfg))
             .map_err(|e| Error::Connection(e.to_string()))?;
         let inner = Arc::new(Inner {
+            received: AtomicU64::new(0),
+            looks: AtomicU64::new(0),
+            watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
             cv: Condvar::new(),
@@ -161,6 +218,122 @@ impl Connection {
         self.send(session, method, params)?
             .wait(timeout)
             .unwrap_or(Err(Error::Timeout("a command")))
+    }
+
+    /// Sets what [`Connection::call_watched`] judges the browser by (the launcher: its process tree and its clock).
+    pub fn set_watch(&self, watch: Watch) {
+        *lock(&self.inner.watch) = watch;
+    }
+
+    /// How many looks at the browser's progress the watched waits made so far (tests wait for one after moving the clock).
+    #[doc(hidden)]
+    pub fn looks(&self) -> u64 {
+        self.inner.looks.load(Ordering::Acquire)
+    }
+
+    /// Sends a command and waits for its reply for as long as the browser makes progress (user decision 763): no fixed
+    /// deadline. It ends with the reply, with [`Error::Closed`] once the connection ended, or with [`Error::Stalled`] when the
+    /// browser made no progress for the [`Watch`]'s stall window (or spun for its spin window). Every wait is logged at its
+    /// start and end with the command's id, and once it is long, with what moved meanwhile.
+    pub fn call_watched(
+        &self,
+        session: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let watch = lock(&self.inner.watch).clone();
+        let pending = self.send(session, method, params)?;
+        let id = pending.id;
+        let began = watch.clock.monotonic();
+        let first_received = self.inner.received.load(Ordering::Acquire);
+        log::debug!(
+            "cdp.wait start id={id} method={method} stall_s={} spin_s={}",
+            watch.stall.as_secs(),
+            watch.spin.as_secs()
+        );
+        let mut hang = HangWatch::new(watch.stall, 0).spinning(watch.spin);
+        let mut not_measured = 0u64;
+        let mut note_at = NOTE_AFTER;
+        let mut last_progress: Option<Progress> = None;
+        let end = |outcome: &str, waited: Duration, received: u64| {
+            log::debug!(
+                "cdp.wait end id={id} method={method} outcome={outcome} waited_ms={} messages={}",
+                waited.as_millis(),
+                received.saturating_sub(first_received)
+            );
+        };
+        loop {
+            if let Some(reply) = pending.wait(WATCH_SLICE) {
+                let outcome = match &reply {
+                    Ok(_) => "answered",
+                    Err(Error::Closed) => "closed",
+                    Err(_) => "refused",
+                };
+                let waited = watch.clock.monotonic().saturating_sub(began);
+                end(outcome, waited, self.inner.received.load(Ordering::Acquire));
+                if waited >= NOTE_AFTER {
+                    log::info!(
+                        "The browser answered {method} (id {id}) after {:.1} s; it was working meanwhile",
+                        waited.as_secs_f64()
+                    );
+                }
+                return reply;
+            }
+            let waited = watch.clock.monotonic().saturating_sub(began);
+            let now_us = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+            let received = self.inner.received.load(Ordering::Acquire);
+            let verdict = hang.observe(now_us, received, || {
+                let p = (watch.progress)();
+                if p.is_some() {
+                    last_progress = p;
+                }
+                p
+            });
+            self.inner.looks.fetch_add(1, Ordering::AcqRel);
+            match verdict {
+                Verdict::Alive => {}
+                Verdict::NotMeasured => {
+                    not_measured += 1;
+                    if not_measured == 1 {
+                        log::info!(
+                            "The browser's progress could not be read while waiting for {method} (id {id}); not measured is never idle, the wait goes on"
+                        );
+                    }
+                }
+                Verdict::Hung(quiet) | Verdict::Spinning(quiet) => {
+                    let spinning = matches!(verdict, Verdict::Spinning(_));
+                    end(
+                        if spinning { "spinning" } else { "stalled" },
+                        waited,
+                        received,
+                    );
+                    log::warn!(
+                        "The browser {} for {:.1} s while {method} (id {id}) was owed: waited {:.1} s, {} DevTools messages meanwhile, last reading {last_progress:?}",
+                        if spinning {
+                            "used CPU but sent nothing and did no I/O"
+                        } else {
+                            "made no progress"
+                        },
+                        quiet.as_secs_f64(),
+                        waited.as_secs_f64(),
+                        received.saturating_sub(first_received)
+                    );
+                    return Err(Error::Stalled {
+                        method: method.to_string(),
+                        quiet,
+                        spinning,
+                    });
+                }
+            }
+            if waited >= note_at {
+                note_at = note_at.saturating_mul(2);
+                log::info!(
+                    "Still waiting for {method} (id {id}) after {:.1} s: the browser is working ({} DevTools messages meanwhile, last reading {last_progress:?}, not measured {not_measured} times)",
+                    waited.as_secs_f64(),
+                    received.saturating_sub(first_received)
+                );
+            }
+        }
     }
 
     /// Sends a command; its reply is waited for with [`Pending::wait`], for as long as the caller judges right.
@@ -300,7 +473,10 @@ type Ws = tungstenite::WebSocket<TcpStream>;
 fn read_loop(mut ws: Ws, inner: Arc<Inner>, socket: TcpStream) {
     let ended = loop {
         match ws.read() {
-            Ok(Message::Text(t)) => dispatch(&inner, t.as_str()),
+            Ok(Message::Text(t)) => {
+                inner.received.fetch_add(1, Ordering::AcqRel);
+                dispatch(&inner, t.as_str())
+            }
             Ok(Message::Close(_)) => break "the browser closed it".to_string(),
             Ok(_) => {}
             Err(e) => break format!("a read failed: {e}"),
@@ -487,6 +663,9 @@ mod tests {
 
     fn inner() -> Inner {
         Inner {
+            received: AtomicU64::new(0),
+            looks: AtomicU64::new(0),
+            watch: Mutex::new(Watch::default()),
             pending: Mutex::new(HashMap::new()),
             events: Mutex::new(Events::default()),
             cv: Condvar::new(),

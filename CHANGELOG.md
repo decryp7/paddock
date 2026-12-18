@@ -4,6 +4,15 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)
+- A command after the start (a page's commands, `Target.getTargets`, `Target.getTargetInfo`, a script, a snapshot) is no longer ended by a
+  fixed 10 s (`page.rs` CALL) or 5/10 s (`LATER_LIST`, `LATER_CALL`) deadline: `Connection::call_watched` waits while the browser makes
+  progress (an answer, any DevTools message, CPU time or I/O of its process tree) and ends with the new `Error::Stalled` after
+  `paddock_proc::STALL` without progress, or `SPIN` of CPU alone, on the browser's clock (`paddock_proc::hang`, decision 699). Waits a
+  caller bounds itself (navigation, readiness looks) keep their bound. Breaking (before v1): `LATER_LIST` and `LATER_CALL` are gone; match
+  `Error::Stalled`. Each wait logs its start and end (command id, method, outcome, time, messages), a note while it is long, and what
+  moved before a stall.
+
 ### One command lands a green branch, and a queue of them (user decisions 758 and 759)
 - `./dev land <branch>... [--max <dur>] [--dry-run]` does what integrators did by hand, as one function over ports (`tools/paddock-dev/src/land`):
   fetch; merge main into a branch that lacks it in a landing worktree of its own, the merge check, the push check with MAIN's tool binary, a
@@ -12,6 +21,12 @@ Conventional Commits; one semver tag for the whole repo.
   a fast-forward push of main confirmed with `ls-remote`; the counting run's fix items; the landed worktrees dropped; the leftover remote refs
   listed, never deleted. Several branches land in order, each merging the newest main; the first that does not land stops the queue. Every step
   writes start and end CLEF events (one id, UTC) beside its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- `./dev land` follow-up (decisions 766 a and 772 b): the steps that read the merged tree's own registers (the push check's `gates-register`
+  and `goldens` rows, through the new `check --pre-push --tree-tool <bin>`; rule 54's plan and run; `landing-held`) run with the merged
+  tree's own tool (its `./dev --print-binary`), the rest with main's, and each step's end event names its tools and hashes; a conflict with
+  main skips only that branch (exit 4) and the queue goes on; no branch starts inside the quiet window (`git config paddock.landQuietWindow`,
+  UTC, default `20:15-22:30`); no failed-only round when only a merge of main changed the head; `ci rule54 --train origin/<b>` fetches the
+  branch before reading its tip.
 - After a red full run on any branch, the next full dispatch waits for a green failed-only round (the failed-first guard, no longer trains only);
   `./dev land` runs that round itself before the full run, and `./dev ci dispatch --trial` makes the next trial after a red trial its
   failed-only round. `ci fix-items --run <id>` judges a landing on its counting run alone.
