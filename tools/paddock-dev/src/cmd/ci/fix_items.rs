@@ -23,8 +23,9 @@ pub(crate) struct Args {
     /// File the red jobs of the newest finished scheduled nightly on main instead (user decision 359): one fix item per red job.
     #[arg(long)]
     nightly: bool,
-    /// With `--nightly`: this nightly run instead of the newest.
-    #[arg(long, requires = "nightly")]
+    /// With `--nightly`: this nightly run instead of the newest. With `--sha`: the counting run of the landing, which alone decides (a newer
+    /// run of the same commit, such as the push to main, never stands in its way; user decision 758).
+    #[arg(long)]
     run: Option<u64>,
     /// The checkout whose docs/lessons.md is written (default: the current folder).
     #[arg(long)]
@@ -65,7 +66,10 @@ fn execute(a: &Args) -> Result<Report, CliError> {
         Ok(token) => {
             let mut http = CurlHttp;
             let mut client = Client::new(&mut http, &a.server, &a.repo, &token);
-            verdict::verdict_landing_at(&mut client, workflow, sha, &root)
+            match a.run {
+                Some(run) => verdict::verdict_landing_of_run(&mut client, workflow, sha, run, &root),
+                None => verdict::verdict_landing_at(&mut client, workflow, sha, &root),
+            }
         }
     };
     record_landing(&root, workflow, sha, v)

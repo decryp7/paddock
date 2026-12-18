@@ -983,7 +983,7 @@ fn the_thread_scheduler_runs_its_job() {
     use crate::registry::ThreadScheduler;
     let (tx, rx) = std::sync::mpsc::channel();
     ThreadScheduler.after(Duration::ZERO, Box::new(move || tx.send(7).unwrap()));
-    assert_eq!(rx.recv_timeout(Duration::from_secs(30)), Ok(7));
+    assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(7));
 }
 
 #[test]

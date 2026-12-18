@@ -281,6 +281,7 @@ fn a_rerun_is_refused_in_the_window_and_posts_nothing() {
         expected: 24 * 60, // a day-long run always meets the window: the refusal does not depend on the clock
         now: || 12 * 60,
         started: std::time::Instant::now(),
+        record: None,
     };
     let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("quiet window"), "{e}");
@@ -303,6 +304,7 @@ fn a_rerun_asks_the_injected_clock_not_the_real_one() {
         expected: 1,
         now: || 21 * 60 + 8,
         started: std::time::Instant::now(),
+        record: None,
     };
     let e = ports.rerun_failed(77, 1, None).unwrap_err();
     assert!(e.contains("not rerun") && e.contains("21:08 UTC"), "{e}");
@@ -756,6 +758,7 @@ fn an_earlier_tips_pass_is_kept_for_an_app_the_change_since_does_not_reach_and_f
         earlier: vec![early.clone()],
         tested: BTreeSet::new(),
         between,
+        ..no_history()
     };
     let none_reached: &'static dyn Fn(&str, &str) -> Result<serde_json::Value, String> =
         &|_, _| Ok(json!({"all": false, "crates": false, "apps": ["pitcrew"]}));

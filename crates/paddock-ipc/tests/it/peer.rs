@@ -3,7 +3,7 @@
 //! one frame over the limit fails one call, not the link.
 
 use crate::common;
-use common::{GUARD, T, pair, pair_with, raw};
+use common::{HANG_GUARD, T, pair, pair_with, raw};
 use paddock_ipc::endpoint::Stream;
 use paddock_ipc::frame::{self, Frame, FrameLimit, HARD_MAX_FRAME, MIN_FRAME};
 use paddock_ipc::peer::{CANCEL_GRACE, DEFAULT_CREDIT};
@@ -181,7 +181,7 @@ fn a_slow_consumer_holds_the_producer_back() {
         );
     }
     // It announced item 8 and waits for its credit: it cannot have got further.
-    while rx.recv_timeout(GUARD).unwrap() != 8 {}
+    while rx.recv_timeout(HANG_GUARD).unwrap() != 8 {}
     assert!(rx.try_recv().is_err());
     write_frame_raw(&mut io, &Frame::Credit { id: 1, n: 1 });
     assert_eq!(
@@ -191,7 +191,7 @@ fn a_slow_consumer_holds_the_producer_back() {
             body: 8u32.to_le_bytes().to_vec()
         }
     );
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), 9);
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), 9);
 }
 
 #[test]
@@ -211,13 +211,13 @@ fn dropping_a_stream_cancels_the_call() {
     let mut s = a.stream(Vec::new(), 2).unwrap();
     assert!(matches!(s.next(T).unwrap(), StreamEvent::Item(_)));
     drop(s);
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), codes::CANCELLED);
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), codes::CANCELLED);
     // An explicit cancel that the callee honours ends the stream.
     let mut s = a.stream(Vec::new(), 2).unwrap();
     assert!(s.cancel_and_wait().is_ok());
     assert!(s.is_done());
     s.cancel();
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), codes::CANCELLED);
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), codes::CANCELLED);
 }
 
 #[test]
@@ -261,12 +261,12 @@ fn a_callee_that_ignores_the_deadline_and_the_cancel_is_a_timeout() {
             .unwrap_err(),
         IpcError::Timeout
     );
-    cancels.recv_timeout(GUARD).unwrap();
+    cancels.recv_timeout(HANG_GUARD).unwrap();
     // An idle stream says so.
     let mut s = a.stream(b"polite".to_vec(), 1).unwrap();
     assert_eq!(s.next(Some(Duration::ZERO)).unwrap(), StreamEvent::Idle);
     drop(s);
-    cancels.recv_timeout(GUARD).unwrap();
+    cancels.recv_timeout(HANG_GUARD).unwrap();
     assert_eq!(CANCEL_GRACE, Duration::from_secs(2));
 }
 
@@ -281,7 +281,7 @@ fn a_late_answer_within_the_grace_still_counts() {
         },
     );
     let mut patient = PeerOptions::new("caller");
-    patient.cancel_grace = GUARD;
+    patient.cancel_grace = HANG_GUARD;
     let (a, _b) = pair_with(
         Arc::new(NoCalls),
         patient,
@@ -293,7 +293,7 @@ fn a_late_answer_within_the_grace_still_counts() {
         a.call(Vec::new(), Some(Duration::from_millis(1))).unwrap(),
         b"late"
     );
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
 }
 
 #[test]
@@ -338,7 +338,7 @@ fn too_many_concurrent_calls_are_refused_as_busy() {
     );
     let a2 = a.clone();
     let first = std::thread::spawn(move || a2.call(Vec::new(), T));
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     assert!(matches!(a.call(Vec::new(), T), Err(IpcError::Remote(e)) if e.code == codes::BUSY));
     gate.open();
     assert!(first.join().unwrap().is_ok());
@@ -357,10 +357,10 @@ fn closing_fails_pending_calls_on_both_sides() {
     let (a, b) = pair(Arc::new(NoCalls), slow);
     let a2 = a.clone();
     let pending = std::thread::spawn(move || a2.call(Vec::new(), T));
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     b.close();
     assert!(matches!(pending.join().unwrap(), Err(IpcError::Closed(_))));
-    assert!(a.wait_closed(Some(GUARD)));
+    assert!(a.wait_closed(Some(HANG_GUARD)));
     assert!(a.wait_closed(None));
     assert!(a.is_closed() && b.is_closed());
     assert!(matches!(a.closed(), Some(IpcError::Closed(_))));
@@ -394,11 +394,11 @@ fn pushes_arrive_in_order_and_a_slow_listener_drops_instead_of_blocking() {
         a.push(vec![i]).unwrap();
     }
     for i in 0..3u8 {
-        assert_eq!(rx.recv_timeout(GUARD).unwrap(), vec![i]);
+        assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), vec![i]);
     }
     a.push_value(&"typed").unwrap();
     assert_eq!(
-        paddock_ipc::wire::decode::<String>(&rx.recv_timeout(GUARD).unwrap()).unwrap(),
+        paddock_ipc::wire::decode::<String>(&rx.recv_timeout(HANG_GUARD).unwrap()).unwrap(),
         "typed"
     );
     // A held listener: its queue (64) fills and later pushes are dropped and counted; the connection keeps working.
@@ -411,7 +411,7 @@ fn pushes_arrive_in_order_and_a_slow_listener_drops_instead_of_blocking() {
     let dropped = b.dropped_pushes();
     assert!((36..=37).contains(&dropped), "{dropped}");
     gate.open();
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), b"hold");
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), b"hold");
     // A side without a push callback ignores pushes.
     b.push(b"ignored".to_vec()).unwrap();
     assert_eq!(b.call(b"still".to_vec(), T).unwrap(), b"still");
@@ -597,7 +597,7 @@ fn a_length_beyond_any_limit_closes_the_connection() {
         Err(IpcError::Protocol(m)) => assert!(m.contains("exceeds the limit"), "{m}"),
         other => panic!("{other:?}"),
     }
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn garbage_closes_the_connection() {
         FrameLimit::default(),
     );
     write_raw(&mut io, &[5, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0xff]);
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     assert!(matches!(p.closed(), Some(IpcError::Protocol(_))));
     // A stream that ends inside a frame is a broken connection.
     let (p, mut io) = raw(
@@ -618,7 +618,7 @@ fn garbage_closes_the_connection() {
     );
     write_raw(&mut io, &[9, 0, 0, 0, 1]);
     drop(io);
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     assert!(matches!(p.closed(), Some(IpcError::Closed(_))));
 }
 
@@ -636,7 +636,7 @@ fn a_repeated_handshake_or_items_beyond_credit_break_the_protocol() {
             protocol: Default::default(),
         },
     );
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     assert!(matches!(p.closed(), Some(IpcError::Protocol(m)) if m.contains("handshake")));
 
     let (p, mut io) = raw(
@@ -649,7 +649,7 @@ fn a_repeated_handshake_or_items_beyond_credit_break_the_protocol() {
     let id = read_frame_raw(&mut io).call_id().unwrap();
     write_frame_raw(&mut io, &Frame::Item { id, body: vec![1] });
     write_frame_raw(&mut io, &Frame::Item { id, body: vec![2] });
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     assert!(matches!(s.next(T).unwrap(), StreamEvent::Item(_)));
     assert!(matches!(p.closed(), Some(IpcError::Protocol(m)) if m.contains("more items")));
 
@@ -667,7 +667,7 @@ fn a_repeated_handshake_or_items_beyond_credit_break_the_protocol() {
         pending.join().unwrap(),
         Err(IpcError::Protocol(_))
     ));
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
 }
 
 #[test]
@@ -741,10 +741,10 @@ fn closing_one_side_ends_the_other_and_served_calls_see_a_cancel() {
     let (a, b): (Peer, Peer) = pair(Arc::new(NoCalls), watcher);
     let a2 = a.clone();
     let _pending = std::thread::spawn(move || a2.call(Vec::new(), T));
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     a.close();
-    assert!(rx.recv_timeout(GUARD).unwrap());
-    assert!(b.wait_closed(Some(GUARD)));
+    assert!(rx.recv_timeout(HANG_GUARD).unwrap());
+    assert!(b.wait_closed(Some(HANG_GUARD)));
 }
 
 #[test]
@@ -824,19 +824,19 @@ fn closing_ends_calls_that_were_still_waiting_in_the_queue() {
         other => panic!("{other:?}"),
     }
     // The running call has started (its handler reported in) before the connection closes.
-    ran.recv_timeout(GUARD).unwrap();
+    ran.recv_timeout(HANG_GUARD).unwrap();
     peer.close();
     gate.open();
-    assert!(peer.wait_closed(Some(GUARD)));
+    assert!(peer.wait_closed(Some(HANG_GUARD)));
     // Every thread that holds the handler ends once the running call is done and the queue is dropped; the handler's sender
     // goes with the last of them, so the channel disconnecting is the condition "nothing else will run". The two calls that
     // waited never ran. The reader may record the close first (it reads the end the writer made); `close` still returns
     // only once the queue is emptied (lib test `a_close_is_not_seen_until_it_has_ended_the_calls`).
-    match ran.recv_timeout(GUARD) {
+    match ran.recv_timeout(HANG_GUARD) {
         Err(mpsc::RecvTimeoutError::Disconnected) => {}
         Ok(()) => panic!("a call that waited in the queue ran after close returned"),
         Err(mpsc::RecvTimeoutError::Timeout) => {
-            panic!("a thread still held the handler {GUARD:?} after the close")
+            panic!("a thread still held the handler {HANG_GUARD:?} after the close")
         }
     }
 }
@@ -964,7 +964,10 @@ fn a_peer_that_stops_reading_makes_sends_block_and_then_fail_at_the_bound() {
             }
         })
     };
-    assert!(clock.wait_for_waiters(1, GUARD), "the sender never blocked");
+    assert!(
+        clock.wait_for_waiters(1, HANG_GUARD),
+        "the sender never blocked"
+    );
     assert!(
         !sender.is_finished(),
         "a full queue blocks, it does not fail at once"
@@ -1019,12 +1022,12 @@ fn a_served_calls_stalled_reply_closes_the_connection_and_releases_the_caller() 
         );
     }
     assert!(
-        clock.wait_for_waiters(38, GUARD),
+        clock.wait_for_waiters(38, HANG_GUARD),
         "the replies never all waited for room"
     );
     clock.advance(Duration::from_secs(30));
     assert!(
-        p.wait_closed(Some(GUARD)),
+        p.wait_closed(Some(HANG_GUARD)),
         "a stalled reply left the connection open"
     );
     assert!(p.closed().unwrap().to_string().contains("stopped reading"));
@@ -1074,10 +1077,10 @@ fn a_repeated_call_id_closes_the_connection() {
     };
     write_raw(&mut io, &call(7));
     started_rx
-        .recv_timeout(GUARD)
+        .recv_timeout(HANG_GUARD)
         .expect("the first call never started");
     write_raw(&mut io, &call(7));
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     match p.closed() {
         Some(IpcError::Protocol(m)) => assert!(m.contains("call 7"), "{m}"),
         other => panic!("{other:?}"),
@@ -1135,7 +1138,7 @@ fn sends_after_the_writer_died_fail_at_once_with_the_close_reason() {
         FrameLimit::default(),
     );
     drop(io);
-    assert!(p.wait_closed(Some(GUARD)));
+    assert!(p.wait_closed(Some(HANG_GUARD)));
     let reason = p.closed().expect("closed");
     assert_eq!(p.push(b"late".to_vec()).unwrap_err(), reason);
     assert_eq!(p.call(b"late".to_vec(), T).unwrap_err(), reason);
@@ -1171,13 +1174,16 @@ fn a_calls_own_timeout_ends_its_wait_for_room_without_closing_the_connection() {
         let p = p.clone();
         std::thread::spawn(move || while p.push(vec![0u8; 1 << 20]).is_ok() {})
     };
-    assert!(clock.wait_for_waiters(1, GUARD), "the queue never filled");
+    assert!(
+        clock.wait_for_waiters(1, HANG_GUARD),
+        "the queue never filled"
+    );
     let caller = {
         let p = p.clone();
         std::thread::spawn(move || p.call(b"x".to_vec(), Some(Duration::from_secs(2))))
     };
     assert!(
-        clock.wait_for_waiters(2, GUARD),
+        clock.wait_for_waiters(2, HANG_GUARD),
         "the call never waited for room"
     );
     clock.advance(Duration::from_secs(2));
@@ -1222,7 +1228,10 @@ fn full_queue_peer(
             while !stop.load(Ordering::SeqCst) && p.push(vec![0u8; 1 << 20]).is_ok() {}
         })
     };
-    assert!(clock.wait_for_waiters(1, GUARD), "the queue never filled");
+    assert!(
+        clock.wait_for_waiters(1, HANG_GUARD),
+        "the queue never filled"
+    );
     (p, io, clock, stop, filler)
 }
 
@@ -1278,7 +1287,7 @@ fn a_used_up_reserve_closes_the_link_with_an_accurate_reason() {
         );
     }
     assert!(
-        p.wait_closed(Some(GUARD)),
+        p.wait_closed(Some(HANG_GUARD)),
         "an exhausted reserve left the link open"
     );
     let reason = p.closed().unwrap().to_string();
@@ -1304,22 +1313,28 @@ fn a_cancel_that_cannot_be_queued_closes_the_link() {
         let p = p.clone();
         std::thread::spawn(move || p.call(b"x".to_vec(), Some(Duration::from_secs(2))))
     };
-    assert!(clock.wait_for_waiters(1, GUARD), "the call was never sent");
+    assert!(
+        clock.wait_for_waiters(1, HANG_GUARD),
+        "the call was never sent"
+    );
     let filler = {
         let p = p.clone();
         std::thread::spawn(move || while p.push(vec![0u8; 1 << 20]).is_ok() {})
     };
-    assert!(clock.wait_for_waiters(2, GUARD), "the queue never filled");
+    assert!(
+        clock.wait_for_waiters(2, HANG_GUARD),
+        "the queue never filled"
+    );
     let started = clock.waits_started();
     clock.advance(Duration::from_secs(2));
     // The call timed out and its cancel now waits for room.
     assert!(
-        clock.wait_for_started(started + 1, GUARD),
+        clock.wait_for_started(started + 1, HANG_GUARD),
         "no cancel waited for room"
     );
     clock.advance(CANCEL_GRACE);
     assert!(
-        p.wait_closed(Some(GUARD)),
+        p.wait_closed(Some(HANG_GUARD)),
         "a cancel that was dropped left the link open"
     );
     let reason = p.closed().unwrap().to_string();
@@ -1343,7 +1358,7 @@ fn a_calls_timeout_is_shared_by_the_wait_for_room_and_the_wait_for_the_answer() 
         });
     }
     assert!(
-        clock.wait_for_waiters(2, GUARD),
+        clock.wait_for_waiters(2, HANG_GUARD),
         "the call never waited for room"
     );
     clock.advance(Duration::from_secs(6));
@@ -1365,7 +1380,7 @@ fn a_calls_timeout_is_shared_by_the_wait_for_room_and_the_wait_for_the_answer() 
         })
     };
     assert!(
-        clock.wait_for_waiters(2, GUARD),
+        clock.wait_for_waiters(2, HANG_GUARD),
         "the call never waited for its answer beside a full queue"
     );
     late_stop.store(true, Ordering::SeqCst);
@@ -1385,18 +1400,18 @@ fn a_calls_timeout_is_shared_by_the_wait_for_room_and_the_wait_for_the_answer() 
     p.push(DRAINED.to_vec()).unwrap();
     let _io = reader.join().unwrap();
     assert!(
-        clock.wait_for_waiters(1, GUARD),
+        clock.wait_for_waiters(1, HANG_GUARD),
         "the call never waited for its answer"
     );
     let started = clock.waits_started();
     clock.advance(Duration::from_secs(4));
     assert!(
-        clock.wait_for_started(started + 1, GUARD),
+        clock.wait_for_started(started + 1, HANG_GUARD),
         "10 s are not over, but the call still waited for its answer after the remaining 4 s"
     );
     clock.advance(CANCEL_GRACE);
     let err = rx
-        .recv_timeout(GUARD)
+        .recv_timeout(HANG_GUARD)
         .expect("the call never ended")
         .unwrap_err();
     assert!(matches!(err, IpcError::Timeout), "{err:?}");

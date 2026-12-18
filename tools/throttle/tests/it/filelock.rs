@@ -33,7 +33,7 @@ mod real {
         );
         wait_until("A's command runs", || started.exists() && w.locked());
         a.child.kill().expect("SIGKILL");
-        a.wait(DEADLINE).expect("A is gone");
+        a.wait(HANG_GUARD).expect("A is gone");
         let t = Instant::now();
         let (code, _, e) = heavy_out(&w, &echo_args("B", out), &[]);
         assert_eq!(code, 0, "{e}");

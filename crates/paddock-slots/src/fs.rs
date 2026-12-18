@@ -285,7 +285,7 @@ mod tests {
         assert_eq!(tries, 1);
         // A lock that frees after 50 tries is taken within a long grace, with no sleep in the test.
         let mut left = 50;
-        let got = lock_within(Duration::from_secs(3600), Duration::ZERO, || {
+        let got = lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || {
             left -= 1;
             Ok(left < 0)
         })
@@ -293,7 +293,7 @@ mod tests {
         assert!(got);
         // An error ends it at once.
         assert!(
-            lock_within(Duration::from_secs(3600), Duration::ZERO, || Err(
+            lock_within(paddock_testkit::HANG_GUARD, Duration::ZERO, || Err(
                 std::io::Error::other("disk")
             ))
             .is_err()

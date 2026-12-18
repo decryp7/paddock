@@ -317,12 +317,14 @@ fn killed_while_the_key_is_unanswered(close_socket: bool) {
             .unwrap();
         got_key.send(()).unwrap();
         // Until the test says the owner is dead (and, for a closing socket, the connection ends then).
-        let _ = hold.recv_timeout(Duration::from_secs(60));
+        let _ = hold.recv_timeout(paddock_testkit::HANG_GUARD);
         drop(stream);
     });
     let file = discovery_path(dir.path());
     let client = std::thread::spawn(move || connect_loopback_with(&file, "pmk_x", LONG).err());
-    key_arrived.recv_timeout(Duration::from_secs(30)).unwrap();
+    key_arrived
+        .recv_timeout(paddock_testkit::HANG_GUARD)
+        .unwrap();
     owner.kill().unwrap();
     owner.wait().unwrap();
     let killed = std::time::Instant::now();

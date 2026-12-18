@@ -18,7 +18,7 @@ use paddock_ipc::testing::endings::{
 use paddock_ipc::{Host, Token, codes};
 use std::time::Duration;
 
-const GUARD: Duration = Duration::from_secs(30);
+use paddock_testkit::HANG_GUARD;
 
 fn raw_end(kind: endings::raw::RawEndKind) -> Option<endings::raw::RawEnd> {
     Some(endings::raw::RawEnd {
@@ -61,10 +61,10 @@ fn junk_after_the_end_line() -> Result<(Observed, Expect), String> {
         )
         .map_err(|e| format!("encode: {e}"))?;
         let name = host.endpoint().to_string();
-        let server = std::thread::spawn(move || drop(host.accept(GUARD)));
-        let mut c = Stream::connect(&name, GUARD).map_err(|e| format!("connect: {e}"))?;
+        let server = std::thread::spawn(move || drop(host.accept(HANG_GUARD)));
+        let mut c = Stream::connect(&name, HANG_GUARD).map_err(|e| format!("connect: {e}"))?;
         std::io::Write::write_all(&mut c, &hello).map_err(|e| format!("write: {e}"))?;
-        let ended = capture.wait_for_end_line_since(from, GUARD);
+        let ended = capture.wait_for_end_line_since(from, HANG_GUARD);
         write_junk(&mut c, endings::KEEP_WRITING_BYTES);
         let raw = read_to_end(&mut c, READ_GUARD);
         drop(server.join());
@@ -441,7 +441,7 @@ fn check_probe(
     );
     writer.write_all(&[7u8; N]).expect("write");
     // Loopback delivery is not instant on every OS: wait (bounded) until all of it is there, then read the count.
-    let arrived = probe::wait_queued(handle, N - 1, GUARD);
+    let arrived = probe::wait_queued(handle, N - 1, HANG_GUARD);
     assert!(arrived.is_held(), "{what}: {arrived}");
     let n = queued_bytes(handle).expect("measured");
     if exact {
@@ -495,7 +495,7 @@ fn the_queue_probe_reads_what_a_side_has_not_read_and_an_invalid_handle_is_not_m
     }
 
     assert_eq!(queued_bytes(QueueHandle::invalid()), None);
-    let unmeasured = probe::wait_queued(QueueHandle::invalid(), 0, GUARD);
+    let unmeasured = probe::wait_queued(QueueHandle::invalid(), 0, HANG_GUARD);
     assert!(
         matches!(unmeasured, Evidence::NotMeasured(_)),
         "{unmeasured}"

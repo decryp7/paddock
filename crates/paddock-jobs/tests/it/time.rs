@@ -12,8 +12,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SECOND: Duration = Duration::from_secs(1);
 const MINUTE: Duration = Duration::from_secs(60);
-/// Hang guard for `wait_for_waiters` (a broken test fails instead of hanging; never a timing assertion).
-const GUARD: Duration = Duration::from_secs(30);
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
@@ -148,7 +146,7 @@ fn a_wait_on_the_fake_clock_ends_when_the_clock_reaches_it() {
         let c = c.clone();
         std::thread::spawn(move || c.wait(10 * SECOND, &CancelToken::new()))
     };
-    assert!(c.wait_for_waiters(1, GUARD));
+    assert!(c.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
     c.advance(9 * SECOND);
     // Still blocked: it can only leave once the clock reaches its end.
     assert_eq!(c.waiters(), 1);
@@ -167,7 +165,7 @@ fn a_cancel_ends_a_fake_wait_without_moving_the_clock() {
         let (c, token) = (c.clone(), token.clone());
         std::thread::spawn(move || c.wait(Duration::MAX, &token))
     };
-    assert!(c.wait_for_waiters(1, GUARD));
+    assert!(c.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
     token.cancel();
     assert_eq!(waiter.join().unwrap(), Err(Cancelled(CancelReason::User)));
     assert_eq!(c.monotonic(), Duration::ZERO);
@@ -184,9 +182,9 @@ fn a_deadline_on_the_same_fake_clock_ends_a_longer_wait() {
             c.wait(MINUTE, &token)
         })
     };
-    assert!(c.wait_for_waiters(1, GUARD));
+    assert!(c.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
     c.advance(SECOND);
-    assert!(c.wait_for_waiters(1, GUARD));
+    assert!(c.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
     assert!(!token.is_cancelled());
     c.advance(4 * SECOND);
     assert_eq!(
@@ -221,11 +219,11 @@ fn a_fake_clock_runs_out_a_jobs_time_limit() {
     };
     // One second short of the limit, in uneven steps: the body keeps polling and the job is not cancelled.
     for step in [SECOND, 30 * SECOND, MINUTE, 28 * SECOND] {
-        assert!(clock.wait_for_waiters(1, GUARD));
+        assert!(clock.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
         clock.advance(step);
         assert!(!job.cancel_token().is_cancelled());
     }
-    assert!(clock.wait_for_waiters(1, GUARD));
+    assert!(clock.wait_for_waiters(1, paddock_env::hang_guard::HANG_GUARD));
     clock.advance(SECOND);
     assert!(matches!(
         runner.join().unwrap(),
@@ -332,10 +330,10 @@ fn started_waits_mark_each_step() {
             c.sleep(SECOND);
         })
     };
-    assert!(c.wait_for_started(1, GUARD));
+    assert!(c.wait_for_started(1, paddock_env::hang_guard::HANG_GUARD));
     c.advance(SECOND);
     // The second wait has begun: one more second ends it, whatever the first one's thread was doing.
-    assert!(c.wait_for_started(2, GUARD));
+    assert!(c.wait_for_started(2, paddock_env::hang_guard::HANG_GUARD));
     c.advance(SECOND);
     worker.join().unwrap();
     assert_eq!(c.waits_started(), 2);
@@ -376,7 +374,7 @@ fn a_stray_short_wait_does_not_count_as_pending_and_an_ended_wait_stops_counting
         let c = c.clone();
         std::thread::spawn(move || c.sleep(SECOND))
     };
-    assert!(c.wait_for_pending(1, GUARD));
+    assert!(c.wait_for_pending(1, paddock_env::hang_guard::HANG_GUARD));
     assert_eq!(c.pending(), 1);
     c.advance(SECOND);
     // Its end has come: no longer pending, whether or not its thread has left yet.
@@ -389,7 +387,7 @@ fn a_stray_short_wait_does_not_count_as_pending_and_an_ended_wait_stops_counting
         let (c, token) = (c.clone(), token.clone());
         std::thread::spawn(move || c.wait(MINUTE, &token))
     };
-    assert!(c.wait_for_pending(1, GUARD));
+    assert!(c.wait_for_pending(1, paddock_env::hang_guard::HANG_GUARD));
     token.cancel();
     assert_eq!(c.pending(), 0);
     assert!(held.join().unwrap().is_err());

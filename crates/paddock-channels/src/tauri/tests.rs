@@ -13,7 +13,6 @@ use paddock_jobs::time::SystemClock;
 use paddock_secrets::MemorySecrets;
 use serde_json::{Value, json};
 use std::sync::mpsc;
-use std::time::Duration;
 
 type App = ::tauri::App<MockRuntime>;
 
@@ -123,7 +122,7 @@ fn a_test_returns_at_once_and_the_outcome_arrives_on_the_event() {
     let started = invoke(&w, "channels_test", json!({"channel": channel("w")})).unwrap();
     let event = loop {
         let e = rx
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the outcome");
         if e["kind"] == "test" {
             break e;

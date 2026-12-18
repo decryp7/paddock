@@ -2,7 +2,7 @@
 //! cases). Nothing here measures time: timeouts are asserted by their outcome.
 
 use crate::common;
-use common::GUARD;
+use common::HANG_GUARD;
 use paddock_ipc::endpoint::{self, Access, Listener, Stream};
 use paddock_ipc::frame::{self, Frame, FrameLimit, ProtocolVersion};
 use paddock_ipc::wire::{Json, decode, encode};
@@ -125,8 +125,8 @@ fn tokens_are_random_roundtrip_through_hex_and_compare_exactly() {
 fn pair_with_pid() -> (Stream, Stream, Option<u32>) {
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
-    let client = std::thread::spawn(move || Stream::connect(&name, GUARD).unwrap());
-    let (server, pid) = l.accept(GUARD).unwrap();
+    let client = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD).unwrap());
+    let (server, pid) = l.accept(HANG_GUARD).unwrap();
     (server, client.join().unwrap(), pid)
 }
 
@@ -209,9 +209,10 @@ fn accept_and_reads_time_out_and_the_listener_still_works() {
         Some(io::ErrorKind::TimedOut)
     );
     let name = l.name().to_string();
-    let client = std::thread::spawn(move || Stream::connect(&name, GUARD).unwrap());
-    let (mut s, _) = l.accept(GUARD).unwrap();
+    let client = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD).unwrap());
+    let (mut s, _) = l.accept(HANG_GUARD).unwrap();
     let _c = client.join().unwrap();
+    // conformance: expiry-under-test — nothing comes: the read must end with TimedOut or WouldBlock
     s.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
     let err = s.read(&mut [0u8; 1]).unwrap_err();
     assert!(
@@ -295,7 +296,7 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
     assert_eq!(h.limit(), FrameLimit::default());
     assert_eq!(h.protocol(), ProtocolVersion::new(1, 2));
     let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::new(1, 1));
-    let conn = h.accept(GUARD).unwrap();
+    let conn = h.accept(HANG_GUARD).unwrap();
     assert_eq!(conn.peer_pid(), Some(std::process::id()));
     assert_eq!(conn.protocol(), ProtocolVersion::new(1, 1));
     assert_eq!(conn.limit(), FrameLimit::default());
@@ -307,14 +308,14 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
 
     // A wrong token is refused on both sides.
     let client = connect_from_thread(&h, Token::from_bytes([9; 32]), ProtocolVersion::new(1, 0));
-    assert!(matches!(h.accept(GUARD), Err(IpcError::Auth(m)) if m.contains("token")));
+    assert!(matches!(h.accept(HANG_GUARD), Err(IpcError::Auth(m)) if m.contains("token")));
     let got = client.join().unwrap();
     assert!(matches!(got, Err(IpcError::Auth(_))), "{got:?}");
 
     // Only the process this host started.
     let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::new(1, 0));
     assert!(matches!(
-        h.accept_while(Some(std::process::id() + 1), GUARD, &mut || Ok(())),
+        h.accept_while(Some(std::process::id() + 1), HANG_GUARD, &mut || Ok(())),
         Err(IpcError::Auth(_))
     ));
     assert!(matches!(client.join().unwrap(), Err(IpcError::Auth(_))));
@@ -322,8 +323,10 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
     // Nobody came, or the caller stops waiting.
     assert_eq!(h.accept(Duration::ZERO).err(), Some(IpcError::Timeout));
     assert_eq!(
-        h.accept_while(None, GUARD, &mut || Err(IpcError::Spawn("gone".into())))
-            .err(),
+        h.accept_while(None, HANG_GUARD, &mut || Err(IpcError::Spawn(
+            "gone".into()
+        )))
+        .err(),
         Some(IpcError::Spawn("gone".into()))
     );
 }
@@ -332,14 +335,14 @@ fn the_handshake_authenticates_the_token_and_the_pid() {
 fn a_client_of_another_protocol_is_told_which_side_to_update() {
     let mut h = host(ProtocolVersion::new(2, 3));
     let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::new(2, 4));
-    let ours = h.accept(GUARD).unwrap_err();
+    let ours = h.accept(HANG_GUARD).unwrap_err();
     assert!(
         matches!(&ours, IpcError::Version(m) if m.contains("needs a newer Debrief")),
         "{ours:?}"
     );
     assert!(matches!(client.join().unwrap(), Err(IpcError::Version(m)) if m.contains("2.4")));
     let client = connect_from_thread(&h, h.token().clone(), ProtocolVersion::new(1, 9));
-    assert!(matches!(h.accept(GUARD), Err(IpcError::Version(m)) if m.contains("too old")));
+    assert!(matches!(h.accept(HANG_GUARD), Err(IpcError::Version(m)) if m.contains("too old")));
     assert!(client.join().unwrap().is_err());
 }
 
@@ -360,11 +363,11 @@ fn a_first_frame_that_is_not_a_hello_or_of_another_frame_version_is_refused() {
     ] {
         let name = h.endpoint().to_string();
         let t = std::thread::spawn(move || {
-            let mut s = Stream::connect(&name, GUARD).unwrap();
+            let mut s = Stream::connect(&name, HANG_GUARD).unwrap();
             s.write_all(&bytes).unwrap();
             frame::read_frame(&mut s, FrameLimit::default())
         });
-        let e = h.accept(GUARD).unwrap_err();
+        let e = h.accept(HANG_GUARD).unwrap_err();
         assert!(
             matches!(e, IpcError::Protocol(_) | IpcError::Version(_)),
             "{e:?}"
@@ -378,10 +381,10 @@ fn a_first_frame_that_is_not_a_hello_or_of_another_frame_version_is_refused() {
     }
     // A client that leaves before its hello.
     let name = h.endpoint().to_string();
-    std::thread::spawn(move || drop(Stream::connect(&name, GUARD).unwrap()))
+    std::thread::spawn(move || drop(Stream::connect(&name, HANG_GUARD).unwrap()))
         .join()
         .unwrap();
-    assert!(matches!(h.accept(GUARD), Err(IpcError::Closed(_))));
+    assert!(matches!(h.accept(HANG_GUARD), Err(IpcError::Closed(_))));
     // A host that answers garbage, or closes.
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
@@ -393,7 +396,7 @@ fn a_first_frame_that_is_not_a_hello_or_of_another_frame_version_is_refused() {
             ProtocolVersion::UNVERSIONED,
         )
     });
-    let (mut s, _) = l.accept(GUARD).unwrap();
+    let (mut s, _) = l.accept(HANG_GUARD).unwrap();
     let _hello = frame::read_frame(&mut s, FrameLimit::default()).unwrap();
     frame::write_frame(&mut s, &Frame::Cancel { id: 1 }, FrameLimit::default()).unwrap();
     assert!(matches!(t.join().unwrap(), Err(IpcError::Protocol(_))));
@@ -406,7 +409,7 @@ fn a_first_frame_that_is_not_a_hello_or_of_another_frame_version_is_refused() {
             ProtocolVersion::UNVERSIONED,
         )
     });
-    let (s, _) = l.accept(GUARD).unwrap();
+    let (s, _) = l.accept(HANG_GUARD).unwrap();
     drop(s);
     assert!(t.join().unwrap().is_err());
     assert!(codes::TOO_LARGE != codes::BUSY);
@@ -429,7 +432,7 @@ fn authenticate_with(
     uid: Option<u32>,
 ) -> (Result<paddock_ipc::Connection, IpcError>, bool) {
     let client = connect_from_thread(h, h.token().clone(), ProtocolVersion::UNVERSIONED);
-    let (stream, pid) = h.accept_raw(GUARD).unwrap();
+    let (stream, pid) = h.accept_raw(HANG_GUARD).unwrap();
     let result = h
         .authenticator()
         .authenticate_as(stream, pid, None, &FakeUid(uid));

@@ -105,7 +105,7 @@ impl Rig {
         self.done.recv().unwrap();
         // conformance: hang-guard — the runner reaches its wait at once; the guard only stops a broken runner hanging the suite
         assert!(
-            self.clock.wait_for_waiters(1, Duration::from_secs(30)),
+            self.clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
             "the runner did not wait for its delay"
         );
     }

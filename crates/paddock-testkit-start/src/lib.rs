@@ -284,7 +284,7 @@ fn describe_exit(info: &ExitInfo) -> String {
     }
 }
 
-/// The wall clock of a wait, a seam so the guard is tested without waiting 40 s.
+/// The wall clock of a wait, a seam so the guard is tested without waiting out the hang guard.
 pub(crate) trait Clock {
     /// Time since the wait began.
     fn elapsed(&self) -> Duration;
