@@ -1209,7 +1209,7 @@ fn bad_arguments_are_refused_before_anything_runs() {
     assert!(err.contains("not an app"), "{err}");
     let (code, _, err) = cli(&["--train", "no-such-ref-anywhere", "--apps", "dyno", "--dry-run"]);
     assert_eq!(code, Exit::Failure.code(), "{err}");
-    assert!(err.contains("not in this checkout"), "{err}");
+    assert!(err.contains("cannot be read"), "{err}");
     let (code, _, _) = cli(&["--train", "HEAD", "--apps", "dyno", "--all"]);
     assert_eq!(code, Exit::Usage.code());
     let (code, _, err) = cli(&["--train", "HEAD", "--apps", "dyno", "--max", "0s", "--dry-run"]);

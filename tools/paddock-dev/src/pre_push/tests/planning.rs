@@ -912,7 +912,7 @@ fn a_unreadable_conformance_line_makes_the_check_broken_not_passed() {
 }
 
 /// Decision 766 a: `./dev land` checks a merged tree whose registers may be newer than main's tool (land-20261218135240-79296 stopped on
-/// `docs/ci-rule54.toml: unknown key "release_preparation"`, a key the branch added and main's tool did not know). The rows that read the
+/// an unknown key of `docs/ci-rule54.toml`, one the branch added and main's tool did not know). The rows that read the
 /// tree's own registers (`gates-register`, `goldens`) run with the tree's own tool when one is named; every other row stays with this
 /// program.
 #[test]
