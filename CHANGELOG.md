@@ -4,6 +4,10 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### `paddock-secrets`: one link rule on every OS
+- Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
+  opened is read on every OS (its handle holds the whole earlier value).
+
 ### Time limits are hang detectors only (user decisions 693, 699, 707; runs 10407, 10759, 10762)
 - Every test of every workspace has one guard, the same for all: nextest reports it SLOW at 60 s and stops it at 15 minutes
   (`[profile.default]`, inherited by every profile). The ci profiles' 300 s, the per-test and per-class overrides (build, graph, tree, the real

@@ -983,6 +983,10 @@ mod tests {
         #[cfg(not(unix))]
         let me = 0;
         check_open(f.path(), &open, me).unwrap();
+        // The old handle still holds the whole earlier value (review P2-2).
+        let mut t = String::new();
+        (&open).read_to_string(&mut t).unwrap();
+        assert_eq!(t, "old");
         assert_eq!(f.read().unwrap(), Some(s("new")));
     }
 
