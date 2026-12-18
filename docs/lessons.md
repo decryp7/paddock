@@ -5636,3 +5636,18 @@ it, and `allGone` deciding on a second sample of `ps` that disagreed with the fi
 failed test also left its parent process running, which held node --test open with no end (ER-51). Now the pid file is written by
 rename, leaders and parents exit on the test's word (SIGUSR2, stdin), one sample decides, a failed `ps` throws instead of reading as
 "gone", and an `after` hook ends every parent a test spawned.
+
+## A Pitwall spec waited 80 ms for Run all, and a loaded runner left a benchmark running past the test (2026-12-19, fix/pitwall-benchmarks-spec-leak, rule 49, ER-12)
+
+Nightly 10916 on main b308d0ef7 (job "app pitwall (ubuntu-latest)", host load 39.75 and 67.84 at the job's start; the test took 804 ms):
+`benchmarks-page.spec.ts` "has one primary Run all, ..." failed with the leak detector's "left a live setTimeout(1) started at
+mock-backend.ts:526". The spec clicked Run all, which runs every model one after the other (each run waits the mock's 1 ms latency),
+then waited a fixed 80 ms; on a loaded runner the chain was still running when the test ended. Its last check (`rows > 5`) passed with
+nothing run, since the page starts with 7 rows. First hypothesis, a regression in the 136 commits since green nightly 10759: refuted,
+no file of Pitwall's UI, its test helpers, the paddock-ui testing kit or the vitest set-up changed in 8b29c9a90..b308d0ef7. Both ways:
+with the 80 ms cut to 0 (what a slow runner amounts to) the same leak error comes back at once; with the waits on conditions the spec
+passed 30 of 30 runs (8 tests each, one worker, one engine, macOS). The logs showed it: the leak detector names the timer and its line.
+
+**Rule:** rule 49 (a) already forbids it; the spec now waits with the kit's `until` (event-loop rounds, no clock) until no run spins and
+Run all is enabled again, and counts the new rows. Class: a spec waits a fixed time for async work (rule 49 (a)); about 17 app spec
+files still define a `wait(ms)` helper and nothing checks for it.
