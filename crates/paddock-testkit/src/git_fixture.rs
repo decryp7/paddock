@@ -426,11 +426,11 @@ mod tests {
     /// removes a template the other's tests are copying; the test binaries of one build share theirs.
     #[test]
     fn each_build_folder_has_its_own_template_shard() {
-        let a = Path::new("/w/a/target/debug/deps/it-1");
-        let a2 = Path::new("/w/a/target/debug/deps/paddock_dev-2");
-        let b = Path::new("/w/b/target/debug/deps/it-1");
-        assert_eq!(shard_of(Some(a)), shard_of(Some(a2)));
-        assert_ne!(shard_of(Some(a)), shard_of(Some(b)));
+        let a = crate::path::abs(["w", "a", "target", "debug", "deps", "it-1"]);
+        let a2 = crate::path::abs(["w", "a", "target", "debug", "deps", "paddock_dev-2"]);
+        let b = crate::path::abs(["w", "b", "target", "debug", "deps", "it-1"]);
+        assert_eq!(shard_of(Some(&a)), shard_of(Some(&a2)));
+        assert_ne!(shard_of(Some(&a)), shard_of(Some(&b)));
         assert_eq!(shard_of(None), "unknown");
     }
 
