@@ -1269,7 +1269,7 @@ fn run_overlapping(rustcs: &[&str], expected: usize, shared_target: bool) -> (te
     // A wrapper that ends before its build is inside `cargo` can never reach the barrier: stop waiting at once and show what it
     // said (run 8327 waited out the test's timeout with nothing to show: a stand-in cargo had failed its install and exited 70).
     let mut ended_early = false;
-    let overlapped = paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || {
+    let overlapped = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || {
         ended_early = children.iter_mut().any(|c| matches!(c.try_wait(), Ok(Some(_))));
         ended_early || std::fs::read_dir(&barrier).unwrap().count() >= expected
     });
@@ -1382,7 +1382,7 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
     };
     let first = start(0, None);
     assert!(
-        paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || builds() >= 1),
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || builds() >= 1),
         "the first build never started"
     );
     let second = start(1, Some(&said_b));
@@ -1392,7 +1392,7 @@ fn two_wrappers_with_the_same_hash_on_one_kept_mount_build_it_once_and_both_run_
             .contains("waiting for its build")
     };
     // The second wrapper either waits for the lock (it says so) or, without one, builds too.
-    let settled = paddock_testkit::poll_until_within(std::time::Duration::from_secs(60), || waiting() || builds() >= 2);
+    let settled = paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || waiting() || builds() >= 2);
     std::fs::write(barrier.join("go"), "").unwrap();
     let outs = [first.wait_with_output().unwrap(), second.wait_with_output().unwrap()];
     let said = std::fs::read_to_string(&said_b).unwrap_or_default();

@@ -4165,6 +4165,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-foundation",
  "paddock-commands",
+ "paddock-testkit",
  "paddock-workspace-hack",
  "proptest",
  "serde",
@@ -4267,6 +4268,7 @@ dependencies = [
  "paddock-jobs",
  "paddock-limits",
  "paddock-proc",
+ "paddock-testkit",
  "paddock-workspace-hack",
  "serde",
  "serde_json",
@@ -4589,6 +4591,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "paddock-power",
+ "paddock-testkit",
  "paddock-workspace-hack",
  "serde",
  "serde_json",

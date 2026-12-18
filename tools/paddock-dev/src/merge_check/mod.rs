@@ -437,7 +437,6 @@ fn both<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B + 
 mod merge_tests {
     use super::{Finding, Kind, Merge, both, findings_text};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
 
     /// The member gate and the generated-file check run at the same time (user, 2026-11-26): each closure announces that it started and
     /// waits (bounded only as a hang detector, ER-12) until the other has started too. A serial `both` would never let the second start
@@ -450,7 +449,7 @@ mod merge_tests {
             let mut n = started.0.lock().unwrap();
             *n += 1;
             started.1.notify_all();
-            let (n, timeout) = started.1.wait_timeout_while(n, Duration::from_secs(60), |n| *n < 2).unwrap();
+            let (n, timeout) = started.1.wait_timeout_while(n, paddock_testkit::HANG_GUARD, |n| *n < 2).unwrap();
             (me, *n, timeout.timed_out())
         };
         let (a, b) = both(|| meet("generators"), || meet("gates"));

@@ -14,7 +14,6 @@ use ::tauri::test::{MockRuntime, mock_builder, mock_context, noop_assets};
 use ::tauri::{App, Listener, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use serde_json::{Value, json};
 use std::sync::{Mutex, mpsc};
-use std::time::Duration;
 
 type Heard = Arc<Mutex<Vec<Value>>>;
 
@@ -122,7 +121,7 @@ fn an_outage_becomes_one_toast_with_a_repair_button_and_the_repair_runs_from_the
     // The repair button runs the repair in the shell, not through the service, and does not steal the focus.
     assert!(click(&r, toast.notice, Target::Button(Slot::Primary)));
     r.repaired
-        .recv_timeout(Duration::from_secs(10))
+        .recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the repair ran");
     assert!(take(&opened).is_empty());
     let c = centre_of(r.app.handle()).unwrap();

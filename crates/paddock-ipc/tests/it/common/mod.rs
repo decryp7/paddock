@@ -7,10 +7,9 @@ use paddock_ipc::{Connection, FrameLimit, Handler, Peer, PeerOptions};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A hang guard: long enough that a loaded machine never trips it, short enough that a broken test fails.
-pub const GUARD: Duration = Duration::from_secs(60);
-/// The wait for calls in tests that expect an answer.
-pub const T: Option<Duration> = Some(GUARD);
+pub use paddock_testkit::HANG_GUARD;
+/// The wait for calls in tests that expect an answer: the shared hang detector (user decision 711).
+pub const T: Option<Duration> = Some(HANG_GUARD);
 
 /// Two peers connected over a fresh private endpoint.
 pub fn pair(a: Arc<dyn Handler>, b: Arc<dyn Handler>) -> (Peer, Peer) {

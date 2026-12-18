@@ -168,8 +168,6 @@ mod tests {
         slot(|| Ev::Gone)
     }
 
-    const GUARD: Duration = Duration::from_secs(30);
-
     /// Runs `f` on a thread of its own; its result arrives on the returned channel, so a wait that never ends fails the
     /// test at the guard instead of hanging it.
     fn spawn_wait<T: Send + 'static>(
@@ -207,17 +205,18 @@ mod tests {
             spawn_wait(move || {
                 rx.take_within(&clock, Duration::from_secs(3600), || {
                     let _ = took_tx.send(());
-                    let _ = go.recv_timeout(GUARD);
+                    let _ = go.recv_timeout(paddock_testkit::HANG_GUARD);
                 })
             })
         };
-        took.recv_timeout(GUARD).expect("the wait took its wake-up");
+        took.recv_timeout(paddock_testkit::HANG_GUARD)
+            .expect("the wait took its wake-up");
         // The end comes before the wait has even blocked on the clock.
         assert!(tx.post(Ev::Last(7), true));
         go_tx.send(()).unwrap();
         assert_eq!(
             waiter
-                .recv_timeout(GUARD)
+                .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the wait ended (a hang guard, not a timing)"),
             Some(Ev::Last(7))
         );
@@ -237,13 +236,13 @@ mod tests {
             spawn_wait(move || rx.take_within(&clock, Duration::from_secs(3600), || {}))
         };
         assert!(
-            clock.wait_for_waiters(1, GUARD),
+            clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
             "the wait blocked on the clock"
         );
         assert!(tx.post(Ev::Last(2), true));
         assert_eq!(
             waiter
-                .recv_timeout(GUARD)
+                .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the wait ended (a hang guard, not a timing)"),
             Some(Ev::Last(2))
         );
@@ -274,7 +273,7 @@ mod tests {
         drop(tx);
         assert_eq!(
             waiter
-                .recv_timeout(GUARD)
+                .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the wait ended (a hang guard, not a timing)"),
             Ev::Gone
         );
@@ -296,13 +295,13 @@ mod tests {
             spawn_wait(move || rx.take_within(&clock, Duration::from_secs(5), || {}))
         };
         assert!(
-            clock.wait_for_waiters(1, GUARD),
+            clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
             "the second wait blocked on the clock"
         );
         clock.advance(Duration::from_secs(5));
         assert_eq!(
             waiter
-                .recv_timeout(GUARD)
+                .recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the wait ended (a hang guard, not a timing)"),
             None,
             "the time passed with nothing put"

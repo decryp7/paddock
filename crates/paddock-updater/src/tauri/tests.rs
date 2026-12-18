@@ -177,7 +177,7 @@ fn statuses(app: &App) -> mpsc::Receiver<Value> {
 fn wait_for(rx: &mpsc::Receiver<Value>, kind: &str) -> Value {
     loop {
         let s = rx
-            .recv_timeout(Duration::from_secs(20))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .unwrap_or_else(|_| panic!("no '{kind}' status"));
         if s["phase"]["kind"] == kind {
             return s;

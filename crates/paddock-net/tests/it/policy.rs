@@ -672,7 +672,7 @@ fn requests_to_one_host_keep_the_least_gap_on_the_clock() {
             )
         });
         assert!(
-            r.clock.wait_for_waiters(1, Duration::from_secs(30)),
+            r.clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD),
             "the second request waits on the clock"
         );
         assert_eq!(r.wire.sends(), 2);
@@ -694,7 +694,7 @@ fn a_wait_for_the_gap_can_be_cancelled_and_cancel_before_the_start_sends_nothing
     let egress = r.egress.clone();
     let out = std::thread::scope(|s| {
         let h = s.spawn(|| egress.send(&Request::get("https://api.example.org/b"), &cancel));
-        assert!(r.clock.wait_for_waiters(1, Duration::from_secs(30)));
+        assert!(r.clock.wait_for_waiters(1, paddock_testkit::HANG_GUARD));
         cancel.cancel();
         h.join().unwrap()
     });
@@ -946,8 +946,8 @@ fn a_streamed_answer_has_its_own_response_limit_and_an_unread_body() {
         .stream_within(
             &Request::get("https://api.example.org/big"),
             &CancelToken::new(),
-            Duration::from_secs(3),
-            Some(Duration::from_secs(1)),
+            paddock_testkit::HANG_GUARD,
+            Some(paddock_testkit::HANG_GUARD),
         )
         .unwrap();
     let mut text = String::new();

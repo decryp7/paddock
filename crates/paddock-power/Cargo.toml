@@ -30,3 +30,5 @@ zbus = { version = "5", features = ["blocking-api"] }
 serde_json = "1"
 # The integration tests (tests/it) build the library without cfg(test), so they ask for the doubles themselves.
 paddock-power = { path = ".", features = ["test-support"] }
+# Every wait in a test is bounded by the shared hang detector (`paddock_testkit::HANG_GUARD`, user decision 711).
+paddock-testkit = { workspace = true }

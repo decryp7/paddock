@@ -215,7 +215,6 @@ mod tests {
     use crate::model::Change;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
-    use std::time::Duration;
 
     type Seen = Arc<Mutex<Vec<Change>>>;
 
@@ -398,7 +397,7 @@ mod tests {
         );
         let states: Vec<ServiceState> = (0..3)
             .map(|_| {
-                rx.recv_timeout(Duration::from_secs(10))
+                rx.recv_timeout(paddock_testkit::HANG_GUARD)
                     .expect("the repair reports")
             })
             .collect();

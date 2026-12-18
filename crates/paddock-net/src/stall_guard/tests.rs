@@ -49,9 +49,9 @@ struct Reply {
     closed: bool,
 }
 
-/// Sends `request` through the guard and reads until the connection ends, `want` bytes arrived or `limit` passes.
-fn ask(port: u16, request: &[u8], want: usize, limit: Duration) -> Reply {
-    ask_until(port, request, |body| body.len() >= want, limit)
+/// Sends `request` through the guard and reads until the connection ends, `want` bytes arrived or the hang detector passes.
+fn ask(port: u16, request: &[u8], want: usize) -> Reply {
+    ask_until(port, request, |body| body.len() >= want)
 }
 
 /// The healthy store's whole answer: its header and the body `hello`.
@@ -59,13 +59,14 @@ fn is_hello(body: &[u8]) -> bool {
     body.ends_with(b"hello")
 }
 
-/// Sends `request` through the guard and reads until the connection ends, `done` says the answer is complete or `limit` passes.
-/// `limit` is a hang detector (seconds, never what a test measures): a test that waits for the whole answer does not depend on how
+/// Sends `request` through the guard and reads until the connection ends, `done` says the answer is complete or the shared hang
+/// detector passes (never what a test measures, user decision 711): a test that waits for the whole answer does not depend on how
 /// much of it arrives in a short window (ER-12).
-fn ask_until(port: u16, request: &[u8], done: impl Fn(&[u8]) -> bool, limit: Duration) -> Reply {
+fn ask_until(port: u16, request: &[u8], done: impl Fn(&[u8]) -> bool) -> Reply {
     let started = Instant::now();
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("the guard listens");
-    c.set_read_timeout(Some(limit)).expect("a read timeout");
+    c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+        .expect("a read timeout");
     let _ = c.write_all(request);
     let mut body = Vec::new();
     let mut buf = [0u8; 256];
@@ -107,7 +108,7 @@ fn end(port: u16, g: std::thread::JoinHandle<()>) {
 fn a_store_that_answers_is_forwarded_unchanged() {
     let store = broken_server(Mode::Answer(b"hello".to_vec()));
     let (port, _log, g) = start(store.addr().to_string(), short());
-    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
+    let r = ask_until(port, REQUEST, is_hello);
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(
         text.starts_with("HTTP/1.1 200 OK") && text.ends_with("hello"),
@@ -128,7 +129,7 @@ fn a_store_that_answers_slowly_but_within_the_stall_is_forwarded_unchanged() {
         ..short()
     };
     let (port, log, g) = start(store.addr().to_string(), limits);
-    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
+    let r = ask_until(port, REQUEST, is_hello);
     let text = String::from_utf8_lossy(&r.body).to_string();
     assert!(
         text.starts_with("HTTP/1.1 200 OK") && text.ends_with("hello"),
@@ -143,7 +144,7 @@ fn a_store_that_answers_slowly_but_within_the_stall_is_forwarded_unchanged() {
 fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() {
     let store = broken_server(Mode::BlackHole);
     let (port, log, g) = start(store.addr().to_string(), short());
-    let r = ask(port, REQUEST, 1, Duration::from_secs(10));
+    let r = ask(port, REQUEST, 1);
     assert!(
         r.closed && r.body.is_empty(),
         "the request fails: closed={} body={:?}",
@@ -151,7 +152,7 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
         r.body
     );
     // The guard never cuts before the stall (300 ms), whatever the load: a lower bound it guarantees, not a speed. That the request
-    // ended is `r.closed` above, within the 10 s hang detector of `ask`.
+    // ended is `r.closed` above, within the shared hang detector of `ask`.
     assert!(
         // conformance: clock — a lower bound the guard guarantees (stall 300 ms), never an upper bound
         r.took >= Duration::from_millis(250),
@@ -164,12 +165,7 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
         log.lock().map(|v| v.clone())
     );
     let before = store.accepted();
-    let r = ask(
-        port,
-        b"GET /bucket/other HTTP/1.1\r\n\r\n",
-        1,
-        Duration::from_secs(10),
-    );
+    let r = ask(port, b"GET /bucket/other HTTP/1.1\r\n\r\n", 1);
     // Refused without asking the store: the store's accept count below is the proof; how fast it was is not asserted (ER-12).
     assert!(r.closed && r.body.is_empty(), "refused");
     assert_eq!(
@@ -184,16 +180,16 @@ fn a_store_that_never_answers_is_cut_after_one_stall_and_then_refused_at_once() 
 fn after_the_cooldown_the_store_is_tried_again() {
     let store = broken_server(Mode::BlackHole);
     let (port, _log, g) = start(store.addr().to_string(), short());
-    let _ = ask(port, REQUEST, 1, Duration::from_secs(10));
+    let _ = ask(port, REQUEST, 1);
     // Each try is refused at once while the breaker is open; the first one that reaches the store is the end of the cooldown.
     let before = store.accepted();
     let mut last = None;
     assert!(
         paddock_testkit::wait::retry_within(
-            Duration::from_secs(10),
+            paddock_testkit::HANG_GUARD,
             Duration::from_millis(50),
             || {
-                let r = ask(port, REQUEST, 1, Duration::from_secs(10));
+                let r = ask(port, REQUEST, 1);
                 let reached = store.accepted() > before;
                 last = Some(r);
                 reached
@@ -220,7 +216,7 @@ fn a_slow_store_that_keeps_sending_is_not_cut() {
     });
     let (port, log, g) = start(store.addr().to_string(), short());
     let header = "HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n".len();
-    let r = ask(port, REQUEST, header + 8, Duration::from_secs(5));
+    let r = ask(port, REQUEST, header + 8);
     assert_eq!(r.body.len(), header + 8, "every byte came through");
     assert!(
         // conformance: clock — a lower bound: the store itself sleeps 7 gaps of 100 ms, so it cannot be faster than that
@@ -237,7 +233,7 @@ fn a_slow_store_that_keeps_sending_is_not_cut() {
 fn a_cut_in_the_middle_of_an_answer_reaches_the_client() {
     let store = broken_server(Mode::CutMidResponse { sent: 4 });
     let (port, log, g) = start(store.addr().to_string(), short());
-    let r = ask(port, REQUEST, 10_000, Duration::from_secs(5));
+    let r = ask(port, REQUEST, 10_000);
     assert!(r.closed, "the connection ends");
     assert!(
         r.body.len() < "HTTP/1.1 200 OK\r\nContent-Length: 1004\r\n\r\n".len() + 1004,
@@ -254,7 +250,7 @@ fn a_cut_in_the_middle_of_an_answer_reaches_the_client() {
 fn a_store_that_does_not_accept_a_connection_opens_the_breaker() {
     let store = broken_server(Mode::Refuse);
     let (port, log, g) = start(store.addr().to_string(), short());
-    let r = ask(port, REQUEST, 1, Duration::from_secs(10));
+    let r = ask(port, REQUEST, 1);
     assert!(r.closed && r.body.is_empty());
     assert!(
         logged(&log, "did not accept a connection"),
@@ -270,7 +266,7 @@ fn a_quiet_connection_is_closed_without_opening_the_breaker() {
     let store = broken_server(Mode::Answer(b"hello".to_vec()));
     let (port, log, g) = start(store.addr().to_string(), short());
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
-    c.set_read_timeout(Some(Duration::from_secs(5)))
+    c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
         .expect("a read timeout");
     c.write_all(REQUEST).expect("sends");
     let mut b = [0u8; 256];
@@ -291,7 +287,7 @@ fn a_quiet_connection_is_closed_without_opening_the_breaker() {
         "{:?}",
         log.lock().map(|v| v.clone())
     );
-    let r = ask_until(port, REQUEST, is_hello, Duration::from_secs(10));
+    let r = ask_until(port, REQUEST, is_hello);
     assert!(
         String::from_utf8_lossy(&r.body).ends_with("hello"),
         "the breaker stayed closed"
@@ -324,7 +320,7 @@ fn a_connection_that_never_speaks_is_dropped_and_the_errors_say_what_failed() {
     let (port, _log, g) = start("127.0.0.1:9".to_string(), short());
     let mut c = TcpStream::connect(("127.0.0.1", port)).expect("connects");
     // A hang detector: the guard closes the connection (a read of 0 bytes); a read that times out instead is a failure.
-    c.set_read_timeout(Some(Duration::from_secs(10)))
+    c.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
         .expect("a read timeout");
     let mut b = [0u8; 8];
     assert!(

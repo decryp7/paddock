@@ -147,7 +147,7 @@ pub fn until_end(rx: &Receiver<Envelope>) -> Vec<AssistantEvent> {
     let mut out = vec![];
     loop {
         let e = rx
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the turn never ended")
             .event;
         let end = matches!(
@@ -169,7 +169,7 @@ pub fn until(
     let mut out = vec![];
     loop {
         let e = rx
-            .recv_timeout(Duration::from_secs(30))
+            .recv_timeout(paddock_testkit::HANG_GUARD)
             .expect("the event never came")
             .event;
         let hit = want(&e);

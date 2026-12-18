@@ -715,15 +715,15 @@ fn an_exit_request_keeps_a_tray_app_running_and_a_stalled_quit_is_ended() {
     assert!(!exit_requested(h, Some(3)), "an explicit exit");
     assert!(state(&app).quitting());
     // The windows never close: the watchdog (its first wait) tears down after the stall limit on the clock.
-    assert!(clock.wait_for_started(1, Duration::from_secs(60)));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     clock.advance(Duration::from_secs(8));
     // Steps: window bounds, jobs, then the stuck one, which holds the exit up for the step limit only.
-    assert!(clock.wait_for_started(4, Duration::from_secs(60)));
+    assert!(clock.wait_for_started(4, paddock_testkit::HANG_GUARD));
     assert!(taken(&quits).is_empty());
     clock.advance(Duration::from_secs(3));
     // The process end is the event; the limit only stops a hung test.
     assert_eq!(
-        ended.recv_timeout(Duration::from_secs(60)),
+        ended.recv_timeout(paddock_testkit::HANG_GUARD),
         Ok(3),
         "the watchdog ended the exit"
     );
@@ -744,7 +744,7 @@ fn the_normal_exit_tears_down_and_the_watchdog_then_does_nothing() {
     let app = app_with(windows(config, &quits).build());
     let h = app.handle();
     assert!(!exit_requested(h, Some(0)));
-    assert!(clock.wait_for_started(1, Duration::from_secs(60)));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     on_run_event(h, &RunEvent::Exit);
     on_run_event(h, &RunEvent::Ready);
     // The watchdog wakes after the normal exit began its teardown: it leaves the exit alone.
@@ -1111,8 +1111,6 @@ fn popover_app() -> App {
     }))
 }
 
-const GUARD: Duration = Duration::from_secs(10);
-
 /// A popover app on Windows rules (a blur grace) with a fake clock and a fixed foreground window class.
 fn windows_popover_app(clock: &FakeClock, foreground: &'static str) -> App {
     popover_app_with(
@@ -1174,13 +1172,13 @@ fn a_blur_right_after_showing_keeps_the_popover_while_the_shell_has_the_foregrou
         "an immediate blur must not close it"
     );
     // The grace is over: the shell still has the foreground, the popover asks for the focus again and stays.
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::BLUR_GRACE);
     app.state::<Popovers>().join_threads();
     assert!(app.state::<Popovers>().is_open("tray"));
     // The icon still toggles it.
     assert_eq!(toggle_popover(h, None, icon()), Ok(false));
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::FADE);
     app.state::<Popovers>().join_threads();
     assert!(!app.state::<Popovers>().is_open("tray"));
@@ -1193,10 +1191,10 @@ fn a_blur_within_the_grace_to_another_window_closes_the_popover_when_the_grace_i
     assert_eq!(toggle_popover(app.handle(), None, icon()), Ok(true));
     blur(&app, "tray");
     assert!(app.state::<Popovers>().is_open("tray"));
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::BLUR_GRACE);
     // The grace thread closed it, and then waits for the fade.
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::FADE);
     app.state::<Popovers>().join_threads();
     assert!(!app.state::<Popovers>().is_open("tray"));
@@ -1210,7 +1208,7 @@ fn a_blur_after_the_grace_closes_the_popover_at_once() {
     clock.advance(crate::popover::BLUR_GRACE);
     blur(&app, "tray");
     assert!(!app.state::<Popovers>().is_open("tray"));
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::FADE);
     app.state::<Popovers>().join_threads();
 }
@@ -1222,10 +1220,10 @@ fn closing_during_the_grace_ends_its_wait() {
     let h = app.handle();
     assert_eq!(toggle_popover(h, None, icon()), Ok(true));
     blur(&app, "tray");
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
     // Escape or the icon closes it: the grace wait is cancelled, no thread is left waiting for time to pass.
     close_popover(h, "tray");
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, paddock_testkit::HANG_GUARD));
     clock.advance(crate::popover::FADE);
     app.state::<Popovers>().join_threads();
     assert_eq!(clock.waiters(), 0);
@@ -1513,7 +1511,7 @@ fn a_plugin_hook_refuses_windows_and_after_plugin_hook_runs_the_work_in_order() 
     // A hang guard only lost work reaches.
     let got: Vec<i32> = (0..21)
         .map(|_| {
-            rx.recv_timeout(Duration::from_secs(30))
+            rx.recv_timeout(paddock_testkit::HANG_GUARD)
                 .expect("the deferred work ran")
                 .unwrap()
         })
