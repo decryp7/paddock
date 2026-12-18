@@ -8,7 +8,7 @@
 
 use super::{CiState, Faults, Gates, Held, Ports, Rule54};
 use crate::ci_runs::client::Client;
-use crate::ci_runs::{rule54, verdict};
+use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
 use crate::wait::CurlHttp;
 use paddock_proc::{Outcome as ProcOutcome, Sink, run_waited};
@@ -70,6 +70,17 @@ impl Ran {
         };
         format!("{what} ended {ended}: {} (log {})", line.trim(), self.log.display())
     }
+}
+
+/// The run a successful `ci dispatch` printed (its last `run <id>` line).
+fn run_of(ran: &Ran) -> Option<u64> {
+    if ran.code != Some(0) {
+        return None;
+    }
+    ran.text()
+        .lines()
+        .rev()
+        .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()))
 }
 
 /// The slug a branch name gives in a folder or ref name (`ci/one-command-land` -> `ci-one-command-land`), as the throwaway refs make it.
@@ -405,15 +416,7 @@ impl Ports for Real {
             &["ci", "dispatch", "ci.yml", "--ref", branch, "--max", &max],
             self.max,
         )?;
-        let run = ran
-            .text()
-            .lines()
-            .rev()
-            .find_map(|l| l.trim().strip_prefix("run ").and_then(|n| n.trim().parse::<u64>().ok()));
-        match (ran.code, run) {
-            (Some(0), Some(run)) => Ok(run),
-            _ => Err(ran.why("ci dispatch")),
-        }
+        run_of(&ran).ok_or_else(|| ran.why("ci dispatch"))
     }
 
     fn wait(&mut self, run: u64) -> Result<(), String> {
@@ -431,6 +434,43 @@ impl Ports for Real {
         } else {
             Err(ran.why("wait --ci-run"))
         }
+    }
+
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        // The failed-first guard's own reading of the branch's runs (ER-22): a round is due when it would refuse a full run.
+        let runs = dispatch_guards::read_train(&mut client, "ci.yml", branch)?;
+        match dispatch_guards::failed_first(&runs, head, "ci.yml", branch) {
+            dispatch_guards::Finding::Refuse { .. } => Ok(dispatch_guards::red_chain(&runs).map(|(_, newest_red)| newest_red)),
+            dispatch_guards::Finding::NotMeasured(why) => Err(why),
+            _ => Ok(None),
+        }
+    }
+
+    fn dispatch_round(&mut self, branch: &str, _head: &str, since: u64) -> Result<u64, String> {
+        let wt = self.wt()?.to_path_buf();
+        let max = crate::wait::fmt_duration(self.max);
+        let input = format!("since_run={since}");
+        let ran = self.own(
+            "round",
+            &wt,
+            &["ci", "dispatch", "ci.yml", "--ref", branch, "--input", &input, "--max", &max],
+            self.max,
+        )?;
+        run_of(&ran).ok_or_else(|| ran.why("ci dispatch (failed-only round)"))
+    }
+
+    fn run_green(&mut self, run: u64) -> Result<bool, String> {
+        let token = self.client_token()?;
+        let mut http = CurlHttp;
+        let mut client = Client::new(&mut http, &self.server, &self.repo, &token);
+        let info = client.run(run)?.ok_or_else(|| format!("the server has no run {run}"))?;
+        if info.status != "completed" {
+            return Err(format!("run {run} is {} after its wait", info.status));
+        }
+        Ok(info.conclusion == "success")
     }
 
     fn faults(&mut self, run: u64) -> Faults {

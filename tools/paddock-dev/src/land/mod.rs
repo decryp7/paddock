@@ -55,6 +55,8 @@ pub enum Step {
     PushBranch,
     /// The landing verdict of the head.
     Verdict,
+    /// The failed-only round before the full run, after a red one (user decision 759).
+    Round,
     /// The one full `ci.yml` dispatch.
     Dispatch,
     /// The one wait on a run.
@@ -91,6 +93,7 @@ impl Step {
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
             Step::Verdict => "verdict",
+            Step::Round => "failed-only-round",
             Step::Dispatch => "dispatch",
             Step::Wait => "wait",
             Step::Rerun => "rerun",
@@ -211,6 +214,13 @@ pub trait Ports {
     fn dispatch(&mut self, branch: &str, head: &str) -> Result<u64, String>;
     /// Waits for `run` to end (one bounded wait).
     fn wait(&mut self, run: u64) -> Result<(), String>;
+    /// The red run a failed-only round must rerun before the next full run of `branch` (the failed-first guard's own reading, user
+    /// decision 759), `None` when no round is due.
+    fn failed_first(&mut self, branch: &str, head: &str) -> Result<Option<u64>, String>;
+    /// Dispatches the failed-only round of `branch` (`since_run` = `since`): the run id.
+    fn dispatch_round(&mut self, branch: &str, head: &str, since: u64) -> Result<u64, String>;
+    /// Whether finished `run` ended green.
+    fn run_green(&mut self, run: u64) -> Result<bool, String>;
     /// Why `run` failed.
     fn faults(&mut self, run: u64) -> Faults;
     /// Reruns the failed jobs of `run` once.
@@ -683,6 +693,7 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
                         format!("read run {run} by hand; do not dispatch again"),
                     ));
                 }
+                failed_only_round(ports, ev, branch, head)?;
                 ev.note(&format!(
                     "no counting run of {} ({why}): dispatching one full ci.yml run",
                     short(head)
@@ -754,6 +765,91 @@ fn counting_run(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
         format!("no verdict after {MAX_CI_LOOKS} looks"),
         "read the runs of the head by hand",
     ))
+}
+
+/// User decision 759: when the branch's last full run is red, the new head's failed-only round goes first; only a green round lets the
+/// full run go (ER-8: it stays required). A red round stops with its first error; one whose failed jobs are all infrastructure faults is
+/// rerun once, as a full run is.
+fn failed_only_round(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str) -> Result<(), Stop> {
+    let due = traced(
+        ev,
+        Step::Round,
+        branch,
+        "is a failed-only round due (the last full run red)?",
+        || {
+            ports
+                .failed_first(branch, head)
+                .map(|d| {
+                    (
+                        d,
+                        d.map_or("no: the last full run is green, or there is none".into(), |r| {
+                            format!("yes: run {r} is red")
+                        }),
+                    )
+                })
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let Some(red) = due else { return Ok(()) };
+    let round = traced(
+        ev,
+        Step::Round,
+        branch,
+        &format!("ci dispatch ci.yml --ref {branch} --input since_run={red}"),
+        || {
+            ports
+                .dispatch_round(branch, head, red)
+                .map(|r| (r, format!("round {r}")))
+                .map_err(not_measured(Step::Round))
+        },
+    )?;
+    let mut reran = false;
+    loop {
+        wait(ports, ev, branch, round)?;
+        if ports.run_green(round).map_err(not_measured(Step::Round))? {
+            ev.note(&format!("failed-only round {round} is green: the full run follows"));
+            return Ok(());
+        }
+        match ports.faults(round) {
+            Faults::Infra(seen) if !reran => {
+                ev.note(&format!(
+                    "round {round} is red only on infrastructure faults ({}): rerunning once",
+                    seen.join("; ")
+                ));
+                traced(ev, Step::Rerun, branch, &format!("rerun the failed jobs of round {round}"), || {
+                    ports.rerun(round).map(|()| ((), String::new())).map_err(not_measured(Step::Rerun))
+                })?;
+                reran = true;
+            }
+            Faults::Infra(seen) => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::Red,
+                    format!(
+                        "round {round} is red again after its one rerun, on infrastructure faults: {}",
+                        seen.join("; ")
+                    ),
+                    "report the infrastructure fault (ER-21); no second rerun",
+                ));
+            }
+            Faults::Real { job, error, url } => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::Red,
+                    format!("failed-only round {round} (of red run {red}) is red: {job}: {error} ({url})"),
+                    "the fix did not hold: the branch's author fixes it locally and pushes once; no full run was dispatched",
+                ));
+            }
+            Faults::Unreadable(e) => {
+                return Err(stop(
+                    Step::Round,
+                    StopKind::NotMeasured,
+                    format!("round {round} is not green and its failed jobs could not be read: {e}"),
+                    format!("read run {round} by hand"),
+                ));
+            }
+        }
+    }
 }
 
 fn wait(ports: &mut dyn Ports, ev: &mut Events, branch: &str, run: u64) -> Result<(), Stop> {
@@ -850,7 +946,12 @@ pub fn plan_one(ports: &mut dyn Ports, ev: &mut Events, branch: &str, place: usi
                 CiState::Red { run, reason } => {
                     format!("verdict: run {run} is red ({reason}): it would stop here, or rerun once if only infra")
                 }
-                CiState::NoRun(why) => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
+                CiState::NoRun(why) => match ports.failed_first(branch, &head) {
+                    Ok(Some(red)) => format!(
+                        "verdict: none ({why}); the last full run {red} is red: a failed-only round (since_run={red}) first, then one full ci.yml run"
+                    ),
+                    _ => format!("verdict: none ({why}): dispatch one full ci.yml run and wait"),
+                },
                 CiState::NotMeasured(why) => format!("verdict: not measured ({why})"),
             });
         }

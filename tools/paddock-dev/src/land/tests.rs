@@ -24,6 +24,10 @@ struct Fake {
     ci: VecDeque<CiState>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
+    /// The red run a failed-only round would rerun (decision 759), when one is due.
+    round_due: Option<u64>,
+    /// Whether each failed-only round ended green.
+    round_green: VecDeque<bool>,
     gates: Gates,
     rule54: Rule54,
     held: Held,
@@ -48,6 +52,8 @@ impl Default for Fake {
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
             dispatch: Ok(9),
+            round_due: None,
+            round_green: VecDeque::from([true]),
             gates: Gates::On,
             rule54: Rule54::Held("shell-demo: green".into()),
             held: Held::Landable,
@@ -109,6 +115,18 @@ impl Ports for Fake {
     fn wait(&mut self, run: u64) -> Result<(), String> {
         self.calls.push(format!("wait {run}"));
         Ok(())
+    }
+    fn failed_first(&mut self, branch: &str, _: &str) -> Result<Option<u64>, String> {
+        self.calls.push(format!("failed-first {branch}"));
+        Ok(self.round_due)
+    }
+    fn dispatch_round(&mut self, branch: &str, _: &str, since: u64) -> Result<u64, String> {
+        self.calls.push(format!("round {branch} since {since}"));
+        Ok(11)
+    }
+    fn run_green(&mut self, run: u64) -> Result<bool, String> {
+        self.calls.push(format!("green? {run}"));
+        Ok(next(&mut self.round_green))
     }
     fn faults(&mut self, run: u64) -> Faults {
         self.calls.push(format!("faults {run}"));
@@ -541,4 +559,55 @@ fn every_step_has_a_start_and_an_end_event_with_one_id_and_utc_times() {
         (last_end["Step"].as_str(), last_end["Outcome"].as_str()),
         (Some("landing-held"), Some("failed"))
     );
+}
+
+/// User decision 759: after a red landing run, the fixed head gets a failed-only round first (`since_run` = the red run), and only when
+/// that round is green the full run that counts (ER-8: the full green run on the exact commit stays required).
+#[test]
+fn after_a_red_landing_run_a_failed_only_round_goes_first_then_the_full_run() {
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("a new head after a fix".into()), CiState::Green { run: 9 }]),
+        round_due: Some(7),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert!(matches!(&e, Ended::Landed { run: 9, .. }), "{e:?}");
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(pos("round fix/x since 7") < pos("wait 11") && pos("wait 11") < pos("green? 11"));
+    assert!(
+        pos("green? 11") < pos("dispatch fix/x"),
+        "the full run only after the round is green"
+    );
+    // A red round stops: no full run, nothing pushed.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("new head".into())]),
+        round_due: Some(7),
+        round_green: VecDeque::from([false]),
+        faults: VecDeque::from([Faults::Real {
+            job: "crate (ubuntu-latest)".into(),
+            error: "still failing".into(),
+            url: "u".into(),
+        }]),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::Round, StopKind::Red)), "{e:?}");
+    assert!(
+        !f.calls.iter().any(|c| c.starts_with("dispatch")) && !has(&f, "push-main b"),
+        "{:?}",
+        f.calls
+    );
+    // Positive control: with no red run before it, the full run goes at once, with no round.
+    let mut f = Fake {
+        ci: VecDeque::from([CiState::NoRun("first run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    assert!(matches!(land(&mut f), Ended::Landed { run: 9, .. }));
+    assert!(!f.calls.iter().any(|c| c.starts_with("round")), "{:?}", f.calls);
 }
