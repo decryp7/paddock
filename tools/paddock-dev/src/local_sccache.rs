@@ -1249,7 +1249,7 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
     // This path only uses the server and starts it when it is absent; it never stops or restarts one (user decision 723: the machine's
     // server has one owner, `./dev sccache restart`). A server that does not match is used as it is, with one warning.
     let stamp = start_stamp(&backend, &basedirs);
-    loop {
+    'once: {
         let start_log = run.join(format!("start-{}.log", std::process::id()));
         // The server outlives this process and would hold a pipe open, so its starter writes to a file.
         let mut started_here = false;
@@ -1352,12 +1352,12 @@ fn prepare_look(env: &HashMap<String, String>, install: Install, cwd: Option<&Pa
             );
         }
         if cache_mode(&stats.stdout) != Some("ReadOnly") {
-            break;
+            break 'once;
         }
         if !started_here {
             // Another agent's or the user's server: stopping it would break their caching. Reads still hit, so it is kept.
             eprintln!("{}", already_running_read_only_warning(env, &log));
-            break;
+            break 'once;
         }
         return off(
             format!(
@@ -3182,7 +3182,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_start_records_the_repositorys_worktrees_even_when_one_is_named_old() {
-        let (_h, mut e, bin) = fake(0, None);
+        let (_h, e, bin) = fake(0, None);
         let run = run_folder(&e).unwrap();
         let t = tempfile::tempdir().unwrap();
         let root = paddock_env::winpath::real(t.path()).unwrap();
@@ -3381,7 +3381,6 @@ mod tests {
         _held: std::net::TcpListener,
         env: HashMap<String, String>,
         bin: paddock_testkit::Installed,
-        plain: String,
         _home: tempfile::TempDir,
     }
 
@@ -3444,7 +3443,6 @@ mod tests {
             _held: held,
             env: e,
             bin: installed,
-            plain,
             _home: home,
         }
     }
