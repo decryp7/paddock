@@ -64,15 +64,15 @@ pub fn choose(
         return Ok(Endpoint::Socket(socket));
     }
     // A socket that did not fit is named in the error: sccache #2541 fails such a path in the server with "path must be shorter than SUN_LEN".
-    let too_long = (unix && socket.as_os_str().len() > MAX_SOCKET_PATH)
-        .then(|| {
-            format!(
-                "the socket path {} is {} bytes, over the {MAX_SOCKET_PATH} a unix socket can bind (sccache #2541); ",
-                socket.display(),
-                socket.as_os_str().len()
-            )
-        })
-        .unwrap_or_default();
+    let too_long = if unix && socket.as_os_str().len() > MAX_SOCKET_PATH {
+        format!(
+            "the socket path {} is {} bytes, over the {MAX_SOCKET_PATH} a unix socket can bind (sccache #2541); ",
+            socket.display(),
+            socket.as_os_str().len()
+        )
+    } else {
+        String::new()
+    };
     slot_port().map(Endpoint::Port).map_err(|why| {
         format!(
             "no address for the job's sccache server: {too_long}{why}. Next step: give the job a short temp folder (job-tmpdir sets PADDOCK_SOCKET_BASE) or a slot with a port; the job builds without the compile cache until then"
