@@ -4,6 +4,18 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One command lands a green branch, and a queue of them (user decisions 758 and 759)
+- `./dev land <branch>... [--max <dur>] [--dry-run]` does what integrators did by hand, as one function over ports (`tools/paddock-dev/src/land`):
+  fetch; merge main into a branch that lacks it in a landing worktree of its own, the merge check, the push check with MAIN's tool binary, a
+  fast-forward push of the branch; reuse the exact head's green landing verdict, wait on a run still going, or dispatch one full `ci.yml` run;
+  one rerun of a red that is only infrastructure faults; rule 54 once, its gates decided first from what the counting run tested; `landing-held`;
+  a fast-forward push of main confirmed with `ls-remote`; the counting run's fix items; the landed worktrees dropped; the leftover remote refs
+  listed, never deleted. Several branches land in order, each merging the newest main; the first that does not land stops the queue. Every step
+  writes start and end CLEF events (one id, UTC) beside its own log under `<git common dir>/paddock-pre-push/land/<run id>/`.
+- After a red full run on any branch, the next full dispatch waits for a green failed-only round (the failed-first guard, no longer trains only);
+  `./dev land` runs that round itself before the full run, and `./dev ci dispatch --trial` makes the next trial after a red trial its
+  failed-only round. `ci fix-items --run <id>` judges a landing on its counting run alone.
+
 ### The job's test reports are read again (user decisions 398, 634, 677, 688; run 10753)
 - Every job makes its start marker `$RUNNER_TEMP/.job-start` in `ci build-jobs` (and its shell twin), and `ci test-results write` reads it through
   `--since-job-start`: nextest's JUnit and vitest's JSON of a job were thrown away on every OS because only `job-tmpdir` made a marker. A job whose
