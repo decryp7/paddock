@@ -2062,7 +2062,8 @@ The local sccache for an agent's own cargo calls: `eval "$(./dev sccache env)"` 
 Usage: dev sccache [OPTIONS] <COMMAND>
 
 Commands:
-  env  Print `export` lines for the shell: `eval "$(./dev sccache env)"`
+  env      Print `export` lines for the shell: `eval "$(./dev sccache env)"`
+  restart  Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2076,6 +2077,16 @@ Usage: dev sccache env [OPTIONS]
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
   -h, --help  Print help
+
+=== sccache restart
+Restart the machine's shared sccache server with the current settings: the ONE command that stops it (user decision 723). It waits until nothing compiles through the server (no compile process, request counter unmoved), at most `--max`, then says so and leaves it running. Run it by hand, never from a gate or a check
+
+Usage: dev sccache restart [OPTIONS]
+
+Options:
+      --json            Write exactly one JSON object to standard output (errors included)
+      --max <DURATION>  The longest to wait for the server to be idle, for example 10m [default: 10m]
+  -h, --help            Print help
 
 === deps
 The shared cache of `node_modules` and `ui/dist`: `install` and `ui` give this worktree a copy-on-write clone of a result built once per content key under `<dev-targets>/cache/npm`, or build it once

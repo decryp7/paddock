@@ -10,7 +10,7 @@ Conventional Commits; one semver tag for the whole repo.
   every report is left out prints a `::warning::`. `@decryp7/paddock-e2e`: `resultsReporters()` writes Playwright's JSON below `RUNNER_TEMP`
   (was `PADDOCK_JOB_TEMP`, set in no Linux job), and the writer reads the same folder (`--runner-reports`).
 - The job's own sccache server listens on a unix socket in its job folder (`SCCACHE_SERVER_UDS`; Windows keeps the slot's port); `./dev start-check`
-  asks the machine before a job (own network, results service); our local sccache server is recognised by its program and put right when idle.
+  asks the machine before a job (own network, results service). The machine's shared sccache server has one owner (user decision 723): gates, checks and every other command only use it and start it when it is absent, and a mismatch is one warning; `./dev sccache restart` is the only code that stops it, after it waits until nothing compiles.
 
 ### No limits about a machine in our tooling (user decisions 605 to 607, 612, 613, 624, 625, 648, 652)
 - No job, thread or worker number is set by our tooling in any environment, local or CI: `CARGO_BUILD_JOBS`, `NEXTEST_TEST_THREADS`,
