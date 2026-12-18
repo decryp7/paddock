@@ -1,3 +1,4 @@
+// ci-runs-reader: the tests of `ci run-test`'s reader, over the fake Gitea
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 use crate::ci_runs::testutil::Fake;

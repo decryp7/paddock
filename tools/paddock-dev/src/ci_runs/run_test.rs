@@ -24,7 +24,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::client::{Client, TimedJob};
+use crate::ci_runs::client::{Client, TimedJob};
 use crate::job_outcome::JobOutcome;
 use crate::log_text::plain;
 use paddock_cli::Exit;
