@@ -158,6 +158,35 @@ fn a_branch_with_no_green_run_of_its_own_falls_back_to_the_main_run_the_triage_c
     assert!(text(&found).contains("last green run 7965 (e2a318345) on main"));
 }
 
+/// A run that did not run the job is passed over and counted, never taken for a green or a red run.
+#[test]
+fn a_run_that_did_not_run_the_job_is_passed_over_and_counted() {
+    let mut f = fake();
+    let r = report(&mut f, 7963);
+    let mut jobs: Value = serde_json::from_str(include_str!("../../../../tests/ci-triage/jobs-7961.json")).unwrap();
+    jobs["jobs"].as_array_mut().unwrap().retain(|j| j["name"] != LINUX);
+    f.json(&format!("{API}/runs/7961/jobs?limit=50&page=1"), jobs);
+    let (found, _, lines) = search(f, &r);
+    let Answer::Found {
+        green,
+        green_from_main,
+        not_run,
+        ..
+    } = answer(&found, LINUX, TICKER)
+    else {
+        panic!("{found:?}")
+    };
+    assert_eq!((green.run, *green_from_main, *not_run), (7965, true, 1));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "breaking-commit: run 7961 did not run it: run 7961 has no job of that name"),
+        "{lines:?}"
+    );
+    // The macOS job of 7961 still answers for its own test.
+    assert_eq!(pair(answer(&found, MAC, CHALLENGE)).0, 7961);
+}
+
 /// The run list is read page after page until a run passes it: the first page holds 50 runs of another workflow.
 #[test]
 fn the_walk_reads_every_page_of_the_run_list_until_a_run_passes_it() {
