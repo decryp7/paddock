@@ -568,7 +568,8 @@ mod tests {
         let (release_tx, release_rx) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             let Ok((mut s, _)) = l.accept() else { return };
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+                .unwrap();
             // The whole request is read (head and body): closing with unread bytes would reset the connection and the
             // client could lose the answer.
             let mut req: Vec<u8> = Vec::new();

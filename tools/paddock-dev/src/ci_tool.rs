@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(ran.stderr, "started\n");
         let grandchild =
             crate::test_sleeper::reported(&report).expect("the grandchild reported its identity before the limit ended the run");
-        paddock_testkit::wait_until_within("the grandchild to be gone", Duration::from_secs(10), || grandchild.has_ended());
+        paddock_testkit::wait_until_within("the grandchild to be gone", paddock_testkit::HANG_GUARD, || grandchild.has_ended());
         let missing = ToolCall::new("paddock-no-such-program")
             .output(Output::Stream)
             .run(&env, &mut Vec::new());

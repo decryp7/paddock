@@ -5,11 +5,11 @@ use paddock_proc::command;
 use paddock_testkit::{TestChild, TestCommand};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_throttle");
-/// Every wait in the tests is bounded by this.
-pub const DEADLINE: Duration = Duration::from_secs(40);
+/// Every wait in the tests is bounded by the shared hang detector (user decision 711).
+pub use paddock_testkit::HANG_GUARD;
 
 /// A child that is killed (and reaped) when dropped, so a failing test leaves no process behind.
 pub struct Guard {
@@ -22,24 +22,14 @@ impl Guard {
         self.child.id()
     }
 
-    /// Waits for the exit within `limit`; None on timeout.
+    /// Waits for the exit within `limit` (the kit's poll); None on timeout.
     pub fn wait(&mut self, limit: Duration) -> Option<std::process::ExitStatus> {
-        let end = Instant::now() + limit;
-        loop {
-            if let Ok(Some(s)) = self.child.try_wait() {
-                return Some(s);
-            }
-            if Instant::now() >= end {
-                return None;
-            }
-            // conformance: hang-guard — a poll of the child's exit, bounded by the 40 s limit the caller passes
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        paddock_testkit::poll_for(limit, || self.child.try_wait().ok().flatten())
     }
 
     pub fn finish(&mut self) -> std::process::ExitStatus {
-        self.wait(DEADLINE)
-            .unwrap_or_else(|| panic!("{} did not finish within {DEADLINE:?}", self.label))
+        self.wait(HANG_GUARD)
+            .unwrap_or_else(|| panic!("{} did not finish within {HANG_GUARD:?}", self.label))
     }
 }
 
@@ -52,18 +42,9 @@ impl Drop for Guard {
     }
 }
 
-/// Polls `cond` every 20 ms until it holds or the deadline passes.
-pub fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-    let end = Instant::now() + DEADLINE;
-    while Instant::now() < end {
-        if cond() {
-            return;
-        }
-        // conformance: hang-guard — a poll of a condition, bounded by the 40 s DEADLINE
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    panic!("timed out waiting for {what}");
-}
+/// Polls `cond` until it holds, at most [`HANG_GUARD`]: the kit's wait. Every caller is a Unix-only test.
+#[cfg(unix)]
+pub use paddock_testkit::wait_until;
 
 /// A scratch world: the lock folder, a flag file, an output file, a home folder.
 pub struct World {
@@ -76,13 +57,8 @@ impl Drop for World {
     fn drop(&mut self) {
         self.release();
         let dir = self.dir.path().to_path_buf();
-        let end = Instant::now() + Duration::from_secs(10);
-        let mut left = leaked_in(&dir);
-        while !left.is_empty() && Instant::now() < end {
-            // conformance: hang-guard — a poll of the holders ending after the release, bounded by 10 s
-            std::thread::sleep(Duration::from_millis(50));
-            left = leaked_in(&dir);
-        }
+        let gone = paddock_testkit::poll_until_within(HANG_GUARD, || leaked_in(&dir).is_empty());
+        let left = if gone { Vec::new() } else { leaked_in(&dir) };
         if left.is_empty() {
             return;
         }

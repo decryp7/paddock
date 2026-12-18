@@ -183,7 +183,7 @@ fn serve(
     active: &AtomicUsize,
     peak: &AtomicUsize,
 ) {
-    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = s.set_read_timeout(Some(paddock_testkit::HANG_GUARD));
     let mut buf = Vec::new();
     let mut tmp = [0u8; 4096];
     let head_end = loop {

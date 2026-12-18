@@ -2,24 +2,143 @@
 //! real time here and the bound is a hang guard, not a verdict: a test that passes or fails never depends on how long it took,
 //! only a condition that never holds fails, with the name of what was waited for.
 //!
-//! Two chained waits in one failing test can together pass nextest's 60 s kill, which then ends the test without this message.
+//! Every wait in a test is bounded by the one value [`HANG_GUARD`] (user decision 711): a test has no wait clock of its own (conformance
+//! C71, "one wait value"). Two chained waits that both hang still end before nextest's 15-minute stop, each with its own message.
 //!
 //! This crate owns real time for tests (conformance C71 skips it); a test calls these instead of `thread::sleep`.
 
 use std::time::{Duration, Instant};
 
-/// The default bound: over any loaded runner's slowest correct wait and under CI's 60 s test kill, so a real hang fails with
-/// its own message instead of being killed first.
-pub const HANG_GUARD: Duration = Duration::from_secs(40);
+/// The one hang detector of every wait in a test: its value and the measurement behind it are in [`paddock_env::hang_guard`], its one
+/// definition (user decision 711).
+pub use paddock_env::hang_guard::HANG_GUARD;
 
 /// The first poll interval and the longest one: the interval doubles from the first to the last (also the pace of
 /// `paddock_testkit_start`'s waits).
 pub const FIRST: Duration = Duration::from_micros(200);
 pub const LAST: Duration = Duration::from_millis(20);
 
+/// How many things a wait keeps of what it saw, and how much of each: a failure names them without flooding the log.
+pub const SEEN_ITEMS: usize = 16;
+/// The longest a seen item is printed, in characters.
+pub const SEEN_ITEM_CHARS: usize = 160;
+
+/// What a wait saw while it waited, bounded ([`SEEN_ITEMS`] items of at most [`SEEN_ITEM_CHARS`] characters each, the count of the
+/// rest): the give-up message says `waiting for <what>; saw: [<items>]`, so a failure shows what did arrive (user decision 752).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Seen {
+    items: Vec<String>,
+    more: usize,
+}
+
+impl Seen {
+    /// Nothing seen yet.
+    pub fn new() -> Seen {
+        Seen::default()
+    }
+
+    /// Records one thing, by its `Debug` text, cut to [`SEEN_ITEM_CHARS`].
+    pub fn push(&mut self, item: &dyn std::fmt::Debug) {
+        if self.items.len() >= SEEN_ITEMS {
+            self.more += 1;
+            return;
+        }
+        let text = format!("{item:?}");
+        let cut: String = text.chars().take(SEEN_ITEM_CHARS).collect();
+        self.items.push(if cut.len() < text.len() {
+            format!("{cut}...")
+        } else {
+            cut
+        });
+    }
+
+    /// Records `item` unless it is the same text as the last one kept (a poll that sees the same state again adds nothing).
+    pub fn push_changed(&mut self, item: &dyn std::fmt::Debug) {
+        let text = format!("{item:?}");
+        let cut: String = text.chars().take(SEEN_ITEM_CHARS).collect();
+        let shown = if cut.len() < text.len() {
+            format!("{cut}...")
+        } else {
+            cut
+        };
+        if self.more == 0 && self.items.last() == Some(&shown) {
+            return;
+        }
+        if self.items.len() >= SEEN_ITEMS {
+            self.more += 1;
+        } else {
+            self.items.push(shown);
+        }
+    }
+}
+
+impl std::fmt::Display for Seen {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}", self.items.join(", "))?;
+        if self.more > 0 {
+            write!(f, ", ... (+{} more)", self.more)?;
+        }
+        write!(f, "]")
+    }
+}
+
+/// The start and end events of one wait (ER-27): one line each on the test's stderr, which nextest keeps with the test, sharing an
+/// id, so a wait that hung or was killed shows its start without an end. `what` names it; the caller's file and line say where.
+struct Event {
+    id: u64,
+    what: String,
+    at: &'static std::panic::Location<'static>,
+    began: Instant,
+}
+
+impl Event {
+    fn start(what: &str, guard: Duration, at: &'static std::panic::Location<'static>) -> Event {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        eprintln!(
+            "paddock-wait start id={}-{id} what={what:?} at={}:{} bound={guard:?}",
+            std::process::id(),
+            at.file(),
+            at.line()
+        );
+        Event {
+            id,
+            what: what.to_string(),
+            at,
+            began: Instant::now(),
+        }
+    }
+
+    fn end(&self, outcome: &str) {
+        eprintln!(
+            "paddock-wait end id={}-{} what={:?} at={}:{} outcome={outcome} after={:?}",
+            std::process::id(),
+            self.id,
+            self.what,
+            self.at.file(),
+            self.at.line(),
+            self.began.elapsed()
+        );
+    }
+}
+
+/// The give-up message of every named wait: what it waited for, the bound, and what it saw.
+pub fn gave_up(what: &str, guard: Duration, seen: &Seen) -> String {
+    format!("timed out after {guard:?} waiting for {what}; saw: {seen}")
+}
+
 /// Polls `f` until it returns `Some(value)`; `None` after `guard`. The last poll happens after the bound too, so a value that arrived
-/// while the thread slept is not lost.
-pub fn poll_for<T>(guard: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
+/// while the thread slept is not lost. Writes the wait's start and end events (named by the caller's place).
+#[track_caller]
+pub fn poll_for<T>(guard: Duration, f: impl FnMut() -> Option<T>) -> Option<T> {
+    let event = Event::start("a poll", guard, std::panic::Location::caller());
+    let got = poll_quiet(guard, f);
+    event.end(if got.is_some() { "ok" } else { "gave-up" });
+    got
+}
+
+/// [`poll_for`] without events, for the named waits that write their own.
+fn poll_quiet<T>(guard: Duration, mut f: impl FnMut() -> Option<T>) -> Option<T> {
     let end = Instant::now() + guard;
     let mut pause = FIRST;
     loop {
@@ -37,6 +156,7 @@ pub fn poll_for<T>(guard: Duration, mut f: impl FnMut() -> Option<T>) -> Option<
 /// Polls until `f` becomes true, for at most `guard`; returns whether it did (it does not mean the condition *stays* true). A caller
 /// that ignores the answer writes `let _ =`: most callers check the effect afterwards.
 #[must_use]
+#[track_caller]
 pub fn poll_until_within(guard: Duration, mut f: impl FnMut() -> bool) -> bool {
     poll_for(guard, || f().then_some(())).is_some()
 }
@@ -45,13 +165,17 @@ pub fn poll_until_within(guard: Duration, mut f: impl FnMut() -> bool) -> bool {
 /// returns true or `guard` has passed; returns whether it did. Use it for actions that change things (a delete, a command that logs),
 /// where [`poll_until_within`]'s fast poll would run them back to back.
 #[must_use]
+#[track_caller]
 pub fn retry_within(guard: Duration, every: Duration, mut f: impl FnMut() -> bool) -> bool {
+    let event = Event::start("a retried action", guard, std::panic::Location::caller());
     let end = Instant::now() + guard;
     loop {
         if f() {
+            event.end("ok");
             return true;
         }
         if Instant::now() >= end {
+            event.end("gave-up");
             return false;
         }
         std::thread::sleep(every);
@@ -59,43 +183,133 @@ pub fn retry_within(guard: Duration, every: Duration, mut f: impl FnMut() -> boo
 }
 
 /// Waits until `f` holds (at most [`HANG_GUARD`]); panics naming `what` when it never does.
+#[track_caller]
 pub fn wait_until(what: &str, f: impl FnMut() -> bool) {
     wait_until_within(what, HANG_GUARD, f);
 }
 
 /// [`wait_until`] with a bound of the caller's.
-pub fn wait_until_within(what: &str, guard: Duration, f: impl FnMut() -> bool) {
-    assert!(
-        poll_until_within(guard, f),
-        "timed out after {guard:?} waiting for {what}"
-    );
+#[track_caller]
+pub fn wait_until_within(what: &str, guard: Duration, mut f: impl FnMut() -> bool) {
+    wait_for_within(what, guard, || f().then_some(()));
 }
 
 /// Waits until `f` gives a value (at most [`HANG_GUARD`]) and returns it; panics naming `what` when it never does.
+#[track_caller]
 pub fn wait_for<T>(what: &str, f: impl FnMut() -> Option<T>) -> T {
     wait_for_within(what, HANG_GUARD, f)
 }
 
 /// [`wait_for`] with a bound of the caller's.
-pub fn wait_for_within<T>(what: &str, guard: Duration, f: impl FnMut() -> Option<T>) -> T {
-    poll_for(guard, f).unwrap_or_else(|| panic!("timed out after {guard:?} waiting for {what}"))
+#[track_caller]
+pub fn wait_for_within<T>(what: &str, guard: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+    wait_core(what, guard, |_| f())
+}
+
+/// Waits until `look` gives `Ok(value)` (at most [`HANG_GUARD`]) and returns it; every `Err(state)` it gives meanwhile is what the
+/// wait saw, and a wait that gives up panics with `waiting for <what>; saw: [<states>]` (each change kept, bounded: [`Seen`]).
+#[track_caller]
+pub fn wait_for_seen<T, S: std::fmt::Debug>(what: &str, look: impl FnMut() -> Result<T, S>) -> T {
+    wait_seen_within(what, HANG_GUARD, look)
+}
+
+#[track_caller]
+fn wait_seen_within<T, S: std::fmt::Debug>(
+    what: &str,
+    guard: Duration,
+    mut look: impl FnMut() -> Result<T, S>,
+) -> T {
+    wait_core(what, guard, |seen| match look() {
+        Ok(v) => Some(v),
+        Err(state) => {
+            seen.push_changed(&state);
+            None
+        }
+    })
+}
+
+/// The one named poll: start and end events, the kit's backoff, and the give-up message with what `look` recorded as seen.
+#[track_caller]
+fn wait_core<T>(what: &str, guard: Duration, mut look: impl FnMut(&mut Seen) -> Option<T>) -> T {
+    let event = Event::start(what, guard, std::panic::Location::caller());
+    let mut seen = Seen::new();
+    match poll_quiet(guard, || look(&mut seen)) {
+        Some(v) => {
+            event.end("ok");
+            v
+        }
+        None => {
+            event.end("gave-up");
+            panic!("{}", gave_up(what, guard, &seen))
+        }
+    }
 }
 
 /// Waits for a value on `rx` (at most [`HANG_GUARD`]); panics naming `what` when none comes or when every sender is gone
 /// without sending (a dropped sender is a failed test, not a longer wait).
+#[track_caller]
 pub fn recv<T>(what: &str, rx: &std::sync::mpsc::Receiver<T>) -> T {
     recv_within(what, HANG_GUARD, rx)
 }
 
 /// [`recv`] with a bound of the caller's.
+#[track_caller]
 pub fn recv_within<T>(what: &str, guard: Duration, rx: &std::sync::mpsc::Receiver<T>) -> T {
+    let event = Event::start(what, guard, std::panic::Location::caller());
     match rx.recv_timeout(guard) {
-        Ok(v) => v,
+        Ok(v) => {
+            event.end("ok");
+            v
+        }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            panic!("timed out after {guard:?} waiting for {what}")
+            event.end("gave-up");
+            panic!("{}", gave_up(what, guard, &Seen::new()))
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            panic!("every sender was dropped before sending {what}")
+            event.end("senders-gone");
+            panic!("every sender was dropped before sending {what}; saw: []")
+        }
+    }
+}
+
+/// Waits for the first value on `rx` that `wanted` accepts (at most [`HANG_GUARD`]) and returns it; the values before it are
+/// dropped and kept as what the wait saw, so a wait that gives up (or whose senders are all gone) says
+/// `waiting for <what>; saw: [<values>]`.
+#[track_caller]
+pub fn recv_where<T: std::fmt::Debug>(
+    what: &str,
+    rx: &std::sync::mpsc::Receiver<T>,
+    wanted: impl FnMut(&T) -> bool,
+) -> T {
+    recv_where_within(what, HANG_GUARD, rx, wanted)
+}
+
+/// [`recv_where`] with a bound of the caller's.
+#[track_caller]
+pub fn recv_where_within<T: std::fmt::Debug>(
+    what: &str,
+    guard: Duration,
+    rx: &std::sync::mpsc::Receiver<T>,
+    mut wanted: impl FnMut(&T) -> bool,
+) -> T {
+    let event = Event::start(what, guard, std::panic::Location::caller());
+    let end = Instant::now() + guard;
+    let mut seen = Seen::new();
+    loop {
+        match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            Ok(v) if wanted(&v) => {
+                event.end("ok");
+                return v;
+            }
+            Ok(other) => seen.push(&other),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                event.end("gave-up");
+                panic!("{}", gave_up(what, guard, &seen))
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                event.end("senders-gone");
+                panic!("every sender was dropped before sending {what}; saw: {seen}")
+            }
         }
     }
 }
@@ -293,6 +507,76 @@ mod tests {
             e.downcast_ref::<String>()
                 .unwrap()
                 .contains("every sender was dropped before sending the gone value")
+        );
+    }
+
+    fn panic_text(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
+        let e = std::panic::catch_unwind(f).unwrap_err();
+        e.downcast_ref::<String>().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn a_receive_that_gives_up_names_what_it_waited_for_and_every_value_that_did_arrive() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        for n in [1, 2, 3] {
+            tx.send(n).unwrap();
+        }
+        let m = panic_text(move || {
+            let _ = recv_where_within("the value 9", Duration::from_millis(30), &rx, |v| *v == 9);
+            drop(tx);
+        });
+        assert!(m.contains("waiting for the value 9; saw: [1, 2, 3]"), "{m}");
+        // Positive control: the same wait finds the value when it comes, and returns it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        for n in [1, 9] {
+            tx.send(n).unwrap();
+        }
+        assert_eq!(recv_where("the value 9", &rx, |v| *v == 9), 9);
+    }
+
+    #[test]
+    fn a_poll_that_gives_up_names_what_it_waited_for_and_each_state_it_saw() {
+        let mut n = 0;
+        let m = panic_text(std::panic::AssertUnwindSafe(|| {
+            let _: () = wait_seen_within("the job to end", Duration::from_millis(30), || {
+                n += 1;
+                Err(if n < 3 { "queued" } else { "running" })
+            });
+        }));
+        assert!(
+            m.contains("waiting for the job to end; saw: [\"queued\", \"running\"]"),
+            "{m}"
+        );
+        let m =
+            panic_text(|| wait_until_within("the impossible", Duration::from_millis(5), || false));
+        assert!(m.contains("waiting for the impossible; saw: []"), "{m}");
+        let m = panic_text(|| {
+            let (_tx, rx) = std::sync::mpsc::channel::<u8>();
+            recv_within("a reply", Duration::from_millis(5), &rx);
+        });
+        assert!(m.contains("waiting for a reply; saw: []"), "{m}");
+    }
+
+    #[test]
+    fn what_a_wait_saw_is_bounded_in_items_and_in_length() {
+        let mut s = Seen::new();
+        for n in 0..100 {
+            s.push(&n);
+        }
+        s.push(&"x".repeat(1000));
+        let text = s.to_string();
+        assert!(text.ends_with(", ... (+85 more)]"), "{text}");
+        let mut long = Seen::new();
+        long.push(&"y".repeat(1000));
+        assert!(long.to_string().len() < SEEN_ITEM_CHARS + 10, "{long}");
+        let mut same = Seen::new();
+        for _ in 0..5 {
+            same.push_changed(&"idle");
+        }
+        assert_eq!(
+            same.to_string(),
+            "[\"idle\"]",
+            "a state seen again is kept once"
         );
     }
 
