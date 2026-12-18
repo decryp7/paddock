@@ -361,7 +361,7 @@ fn the_question_offers_save_report_and_stays_closed_while_the_report_is_written(
     answer(Choice::SaveReport);
     // The hook runs on its own thread: waited on by its signal (bounded), never by a sleep.
     assert_eq!(
-        rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+        rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(),
         "w-report"
     );
     // The dialog is still open for minutes: the window is not asked again meanwhile.
@@ -1061,7 +1061,10 @@ fn a_save_report_click_on_a_dialog_that_stayed_up_is_still_carried_out() {
     let app = app_with(configured);
     let answer = hung_then_recovered(&app, &seen, "w-75");
     answer(Choice::SaveReport);
-    assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), "w-75");
+    assert_eq!(
+        rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(),
+        "w-75"
+    );
     startup(&app).stop();
 }
 

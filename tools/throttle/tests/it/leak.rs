@@ -42,7 +42,7 @@ fn the_leak_check_sees_a_process_that_ignores_the_flag() {
     };
     wait_until("the check sees it", || !leaked_in(w.dir.path()).is_empty());
     g.child.kill().expect("kill");
-    g.wait(DEADLINE).expect("ended");
+    g.wait(HANG_GUARD).expect("ended");
     wait_until("the check sees it gone", || leaked_in(w.dir.path()).is_empty());
 }
 
@@ -55,7 +55,7 @@ fn a_holder_ends_by_itself_when_its_folder_is_gone() {
     let (flag, out) = (sub.join("flag"), w.path("out"));
     let mut holder = hold(&flag, &out, &[]);
     std::fs::remove_dir_all(&sub).unwrap();
-    let st = holder.wait(DEADLINE).expect("ended after its folder went");
+    let st = holder.wait(HANG_GUARD).expect("ended after its folder went");
     assert!(!st.success(), "gave up, not released");
     assert!(!out.exists(), "a holder that gave up writes nothing");
 }
@@ -66,7 +66,7 @@ fn a_holder_gives_up_after_its_maximum_lifetime() {
     let w = World::new();
     let (flag, out) = (w.flag(), w.path("out"));
     let mut h = hold(&flag, &out, &[("HOLD_MAX", "3")]);
-    let st = h.wait(DEADLINE).expect("gave up");
+    let st = h.wait(HANG_GUARD).expect("gave up");
     assert!(!st.success(), "gave up, not released");
     assert!(!out.exists(), "a holder that gave up writes nothing");
 }
@@ -78,7 +78,7 @@ fn a_released_holder_writes_its_name() {
     let (flag, out) = (w.flag(), w.path("out"));
     let mut h = hold(&flag, &out, &[]);
     w.release();
-    assert!(h.wait(DEADLINE).expect("released").success());
+    assert!(h.wait(HANG_GUARD).expect("released").success());
     assert_eq!(w.out_words(), ["H"]);
 }
 

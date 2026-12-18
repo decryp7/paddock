@@ -22,6 +22,10 @@
 // literal is a hang guard. Exempt: a `FakeClock`/`ManualPace`/`TestSeams` argument, or `// conformance: expiry-under-test — <why>`
 // (the test examines that window). No hang-guard waiver: a 20 s guard on a start is the bug.
 // In TypeScript specs: `vi.waitFor`, `waitFor`, `waitUntil`, `expect.poll` or `.toPass` with `{ timeout: n }` under 40 000 ms.
+// One wait value (user decision 711; no baseline): in crates/ and tools/ (`ONE_WAIT_SCOPE`; apps/ keeps the budget rule above until its
+// sweep), every wait in Rust test code uses the shared `HANG_GUARD`: any Duration literal given to a wait and any local timeout constant
+// is an error (`rustLocalClockSites`). Test code there is tests/, benches/, `#[cfg(test)]` items and module files declared behind
+// `#[cfg(test)]` (`rustTestFiles`), not a program module that is merely named `*_tests.rs`.
 // State races (ER-21, own baseline `conformance/baselines/C71-races.json`): a test that asserts on state another thread writes, right
 // after waiting on a different condition (Debrief's ticker test, CI 7963; Dyno's ghost test, lessons 2026-11-01). Rust: the statement
 // after `wait_until(..)`/`wait_for(..)` is an `assert*!` that reads a field (outside call arguments) the wait's condition did not read;
@@ -315,6 +319,151 @@ export function rustWaitSites(source, { wholeFileIsTest = false } = {}) {
   return out;
 }
 
+/**
+ * Where every wait in a test uses the one shared hang detector (user decision 711): no Duration of a test's own, whatever its size, and
+ * no baseline. apps/ keeps the older budget rule (under 40 s, baselined) until its sweep lands (branch 3b-2), which widens this.
+ */
+export const ONE_WAIT_SCOPE = /^(?:crates|tools)\//;
+/** A call that waits: a receive, a condvar or child wait, a poll, a socket timeout, a graceful close, any `*_within`. */
+const CLOCK_HELPER = /\b(?:recv_timeout|wait_for_\w+|wait_timeout(?:_while)?|wait_until|wait_for|poll_for|wait_ready_or_exit|wait_exit|\w+_within|set_(?:read|write)_timeout|close_gracefully)\s*\(/g;
+const ANY_DURATION_LITERAL = /\bDuration::from_(?:secs|millis|micros|nanos|secs_f32|secs_f64)\s*\(/;
+const LOCAL_DURATION_CONST = /^\s*(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*(?:std::time::)?Duration\s*=/;
+/** A constant named as a wait bound is one wherever it is used. */
+const CLOCK_NAME = /(?:^|_)(?:GUARD|TIMEOUT|DEADLINE|WAIT|PATIENCE|HANG)$/;
+/** A clock of the test's (its time is the test's to move): any `Fake…` type, `ManualPace`, `TestSeams`, or a `clock` the call is given. */
+const FAKE_TIME = /\b(?:Fake\w*|ManualPace|TestSeams)\b|\b[a-z_]*clock\b/;
+/** A read timeout or wait that is the loop's own tick (it wakes to look at a stop flag), not a bound on what the test waits for. */
+const TICK_WAIVER = /conformance:\s*tick\s*[—–-]+\s*\S.{2,}/;
+
+/**
+ * The local wait clocks in the test code of one Rust file: a wait (see `CLOCK_HELPER`) or a start setting given a `Duration` literal
+ * of its own, and a `const X: Duration` of the test code that is given to a wait or is named as a bound (`..._GUARD`, `..._TIMEOUT`,
+ * `..._DEADLINE`, `..._WAIT`, `..._PATIENCE`, `HANG`) and not made from `HANG_GUARD`, flagged where it is defined and where a wait uses
+ * it. The shared `HANG_GUARD`
+ * and the kit's helpers without a bound pass; so do a call on the test's clock (a `Fake…` type or a `clock` argument), a window the
+ * test examines (`// conformance: expiry-under-test — <why>`) and a loop's own tick (`// conformance: tick — <why>`). Lexical: a `let`
+ * holding a Duration, and a wait under another name than `CLOCK_HELPER`'s, are its blind spots. [{ line, what }].
+ */
+export function rustLocalClockSites(source, { wholeFileIsTest = false } = {}) {
+  const lines = source.split('\n');
+  const maskedLines = maskRust(source).split('\n');
+  const masked = maskedLines.join('\n');
+  const ranges = wholeFileIsTest ? [[0, masked.length]] : rustTestRanges(masked);
+  if (!ranges.length) return [];
+  const inTest = (at) => ranges.some(([a, b]) => at >= a && at < b);
+  const waived = (i) => [lines[i], lines[i - 1] ?? ''].some((l) => EXPIRY_WAIVER.test(l) || TICK_WAIVER.test(l));
+  const consts = new Map(); // name -> line index of its definition in test code
+  const starts = [];
+  let offset = 0;
+  maskedLines.forEach((line, i) => {
+    starts.push(offset);
+    const c = LOCAL_DURATION_CONST.exec(line);
+    if (c && inTest(offset) && !waived(i) && !/\bHANG_GUARD\b/.test(line.slice(c[0].length))) consts.set(c[1], i);
+    offset += line.length + 1;
+  });
+  const names = consts.size ? new RegExp(`\\b(?:${[...consts.keys()].join('|')})\\b`) : null;
+  const out = new Map();
+  const used = new Set([...consts.keys()].filter((n) => CLOCK_NAME.test(n)));
+  maskedLines.forEach((line, i) => {
+    const at = starts[i];
+    if (!inTest(at) || waived(i) || consts.get(LOCAL_DURATION_CONST.exec(line)?.[1]) === i) return;
+    const regions = [...line.matchAll(CLOCK_HELPER)].map((m) => {
+      const args = callArgs(masked, at + m.index + m[0].length - 1);
+      return /\bretry_within\s*\($/.test(m[0]) ? firstArg(args) : args; // its second argument is the pace of the retries, not a bound
+    });
+    if (START_SETTING.test(line)) regions.push(line);
+    for (const region of regions) {
+      if (FAKE_TIME.test(region)) continue;
+      const named = names?.exec(region);
+      if (ANY_DURATION_LITERAL.test(region)) out.set(i, 'a wait clock of its own: a test wait given a Duration literal');
+      else if (named) {
+        out.set(i, `a wait clock of its own: a test wait given the local constant ${named[0]}`);
+        used.add(named[0]);
+      }
+    }
+  });
+  for (const name of used) out.set(consts.get(name), `a wait clock of its own: the local constant ${name} bounds a test wait`);
+  return [...out].sort((a, b) => a[0] - b[0]).map(([i, what]) => ({ line: i + 1, what }));
+}
+
+/** `#[cfg(test)]` or `#[cfg(all(.., test, ..))]`: test builds only (a `test-support` feature builds it for others, so it is not). */
+const CFG_TEST = /#\[cfg\((?:test\)|all\((?:[^()]*,\s*)?test\s*[,)])/;
+/** The first top-level argument of an argument list. */
+function firstArg(args) {
+  let depth = 0;
+  for (let k = 0; k < args.length; k++) {
+    if ('([{'.includes(args[k])) depth++;
+    else if (')]}'.includes(args[k])) depth--;
+    else if (args[k] === ',' && depth === 0) return args.slice(0, k);
+  }
+  return args;
+}
+
+const MOD_DECL = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;/;
+const PATH_ATTR = /#\[path\s*=\s*"([^"]+)"\]/;
+
+/**
+ * The Rust files that are test code as a whole: under a `tests/` or `benches/` folder, or a module file declared behind
+ * `#[cfg(test)]` (`#[cfg(test)] mod x;`, with a `#[path]` too), and every module file such a file declares. A file whose name ends
+ * in `_tests.rs` but is a module of the program (a command named after tests) is not test code; its `#[cfg(test)]` items are.
+ */
+export function rustTestFiles(files, read) {
+  const rs = new Set(files.filter((f) => f.endsWith('.rs')));
+  const whole = new Set([...rs].filter((f) => /(?:^|\/)(?:tests|benches)\//.test(f)));
+  const children = (file, onlyCfgTest) => {
+    const text = read(file);
+    if (!text) return [];
+    const lines = maskRust(text).split('\n');
+    const raw = text.split('\n');
+    const dir = file.slice(0, file.lastIndexOf('/') + 1) + (/(?:^|\/)(?:mod|lib|main)\.rs$/.test(file) ? '' : `${file.slice(file.lastIndexOf('/') + 1, -3)}/`);
+    const out = [];
+    lines.forEach((line, i) => {
+      const m = MOD_DECL.exec(line);
+      if (!m) return;
+      const attrs = [];
+      for (let k = i - 1; k >= 0 && /^\s*#\[/.test(lines[k]); k--) attrs.push(raw[k]);
+      if (onlyCfgTest && !attrs.some((a) => CFG_TEST.test(a))) return;
+      const path = attrs.map((a) => PATH_ATTR.exec(a)?.[1]).find(Boolean);
+      const at = path ? posixJoin(file.slice(0, file.lastIndexOf('/') + 1), path) : [`${dir}${m[1]}.rs`, `${dir}${m[1]}/mod.rs`].find((c) => rs.has(c));
+      if (at && rs.has(at)) out.push(at);
+    });
+    return out;
+  };
+  const queue = [...rs].flatMap((f) => children(f, true));
+  while (queue.length) {
+    const f = queue.pop();
+    if (whole.has(f)) continue;
+    whole.add(f);
+    queue.push(...children(f, false));
+  }
+  return whole;
+}
+
+/** `dir` (ending in `/`) joined to a relative path, with `.` and `..` resolved. */
+function posixJoin(dir, rel) {
+  const parts = [];
+  for (const p of (dir + rel).split('/')) {
+    if (p === '..') parts.pop();
+    else if (p !== '.' && p !== '') parts.push(p);
+  }
+  return parts.join('/');
+}
+
+/** Every local wait clock in the scope of the one wait value, in the shape of [`timingSites`]. */
+export function localClockSites(files, read) {
+  const scoped = files.filter((f) => ONE_WAIT_SCOPE.test(f) && !SKIP_PATH.test(f));
+  const tests = rustTestFiles(scoped, read);
+  const out = [];
+  for (const file of scoped) {
+    if (!file.endsWith('.rs')) continue;
+    const text = read(file);
+    if (!text) continue;
+    const lines = text.split('\n');
+    for (const s of rustLocalClockSites(text, { wholeFileIsTest: tests.has(file) })) out.push({ file, ...s, text: lines[s.line - 1], hash: lineHash(lines[s.line - 1]) });
+  }
+  return out;
+}
+
 const RACE_WAIT = /\b(?:wait_until|wait_for|poll_for)\s*\(/;
 const FIELD = /\.([A-Za-z_]\w*)\b(?!\s*\(|::)/g; // a method call `.f(` and a turbofish `.collect::<..>()` are not fields
 const ORDERED_WAIVER = /conformance:\s*ordered\s*[—–-]+\s*\S.{2,}/;
@@ -532,7 +681,10 @@ export default {
       [WAITS_BASELINE_PATH]: 'Wait for the condition, ready or exit (ADR 0071: `wait_ready_or_exit`, `wait_until`), or pass the kit\'s `HANG_GUARD`/`UNTIL_CONNECTED`; a fixed budget under 40 s is a verdict the host speed decides. If the test examines that window, add `// conformance: expiry-under-test — <why>`.',
     };
     const out = [...flaky];
-    for (const [path, sites] of [[BASELINE_PATH, timingSites(ctx.files(), ctx.read)], [WAITS_BASELINE_PATH, waitSites(ctx.files(), ctx.read)], [RACES_BASELINE_PATH, raceSites(ctx.files(), ctx.read)]]) {
+    for (const s of localClockSites(ctx.files(), ctx.read)) {
+      out.push(error('C71', 49, s.file, s.line, `${s.what} (user decision 711, ER-12): ${s.text.trim().slice(0, 100)}`, 'Wait with the shared hang detector: `paddock_testkit::wait::{recv, wait_until, wait_for}` without a bound, or pass `paddock_testkit::HANG_GUARD`; delete the local constant. If the test examines that window (something must not happen in it), add `// conformance: expiry-under-test — <why>`. There is no baseline.'));
+    }
+    for (const [path, sites] of [[BASELINE_PATH, timingSites(ctx.files(), ctx.read)], [WAITS_BASELINE_PATH, waitSites(ctx.files().filter((f) => !ONE_WAIT_SCOPE.test(f)), ctx.read)], [RACES_BASELINE_PATH, raceSites(ctx.files(), ctx.read)]]) {
       const baseline = readBaseline(path);
       const { fresh, stale, moved } = againstBaseline(sites, baseline.sites, sourceGone(ctx));
       out.push(...moved.map((m) => movedWarning('C71', 49, path, m)));

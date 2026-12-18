@@ -3,7 +3,7 @@
 //! once the work is blocked on it; nothing sleeps and nothing measures time.
 
 use crate::common;
-use common::{GUARD, T, pair_with};
+use common::{HANG_GUARD, T, pair_with};
 use paddock_ipc::endpoint::Stream;
 use paddock_ipc::frame::{FrameLimit, ProtocolVersion};
 use paddock_ipc::link::{Found, LinkServer, ServerConfig, Subscriptions, discovery};
@@ -48,11 +48,11 @@ fn a_call_times_out_and_its_cancel_grace_runs_out_on_the_fake_clock() {
     );
     let a2 = a.clone();
     let call = std::thread::spawn(move || a2.call(b"x".to_vec(), Some(Duration::from_secs(30))));
-    started.recv_timeout(GUARD).unwrap();
-    assert!(clock.wait_for_started(1, GUARD));
+    started.recv_timeout(HANG_GUARD).unwrap();
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     clock.advance(Duration::from_secs(30));
     // The cancel went out; now the grace (two seconds) runs: one second is not enough.
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, HANG_GUARD));
     clock.advance(Duration::from_secs(1));
     assert_eq!(clock.waiters(), 1);
     clock.advance(Duration::from_secs(1));
@@ -69,7 +69,7 @@ fn a_call_times_out_and_its_cancel_grace_runs_out_on_the_fake_clock() {
     );
     let a2 = a.clone();
     let call = std::thread::spawn(move || a2.call(b"x".to_vec(), Some(Duration::from_secs(30))));
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     release.send(b"in time".to_vec()).unwrap();
     assert_eq!(call.join().unwrap().unwrap(), b"in time");
 }
@@ -87,10 +87,10 @@ fn an_answer_within_the_grace_still_counts_on_the_fake_clock() {
     );
     let a2 = a.clone();
     let call = std::thread::spawn(move || a2.call(Vec::new(), Some(Duration::from_secs(5))));
-    started.recv_timeout(GUARD).unwrap();
-    assert!(clock.wait_for_started(1, GUARD));
+    started.recv_timeout(HANG_GUARD).unwrap();
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     clock.advance(Duration::from_secs(5));
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, HANG_GUARD));
     release.send(b"late".to_vec()).unwrap();
     assert_eq!(call.join().unwrap().unwrap(), b"late");
 }
@@ -107,12 +107,12 @@ fn a_stream_is_idle_until_its_wait_runs_out_on_the_fake_clock() {
         FrameLimit::default(),
     );
     let mut s = a.stream(Vec::new(), 1).unwrap();
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     let waiting = std::thread::spawn(move || {
         let first = s.next(Some(Duration::from_secs(3)));
         (first, s)
     });
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     clock.advance(Duration::from_secs(3));
     let (first, mut s) = waiting.join().unwrap();
     assert_eq!(first.unwrap(), StreamEvent::Idle);
@@ -136,15 +136,15 @@ fn the_accept_wait_and_a_silent_handshake_run_out_on_the_fake_clock() {
         });
         (r, h)
     });
-    looping.recv_timeout(GUARD).unwrap();
+    looping.recv_timeout(HANG_GUARD).unwrap();
     c.advance(Duration::from_secs(60));
     let (r, mut h) = waiter.join().unwrap();
     assert_eq!(r.unwrap_err(), IpcError::Timeout);
     // A client that connects and says nothing: its handshake ends after five seconds on the clock.
     let name = h.endpoint().to_string();
-    let _silent = Stream::connect(&name, GUARD).unwrap();
-    let accept = std::thread::spawn(move || h.accept(GUARD));
-    assert!(clock.wait_for_started(1, GUARD));
+    let _silent = Stream::connect(&name, HANG_GUARD).unwrap();
+    let accept = std::thread::spawn(move || h.accept(HANG_GUARD));
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     clock.advance(Duration::from_secs(5));
     assert_eq!(accept.join().unwrap().unwrap_err(), IpcError::Timeout);
 }
@@ -170,9 +170,9 @@ fn a_silent_client_delays_nobody_and_its_handshake_runs_out() {
     config.handshake_timeout = Duration::from_secs(5);
     let server = LinkServer::start(config, echo()).unwrap();
     let d = live(&path);
-    let _silent = Stream::connect(&d.endpoint, GUARD).unwrap();
+    let _silent = Stream::connect(&d.endpoint, HANG_GUARD).unwrap();
     // The silent client's watchdog waits on the clock; a real client gets through meanwhile.
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     let conn = Client::connect(
         &d.endpoint,
         &d.token().unwrap(),
@@ -184,7 +184,7 @@ fn a_silent_client_delays_nobody_and_its_handshake_runs_out() {
     assert_eq!(peer.call(b"ok".to_vec(), T).unwrap(), b"ok");
     clock.advance(Duration::from_secs(5));
     server
-        .wait_refused(GUARD, |r| r.contains(&IpcError::Timeout))
+        .wait_refused(HANG_GUARD, |r| r.contains(&IpcError::Timeout))
         .expect("the handshake ran out and was recorded");
 }
 
@@ -212,11 +212,11 @@ fn connections_beyond_the_cap_are_refused_as_busy() {
     .unwrap();
     assert_eq!(first.call(b"1".to_vec(), T).unwrap(), b"1");
     server
-        .wait_peers(GUARD, |p| p.len() == 1)
+        .wait_peers(HANG_GUARD, |p| p.len() == 1)
         .expect("the first client is listed");
     assert!(connect().is_err());
     server
-        .wait_refused(GUARD, |r| {
+        .wait_refused(HANG_GUARD, |r| {
             r.iter()
                 .any(|e| matches!(e, IpcError::Remote(r) if r.code == codes::BUSY))
         })
@@ -224,7 +224,7 @@ fn connections_beyond_the_cap_are_refused_as_busy() {
     // When the first leaves, there is room again.
     first.close();
     server
-        .wait_peers(GUARD, <[_]>::is_empty)
+        .wait_peers(HANG_GUARD, <[_]>::is_empty)
         .expect("the first client's connection closed");
     assert!(connect().is_ok());
 }
@@ -261,12 +261,12 @@ fn subscribers_receive_their_topics_until_they_leave() {
     );
     assert_eq!(subs.publish("jobs", b"event"), 1);
     assert_eq!(subs.publish("health", b"other"), 0);
-    assert_eq!(rx.recv_timeout(GUARD).unwrap(), b"event");
+    assert_eq!(rx.recv_timeout(HANG_GUARD).unwrap(), b"event");
     client.call(b"-jobs".to_vec(), T).unwrap();
     assert_eq!(subs.publish("jobs", b"gone"), 0);
     client.call(b"jobs".to_vec(), T).unwrap();
     client.close();
-    assert!(server_side.wait_closed(Some(GUARD)));
+    assert!(server_side.wait_closed(Some(HANG_GUARD)));
     assert_eq!(
         subs.publish("jobs", b"closed"),
         0,
@@ -290,10 +290,10 @@ fn a_connection_that_closes_during_the_grace_or_a_cancel_wait_ends_those_waits()
     );
     let a2 = a.clone();
     let call = std::thread::spawn(move || a2.call(Vec::new(), Some(Duration::from_secs(1))));
-    started.recv_timeout(GUARD).unwrap();
-    assert!(clock.wait_for_started(1, GUARD));
+    started.recv_timeout(HANG_GUARD).unwrap();
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     clock.advance(Duration::from_secs(1));
-    assert!(clock.wait_for_started(2, GUARD));
+    assert!(clock.wait_for_started(2, HANG_GUARD));
     b.close();
     assert!(matches!(call.join().unwrap(), Err(IpcError::Closed(_))));
     release.send(Vec::new()).unwrap();
@@ -308,9 +308,9 @@ fn a_connection_that_closes_during_the_grace_or_a_cancel_wait_ends_those_waits()
         FrameLimit::default(),
     );
     let mut s = a.stream(Vec::new(), 1).unwrap();
-    started.recv_timeout(GUARD).unwrap();
+    started.recv_timeout(HANG_GUARD).unwrap();
     let waiting = std::thread::spawn(move || s.cancel_and_wait());
-    assert!(clock.wait_for_started(1, GUARD));
+    assert!(clock.wait_for_started(1, HANG_GUARD));
     b.close();
     assert!(matches!(waiting.join().unwrap(), Err(IpcError::Closed(_))));
     release.send(Vec::new()).unwrap();
@@ -352,7 +352,7 @@ fn the_refusal_list_keeps_the_latest_64() {
         );
     }
     let refused = server
-        .wait_refused(GUARD, |r| r.len() == 64)
+        .wait_refused(HANG_GUARD, |r| r.len() == 64)
         .expect("64 refusals were recorded");
     assert!(refused.iter().all(|e| matches!(e, IpcError::Auth(_))));
 }

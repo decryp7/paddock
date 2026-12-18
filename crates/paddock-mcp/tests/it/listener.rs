@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
-use std::time::Duration;
 
 fn rig_listener(dir: &std::path::Path) -> (Arc<Listener>, Arc<KeyStore>, Rig) {
     let r = rig();
@@ -32,7 +31,8 @@ fn port_of(l: &Listener) -> u16 {
 
 fn talk(port: u16, key: &str, lines: &[String]) -> Vec<Value> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.set_read_timeout(Some(paddock_testkit::HANG_GUARD))
+        .unwrap();
     s.write_all(format!("{}\n", json!({"key": key})).as_bytes())
         .unwrap();
     for l in lines {

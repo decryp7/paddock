@@ -2,7 +2,7 @@
 //! `tests/launch.rs`): every child is started through `paddock-proc` and none is left behind.
 
 use crate::common;
-use common::{GUARD, T, child_program};
+use common::{HANG_GUARD, T, child_program};
 use paddock_ipc::{ChildSpec, IpcError, NoCalls, ProtocolVersion, RemoteError, codes, launch};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +12,7 @@ fn spec(mode: &[&str]) -> ChildSpec {
     for a in mode {
         s = s.arg(*a);
     }
-    s.start_timeout = GUARD;
+    s.start_timeout = HANG_GUARD;
     s.host_name = "Debrief".into();
     s
 }
@@ -65,8 +65,8 @@ fn closing_the_lifeline_ends_the_child() {
     let child = launch(&spec(&["echo"]), Arc::new(NoCalls)).unwrap();
     child.close_stdin();
     // The child exits on its own: its connection ends.
-    assert!(child.peer().wait_closed(Some(GUARD)));
-    child.stop(GUARD);
+    assert!(child.peer().wait_closed(Some(HANG_GUARD)));
+    child.stop(HANG_GUARD);
     assert!(child.exited());
 }
 
@@ -194,8 +194,8 @@ fn exit_status_waits_for_the_exit_and_is_kept() {
     // Still running: no status after a short wait.
     assert_eq!(child.exit_status(Duration::ZERO), None);
     child.close_stdin();
-    assert!(child.peer().wait_closed(Some(GUARD)));
-    let status = child.exit_status(GUARD).expect("it exited");
+    assert!(child.peer().wait_closed(Some(HANG_GUARD)));
+    let status = child.exit_status(HANG_GUARD).expect("it exited");
     assert!(status.success(), "{status}");
     // A second ask returns the same status (it is read once from the OS).
     assert_eq!(child.exit_status(Duration::ZERO), Some(status));
@@ -211,7 +211,7 @@ fn exit_status_waits_on_the_injected_clock_not_on_the_wall() {
     let waiting = child.clone();
     let asked = std::thread::spawn(move || waiting.exit_status(Duration::from_secs(5)));
     // The child runs, so the ask is waiting on the fake clock; moving the clock past its deadline ends it with no status.
-    assert!(clock.wait_for_pending(1, GUARD));
+    assert!(clock.wait_for_pending(1, HANG_GUARD));
     // A kill is not held up by the waiting ask: it holds the process lock only for one look at a time.
     clock.advance(Duration::from_secs(5));
     assert_eq!(asked.join().unwrap(), None);
@@ -230,7 +230,7 @@ fn two_exits_never_run_the_handlers_together() {
     let child = launch(&spec(&["exit-probe", marker]), Arc::new(NoCalls)).unwrap();
     assert_eq!(child.peer().call(b"up".to_vec(), T).unwrap(), b"up");
     // The way an owner ends a child: the connection and the lifeline close together, then the grace.
-    child.stop(GUARD);
+    child.stop(HANG_GUARD);
     assert!(child.exited());
     let size = |name: &str| std::fs::metadata(dir.path().join(name)).map_or(0, |m| m.len());
     // The probe ran (a probe that did not run proves nothing): the child ended through `exit`, not killed.
@@ -251,7 +251,7 @@ fn the_plain_lifeline_ends_a_child_without_a_peer_loop() {
     let child = launch(&spec(&["plain-lifeline"]), Arc::new(NoCalls)).unwrap();
     child.close_stdin();
     let status = child
-        .exit_status(GUARD)
+        .exit_status(HANG_GUARD)
         .expect("the child exited on its own");
     assert!(status.success(), "{status:?}");
 }

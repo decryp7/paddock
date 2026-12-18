@@ -341,7 +341,7 @@ fn the_holder_does_not_keep_an_inherited_pipe_open() {
         let _ = tx.send(out.status.code());
     });
     let code = rx
-        .recv_timeout(Duration::from_secs(60))
+        .recv_timeout(paddock_testkit::HANG_GUARD)
         .expect("the pipe stayed open: the holder kept an inherited descriptor");
     assert_eq!(code, Some(0));
     paddock_testkit::lock::await_held("the holder is still running", || !is_free(&root, 1));
@@ -606,7 +606,7 @@ fn the_end_of_job_check_reports_a_lane_whose_lock_file_was_deleted_mid_job() {
     // The holder notices at its next look and says why, in a file the check reads.
     let lost = root.join("slots/s1.lost");
     assert!(
-        paddock_testkit::poll_until_within(Duration::from_secs(60), || lost.exists()),
+        paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || lost.exists()),
         "the holder never wrote its reason"
     );
     let (code, _, err) = check(&root, "s1", Some(&lock));

@@ -4,10 +4,9 @@
 use paddock_ipc::endpoint::{self, Access, Listener, Stream, SystemConnectError};
 use paddock_ipc::identity::PeerSource;
 use paddock_ipc::{AccountId, Untrusted};
+use paddock_testkit::HANG_GUARD;
 use std::io::{Read, Write};
 use std::time::Duration;
-
-const T: Duration = Duration::from_secs(10);
 
 #[test]
 fn the_helper_access_list_names_system_as_owner_and_the_old_service_list_does_too() {
@@ -118,8 +117,8 @@ fn the_peer_facts_come_from_the_callers_own_token() {
 fn the_caller_is_identified_as_soon_as_it_has_connected() {
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
-    let c = std::thread::spawn(move || Stream::connect(&name, T));
-    let (server, _) = l.accept(T).unwrap();
+    let c = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD));
+    let (server, _) = l.accept(HANG_GUARD).unwrap();
     let _client = c.join().unwrap().unwrap();
     let raw = server.raw_peer();
     assert!(
@@ -151,7 +150,7 @@ fn a_socket_in_a_folder_the_service_does_not_own_is_not_trusted() {
     let mut listener = Listener::bind_system(&name, &Access::system_for_all_users()).unwrap();
     // The folder is this account's, not root's: a client that expects root refuses before it connects (unless root runs this).
     if me != 0 {
-        let e = Stream::connect_system(&name, T).err().unwrap();
+        let e = Stream::connect_system(&name, HANG_GUARD).err().unwrap();
         assert!(
             matches!(e, SystemConnectError::Untrusted(Untrusted::FolderOwner { uid }) if uid == me),
             "{e}"
@@ -183,7 +182,7 @@ fn a_system_endpoint_in_a_missing_or_linked_folder_is_refused_with_the_cause() {
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let via = link.join("helper.sock").to_string_lossy().into_owned();
-    let e = Stream::connect_system(&via, T).err().unwrap();
+    let e = Stream::connect_system(&via, HANG_GUARD).err().unwrap();
     assert!(
         matches!(
             e,
@@ -192,7 +191,7 @@ fn a_system_endpoint_in_a_missing_or_linked_folder_is_refused_with_the_cause() {
         "{e}"
     );
     // A name without a folder part means the current folder, which is checked like any other.
-    assert!(Stream::connect_system("helper.sock", T).is_err());
+    assert!(Stream::connect_system("helper.sock", HANG_GUARD).is_err());
 }
 
 #[cfg(unix)]
@@ -206,7 +205,7 @@ fn a_client_finding_no_folder_or_no_socket_sees_nothing_listening_not_an_untrust
         .join("no/such/helper.sock")
         .to_string_lossy()
         .into_owned();
-    let e = Stream::connect_system(&missing, T).err().unwrap();
+    let e = Stream::connect_system(&missing, HANG_GUARD).err().unwrap();
     assert!(
         matches!(&e, SystemConnectError::Connect(io) if io.kind() == std::io::ErrorKind::NotFound),
         "{e}"
@@ -217,7 +216,7 @@ fn a_client_finding_no_folder_or_no_socket_sees_nothing_listening_not_an_untrust
     #[allow(unsafe_code)]
     let me = unsafe { libc::geteuid() };
     let own = dir.path().join("own.sock").to_string_lossy().into_owned();
-    let e = Stream::connect_system(&own, T).err().unwrap();
+    let e = Stream::connect_system(&own, HANG_GUARD).err().unwrap();
     if me != 0 {
         assert!(
             matches!(
@@ -246,7 +245,7 @@ fn a_pipe_not_owned_by_system_is_refused_before_anything_is_sent() {
             .err()
             .map(|e| e.kind())
     });
-    match Stream::connect_system(&name, T) {
+    match Stream::connect_system(&name, HANG_GUARD) {
         Err(e) => assert!(
             matches!(&e, SystemConnectError::Untrusted(Untrusted::PipeOwner { owner }) if owner != "S-1-5-18"),
             "{e}"
@@ -269,8 +268,8 @@ fn only_system_can_create_a_system_owned_pipe_and_the_first_instance_wins() {
         Err(e) => assert!(e.to_string().contains("1307"), "{e}"),
         // SYSTEM (the local VM runs this test as LocalSystem): the pipe is owned by SYSTEM, so a client trusts it.
         Ok(mut listener) => {
-            let server = std::thread::spawn(move || listener.accept(T).map(|_| ()));
-            let client = Stream::connect_system(&name, T);
+            let server = std::thread::spawn(move || listener.accept(HANG_GUARD).map(|_| ()));
+            let client = Stream::connect_system(&name, HANG_GUARD);
             assert!(client.is_ok(), "{:?}", client.err());
             server.join().unwrap().unwrap();
         }
@@ -330,8 +329,8 @@ fn a_second_instance_of_a_running_pipe_is_refused_to_an_account_with_only_the_in
 fn a_pipe_served_by_our_own_account_passes_the_server_check() {
     let mut l = Listener::bind().unwrap();
     let name = l.name().to_string();
-    let c = std::thread::spawn(move || Stream::connect(&name, T));
-    let (_server, _) = l.accept(T).unwrap();
+    let c = std::thread::spawn(move || Stream::connect(&name, HANG_GUARD));
+    let (_server, _) = l.accept(HANG_GUARD).unwrap();
     let client = c.join().unwrap().unwrap();
     client.check_server_is_me().unwrap();
 }

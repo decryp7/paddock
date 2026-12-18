@@ -127,6 +127,7 @@ impl Exec for Barrier {
         } else if g.id == "conformance" {
             // A hang detector, not a timing: it ends the wait only when no heavy row starts, the expected case.
             let st = self.state.lock().unwrap();
+            // conformance: expiry-under-test — a window in which no heavy row may start: its end is the expected case
             drop(self.changed.wait_timeout_while(st, Duration::from_secs(2), |s| !s.1).unwrap());
         }
         if is_static {

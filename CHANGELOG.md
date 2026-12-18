@@ -4,6 +4,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ## Unreleased
 
+### One wait value in tests (user decision 711)
+- `HANG_GUARD` is defined once, in `paddock_env::hang_guard` (`paddock_testkit::HANG_GUARD` re-exports it), and is 300 s, set from the
+  slowest recorded wait (docs/benchmarks.md, "The one wait value"). Every wait in the tests of crates/ and tools/ uses it: the local
+  `Duration`s given to `recv_timeout`, condvar waits, polls, `*_within` helpers and socket timeouts, and the local timeout constants, are gone.
+- C71 refuses a new one with no baseline ("one wait value"): a `Duration` literal given to a test wait, a local `const X: Duration` given to
+  one or named as a bound. apps/ joins after its sweep.
+
 ### `paddock-secrets`: one link rule on every OS
 - Windows: a secret file with a second name (hard link) is now refused, as on Unix (hardening). A secret replaced after it was
   opened is read on every OS (its handle holds the whole earlier value).

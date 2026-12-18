@@ -1058,10 +1058,11 @@ fn host_cleanup_ends_a_real_process_of_the_job_and_only_that_one() {
         let out = paddock_proc::command("ps").args(["-axo", "pid=,command="]).output().unwrap();
         String::from_utf8_lossy(&out.stdout).contains(&marker.display().to_string())
     };
-    assert!(paddock_testkit::poll_until_within(std::time::Duration::from_secs(30), || ps_lists(
+    assert!(paddock_testkit::poll_until_within(paddock_testkit::HANG_GUARD, || ps_lists(
         &fx.p("tmp/marker-x")
-    )
-        && ps_lists(&fx.p("other-job-tmp/marker-x"))));
+    ) && ps_lists(
+        &fx.p("other-job-tmp/marker-x")
+    )));
     let mut env: Vec<(String, String)> = base_env(&fx);
     env.extend([("RUNNER_OS", "macOS"), ("PADDOCK_CI_SLOT", "s2")].map(|(k, v)| (k.to_string(), v.to_string())));
     env.push(("PADDOCK_JOB_TEMP".into(), fx.p("tmp").display().to_string()));

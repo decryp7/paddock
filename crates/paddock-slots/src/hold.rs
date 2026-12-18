@@ -374,7 +374,7 @@ mod tests {
             tries: 0.into(),
         };
         // An hour of grace and no pause: it ends by the 51st try succeeding, not by a clock.
-        let got = acquire_within(&locks, 1, Duration::from_secs(3600), Duration::ZERO).unwrap();
+        let got = acquire_within(&locks, 1, paddock_testkit::HANG_GUARD, Duration::ZERO).unwrap();
         assert!(got.is_some());
         assert_eq!(locks.tries.get(), 51);
     }

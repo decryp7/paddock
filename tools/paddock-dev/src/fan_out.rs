@@ -15,10 +15,6 @@ pub(crate) mod rendezvous {
     //! [`Rendezvous::all_together`] then says false (ER-12: the wait is on the event, the timeout only a hang detector).
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Condvar, Mutex};
-    use std::time::Duration;
-
-    /// The hang detector of one wait: wide, never the thing a passing test waits for.
-    const HANG: Duration = Duration::from_secs(10);
 
     pub(crate) struct Rendezvous {
         want: usize,
@@ -42,7 +38,10 @@ pub(crate) mod rendezvous {
             let mut n = self.arrived.lock().unwrap();
             *n += 1;
             self.changed.notify_all();
-            let (_n, wait) = self.changed.wait_timeout_while(n, HANG, |n| *n < self.want).unwrap();
+            let (_n, wait) = self
+                .changed
+                .wait_timeout_while(n, paddock_testkit::HANG_GUARD, |n| *n < self.want)
+                .unwrap();
             if wait.timed_out() {
                 self.timed_out.store(true, Ordering::SeqCst);
             }

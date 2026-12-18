@@ -225,7 +225,7 @@ mod tests {
         }
         assert!(rx.try_recv().is_err(), "not before the delay");
         assert!(w.flush(Duration::from_secs(10)));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(5));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(5));
         assert!(rx.try_recv().is_err(), "once");
         assert!(w.flush(Duration::from_secs(1)), "nothing pending");
     }
@@ -243,23 +243,23 @@ mod tests {
             },
         );
         w.schedule(list(1));
-        assert!(clock.wait_for_started(1, Duration::from_secs(60)));
+        assert!(clock.wait_for_started(1, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(1));
         // A newer list one second in: the wait starts again from its own two seconds.
         w.schedule(list(2));
         // The writer's restarted wait must be on the clock before time moves, or the advance can pass it by.
-        assert!(clock.wait_for_started(2, Duration::from_secs(60)));
+        assert!(clock.wait_for_started(2, paddock_testkit::HANG_GUARD));
         clock.advance(Duration::from_secs(1));
         assert!(
             rx.try_recv().is_err(),
             "not yet: one second of the newer two"
         );
         clock.advance(Duration::from_secs(1));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(60)), Ok(2));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(2));
         // The system clock writes by itself after a short delay too.
         let (w2, rx2) = counting(Duration::ZERO);
         w2.schedule(list(3));
-        assert_eq!(rx2.recv_timeout(Duration::from_secs(60)), Ok(3));
+        assert_eq!(rx2.recv_timeout(paddock_testkit::HANG_GUARD), Ok(3));
         drop(w);
     }
 
@@ -268,7 +268,7 @@ mod tests {
         let (w, rx) = counting(Duration::from_secs(60));
         w.schedule(list(3));
         drop(w);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(3));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(3));
     }
 
     #[test]
@@ -283,7 +283,7 @@ mod tests {
         });
         w.schedule(list(1));
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(10)),
+            rx.recv_timeout(paddock_testkit::HANG_GUARD),
             Ok(1),
             "the write started"
         );
@@ -321,6 +321,6 @@ mod tests {
         assert!(w.shared.state.is_poisoned());
         w.schedule(list(1));
         assert!(w.flush(Duration::from_secs(10)));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(1));
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD), Ok(1));
     }
 }

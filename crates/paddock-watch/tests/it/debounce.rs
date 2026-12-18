@@ -94,7 +94,7 @@ fn the_thread_runs_the_action_once_per_burst_and_survives_a_panic() {
             std::thread::yield_now();
         }
         clock.advance_ms(300);
-        assert_eq!(rx.recv_timeout(Duration::from_secs(20)).unwrap(), round);
+        assert_eq!(rx.recv_timeout(paddock_testkit::HANG_GUARD).unwrap(), round);
     }
     handle.stop();
     assert_eq!(calls.load(Ordering::SeqCst), 2);

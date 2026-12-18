@@ -173,7 +173,7 @@ mod tests {
                 let _ = stuck_until.recv();
             })
         });
-        assert!(clock.wait_for_started(2, Duration::from_secs(60)));
+        assert!(clock.wait_for_started(2, paddock_testkit::HANG_GUARD));
         clock.advance(limit);
         assert_eq!(stuck.join().unwrap(), StepEnd::TimedOut);
         drop(release);
