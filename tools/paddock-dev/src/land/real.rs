@@ -168,7 +168,12 @@ impl Real {
         self.seq += 1;
         std::fs::create_dir_all(&self.logs).map_err(|e| format!("{}: {e}", self.logs.display()))?;
         let log = self.logs.join(format!("{:02}-{name}.log", self.seq));
-        let mut cmd = paddock_proc::command(program);
+        // git through the one builder that clears a hook's GIT_DIR and the like (crate::git_env); every other program through paddock-proc.
+        let mut cmd = if program == Path::new("git") {
+            crate::git_env::git()
+        } else {
+            paddock_proc::command(program)
+        };
         cmd.args(args)
             .current_dir(cwd)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -254,18 +259,10 @@ impl Real {
         })
     }
 
+    /// The worktree root, through the worktree tool's own resolver (`paddock.worktreeRoot`, then its setting).
     fn worktree_root(&mut self) -> Result<PathBuf, String> {
-        let root = self.root.clone();
-        let ran = self.git("worktree-root", &root, &["config", "--get", "paddock.worktreeRoot"], GIT_MAX)?;
-        let configured = ran.text().trim().to_string();
-        if ran.code == Some(0) && !configured.is_empty() {
-            return Ok(PathBuf::from(configured));
-        }
-        std::env::var("PADDOCK_WORKTREE_ROOT")
-            .ok()
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .ok_or_else(|| "no worktree root: set `git config paddock.worktreeRoot <dev-targets>/wt` (docs/dev-setup.md)".into())
+        let repo = crate::worktree::git::Repo::discover(&self.root).map_err(|e| format!("the repository cannot be found: {e}"))?;
+        crate::worktree::ops::resolve_root(&repo, None, &|k| std::env::var(k).ok()).map_err(|e| e.text().to_string())
     }
 }
 
@@ -323,29 +320,71 @@ impl Ports for Real {
     }
 
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<String, String> {
+        use crate::merge_check::tool_merge::{self, MergeMaker, Merged, MessageArg, Ran as GitRan, Spec};
         let wt = self.wt()?.to_path_buf();
-        let subject = format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]);
-        let ran = self.git(
-            "merge-main",
-            &wt,
-            &["merge", "--no-ff", "--no-edit", "-m", &subject, main],
-            self.max,
-        )?;
-        if ran.code != Some(0) {
-            let conflicted = self
-                .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
-                .unwrap_or_default();
-            // The merge is undone, so the worktree is left as it was (a stop touches nothing more).
-            if let Err(e) = self.git_ok("merge-abort", &wt, &["merge", "--abort"]) {
-                eprintln!("::warning::land: `git merge --abort` in {} failed: {e}", wt.display());
-            }
-            return Err(if conflicted.is_empty() {
-                ran.why("git merge")
-            } else {
-                format!("conflict in: {}", conflicted.lines().collect::<Vec<_>>().join(", "))
+        // The one entry for a tool's merge (user decision 337): its message, the branch's own `Reverted:` answers read from the merge as
+        // made, and the merge drivers of `.gitattributes`. The member trailer names origin/main, as the subject did for merges by hand.
+        let spec = Spec {
+            what: "land",
+            subject: format!("Merge origin/main ({}) into {branch}", &main[..9.min(main.len())]),
+            member: "origin/main",
+            member_sha: main,
+            relands: &[],
+            known: Vec::new(),
+            extra: Vec::new(),
+        };
+        let drivers = crate::merge_drivers::merge_prefix(&wt, crate::git::driver_exe().as_deref())?;
+        let max = self.max;
+        let log = self.logs.join(format!("{:02}-merge-main.log", self.seq + 1));
+        self.seq += 1;
+        let run = |args: &[&str]| -> Result<GitRan, String> {
+            let mut cmd = crate::git_env::git();
+            cmd.args(args).current_dir(&wt).env("GIT_TERMINAL_PROMPT", "0");
+            let out = paddock_proc::run_bounded(cmd, paddock_proc::Limits::new(max)).map_err(|e| format!("git could not run: {e}"))?;
+            let (o, e) = (out.stdout_text(), out.stderr_text());
+            let note = format!("$ git {}\n{o}{e}\n", args.join(" "));
+            // silent: the step log is a record; the answer goes back to the caller either way
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(&log).and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(note.as_bytes())
             });
+            Ok(GitRan {
+                ok: out.success(),
+                out: o,
+                err: e,
+            })
+        };
+        let mut maker = MergeMaker {
+            drivers,
+            git: run,
+            member_sha: main.to_string(),
+            how: MessageArg::Inline,
+            quiet: true,
+        };
+        eprintln!(
+            "land: merge origin/main {} into {branch} in {} (log {})",
+            &main[..9.min(main.len())],
+            wt.display(),
+            log.display()
+        );
+        let merged = tool_merge::merge(&mut maker, &wt, &spec, &crate::merge_check::answer_lines, &mut |_, _| ())?;
+        match merged {
+            Merged::Made { head, .. } | Merged::Unchanged(head) => Ok(head),
+            Merged::Refused(ran) => {
+                let conflicted = self
+                    .git_ok("conflicts", &wt, &["diff", "--name-only", "--diff-filter=U"])
+                    .unwrap_or_default();
+                // The merge is undone, so the worktree is left as it was (a stop touches nothing more).
+                if let Err(e) = self.git_ok("merge-abort", &wt, &["merge", "--abort"]) {
+                    eprintln!("::warning::land: `git merge --abort` in {} failed: {e}", wt.display());
+                }
+                Err(if conflicted.is_empty() {
+                    format!("git merge refused: {} (log {})", ran.err.trim(), log.display())
+                } else {
+                    format!("conflict in: {}", conflicted.lines().collect::<Vec<_>>().join(", "))
+                })
+            }
         }
-        self.git_ok("rev-parse", &wt, &["rev-parse", "HEAD"])
     }
 
     fn merge_check(&mut self, head: &str) -> Result<(), String> {
@@ -712,6 +751,92 @@ pub fn run_folder(root: &Path, id: &str) -> PathBuf {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let out = crate::git_env::git().args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+
+    /// `main` with `a.txt` changed after the branch `fix/x` (which changed `b.txt`) and `fix/y` (which changed `a.txt` the other way)
+    /// left it. Built once per machine; each test copies it.
+    fn repo() -> tempfile::TempDir {
+        let t = paddock_testkit::git_fixture::template("land-merge-main", include_str!("real.rs"), |build, _ready| {
+            git_in(build, &["init", "-q", "-b", "main"]);
+            paddock_testkit::git_fixture::lf_only(build);
+            let cfg = build.join(".git").join("config");
+            let text = std::fs::read_to_string(&cfg).unwrap();
+            std::fs::write(
+                &cfg,
+                format!("{text}[user]\n\tname = t\n\temail = t@example.invalid\n[commit]\n\tgpgsign = false\n"),
+            )
+            .unwrap();
+            std::fs::write(build.join("a.txt"), "one\n").unwrap();
+            git_in(build, &["add", "-A"]);
+            git_in(build, &["commit", "-q", "-m", "chore: base"]);
+            for (branch, file, body) in [("fix/x", "b.txt", "branch\n"), ("fix/y", "a.txt", "theirs\n")] {
+                git_in(build, &["checkout", "-q", "-b", branch, "main"]);
+                std::fs::write(build.join(file), body).unwrap();
+                git_in(build, &["add", "-A"]);
+                git_in(build, &["commit", "-qm", &format!("fix: {file}")]);
+            }
+            git_in(build, &["checkout", "-q", "main"]);
+            std::fs::write(build.join("a.txt"), "two\n").unwrap();
+            git_in(build, &["commit", "-qam", "feat: main moves"]);
+        });
+        let d = tempfile::tempdir().unwrap();
+        paddock_testkit::git_fixture::copy_tree(&t, d.path());
+        d
+    }
+
+    fn ports_at(dir: &Path, logs: &Path) -> Real {
+        let mut r = Real::new(
+            dir.to_path_buf(),
+            Duration::from_secs(120),
+            logs.to_path_buf(),
+            "https://gitea.invalid".into(),
+            "example/paddock".into(),
+            PathBuf::from("paddock-dev"),
+        );
+        r.worktree = Some(dir.to_path_buf());
+        r
+    }
+
+    /// ER-33: the merge of main into a branch, against a real local repository: a merge commit with both parents and the subject
+    /// integrators wrote by hand, made through the one merge entry; a conflict is undone, named by its files, and leaves the checkout
+    /// as it was.
+    #[test]
+    fn main_is_merged_into_the_branch_as_one_merge_commit_and_a_conflict_is_undone() {
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        let main = git_in(dir, &["rev-parse", "main"]);
+        git_in(dir, &["checkout", "-q", "--detach", "fix/x"]);
+        let branch_tip = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut p = ports_at(dir, logs.path());
+        let head = p.merge_main("fix/x", &main).unwrap();
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            git_in(dir, &["rev-parse", &format!("{head}^1")]),
+            branch_tip,
+            "first parent: the branch"
+        );
+        assert_eq!(git_in(dir, &["rev-parse", &format!("{head}^2")]), main, "second parent: main");
+        let subject = git_in(dir, &["log", "-1", "--format=%s", &head]);
+        assert_eq!(subject, format!("Merge origin/main ({}) into fix/x", &main[..9]));
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        // The conflict: fix/y changed a.txt the other way.
+        git_in(dir, &["checkout", "-q", "--detach", "fix/y"]);
+        let before = git_in(dir, &["rev-parse", "HEAD"]);
+        let err = p.merge_main("fix/y", &main).unwrap_err();
+        assert!(err.contains("conflict in: a.txt"), "{err}");
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), before, "nothing was committed");
+        assert_eq!(
+            git_in(dir, &["status", "--porcelain", "--untracked-files=no"]),
+            "",
+            "the merge was undone"
+        );
+    }
 
     #[test]
     fn the_leftover_refs_are_the_branch_its_trials_syncs_and_throwaways_and_nothing_else() {

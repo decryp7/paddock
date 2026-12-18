@@ -672,7 +672,7 @@ mod tests {
         let d = repo();
         let root = d.path();
         let git = |args: &[&str]| {
-            let out = paddock_proc::command("git")
+            let out = crate::git_env::git()
                 .args([
                     "-c",
                     "user.name=t",
