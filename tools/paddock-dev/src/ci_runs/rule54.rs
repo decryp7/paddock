@@ -104,8 +104,12 @@ pub struct Register {
 pub struct Phase {
     /// The phase's name (`foundation`).
     pub name: String,
-    /// The only apps a train's rule 54 plans and a landing requires while it is set.
+    /// The apps a landing's `ci.yml` run switches on while the phase is set (the demos: legs of every landing run).
     pub apps: BTreeSet<String>,
+    /// The only apps whose installers a train's rule 54 builds and a landing requires a record for (`phase_release_apps`; absent: the same
+    /// as [`Phase::apps`]). Empty (user decision 797): a landing builds no installer, its `ci.yml` run still tests the demos, and the nightly
+    /// builds the bundles (`release_preparation`).
+    pub release_apps: BTreeSet<String>,
     /// The user decision number.
     pub decision: u32,
     /// The day it was decided.
@@ -115,14 +119,23 @@ pub struct Phase {
 impl Phase {
     /// Why an app outside the phase is not built by a train, for the `skipped` line and the notes.
     pub fn why_not_built(&self) -> String {
+        if self.release_apps.is_empty() {
+            return format!(
+                "phase {} (user decision {}, nightly tier {}): a landing builds no installer; its ci.yml run tests the apps and the nightly builds the bundles, and a tag still needs a full rule 54 on its commit",
+                self.name, self.decision, NIGHTLY_TIER_DECISION
+            );
+        }
         format!(
             "phase {} (user decision {}): a train builds only {}; the product apps' release builds run in the nightly, and a tag still needs a full rule 54 on its commit",
             self.name,
             self.decision,
-            self.apps.iter().cloned().collect::<Vec<_>>().join(", ")
+            self.release_apps.iter().cloned().collect::<Vec<_>>().join(", ")
         )
     }
 }
+
+/// The user decision that moved the installer builds of a landing to the nightly (build decision 797).
+pub const NIGHTLY_TIER_DECISION: u32 = 797;
 
 fn day(t: &toml::Table, key: &str, what: &str) -> Result<String, String> {
     let s = t
@@ -167,6 +180,7 @@ impl Register {
                 "accepted",
                 "phase",
                 "phase_apps",
+                "phase_release_apps",
                 "phase_decision",
                 "phase_decided",
                 "release_preparation",
@@ -174,7 +188,7 @@ impl Register {
             .contains(&k.as_str())
         }) {
             return Err(format!(
-                "{REGISTER}: unknown key {k:?} (keys: policy, last, accepted, phase, phase_apps, phase_decision, phase_decided, release_preparation)"
+                "{REGISTER}: unknown key {k:?} (keys: policy, last, accepted, phase, phase_apps, phase_release_apps, phase_decision, phase_decided, release_preparation)"
             ));
         }
         let policy = t
@@ -238,7 +252,7 @@ impl Register {
         }
         let phase = match t.get("phase") {
             None => {
-                if let Some(k) = ["phase_apps", "phase_decision", "phase_decided"]
+                if let Some(k) = ["phase_apps", "phase_release_apps", "phase_decision", "phase_decided"]
                     .iter()
                     .find(|k| t.contains_key(**k))
                 {
@@ -253,6 +267,15 @@ impl Register {
                     format!("{REGISTER}: `phase` is {v:?}, not \"foundation\" (the only phase; remove the key to ask the full rule 54)")
                 })?;
                 let apps: BTreeSet<String> = words(&t, "phase_apps", "the register", true)?.into_iter().collect();
+                // Absent: the phase's apps build their installers (as before decision 797); present, possibly empty: only those.
+                let release_apps: BTreeSet<String> = if t.contains_key("phase_release_apps") {
+                    words(&t, "phase_release_apps", "the register", false)?.into_iter().collect()
+                } else {
+                    apps.clone()
+                };
+                if let Some(stray) = release_apps.iter().find(|a| !apps.contains(*a)) {
+                    return Err(format!("{REGISTER}: `phase_release_apps` names {stray:?}, which is not in `phase_apps`"));
+                }
                 let decision = t
                     .get("phase_decision")
                     .and_then(toml::Value::as_integer)
@@ -262,6 +285,7 @@ impl Register {
                 Some(Phase {
                     name: name.to_string(),
                     apps,
+                    release_apps,
                     decision,
                     decided: day(&t, "phase_decided", "the register")?,
                 })
@@ -332,7 +356,7 @@ impl Register {
         let Some(p) = &self.phase else {
             return (apps.clone(), Vec::new());
         };
-        let (kept, left): (BTreeSet<String>, BTreeSet<String>) = apps.iter().cloned().partition(|a| p.apps.contains(a));
+        let (kept, left): (BTreeSet<String>, BTreeSet<String>) = apps.iter().cloned().partition(|a| p.release_apps.contains(a));
         (kept, left.into_iter().map(|a| (a, p.why_not_built())).collect())
     }
 
@@ -340,7 +364,7 @@ impl Register {
     pub fn release_in_phase(&self, release: BTreeMap<String, Target>) -> BTreeMap<String, Target> {
         match &self.phase {
             None => release,
-            Some(p) => release.into_iter().filter(|(a, _)| p.apps.contains(a)).collect(),
+            Some(p) => release.into_iter().filter(|(a, _)| p.release_apps.contains(a)).collect(),
         }
     }
 }

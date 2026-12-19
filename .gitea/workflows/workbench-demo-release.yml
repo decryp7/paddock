@@ -16,6 +16,17 @@ run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', gi
 on:
   push:
     tags: ["workbench-demo-v*"]
+  # Called by the nightly (nightly.yml `installers-workbench-demo`, user decision 797): the bundles built every night, with nothing published (the
+  # `release` job runs for a tag only). The gates are the nightly's own ci.yml run, so the call sends gates=false.
+  workflow_call:
+    inputs:
+      gates:
+        description: "Run the gates job before the bundles (a string: 'false' skips them)."
+        type: string
+        default: "true"
+    secrets:
+      BUILD_INPUTS_TOKEN:
+        required: false
   # Builds and verifies the installers without releasing (the "one CI build with bundles" before a tag).
   workflow_dispatch:
     inputs:
@@ -29,7 +40,8 @@ on:
         default: true
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Named, never `github.workflow`: a call from the nightly would otherwise share the nightly's own group.
+  group: workbench-demo-release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -41,7 +53,7 @@ jobs:
   gates:
     name: gates (version, icons, ui, app)
     # Skipped only on a dispatch with gates=false (rule 54 (a3), decision 509); a tag and a hand dispatch run them.
-    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.gates != 'false' }}
+    if: ${{ startsWith(github.ref, 'refs/tags/') || github.event.inputs.gates != 'false' && inputs.gates != 'false' }}
     runs-on: ubuntu-latest
     container:
       image: dev.decryptology.net/decryp7/garage:ubuntu-24.04-20261023-r5

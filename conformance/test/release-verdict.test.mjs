@@ -13,6 +13,8 @@ import { conjuncts, expr, job, loadAction, loadWorkflow, needsOf, stepsOf, steps
 
 const read = (...p) => readFileSync(join(PADDOCK, ...p), 'utf8');
 const APPS = ['dyno', 'spotter', 'pitcrew', 'pitwall'];
+// The demos' installers are built by the nightly too (user decision 797), from their own release workflows (workflow_call), never on a landing.
+const DEMOS = ['shell-demo', 'workbench-demo'];
 
 test('built installers are a notice; a failed build fails; a cancelled run is not blamed', () => {
   assert.deepEqual(verdict({ app: 'dyno', event: 'workflow_dispatch', planRun: 'true', releaseResult: 'success' }).ok, true);
@@ -140,12 +142,30 @@ test('the nightly builds the listed apps\' installers with the app\'s own releas
   const key = JSON.stringify(gate);
   assert.ok(key.includes("nightly-installers-${{ github.sha }}-${{ hashFiles('ci-image/**', 'rust-toolchain*', '.nvmrc') }}-${{ needs.gate.outputs.installers_key }}"), 'the gate keys on the commit, the toolchain image, the pinned Rust and Node, and the list');
   const mark = job(nightly, 'installers-mark');
-  assert.deepEqual([...needsOf(mark)].sort(), ['gate', 'installers-dyno', 'installers-gate', 'installers-pitcrew', 'installers-pitwall', 'installers-spotter'], 'the marker is saved only after every build');
+  assert.deepEqual([...needsOf(mark)].sort(), ['gate', 'installers-dyno', 'installers-gate', 'installers-pitcrew', 'installers-pitwall', 'installers-shell-demo', 'installers-spotter', 'installers-workbench-demo'], 'the marker is saved only after every build');
   assert.ok(JSON.stringify(mark).includes('needs.gate.outputs.installers_key'), 'the marker is keyed on the list too');
   const markIf = conjuncts(mark.if);
   for (const c of ["github.event_name == 'schedule'", '!cancelled()', "needs.installers-gate.result == 'success'", GATE_IF]) assert.ok(markIf.includes(c), `the mark needs ${c}`);
   assert.ok(!markIf.includes('success()'), 'success() is false with a skipped installer job of an app outside the list');
-  for (const app of APPS) assert.ok(markIf.includes(`(needs.installers-${app}.result == 'success' || !${listed(app)})`), `${app}: built, or not asked for`);
+  for (const app of [...APPS, ...DEMOS]) assert.ok(markIf.includes(`(needs.installers-${app}.result == 'success' || !${listed(app)})`), `${app}: built, or not asked for`);
+});
+
+test('the nightly builds the demos\' bundles by calling their release workflows without the gates, and its verdict needs them', () => {
+  const nightly = loadWorkflow('nightly.yml');
+  const verdictJob = job(nightly, 'installers-verdict');
+  const calls = stepsUsing(verdictJob, './.gitea/actions/release-verdict');
+  for (const app of DEMOS) {
+    const mine = job(nightly, `installers-${app}`);
+    assert.equal(mine.uses, `./.gitea/workflows/${app}-release.yml`, app);
+    assert.equal(mine.with.gates, 'false', `${app}: ci.yml's nightly run tests the demo; the call builds the bundles only`);
+    assert.deepEqual(needsOf(mine), ['installers-gate'], app);
+    assert.deepEqual(conjuncts(mine.if), [GATE_IF, listed(app)], app);
+    assert.ok(needsOf(verdictJob).includes(`installers-${app}`), `${app}: in the verdict's needs`);
+    assert.ok(calls.find((c) => c.with.app === app), `${app}: has a verdict step`);
+    const callee = loadWorkflow(`${app}-release.yml`);
+    assert.ok(callee.on.workflow_call, `${app}: callable`);
+    assert.ok(!JSON.stringify(callee.concurrency).includes('github.workflow'), `${app}: a named concurrency group, never the caller's`);
+  }
 });
 
 test('the gate job reads the list through ./dev ci installers-plan, the register\'s one reader', () => {
@@ -221,7 +241,7 @@ test('a night ended early for a train in CI warns that it measured nothing, and 
   assert.match(v.line, /a train was in CI.*not measured, not green/);
   assert.match(verdict({ app: 'dyno', event: 'schedule', planRun: 'false', releaseResult: 'skipped' }).line, /unchanged since the last nightly/);
   const reasons = withs(loadWorkflow('nightly.yml')).filter((w) => w.with['skip-reason'] !== undefined);
-  assert.equal(reasons.length, 4);
+  assert.equal(reasons.length, 6);
   for (const r of reasons) assert.ok(expr(r.with['skip-reason']).endsWith("|| needs.gate.outputs.train_skip == 'true' && 'train' || ''"), r.where);
 });
 

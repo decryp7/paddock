@@ -58,6 +58,9 @@ pub struct RunArgs {
     /// The repository root (default: the folder with a `.git` above the current one).
     #[arg(long)]
     pub root: Option<PathBuf>,
+    /// Conformance check ids left out of this run's lines (the nightly tier, set by the command, never a flag).
+    #[arg(skip)]
+    pub skip_checks: std::collections::BTreeSet<String>,
 }
 
 /// One step of a phase.
@@ -206,14 +209,25 @@ pub fn run_with(args: &RunArgs, env: &HashMap<String, String>, stop: &Arc<Atomic
     }
     let mut child_env = job_env(env);
     if args.project == "conformance" && contract.get("conformance").is_some() {
+        // The nightly tier (user decision 797, docs/nightly-tier.toml): the checks `ci run` was told to skip (`RunArgs::skip_checks`, decided by
+        // `crate::nightly_tier` in the command layer) are taken out of both lines.
+        let tier = &args.skip_checks;
         match contract::conformance_args(&contract) {
             Ok(a) => {
+                let a = match contract::drop_checks(&a, tier) {
+                    Some(kept) => kept,
+                    None => {
+                        let _ = writeln!(out, "::warning::nightly tier: it would leave no JavaScript check; every one runs");
+                        a
+                    }
+                };
                 child_env.insert(PADDOCK_CONFORMANCE_ARGS.name.into(), a[1..].join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance` object in conformance/paddock.ci.json"),
         }
         match contract::conformance_rust_args(&contract) {
             Ok(a) => {
+                let a = contract::drop_checks(&a, tier).unwrap_or(a);
                 child_env.insert(PADDOCK_CONFORMANCE_RUST_ARGS.name.into(), a.join(" "));
             }
             Err(e) => return fail(out, e, "fix the `conformance.rust` list in conformance/paddock.ci.json"),

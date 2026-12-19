@@ -199,6 +199,13 @@ files = ["docs/ci-dispatch-guards.toml"]
 reaches = ["project:paddock-dev"]
 
 [[input]]
+# What a landing leaves to the nightly (tools/paddock-dev/src/nightly_tier.rs, its one reader; build decision 797): the planner and the conformance
+# step read it, and a change to it changes what runs.
+name = "nightly-tier"
+files = ["docs/nightly-tier.toml"]
+reaches = ["project:paddock-dev", "project:conformance"]
+
+[[input]]
 # Rule 54's accepted reds and dispatch order (tools/paddock-dev/src/ci_runs/rule54.rs, its one reader; `./dev ci rule54`): shrink-only (ER-46).
 name = "ci-rule54"
 files = ["docs/ci-rule54.toml"]

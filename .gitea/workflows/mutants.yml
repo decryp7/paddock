@@ -3,7 +3,7 @@
 # it claims to check (`./dev mutants gate`, tools/paddock-dev/src/mutants_gate.rs).
 #
 # It is NOT part of ci.yml: its eight shards took about 55 minutes each in trial 9349, held the Linux runner and made trains queue
-# 43 to 62 minutes. It runs once a night after the nightly's window (a schedule, decision 432: it ran after each landing before) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
+# 43 to 62 minutes. It runs once a week after the nightly's window (a schedule, decision 784d: nightly since decision 432, after each landing before) and by dispatch, report-only (ER-41, review 2026-12-11): a MISSED mutant is a
 # `::warning::` annotation naming the function and the mutation, and the run stays green. A shard whose positive control fails, and a run
 # that measured nothing, end red (rule 113: exit 7 or 6 from `./dev mutants gate` and `./dev mutants record`).
 #
@@ -33,10 +33,10 @@ name: mutants
 run-name: ${{ github.event.inputs.dispatch_id && format('{0} [dispatch {1}]', github.workflow, github.event.inputs.dispatch_id) || '' }}
 
 on:
-  # Foundation phase (user decision 432, 2026-12-16): once a night after the nightly's window (06:33 UTC+8; the quiet window ends 06:30)
-  # over the day's landings, no longer after each landing. A scheduled run diffs from the last commit older than 26 h.
+  # Weekly (user decision 784d, nightly tier): Sunday 06:33 UTC+8 (the nightly's window is over; the quiet window ends 06:30) over the
+  # week's landings. A scheduled run diffs from the last commit older than 8 days.
   schedule:
-    - cron: "33 22 * * *"
+    - cron: "33 22 * * 6"
   workflow_dispatch:
     inputs:
       dispatch_id:
@@ -93,6 +93,8 @@ jobs:
         uses: ./.gitea/actions/schedule-skip
         with:
           workflow: mutants.yml
+          # A weekly workflow: never skipped past a week and a day since its last measured run (192 h).
+          max-gap-hours: "192"
           dev-token: ${{ secrets.BUILD_INPUTS_TOKEN }}
       - name: Yield to a train
         id: yield
@@ -114,8 +116,8 @@ jobs:
         run: |
           base="$INPUT_BASE"
           if [ -z "$base" ]; then base="$BEFORE"; fi
-          # The nightly run (decision 432): the day's landings, from the last commit of main older than 26 hours.
-          if [ -z "$base" ] && [ "$EVENT" = schedule ]; then base=$(git rev-list -1 --before='26 hours ago' HEAD) || base=""; fi
+          # The weekly run (decision 784d): the week's landings, from the last commit of main older than 8 days.
+          if [ -z "$base" ] && [ "$EVENT" = schedule ]; then base=$(git rev-list -1 --before='8 days ago' HEAD) || base=""; fi
           # A push that creates a branch has an all-zero `before`; a dispatch without a base has none: the commit's first parent.
           if [ -z "$base" ] || [ -z "${base//0/}" ]; then base=$(git rev-parse HEAD^1) || { echo "::error::mutants: no base to diff from (no input, no push before, no parent). Next step: dispatch with a base"; exit 1; }; fi
           case "$base" in -*) echo "::error::mutants: base '$base' is not a commit"; exit 1 ;; esac

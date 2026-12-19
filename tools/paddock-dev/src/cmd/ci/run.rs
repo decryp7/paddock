@@ -1,4 +1,5 @@
 use crate::ci_run;
+use std::io::Write;
 use crate::cmd::{Flow, Io};
 /// Where the command stands in `--help`, ascending (user decision 417: the generated registry keeps the order the hand-written one had).
 #[allow(dead_code)]
@@ -14,6 +15,17 @@ pub(crate) struct Args {
 }
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
-    let a = args.inner;
+    let mut a = args.inner;
+    // The nightly tier (user decision 797): a landing's conformance run leaves out the scanning checks no changed file can trigger.
+    if a.project == "conformance" && !a.list {
+        let root = a.root.clone().or_else(|| std::env::current_dir().ok().and_then(|d| ci_run::find_root(&d)));
+        if let Some(root) = root {
+            let env: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+            let out = &mut *io.out;
+            a.skip_checks = crate::nightly_tier::conformance_skip_ids(&root, &|k: &str| env.get(k).cloned(), &mut |l: &str| {
+                let _ = writeln!(out, "{l}");
+            });
+        }
+    }
     Flow::Exit(ci_run::run(&a, io.out, io.err))
 }
