@@ -122,7 +122,7 @@ mod tests {
             vec!["add", "-A"],
             vec!["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
         ] {
-            let ok = std::process::Command::new("git")
+            let ok = crate::git_env::git()
                 .args(&args)
                 .current_dir(&root)
                 .env("GIT_CONFIG_GLOBAL", "/dev/null")

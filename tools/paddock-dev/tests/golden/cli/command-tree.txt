@@ -840,3 +840,7 @@ cmd hooks install hidden=false aliases=[] about="Copy this binary to <git-common
   arg base long=Some("base") short=None aliases=None required=false global=false hidden=false value_names=Some(["BASE"]) default=["origin/main"] help="The revision a binary must be built from"
   arg local long=Some("local") short=None aliases=None required=false global=false hidden=false value_names=Some(["LOCAL"]) default=[] help="Install this binary although it was not built from the base revision (a branch build, to try a rule). The stamp says so"
   arg root long=Some("root") short=None aliases=None required=false global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The repository root (default: the folder containing .git, found from the current folder)"
+cmd hooks install-launcher hidden=false aliases=[] about="Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source" long=""
+  arg base long=Some("base") short=None aliases=None required=false global=false hidden=false value_names=Some(["BASE"]) default=["origin/main"] help="The revision the launcher is read from"
+  arg local long=Some("local") short=None aliases=None required=false global=false hidden=false value_names=Some(["LOCAL"]) default=[] help="Install the working tree's file instead of the one at the base revision. The stamp says so"
+  arg root long=Some("root") short=None aliases=None required=false global=false hidden=false value_names=Some(["ROOT"]) default=[] help="The repository root (default: the top level of the current folder)"

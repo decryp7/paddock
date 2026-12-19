@@ -2888,7 +2888,8 @@ Put the hook binary and its shim in place
 Usage: dev hooks [OPTIONS] <COMMAND>
 
 Commands:
-  install  Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+  install           Copy this binary to <git-common-dir>/paddock/hooks/ and write the shim tools/githooks/claude-pre-tool-use
+  install-launcher  Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source
 
 Options:
       --json  Write exactly one JSON object to standard output (errors included)
@@ -2904,4 +2905,16 @@ Options:
       --local        Install this binary although it was not built from the base revision (a branch build, to try a rule). The stamp says so
       --root <ROOT>  The repository root (default: the folder containing .git, found from the current folder)
       --base <BASE>  The revision a binary must be built from [default: origin/main]
+  -h, --help         Print help
+
+=== hooks install-launcher
+Copy scripts/run-latest.sh to <PADDOCK_DEV_HOME or ~/.paddock-dev>/bin/run-latest.sh, stamped with its source
+
+Usage: dev hooks install-launcher [OPTIONS]
+
+Options:
+      --json         Write exactly one JSON object to standard output (errors included)
+      --local        Install the working tree's file instead of the one at the base revision. The stamp says so
+      --root <ROOT>  The repository root (default: the top level of the current folder)
+      --base <BASE>  The revision the launcher is read from [default: origin/main]
   -h, --help         Print help
