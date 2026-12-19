@@ -12,6 +12,7 @@
 //!   itself adds is a warning at a branch push and an error at the member gate and landing; Stale is a warning on a branch and a finding at landing; Mismatch is always an error.
 //!
 //! The crate never writes an approval: [`Verdict::Missing`] carries the line the approver records, nothing more (ER-39).
+//! It only removes: [`used_up`] and [`remove_records`] name and take out the growth records main already carries (decision 811).
 
 mod approver;
 mod gates;
@@ -24,7 +25,7 @@ mod verdict;
 
 pub use approver::{Approver, Claim};
 pub use gates::{ENTRY_TABLES, EntryRecord, GatesApprovals, Judgement, judge_entries, parse_gates};
-pub use growth::{GrowthRecord, growth_digest, growth_line, judge_growth};
+pub use growth::{GrowthRecord, growth_digest, growth_line, judge_growth, remove_records, used_up};
 pub use os_removals::{
     KeyVerdict, OsRemovalRecord, OsRemovals, judge_os_removals, parse_os_removals,
 };

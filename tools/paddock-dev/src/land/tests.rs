@@ -46,6 +46,8 @@ struct Fake {
     push_check: Result<(), String>,
     /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
     numbering: Option<Result<Numbering, String>>,
+    /// What releasing the used-up growth approvals answers (`None`: none was used up, the head stays).
+    released: Option<Result<Released, String>>,
     ci: VecDeque<CiState>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
@@ -94,6 +96,7 @@ impl Default for Fake {
             merge_check: Ok(()),
             push_check: Ok(()),
             numbering: None,
+            released: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
             dispatch: Ok(9),
@@ -177,6 +180,15 @@ impl Ports for Fake {
             Ok(Numbering {
                 head: head.to_string(),
                 assigned: Vec::new(),
+            })
+        })
+    }
+    fn release_growth(&mut self, _: &str, main: &str, head: &str) -> Result<Released, String> {
+        self.log(format!("release-growth {} {}", &main[..1], &head[..1]));
+        self.released.clone().unwrap_or_else(|| {
+            Ok(Released {
+                head: head.to_string(),
+                removed: Vec::new(),
             })
         })
     }
@@ -354,6 +366,7 @@ fn a_branch_that_holds_main_reuses_its_green_run_and_lands_without_a_merge_or_a_
             "head fix/x",
             "prepare fix/x b",
             "number-rules b",
+            "release-growth a b",
             "verdict",
             "gates 7",
             "rule54 On",
@@ -1442,4 +1455,59 @@ fn a_branch_that_holds_main_still_has_its_new_rules_numbered_checked_and_pushed(
         f.calls
     );
     assert!(ev.lines().join("\n").contains("\"Number\":122"));
+}
+
+const RELEASED: &str = "ffffffffffffffffffffffffffffffffffffffff";
+
+/// Decision 811: the growth approvals main already carries are removed from the merged tree after the numbering and before the push
+/// check, so the head that is checked, tested and landed is the one without them; each removal is an event with the check and the digest.
+#[test]
+fn a_used_up_growth_approval_is_removed_before_the_push_check_and_the_commit_is_what_lands() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        released: Some(Ok(Released {
+            head: RELEASED.into(),
+            removed: vec![("C173".into(), "e29892b9".into())],
+        })),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    f.holds.push((RELEASED.into(), MAIN2.into()));
+    let (mut ev, _) = events();
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { sha, .. } if sha == RELEASED), "{e:?}");
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| {
+        order
+            .iter()
+            .position(|x| *x == c)
+            .unwrap_or_else(|| panic!("{c} missing: {order:?}"))
+    };
+    assert!(
+        pos("merge-check") < pos("number-rules d")
+            && pos("number-rules d") < pos("release-growth c d")
+            && pos("release-growth c d") < pos("push-check"),
+        "{order:?}"
+    );
+    assert!(order.contains(&"push-branch fix/x f"), "the released head is pushed: {order:?}");
+    let log = ev.lines().join("\n");
+    for want in [
+        "\"Event\":\"growth-approval-removed\"",
+        "\"Check\":\"C173\"",
+        "\"Digest\":\"e29892b9\"",
+    ] {
+        assert!(log.contains(want), "events.clef lacks {want}: {log}");
+    }
+}
+
+#[test]
+fn a_release_that_fails_stops_the_landing_before_anything_is_pushed() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        released: Some(Err("docs/gates.toml is not valid TOML".into())),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::ReleaseGrowth, StopKind::Red)), "{e:?}");
+    assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
 }

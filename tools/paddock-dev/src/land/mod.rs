@@ -119,6 +119,8 @@ pub enum Step {
     MergeCheck,
     /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
     NumberRules,
+    /// The removal of the growth approvals main already carries (decision 811), in one commit when there is any.
+    ReleaseGrowth,
     /// The push check with main's tool binary.
     PushCheck,
     /// The push of the merged branch (a fast-forward).
@@ -165,6 +167,7 @@ impl Step {
             Step::MergeMain => "merge-main",
             Step::MergeCheck => "merge-check",
             Step::NumberRules => "number-rules",
+            Step::ReleaseGrowth => "release-growth",
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
             Step::Overlap => "overlap",
@@ -294,6 +297,15 @@ pub struct Numbering {
     pub assigned: Vec<(String, u32)>,
 }
 
+/// What removing the used-up growth approvals of the merged tree made (decision 811).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Released {
+    /// The head after the removal commit (the head given, when nothing was used up).
+    pub head: String,
+    /// Each record removed: `(check, digest)`.
+    pub removed: Vec<(String, String)>,
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -312,6 +324,11 @@ pub trait Ports {
     /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
     /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
     fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
+    /// Removes from the merged tree at `head` the `[[register_growth]]` records that `main` (the commit merged in) carries as well, and
+    /// commits the removal on top of it (`head` itself when none): what [`paddock_approvals::used_up`] names, written by
+    /// [`paddock_approvals::remove_records`], nothing else. A record that is on main landed together with its growth, so the live audit
+    /// would call it stale for every later branch (decision 811). `Err` with the tree left as it was.
+    fn release_growth(&mut self, branch: &str, main: &str, head: &str) -> Result<Released, String>;
     /// The push check of `head` with main's tool binary (the fast rows; the host tests are left to the landing CI run and said so):
     /// what ran and what was skipped, for the step's end event. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<String, String>;
@@ -732,6 +749,7 @@ fn land_inner(ports: &mut dyn Ports, ev: &mut Events, branch: &str, prepared: Op
         let head = if holds {
             // No merge, but the NEW- rules are numbered all the same; a numbering commit is checked and pushed like a merge is.
             let numbered = number_rules(ports, ev, branch, &head)?;
+            let numbered = release_growth(ports, ev, branch, &main, &numbered)?;
             if numbered != head {
                 publish(ports, ev, branch, &numbered)?;
             }
@@ -928,6 +946,7 @@ fn merge_checked(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &st
     )?;
     // The NEW- rules are numbered on the merged tree before the push check, so the checked head is the one that lands.
     let head = number_rules(ports, ev, branch, &head)?;
+    let head = release_growth(ports, ev, branch, main, &head)?;
     push_check(ports, ev, branch, &head)?;
     Ok(head)
 }
@@ -971,6 +990,55 @@ fn number_rules(ports: &mut dyn Ports, ev: &mut Events, branch: &str, head: &str
         ev.assignment(branch, slug, *number);
     }
     Ok(numbering.head)
+}
+
+/// Removes the growth approvals `main` already carries from the landing tree at `head` (decision 811): the new head, which is `head`
+/// itself when none was used up (no commit). Each removal is an event with its check and digest. Run after the numbering and before the
+/// push check, so the head that is checked, tested and landed is the one without them; the records of the branch's own growth are not on
+/// main, so they stay and the growth rule is not weakened.
+fn release_growth(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str, head: &str) -> Result<String, Stop> {
+    let released = traced(
+        ports,
+        ev,
+        Step::ReleaseGrowth,
+        branch,
+        &format!(
+            "remove the growth approvals main {} already carries from {}",
+            short(main),
+            short(head)
+        ),
+        |p| {
+            p.release_growth(branch, main, head)
+                .map(|r| {
+                    let detail = if r.removed.is_empty() {
+                        "no used-up growth approval".to_string()
+                    } else {
+                        format!(
+                            "{}; commit {}",
+                            r.removed
+                                .iter()
+                                .map(|(c, d)| format!("{c} {}", short(d)))
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            short(&r.head)
+                        )
+                    };
+                    (r, detail)
+                })
+                .map_err(|e| {
+                    stop(
+                        Step::ReleaseGrowth,
+                        StopKind::Red,
+                        e,
+                        "the used-up growth approvals could not be removed: read docs/gates.toml of the branch; nothing was pushed",
+                    )
+                })
+        },
+    )?;
+    for (check, digest) in &released.removed {
+        ev.growth_removed(branch, check, digest);
+    }
+    Ok(released.head)
 }
 
 /// The push check of `head` with main's tool, then the push of the branch (a fast-forward).

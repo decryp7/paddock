@@ -11,7 +11,7 @@
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Released, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -555,6 +555,59 @@ impl Ports for Real {
             Err(e) => {
                 // silent: the failure above is returned; the tree is put back so the next landing finds it clean
                 let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                Err(e)
+            }
+        }
+    }
+
+    fn release_growth(&mut self, _branch: &str, main: &str, head: &str) -> Result<Released, String> {
+        let wt = self.wt()?.to_path_buf();
+        let register = crate::check::growth_approval::REGISTER;
+        let nothing = || Released {
+            head: head.to_string(),
+            removed: Vec::new(),
+        };
+        let file = wt.join(register);
+        let text = match std::fs::read_to_string(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(nothing()),
+            Err(e) => return Err(format!("{}: {e}", file.display())),
+        };
+        // The one reader of the records and the one rule for which are used up: the approvals crate. This reads main's register and
+        // writes the merged one; it parses nothing itself.
+        let tree = paddock_approvals::parse_gates(&text).map_err(|e| format!("{register} of the landing tree: {e}"))?;
+        if tree.growth.is_empty() {
+            return Ok(nothing());
+        }
+        let on_main = self.git_ok("main-gates", &wt, &["show", &format!("{main}:{register}")])?;
+        let main_records = paddock_approvals::parse_gates(&on_main)
+            .map_err(|e| format!("{register} of {main}: {e}"))?
+            .growth;
+        let gone = paddock_approvals::used_up(&main_records, &tree.growth);
+        if gone.is_empty() {
+            return Ok(nothing());
+        }
+        let after = paddock_approvals::remove_records(&text, &gone).map_err(|e| format!("{register}: {e}"))?;
+        let removed: Vec<(String, String)> = gone
+            .iter()
+            .map(|r| (r.check.clone(), r.digest.clone().unwrap_or_default()))
+            .collect();
+        let finish = |me: &mut Real| -> Result<String, String> {
+            paddock_env::write_atomic(&file, after.as_bytes(), false).map_err(|e| format!("{}: {e}", file.display()))?;
+            me.git_ok("release-add", &wt, &["add", register])?;
+            let list = removed.iter().map(|(c, _)| c.as_str()).collect::<Vec<_>>().join(", ");
+            let subject = format!("chore(gates): remove the used-up growth approvals of {list} (decision 811)");
+            let subject: String = subject.chars().take(100).collect();
+            let body = "main already carries the growth these records approved, so the live audit would call them stale for every later branch. \
+                        This removes them and writes no approval.";
+            me.git_ok("release-commit", &wt, &["commit", "-q", "-m", &subject, "-m", body])?;
+            me.git_ok("release-head", &wt, &["rev-parse", "HEAD"])
+        };
+        match finish(self) {
+            Ok(h) => Ok(Released { head: h, removed }),
+            Err(e) => {
+                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("release-reset", &wt, &["reset", "--hard", "HEAD"]);
                 Err(e)
             }
         }
@@ -1110,6 +1163,60 @@ mod tests {
             git_in(dir, &["status", "--porcelain", "--untracked-files=no"]),
             "",
             "the merge was undone"
+        );
+    }
+
+    /// Decision 811 through the real path: a landing tree whose register carries a record that main carries too, and one of its own.
+    /// The real ports read both registers, remove only the used-up record in one commit that touches only docs/gates.toml, and a second
+    /// run finds nothing more. Nothing is filled in by hand: the head, the commit and the register are what git and the tool made.
+    #[test]
+    fn a_used_up_growth_approval_is_removed_in_one_commit_and_the_branchs_own_stays() {
+        let register = |records: &[(&str, &str)]| {
+            let mut t = String::from("version = 1\n\n[[ratchet]]\nid = \"C1\"\napproved = \"user\"\n");
+            for (c, d) in records {
+                t.push_str(&format!(
+                    "\n[[register_growth]]\ncheck = \"{c}\"\nby = \"user\"\ndate = \"2026-12-19\"\ncount = 1\ndigest = \"{d}\"\n"
+                ));
+            }
+            t
+        };
+        let d = repo();
+        let logs = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        std::fs::create_dir_all(dir.join("docs")).unwrap();
+        std::fs::write(dir.join("docs/gates.toml"), register(&[("C173", "aa")])).unwrap();
+        git_in(dir, &["add", "-A"]);
+        git_in(dir, &["commit", "-qm", "chore: main lands an approved growth"]);
+        let main = git_in(dir, &["rev-parse", "HEAD"]);
+        // The landing tree: main merged in, plus this branch's own approval of another check.
+        std::fs::write(dir.join("docs/gates.toml"), register(&[("C173", "aa"), ("C139", "bb")])).unwrap();
+        git_in(dir, &["commit", "-qam", "chore: the branch's own growth approval"]);
+        let before = git_in(dir, &["rev-parse", "HEAD"]);
+        let mut p = ports_at(dir, logs.path());
+        let got = p.release_growth("fix/x", &main, &before).unwrap();
+        assert_eq!(got.removed, vec![("C173".to_string(), "aa".to_string())]);
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD"]), got.head);
+        assert_eq!(
+            git_in(dir, &["rev-parse", &format!("{}^", got.head)]),
+            before,
+            "one commit on top of the head"
+        );
+        assert_eq!(
+            git_in(dir, &["diff", "--name-only", &before, &got.head]),
+            "docs/gates.toml",
+            "only the register changed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("docs/gates.toml")).unwrap(),
+            register(&[("C139", "bb")]),
+            "the branch's own record is untouched, byte for byte"
+        );
+        assert_eq!(git_in(dir, &["status", "--porcelain", "--untracked-files=no"]), "");
+        let again = p.release_growth("fix/x", &main, &got.head).unwrap();
+        assert_eq!(
+            (again.head.as_str(), again.removed.len()),
+            (got.head.as_str(), 0),
+            "nothing more to remove"
         );
     }
 

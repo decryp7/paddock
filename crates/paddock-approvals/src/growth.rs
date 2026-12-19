@@ -13,6 +13,7 @@
 //! approve other additions of the same number.
 
 use crate::approver::{Approver, Claim};
+use crate::problem::Problem;
 use crate::verdict::Verdict;
 use sha2::{Digest, Sha256};
 
@@ -109,4 +110,86 @@ pub fn judge_growth(records: &[GrowthRecord], check: &str, added: &[String]) -> 
     Verdict::Mismatch {
         why: why.join("; "),
     }
+}
+
+/// The records of `merged` (the register of a landing tree) that `main` (the register of the target branch) carries as well: a record
+/// that is on main landed together with the growth it approves, so that growth is main's own and the record is used up (decision 811).
+/// A record only the branch has is its own and stays; the order of `merged` is kept.
+pub fn used_up(main: &[GrowthRecord], merged: &[GrowthRecord]) -> Vec<GrowthRecord> {
+    merged
+        .iter()
+        .filter(|r| main.contains(r))
+        .cloned()
+        .collect()
+}
+
+/// The register `text` without the `[[register_growth]]` records `gone` (one record each, as [`used_up`] names them): every other byte
+/// stays. It only removes, never writes or changes an approval (ER-39). An error, with the text untouched, when the text is not a
+/// register, when a named record is not in it, or when what is left is not the register minus exactly those records.
+pub fn remove_records(text: &str, gone: &[GrowthRecord]) -> Result<String, Problem> {
+    let before = crate::gates::parse_gates(text)?.growth;
+    let mut pending: Vec<&GrowthRecord> = gone.iter().collect();
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < lines.len() {
+        if lines[i].trim() != "[[register_growth]]" {
+            out.push_str(lines[i]);
+            i += 1;
+            continue;
+        }
+        // The record is its header and the lines up to the next table header.
+        let mut j = i + 1;
+        while j < lines.len() && !lines[j].trim_start().starts_with('[') {
+            j += 1;
+        }
+        let block: String = lines[i..j].concat();
+        let record = block.parse::<toml::Table>().ok().and_then(|t| {
+            t.get("register_growth")?
+                .as_array()?
+                .first()?
+                .as_table()
+                .and_then(GrowthRecord::from_table)
+        });
+        match record.and_then(|r| pending.iter().position(|g| **g == r)) {
+            Some(at) => {
+                pending.remove(at);
+                if j == lines.len() {
+                    // The last record: the blank line that set it apart goes with it.
+                    while out.ends_with("\n\n") {
+                        out.pop();
+                    }
+                }
+            }
+            None => out.push_str(&block),
+        }
+        i = j;
+    }
+    if !pending.is_empty() {
+        return Err(Problem::new(
+            "[[register_growth]]",
+            format!(
+                "has no record for {}",
+                pending
+                    .iter()
+                    .map(|r| r.check.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    let left = crate::gates::parse_gates(&out)?.growth;
+    let mut expected = before;
+    for g in gone {
+        if let Some(at) = expected.iter().position(|r| r == g) {
+            expected.remove(at);
+        }
+    }
+    if left != expected {
+        return Err(Problem::new(
+            "[[register_growth]]",
+            "removal would have changed a record that was not named",
+        ));
+    }
+    Ok(out)
 }

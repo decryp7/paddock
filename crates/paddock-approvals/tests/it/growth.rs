@@ -143,3 +143,66 @@ fn a_record_is_read_as_written_and_a_broken_register_approves_nothing() {
         }
     );
 }
+
+const REGISTER: &str = "version = 1\n\n[[ratchet]]\nid = \"C1\"\napproved = \"user\"\n";
+
+fn register_with(records: &[(&str, &str)]) -> String {
+    let mut text = REGISTER.to_string();
+    for (check, digest) in records {
+        text.push_str(&format!(
+            "\n[[register_growth]]\ncheck = \"{check}\"\nby = \"user\"\ndate = \"2026-12-19\"\ncount = 1\ndigest = \"{digest}\"\n"
+        ));
+    }
+    text
+}
+
+/// Decision 811: a record the target branch carries as well is used up (its growth landed with it); a record only the branch has
+/// is the branch's own, and one only main has is not the branch's to touch.
+#[test]
+fn a_record_main_carries_as_well_is_used_up_and_a_new_one_is_not() {
+    let main = parse_gates(&register_with(&[("C173", "aa")]))
+        .unwrap()
+        .growth;
+    let merged = parse_gates(&register_with(&[("C173", "aa"), ("C139", "bb")]))
+        .unwrap()
+        .growth;
+    let gone = paddock_approvals::used_up(&main, &merged);
+    assert_eq!(gone.len(), 1);
+    assert_eq!(
+        (gone[0].check.as_str(), gone[0].digest.as_deref()),
+        ("C173", Some("aa"))
+    );
+    // A record of main's with another digest is another approval.
+    let other = parse_gates(&register_with(&[("C173", "cc")]))
+        .unwrap()
+        .growth;
+    assert!(paddock_approvals::used_up(&other, &merged).is_empty());
+}
+
+/// Removal takes exactly the named records out of the text, leaves every other byte alone, and only removes.
+#[test]
+fn removing_used_up_records_leaves_the_rest_of_the_register_byte_for_byte() {
+    let text = register_with(&[("C173", "aa"), ("C139", "bb")]);
+    let gone = parse_gates(&register_with(&[("C173", "aa")]))
+        .unwrap()
+        .growth;
+    let after = paddock_approvals::remove_records(&text, &gone).unwrap();
+    assert_eq!(after, register_with(&[("C139", "bb")]));
+    // The last record at the end of the file leaves no stray blank line: the register the user wrote before it is restored.
+    let all =
+        paddock_approvals::remove_records(&text, &parse_gates(&text).unwrap().growth).unwrap();
+    assert_eq!(all, REGISTER);
+    // Nothing named, nothing removed.
+    assert_eq!(paddock_approvals::remove_records(&text, &[]).unwrap(), text);
+    // A broken register is an error, never a rewrite.
+    assert!(paddock_approvals::remove_records("not toml [", &gone).is_err());
+}
+
+/// A named record the text does not hold is an error: the caller named something other than what the register has.
+#[test]
+fn naming_a_record_the_text_lacks_is_an_error() {
+    let gone = parse_gates(&register_with(&[("C173", "aa")]))
+        .unwrap()
+        .growth;
+    assert!(paddock_approvals::remove_records(REGISTER, &gone).is_err());
+}
