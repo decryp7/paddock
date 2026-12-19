@@ -10,7 +10,7 @@ const GIB: u64 = 1 << 30;
 fn reading(used: u8) -> Reading {
     Reading {
         disk: Ok(DiskUse {
-            path: PathBuf::from("/work"),
+            path: PathBuf::from("work"),
             used_percent: used,
             free_bytes: 100 * GIB,
         }),
@@ -162,8 +162,8 @@ impl Ground for Fake {
 
 fn kept(name: &str, last_used: u64, own: bool, in_use: bool) -> Kept {
     Kept {
-        path: PathBuf::from(format!("/dt/{name}")),
-        root: PathBuf::from("/dt"),
+        path: PathBuf::from("dt").join(name),
+        root: PathBuf::from("dt"),
         last_used,
         own,
         in_use,
@@ -354,13 +354,14 @@ fn a_wrong_setting_is_ignored_with_a_note_and_never_stops_the_run() {
 fn the_machine_file_is_under_xdg_config_home_else_dot_config_in_the_home_folder() {
     let env =
         |pairs: &'static [(&'static str, &'static str)]| move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string());
+    let tail = |base: &Path| base.join("paddock").join("health.toml");
     assert_eq!(
-        config::file_path(&env(&[("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")])),
-        Some(PathBuf::from("/x/paddock/health.toml"))
+        config::file_path(&env(&[("XDG_CONFIG_HOME", "x"), ("HOME", "h")])),
+        Some(tail(Path::new("x")))
     );
     assert_eq!(
-        config::file_path(&env(&[("HOME", "/h")])),
-        Some(PathBuf::from("/h/.config/paddock/health.toml"))
+        config::file_path(&env(&[("HOME", "h")])),
+        Some(tail(&Path::new("h").join(".config")))
     );
     assert_eq!(config::file_path(&env(&[])), None);
 }

@@ -23,6 +23,16 @@ pub const DEFAULT_SWAP_USED_PERCENT: u8 = 50;
 /// The open-file limit below which health warns.
 pub const DEFAULT_OPEN_FILES_MIN: u64 = 4096;
 
+/// The core count the machine load limits were chosen on (a 14-core Mac, memory `agent-concurrency`).
+pub const REFERENCE_CORES: f64 = 14.0;
+/// The 5-minute load at which `./dev load` stops starting agents, on the reference machine: health's default `load-warn` too.
+pub const HOLD_ABOVE_REF: f64 = 20.0;
+
+/// The machine's load limit for `cores` cores: [`HOLD_ABOVE_REF`] scaled to the core count (one definition for `./dev load` and health).
+pub fn machine_load_limit(cores: usize) -> f64 {
+    HOLD_ABOVE_REF * cores.max(1) as f64 / REFERENCE_CORES
+}
+
 /// The names of the settings, as git config keys (after `paddock.health.`) and as keys of the file.
 pub const KEYS: [&str; 6] = [
     "disk-warn-percent",

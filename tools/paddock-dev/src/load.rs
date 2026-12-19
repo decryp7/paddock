@@ -21,12 +21,9 @@ use paddock_cli::{CliError, Report};
 use serde_json::{Value, json};
 use std::path::Path;
 
-/// The core count the default thresholds were chosen on (a 14-core Mac, memory `agent-concurrency`).
-const REFERENCE_CORES: f64 = 14.0;
+use crate::env_health::config::{HOLD_ABOVE_REF, REFERENCE_CORES};
 /// Default start threshold on the reference machine: start agents only while the 5-minute load is under this.
 const START_BELOW_REF: f64 = 12.0;
-/// Default hold threshold on the reference machine: at or above this the verdict is `stop`.
-const HOLD_ABOVE_REF: f64 = 20.0;
 /// Default floor of free space on each root, GiB.
 const MIN_FREE_GIB: u64 = 50;
 /// Default number of queued plus running runs at which no agent is started.

@@ -5,6 +5,7 @@
 //! ([`paddock_throttle::gate::SysLoad`]), which is also what admits a heavy step, so a number health shows is the number the queue
 //! acted on. A figure the platform cannot give is an `Err` with the cause, never a guess (ER-33).
 
+use paddock_ci_config::settings::PADDOCK_DF;
 use paddock_proc::{Limits, command, run_bounded};
 use paddock_throttle::gate::{LoadSource, MemoryTotals, SysLoad};
 use std::collections::HashMap;
@@ -73,8 +74,7 @@ pub struct RealMachine<'a> {
 impl Machine for RealMachine<'_> {
     fn read(&self, disk_path: &Path) -> Reading {
         let src = SysLoad::default();
-        let df = self.env.get("PADDOCK_DF").filter(|v| !v.is_empty()).map_or("df", String::as_str);
-        let disk = disk_use(disk_path, df);
+        let disk = disk_use(disk_path, df_program(self.env));
         let load = src
             .load()
             .map(|l| (l[0], l[1]))
@@ -113,6 +113,11 @@ impl Machine for RealMachine<'_> {
             sccache_port: crate::local_sccache::server_port(self.env),
         }
     }
+}
+
+/// The `df` program: `PADDOCK_DF` overrides it (a test's stand-in, as the CI kit's scripts have it).
+pub fn df_program(env: &HashMap<String, String>) -> &str {
+    env.get(PADDOCK_DF.name).filter(|v| !v.is_empty()).map_or("df", String::as_str)
 }
 
 /// The 1- and 5-minute load average (throttle's reader).

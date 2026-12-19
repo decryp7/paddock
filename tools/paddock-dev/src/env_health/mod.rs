@@ -109,12 +109,7 @@ pub fn ground<'a>(s: &'a Setup) -> folders::RealGround<'a> {
         dev_targets: s.dev_targets.clone(),
         now: crate::worktree::note::now_secs(),
         disk_path: s.disk_path.clone(),
-        df: s
-            .env
-            .get("PADDOCK_DF")
-            .filter(|v| !v.is_empty())
-            .cloned()
-            .unwrap_or_else(|| "df".to_string()),
+        df: read::df_program(&s.env).to_string(),
     }
 }
 

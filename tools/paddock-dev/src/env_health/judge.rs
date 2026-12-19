@@ -79,7 +79,7 @@ fn f(item: Item, level: Level, text: String) -> Finding {
 
 /// The machine limit of the load: the setting, else the one `./dev load` stops at for this core count.
 pub fn load_limit(c: &Config, cores: usize) -> f64 {
-    c.load_warn.unwrap_or_else(|| crate::load::Settings::for_cores(cores).hold_above)
+    c.load_warn.unwrap_or_else(|| super::config::machine_load_limit(cores))
 }
 
 /// Judges one reading. Every resource gets a finding, `Ok` ones too, so the status shows what was looked at.
