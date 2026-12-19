@@ -20,6 +20,7 @@ fn full(root: &Path) -> Value {
         today: paddock_dev::check::today_utc(),
         base_ref: None,
         ci: Some(false),
+        main_run: false,
     };
     run_checks(&opts, &registry()).unwrap().json()
 }

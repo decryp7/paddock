@@ -11,7 +11,7 @@
 //! ([`Ports::take_tools`]). The sccache server is never stopped or restarted here (user decision 723).
 //! Every child's whole output goes to a kept log file of its step under `<state>/land/<run id>/`, which the step's events name.
 
-use super::{CiState, Due, Faults, Gates, Held, Merge, Ports, Rule54};
+use super::{CiState, Due, Faults, Gates, Held, Merge, Numbering, Ports, Rule54};
 use crate::ci_runs::client::Client;
 use crate::ci_runs::{dispatch_guards, rule54, verdict};
 use crate::input_hash;
@@ -479,6 +479,49 @@ impl Ports for Real {
         let wt = self.wt()?.to_path_buf();
         let ran = self.own("merge-check", &wt, &["merge", "check", head], self.max)?;
         if ran.code == Some(0) { Ok(()) } else { Err(ran.why("merge check")) }
+    }
+
+    fn number_rules(&mut self, _branch: &str, head: &str) -> Result<Numbering, String> {
+        let wt = self.wt()?.to_path_buf();
+        eprintln!("land: numbering the NEW- rules of the merged tree in {}", wt.display());
+        // The one function `./dev rules number` calls too: free numbers are those of this tree, origin/main and every open origin branch.
+        let numbered = crate::rules_number::number_tree(&crate::input_hash::Real, &wt, false);
+        let plan = match numbered {
+            Ok((plan, _)) => plan,
+            Err(e) => {
+                // silent: the numbering's own error is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                return Err(e);
+            }
+        };
+        if plan.numbered.is_empty() {
+            return Ok(Numbering {
+                head: head.to_string(),
+                assigned: Vec::new(),
+            });
+        }
+        let assigned: Vec<(String, u32)> = plan.numbered.iter().map(|n| (n.slug.clone(), n.number)).collect();
+        let finish = |me: &mut Real| -> Result<String, String> {
+            // A check whose rule field changed makes the generated lists stale: the merged tree's own tool writes them.
+            let ran = me.tree_run("number-lists", &wt, &["check", "lists"], me.max)?;
+            if ran.code != Some(0) {
+                return Err(ran.why("check lists after numbering"));
+            }
+            me.git_ok("number-add", &wt, &["add", "--all"])?;
+            let list = assigned.iter().map(|(s, n)| format!("NEW-{s} {n}")).collect::<Vec<_>>().join(", ");
+            let subject = format!("chore(rules): number the new rules at landing ({list})");
+            let subject: String = subject.chars().take(100).collect();
+            me.git_ok("number-commit", &wt, &["commit", "-q", "-m", &subject])?;
+            me.git_ok("number-head", &wt, &["rev-parse", "HEAD"])
+        };
+        match finish(self) {
+            Ok(h) => Ok(Numbering { head: h, assigned }),
+            Err(e) => {
+                // silent: the failure above is returned; the tree is put back so the next landing finds it clean
+                let _ = self.git_ok("number-reset", &wt, &["reset", "--hard", "HEAD"]);
+                Err(e)
+            }
+        }
     }
 
     fn push_check(&mut self, _head: &str) -> Result<(), String> {

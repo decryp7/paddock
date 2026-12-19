@@ -17,5 +17,11 @@ pub(crate) struct Args {
 
 pub(crate) fn run(args: Args, io: &mut Io<'_>) -> Flow {
     let Args { args } = args;
-    Flow::Exit(check::conformance::run(&args, io.out, io.err, &|k| std::env::var(k).ok()))
+    Flow::Exit(check::conformance::run(
+        &args,
+        io.out,
+        io.err,
+        &|k| std::env::var(k).ok(),
+        crate::ci_runs::role::on_main_env(),
+    ))
 }

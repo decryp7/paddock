@@ -28,7 +28,7 @@ const TEST_FILE = /(?:^|\/)tests\.rs$|_tests?\.rs$/;
 export function localVmSites(text, file) {
   if (!IN_SCOPE.test(file) || TEST_FILE.test(file)) return [];
   const rust = file.endsWith('.rs');
-  // Test items are emptied one by one (rule NEW-test-items-by-item); the code after a test item is still read.
+  // Test items are emptied one by one (rule 131); the code after a test item is still read.
   const lines = rust ? productionLines(text) : text.split('\n');
   const out = [];
   lines.forEach((l, i) => {

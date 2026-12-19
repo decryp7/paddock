@@ -1509,7 +1509,7 @@ test('every host job that keeps a build folder caps it at the end, with the shar
 
 // host-cleanup removes $TMPDIR/<prefix>* on a user's Mac: a kit app's prefix must name only what its tests create.
 // Product code only: the test items of a file are read item by item (withoutTestItems), never from the first `#[cfg(test)]` on
-// (rule NEW-test-items-by-item).
+// (rule 131).
 function tempPrefixesIn(text) {
   const found = [];
   const lines = productionLines(text).join('\n');

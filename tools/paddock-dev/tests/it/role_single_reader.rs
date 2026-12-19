@@ -75,7 +75,7 @@ fn hits(text: &str, rust: bool) -> Vec<usize> {
     } else {
         Regex::new(r"refs/heads/train/").unwrap()
     };
-    // Test items are blanked one by one by the shared reader (rule NEW-test-items-by-item), never the rest of the file after the first.
+    // Test items are blanked one by one by the shared reader (rule 131), never the rest of the file after the first.
     let all: Vec<(usize, String)> = if rust {
         paddock_dev::check::lex::rust::production_lines(text)
             .into_iter()

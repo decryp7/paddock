@@ -1,5 +1,5 @@
 //! C199: a scanner reads the production code of a Rust file through the shared test-item helper, never by cutting the text at a
-//! `#[cfg(test)]` or `mod tests` landmark (rule NEW-test-items-by-item; ER-21, ER-22, ER-41). ER-21 class: **a text scanner treated
+//! `#[cfg(test)]` or `mod tests` landmark (rule 131; ER-21, ER-22, ER-41). ER-21 class: **a text scanner treated
 //! everything after the first `#[cfg(test)]` as test code**, so a `#[cfg(test)] mod tests;` or `use` near the top of a file, or a test
 //! helper fn in the middle, hid all production code below it (or, the other way round, judged it as test code). Seen again and again:
 //! C45 and C56 (2026-10-30), C71 (27 non-sites), 2026-11-17 `45634372c` (which wrote `without_test_items`), C172 (42 files hidden from a
@@ -24,8 +24,8 @@ use super::{Check, CheckOutput, CheckScope, Control, Ctx, Mode};
 use regex::Regex;
 use std::sync::LazyLock;
 
-/// The rule field: docs/rules.md rule NEW-test-items-by-item (the number is given when the train lands).
-const RULE: u32 = 0;
+/// The rule field: docs/rules.md rule 131 (the number is given when the train lands).
+const RULE: u32 = 131;
 
 /// A file that cuts at a landmark today, with the reason it is not moved yet. Only shrinks: the follow-up branch moves each onto the
 /// shared helper (the app self-scans cannot call `paddock-dev`; the answer is the shared crate, decision 785).
@@ -83,7 +83,7 @@ const HELPERS: [&str; 3] = [
     "tools/paddock-dev/src/check/c199.rs",
 ];
 
-const FIX: &str = "Rule NEW-test-items-by-item: read production code through `paddock_dev::check::lex::rust::{without_test_items, production_lines}` (Rust) or `withoutTestItems`/`productionLines` from conformance/src/util/rust-test-items.mjs (JavaScript); they blank test items one by one and keep the code after them.";
+const FIX: &str = "Rule 131: read production code through `paddock_dev::check::lex::rust::{without_test_items, production_lines}` (Rust) or `withoutTestItems`/`productionLines` from conformance/src/util/rust-test-items.mjs (JavaScript); they blank test items one by one and keep the code after them.";
 
 /// A cut of a text: a search or a split.
 static CUT: LazyLock<Regex> = LazyLock::new(|| {

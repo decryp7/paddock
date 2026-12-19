@@ -1,7 +1,8 @@
 //! C31 (ADR and rule numbers are unique), ported from the JavaScript host (decision 371): the Rust check against the JavaScript check's
 //! answers, on fixture trees and on this working tree.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use crate::ported::{hold, live_tree_sound, tree_of};
+use crate::ported::{hold, live_tree_sound, options, tree_of};
+use paddock_dev::check::{registry, run_checks};
 
 fn rules(lines: &[&str]) -> String {
     format!("# Rules\n\n{}\n", lines.join("\n"))
@@ -79,4 +80,29 @@ fn c31_a_citation_of_a_placeholder_is_fine_and_one_of_a_hand_numbered_rule_is_an
 #[test]
 fn live_c31_tree_run_is_sound() {
     live_tree_sound("C31");
+}
+
+/// A `NEW-` placeholder is a warning on a branch and an error on the main role's run (the caller passes the role it read with
+/// `ci_runs::role`); a numbered tree is clean on both.
+#[test]
+fn c31_a_placeholder_blocks_the_main_role_and_only_warns_elsewhere() {
+    let placeholder = rules(&["1. **A.** x", "NEW-test-hooks. **B.** y"]);
+    let d = tree_of(&[("docs/rules.md", &placeholder)]);
+    let run = |main_run: bool| {
+        let mut o = options("C31", d.path(), "fixture");
+        o.main_run = main_run;
+        run_checks(&o, &registry()).unwrap().json()
+    };
+    let (branch, main) = (run(false), run(true));
+    assert_eq!(
+        (branch["errors"].as_u64(), branch["warnings"].as_u64()),
+        (Some(0), Some(1)),
+        "{branch}"
+    );
+    assert_eq!((main["errors"].as_u64(), main["warnings"].as_u64()), (Some(1), Some(0)), "{main}");
+    let numbered = rules(&["1. **A.** x", "2. **B.** y"]);
+    let d = tree_of(&[("docs/rules.md", &numbered)]);
+    let mut o = options("C31", d.path(), "fixture");
+    o.main_run = true;
+    assert_eq!(run_checks(&o, &registry()).unwrap().json()["errors"].as_u64(), Some(0));
 }
