@@ -494,9 +494,13 @@ jobs:
         working-directory: ${{ env.PADDOCK_WORKSPACE || github.workspace }}/tools/paddock-dev
         run: cargo deny check ${GITHUB_WORKSPACE:+$("${PADDOCK_DEV:-$GITHUB_WORKSPACE/dev}" ci deny-flags)}
 
-      # The kept build folder stays within its cap (this job's own folder only, after the builds).
+      # The kept build folder stays within its cap (this job's own folder only, after the builds). The cap leaves room for the incremental
+      # caches (user decision 792b): the folder is 19 GiB without them (macOS, run 10997), so the default 20 GiB removed them after every job
+      # and the next build started cold.
       - uses: ./.gitea/actions/prune-build-folder
         if: always() && runner.os != 'Linux'
+        with:
+          max-gb: 28
 
       - uses: ./.gitea/actions/sccache-stats
         if: always()
