@@ -5689,3 +5689,6 @@ files still define a `wait(ms)` helper and nothing checks for it.
   (`without_test_items`, `production_lines`, `only_test_items`; JS `withoutTestItems`, `productionLines`, `onlyTestItems`) over one corpus, and
   C199 (a gate, at zero findings) that refuses the landmark cut; the app self-scans and the private copies are the follow-up
   (docs/known-copies.toml, `test-item-blanker`).
+- **From the local gates on d2bf6ede3, in packages the change did not reach (each FLAKY: failed once, passed its retry):**
+  `paddock-testkit-start reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` (gate row tests crates, commit d2bf6ede3); log /Volumes/vault-dev/dev.decryptology.net/paddock/.git/paddock-pre-push/logs/10233-18f29376fb7132c8/tests-crates-31b291b80da5.log.
+  Next: a failing reproduction for each first.
