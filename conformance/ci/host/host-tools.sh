@@ -20,7 +20,15 @@ if [ "$RUNNER_OS" != Linux ]; then
   DEST="$tools/cargo-nextest/$VERSION"
   if [ ! -x "$DEST/$BIN" ]; then
     dl=$(mktemp -d)
-    curl -fsSL --retry 3 -o "$dl/$A" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-$A"
+    # No `curl --retry`: the macOS 27.3 curl exits 0 after a failed transfer with it (docs/lessons.md). Our loop, and the file must exist.
+    ok=0
+    for n in 1 2 3 4; do
+      rm -f "$dl/$A"
+      if curl -fsSL -o "$dl/$A" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$VERSION/cargo-nextest-$VERSION-$A" && [ -f "$dl/$A" ]; then ok=1; break; fi
+      rm -f "$dl/$A"
+      if [ "$n" -lt 4 ]; then sleep "$n"; fi
+    done
+    [ "$ok" = 1 ] || { echo "::error::cargo-nextest $VERSION download failed for $A; check the runner's network access to github.com, then re-run the job."; exit 1; }
     if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$dl/$A" | cut -d' ' -f1); else GOT=$(shasum -a 256 "$dl/$A" | cut -d' ' -f1); fi
     [ "$GOT" = "$SUM" ] || { echo "::error::cargo-nextest $VERSION checksum mismatch for $A (got $GOT)"; exit 1; }
     mkdir -p "$dl/x"

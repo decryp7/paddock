@@ -5692,3 +5692,62 @@ files still define a `wait(ms)` helper and nothing checks for it.
 - **From the local gates on d2bf6ede3, in packages the change did not reach (each FLAKY: failed once, passed its retry):**
   `paddock-testkit-start reap::tests::wait_ends_at_its_bound_while_a_child_runs_and_reports_gone_after_the_end` (gate row tests crates, commit d2bf6ede3); log /Volumes/vault-dev/dev.decryptology.net/paddock/.git/paddock-pre-push/logs/10233-18f29376fb7132c8/tests-crates-31b291b80da5.log.
   Next: a failing reproduction for each first.
+
+## A browser closed a moment after a denied download never quit: Chrome on macOS held the quit on a modal alert (2026-12-19, fix/chromium-cancelled-load, ER-12, ER-28)
+
+ci.yml run 11032 (job 79207, crate (macos-latest), b3cd8750f): `paddock-chromium::it real_browser::a_cancelled_load_says_whether_it_was_a_download_or_replaced`
+failed once and passed its retry: "answered = Some(true), exited by itself = false, waited 300.1 s". The earlier failures of this test
+(macOS 6662, Windows 6726) were slow exits judged by the 5 s grace; this browser never quit.
+
+**Root cause:** the test's first load is a zip. The page denies downloads (`Browser.setDownloadBehavior`), but Chrome starts a denied
+download and cancels it only after `Page.navigate` has answered. A `Browser.close` in between finds a download in progress, and Chrome on
+macOS puts up a modal alert (main thread in `[NSAlert runModal]`, by `sample`) that nobody answers, headless or not.
+
+**Hypotheses:** a root stuck in the kernel's exit: refuted, the macOS unified log shows it alive and idle until the forced end. The held
+`/held` socket: refuted, a test without one closes with the same times under the same load (100 runs each, at most 10.5 s). The
+temp-folder read at quit: `MAC_CHROMIUM_TMPDIR` is set. The alert: the CI browser left the same trace in the unified log as a probe
+browser known to sit in the alert (a glass window made key, WindowServer's "AppVisible"); the passing retry and a control left neither.
+IconServices faults (ExcUserFault reports) are noise: the passing retry had one too. **Not shown:** in CI two more loads ran between the
+download and the close, and the longest cancel measured here was 86 ms, so why it took that much longer in CI is inferred from its load.
+
+**Both ways (pinned Chrome 156, one Mac, one worker, interleaved):** close on the answer of the load: 7 of 20 never exited; close after the
+browser's own `canceled` report: 0 of 20. **Fix:** the page asks for download events, a load that became a download returns only once the
+browser reported that download ended, and `close_gracefully` cancels the downloads in progress, closes the tabs and cancels what began meanwhile, before `Browser.close`. A first
+version that looked only at close time still hung once in 60 runs: the event that a download began can come after the answer too. A
+second version cancelled the known downloads but left the tabs open: a page that started 20 downloads still held the quit, because the next
+one began after the last look. So the source goes too: the tabs are closed before the last look (9 of 12 closes hung without that, 0 of 60 with it, same page).
+Nothing helps afterwards: once `Browser.close` has met a download, Chrome answers no DevTools command (a cancel sent 30 or 500 ms later: no
+answer and no exit, 10 of 10). A browser's very first download can still
+begin between the look and `Browser.close`.
+**Open:** the page with 20 downloads still held the quit in 3 of 980 closes with all of this (2 of 60 and 1 of 120 with three and four
+browsers at once, 0 of 800 in other runs). The driver's log of one: all 8 reported downloads ended, no tab left after 48 ms, `Browser.close`
+answered, no exit. Not known: whether that browser sat in the same alert (none was sampled), or had a download it never reported. A 500 ms
+pause after the tabs closed showed no late report in 180 runs. The real-browser tests now print the driver's log when they fail.
+
+**Why the logs did not show it:** the close logged its result only; the driver now logs each download's begin and end and what a close ended.
+**Class: a DevTools answer comes before the browser has finished what the command started** (a new tab's own first navigation cancelling the
+load, Spotter Windows runs 6473 and 6563; the replaced navigation's barrier in `Page::navigate`; now a denied download). **Rule:** wait for
+the browser's own report of the end, never for the answer. Spotter's and Debrief's driver copies have the same gap (docs/known-copies.toml, `browser-driver`).
+
+## A tool's exit code changed with the OS: curl `--retry` exits 0 after a failed transfer (2026-12-19, fix/download-honest-exit, ER-12, ER-22, ER-33)
+
+The Mac was updated to macOS 27.3 at 21:34 on 2026-12-19; the Mac CI runner is the same machine. Its `/usr/bin/curl` 8.14.1 exits 0
+after a FAILED transfer when `--retry N` (N > 0) is given and the error is not one curl retries. Measured on that machine:
+
+| Case | Without `--retry` | With `-f --retry 1..3` |
+|---|---|---|
+| HTTP 404 (`-f`) | 22 | **0** |
+| Refused port | 7 | **0** |
+| Missing `file://` | 37 | **0** |
+| Unknown host | 6 | 6 |
+
+`%{exitcode}` in `-w` also said 0. Every download of ours read a failure as a success and went on to a checksum of a file that was not
+there: `heavy_install::a_bad_checksum_is_refused_with_an_error_line_and_installs_nothing` and
+`setup_rust::without_sccache_the_job_builds_without_the_cache` went red on main's code, and so did every landing and the nightly on macOS.
+
+**Class: a program's exit code trusted as the whole verdict.** An OS update changed what a tool's exit code means, and no line of ours had
+changed. The fix is one function, `paddock_dev::download::fetch` (ER-22): no `--retry`, one curl per try, our own bounded retry (4 tries,
+1, 2 and 4 s through the `Clock`) only for what curl calls transient (timeouts, connection errors, HTTP 408, 429, 5xx), success only when
+curl exits 0 AND the file exists, no partial file left, every try logged. The shell sites use a small bounded loop with the same file check.
+`tests/it/download_lint.rs` refuses a `--retry` in tracked source (positive control on a real file's text). A fake curl that prints an
+error, writes no file and exits 0 is a failure in `download::tests::fake`.

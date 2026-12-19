@@ -49,7 +49,7 @@ shared_by = "one worktree and one workspace of it (the folder an agent hands car
 key = "the worktree (kept_folders::worktree_key: its folder name and a hash of its resolved path) and the workspace name"
 lock = "cargo's own build lock for one build; one agent builds in its worktree"
 owner = "./dev worktree build-dir (owner record kind build, link = the worktree)"
-cap = "none per folder; ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
+cap = "none per folder; ./dev health warns at 70% disk naming the biggest kept folders and prunes the oldest build output at 85% (decision 805); ./dev disk check warns under 200 GiB free and refuses a heavy step under 50 GiB; the landing step drops a train's worktrees with their folders (user decision 235, 2026-12-03: 267 of 280 were never dropped, about 520 GiB went by hand)"
 eviction = "./dev worktree drop, clean and `clean --landed` remove it through the owner record (kept_folders::evict_for_worktree); ./dev disk clean finds it once the worktree is gone"
 per_worktree = true
 sites = ["tools/paddock-dev/src/worktree/build_dir.rs"]
@@ -267,6 +267,17 @@ owner = "./dev disk clean --scheduled (disk/self_clean.rs)"
 cap = "the log is one file, overwritten by the next clean; the lock is one small file; the stamps are two rows"
 eviction = "the log is overwritten, the lock file is removed when the clean ends; the stamps are rows of the index, which `disk scan` rebuilds when it is damaged (a missing stamp reads as never cleaned, so a clean is then due)"
 sites = ["tools/paddock-dev/src/disk/self_clean.rs"]
+
+[[entry]]
+id = "health-prune-schedule"
+path = "<dev-targets>/health-prune-last.log (the last scheduled prune's own log), the `last_health_prune_started` row of <dev-targets>/.paddock-disk.sqlite, and the `<name>.removing-<pid>` folder a kept build folder is renamed to while it is deleted (a leftover after an error keeps its owner record)"
+shared_by = "every `./dev` process on the machine (the first heavy step at 85% disk may start the prune, from its own worktree); one runs at a time"
+key = "none needed: one prune per machine; the folder is derived from the worktree configuration in the folder the step runs in (`git config paddock.worktreeRoot`), never named (ER-62)"
+lock = "the disk clean's own lock (`disk-clean-lock`, wait_lock), taken by the prune for its whole run; a second prune or a clean exits at once"
+owner = "./dev health check --scheduled (env_health/mod.rs, env_health/schedule.rs); the set-aside folder is made and deleted by env_health/folders.rs"
+cap = "the log is one file, overwritten by the next prune; the stamp is one row; at most one set-aside folder per prune"
+eviction = "the log is overwritten; the stamp is a row of the index, which `disk scan` rebuilds; a set-aside leftover is a build folder with its record, found and removed by `./dev health check` and `./dev disk clean`"
+sites = ["tools/paddock-dev/src/env_health/mod.rs"]
 
 [[entry]]
 id = "orphan-build-outputs"
