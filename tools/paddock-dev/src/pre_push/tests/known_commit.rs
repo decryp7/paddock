@@ -819,3 +819,85 @@ fn the_node_install_is_stale_when_a_version_differs_missing_or_unreadable_and_re
             .contains("throw-away worktree has no node_modules")
     );
 }
+
+/// `./dev land`'s slim push check (`--set land`) leaves a pass record scoped to its row set. The developer-push hook of the same
+/// commit reuses it (the rows are the same: both leave exactly the slow rows to CI), but it is no full-set pass for anything else
+/// (ER-33), and a full-set record still stands for the developer push.
+#[test]
+fn a_land_record_stands_for_the_developer_push_hook_and_for_nothing_wider() {
+    use known::Scope;
+    let (_d, r, _one, two) = repo();
+    let l = fake(None, Err("no run"));
+    known::write_record_scoped(
+        &r,
+        &state(&r),
+        &two,
+        "origin/main",
+        &["fmt crates".into()],
+        7,
+        &pass_for(&r, &two),
+        Scope::Land,
+    )
+    .unwrap();
+    let pushed = std::slice::from_ref(&two);
+    let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, Scope::Land);
+    assert!(found.is_some(), "the developer push reuses it: {trail:?}");
+    let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, Scope::Full);
+    assert!(found.is_none(), "a full-set push does not: {trail:?}");
+    assert!(trail.iter().any(|t| t.contains("land")), "the trail says why: {trail:?}");
+    let (found, _) = known::find(&r, &state(&r), None, pushed, &["origin/main"], &l);
+    assert!(found.is_none(), "the default lookup needs a full-set record");
+    assert!(
+        !known::has_record(&r, &state(&r), &two),
+        "a land record is no evidence to measure a later push from"
+    );
+    // A full record stands for both.
+    known::write_record_scoped(&r, &state(&r), &two, "origin/main", &[], 8, &pass_for(&r, &two), Scope::Full).unwrap();
+    for need in [Scope::Land, Scope::Full] {
+        let (found, trail) = known::find_for(&r, &state(&r), None, pushed, &["origin/main"], &l, need);
+        assert!(found.is_some(), "{need:?}: {trail:?}");
+    }
+    assert!(known::has_record(&r, &state(&r), &two));
+}
+
+#[test]
+fn only_the_land_set_and_the_all_set_leave_a_record_each_with_its_own_scope() {
+    use crate::pre_push::train_split::RowSet;
+    use known::Scope;
+    let with = |set: RowSet| {
+        let mut a = args();
+        a.refs_from_stdin = false;
+        a.set = set;
+        a
+    };
+    assert_eq!(known::scope_of(&with(RowSet::All)), Some(Scope::Full));
+    assert_eq!(known::scope_of(&with(RowSet::Land)), Some(Scope::Land));
+    assert_eq!(known::scope_of(&with(RowSet::Fast)), None);
+    assert_eq!(known::scope_of(&with(RowSet::Slow)), None);
+    assert!(known::recordable(&with(RowSet::Land), 0, 0, Exit::Ok));
+    assert!(!known::recordable(&with(RowSet::Land), 0, 0, Exit::NotMeasured));
+    assert!(!known::recordable(&with(RowSet::Fast), 0, 0, Exit::Ok));
+    assert!(!known::recordable(&with(RowSet::Slow), 0, 0, Exit::Ok));
+    // The hook's own run with the land set is not a hook run: evidence is looked up only for the all set.
+    let mut a = args();
+    a.set = RowSet::Land;
+    assert!(!known::applicable(&a, &["a".repeat(40)]));
+}
+
+/// A push to main needs main's guard and the rows CI does not run; the rows the landing check already passed on that exact commit are
+/// not run again, the ones it did not pass (the host tests of `tests tools/throttle`) still are.
+#[test]
+fn a_land_record_gives_a_push_to_main_the_rows_it_passed_and_only_those() {
+    use known::Scope;
+    let (_d, r, _one, two) = repo();
+    let rows = ["goldens".to_string(), "member-audits".to_string()];
+    assert!(
+        known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).is_none(),
+        "no record"
+    );
+    known::write_record_scoped(&r, &state(&r), &two, "origin/main", &rows, 9, &pass_for(&r, &two), Scope::Land).unwrap();
+    let (id, got) = known::reusable_rows(&r, &state(&r), &two, "origin/main", Scope::Land).unwrap();
+    assert_eq!((id.as_str(), got.as_slice()), (format!("{}@9", &two[..12]).as_str(), &rows[..]));
+    // Another commit has none.
+    assert!(known::reusable_rows(&r, &state(&r), &"b".repeat(40), "origin/main", Scope::Land).is_none());
+}
