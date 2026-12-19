@@ -87,8 +87,22 @@ pub enum UserAction {
     /// The browser carries out the denial [`UserAction::SlowDownloads`] held back: the download in progress ends.
     FinishDownloads,
     /// The page starts a download by itself (a link or a script, no `Page.navigate`); with [`UserAction::SlowDownloads`] it stays
-    /// in progress.
+    /// in progress. Each one written is one more download.
     StartDownload,
+    /// The page starts another download by itself whenever none is in progress, until its tab is closed.
+    KeepDownloading,
+    /// `Browser.cancelDownload` is never answered nor carried out (a wedged browser).
+    IgnoreCancels,
+    /// `Browser.cancelDownload` is refused as Chrome refuses one whose download ended already, and no event says that it ended.
+    RefuseCancels,
+    /// A download is never reported: its events do not come.
+    SilentDownloads,
+    /// A load that turns into a download is preceded by another frame's download, which begins and ends.
+    ChildDownloadFirst,
+    /// After a load that turned into a download come more events than the client keeps.
+    FloodAfterDownload,
+    /// `Browser.setDownloadBehavior` fails. Written before the page is attached.
+    RefuseDownloadBehavior,
 }
 
 impl UserAction {
@@ -111,6 +125,13 @@ impl UserAction {
             UserAction::SlowDownloads => "slow-downloads",
             UserAction::FinishDownloads => "finish-downloads",
             UserAction::StartDownload => "start-download",
+            UserAction::KeepDownloading => "keep-downloading",
+            UserAction::IgnoreCancels => "ignore-cancels",
+            UserAction::RefuseCancels => "refuse-cancels",
+            UserAction::SilentDownloads => "silent-downloads",
+            UserAction::ChildDownloadFirst => "child-download-first",
+            UserAction::FloodAfterDownload => "flood-after-download",
+            UserAction::RefuseDownloadBehavior => "refuse-download-behavior",
         }
     }
 }
@@ -360,11 +381,32 @@ static ANSWERS_RELEASED: AtomicBool = AtomicBool::new(false);
 static END_KEEPING_CONNECTION: AtomicBool = AtomicBool::new(false);
 static DOWNLOADS_SLOW: AtomicBool = AtomicBool::new(false);
 static DOWNLOADS_FINISHED: AtomicBool = AtomicBool::new(false);
-static DOWNLOAD_STARTED_BY_PAGE: AtomicBool = AtomicBool::new(false);
+/// How many downloads the page was told to start by itself so far.
+static PAGE_DOWNLOADS: AtomicUsize = AtomicUsize::new(0);
+static PAGE_KEEPS_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static CANCELS_IGNORED: AtomicBool = AtomicBool::new(false);
+static CANCELS_REFUSED: AtomicBool = AtomicBool::new(false);
+static DOWNLOADS_SILENT: AtomicBool = AtomicBool::new(false);
+static CHILD_DOWNLOAD_FIRST: AtomicBool = AtomicBool::new(false);
+static FLOOD_AFTER_DOWNLOAD: AtomicBool = AtomicBool::new(false);
+static DOWNLOAD_BEHAVIOR_REFUSED: AtomicBool = AtomicBool::new(false);
 /// The driver asked for download events (`Browser.setDownloadBehavior` with `eventsEnabled`).
 static DOWNLOAD_EVENTS: AtomicBool = AtomicBool::new(false);
-/// A download is in progress (begun and neither denied nor cancelled yet).
-static DOWNLOAD_LIVE: AtomicBool = AtomicBool::new(false);
+/// The guids (`G1`, `G2`, ...) of the downloads in progress: begun and neither denied nor cancelled yet.
+static DOWNLOADS_LIVE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// How many downloads began so far.
+static DOWNLOADS_BEGUN: AtomicUsize = AtomicUsize::new(0);
+
+/// The targets (`T1`, ...) closed over DevTools (`Target.closeTarget`).
+static TARGETS_CLOSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn closed_targets() -> std::sync::MutexGuard<'static, Vec<String>> {
+    TARGETS_CLOSED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn live_downloads() -> std::sync::MutexGuard<'static, Vec<String>> {
+    DOWNLOADS_LIVE.lock().unwrap_or_else(|e| e.into_inner())
+}
 /// The number of the last page opened over DevTools (its target id is `T<n>`).
 static LAST_TARGET: AtomicUsize = AtomicUsize::new(0);
 
@@ -415,6 +457,13 @@ fn apply_control() {
         100 + u32::try_from(restarts).unwrap_or(u32::MAX - 100),
         Ordering::SeqCst,
     );
+    let page_downloads = words
+        .get(start..)
+        .unwrap_or("")
+        .lines()
+        .filter(|w| w.trim() == "start-download")
+        .count();
+    PAGE_DOWNLOADS.store(page_downloads, Ordering::SeqCst);
     for w in words.get(start..).unwrap_or("").lines() {
         match w.trim() {
             "close-window" => WINDOW_CLOSED.store(true, Ordering::SeqCst),
@@ -431,7 +480,13 @@ fn apply_control() {
             "end-keeping-connection" => END_KEEPING_CONNECTION.store(true, Ordering::SeqCst),
             "slow-downloads" => DOWNLOADS_SLOW.store(true, Ordering::SeqCst),
             "finish-downloads" => DOWNLOADS_FINISHED.store(true, Ordering::SeqCst),
-            "start-download" => DOWNLOAD_STARTED_BY_PAGE.store(true, Ordering::SeqCst),
+            "keep-downloading" => PAGE_KEEPS_DOWNLOADING.store(true, Ordering::SeqCst),
+            "ignore-cancels" => CANCELS_IGNORED.store(true, Ordering::SeqCst),
+            "refuse-cancels" => CANCELS_REFUSED.store(true, Ordering::SeqCst),
+            "silent-downloads" => DOWNLOADS_SILENT.store(true, Ordering::SeqCst),
+            "child-download-first" => CHILD_DOWNLOAD_FIRST.store(true, Ordering::SeqCst),
+            "flood-after-download" => FLOOD_AFTER_DOWNLOAD.store(true, Ordering::SeqCst),
+            "refuse-download-behavior" => DOWNLOAD_BEHAVIOR_REFUSED.store(true, Ordering::SeqCst),
             "quit" => std::process::exit(0),
             _ => {}
         }
@@ -482,7 +537,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
     let _ = ws.send(Message::text(r#"{"neither": "a reply nor an event"}"#));
     let mut told_closed = false;
     let mut told_finished = false;
-    let mut page_download_started = false;
+    let mut page_downloads_started = 0;
     // Applies the user's actions; false when the connection is to end. The browser reports a closed window once, as
     // Chrome does: the page's session detaches and its target is destroyed.
     let mut user_acts = |ws: &mut tungstenite::WebSocket<std::net::TcpStream>| -> bool {
@@ -502,14 +557,25 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                 return false;
             }
         }
-        if DOWNLOAD_STARTED_BY_PAGE.load(Ordering::SeqCst) && !page_download_started {
-            page_download_started = true;
-            if !begin_download(ws) {
+        // A page that keeps downloading starts the next one when one ends, until its tab is closed.
+        if PAGE_KEEPS_DOWNLOADING.load(Ordering::SeqCst)
+            && closed_targets().is_empty()
+            && live_downloads().is_empty()
+            && !begin_download(ws, &main_frame(), true)
+        {
+            return false;
+        }
+        while page_downloads_started < PAGE_DOWNLOADS.load(Ordering::SeqCst) {
+            page_downloads_started += 1;
+            if !begin_download(ws, &main_frame(), DOWNLOADS_SLOW.load(Ordering::SeqCst)) {
                 return false;
             }
         }
-        if DOWNLOADS_FINISHED.load(Ordering::SeqCst) && !end_download(ws) {
-            return false;
+        if DOWNLOADS_FINISHED.load(Ordering::SeqCst) {
+            let live = live_downloads().clone();
+            if !live.iter().all(|guid| end_download(ws, guid)) {
+                return false;
+            }
         }
         if WINDOW_CLOSED.load(Ordering::SeqCst) && !told_closed {
             told_closed = true;
@@ -584,6 +650,9 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                 Ordering::SeqCst,
             );
         }
+        if method == "Browser.cancelDownload" && CANCELS_IGNORED.load(Ordering::SeqCst) {
+            continue;
+        }
         let download = method == "Page.navigate"
             && !starting
             && !LOADS_ABORTED.load(Ordering::SeqCst)
@@ -603,6 +672,19 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             .flatten();
         let mut reply = if method == "Page.getFrameTree" && NO_FRAME_TREE.load(Ordering::SeqCst) {
             json!({"id": req["id"], "error": {"code": -32000, "message": "no frame tree"}})
+        } else if method == "Browser.setDownloadBehavior"
+            && DOWNLOAD_BEHAVIOR_REFUSED.load(Ordering::SeqCst)
+        {
+            DOWNLOAD_EVENTS.store(false, Ordering::SeqCst);
+            json!({"id": req["id"], "error": {"code": -32000, "message": "download behavior refused"}})
+        } else if method == "Browser.cancelDownload"
+            && (CANCELS_REFUSED.load(Ordering::SeqCst)
+                || !live_downloads()
+                    .iter()
+                    .any(|g| Some(g.as_str()) == req["params"]["guid"].as_str()))
+        {
+            live_downloads().retain(|g| Some(g.as_str()) != req["params"]["guid"].as_str());
+            json!({"id": req["id"], "error": {"code": -32602, "message": "No download item found for the given GUID"}})
         } else if histograms.as_deref() == Some("error") {
             json!({"id": req["id"], "error": {"code": -32601, "message": "'Browser.getHistograms' wasn't found"}})
         } else if let Some(h) = histograms
@@ -629,7 +711,12 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
                     } else {
                         tabs + CREATED.load(Ordering::SeqCst)
                     };
-                    json!({"targetInfos": (0..open).map(|i| json!({"targetId": format!("T{}", i + 1), "type": "page", "url": "about:blank"})).collect::<Vec<_>>()})
+                    let gone = closed_targets();
+                    json!({"targetInfos": (0..open).map(|i| format!("T{}", i + 1)).filter(|t| !gone.contains(t)).map(|t| json!({"targetId": t, "type": "page", "url": "about:blank"})).collect::<Vec<_>>()})
+                }
+                "Target.closeTarget" => {
+                    closed_targets().extend(req["params"]["targetId"].as_str().map(str::to_string));
+                    json!({"success": true})
                 }
                 "Target.getTargetInfo" => json!({"targetInfo": {"url": url(), "title": "fake"}}),
                 "Runtime.evaluate"
@@ -687,12 +774,25 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
         if !sent(ws.send(Message::text(reply.to_string()))) {
             return;
         }
-        if download && !begin_download(&mut ws) {
-            return;
+        if download {
+            if CHILD_DOWNLOAD_FIRST.load(Ordering::SeqCst) && !begin_download(&mut ws, "C", false) {
+                return;
+            }
+            let slow = DOWNLOADS_SLOW.load(Ordering::SeqCst);
+            if !begin_download(&mut ws, &main_frame(), slow) {
+                return;
+            }
+            if FLOOD_AFTER_DOWNLOAD.load(Ordering::SeqCst) {
+                for i in 0..1100 {
+                    let ev = json!({"method": "Debug.event", "params": {"n": i}});
+                    if !sent(ws.send(Message::text(ev.to_string()))) {
+                        return;
+                    }
+                }
+            }
         }
         if method == "Browser.cancelDownload"
-            && req["params"]["guid"].as_str() == Some(DOWNLOAD_GUID)
-            && !end_download(&mut ws)
+            && !end_download(&mut ws, req["params"]["guid"].as_str().unwrap_or(""))
         {
             return;
         }
@@ -703,7 +803,7 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
             let ev = json!({"method": "Page.loadEventFired", "sessionId": "S1", "params": {}});
             let _ = ws.send(Message::text(ev.to_string()));
         }
-        if method == "Browser.close" && DOWNLOAD_LIVE.load(Ordering::SeqCst) {
+        if method == "Browser.close" && !live_downloads().is_empty() {
             // Chrome on macOS: the quit waits on a modal "download in progress" alert that nobody answers.
             record_call("Browser.close held by a download in progress");
             continue;
@@ -715,45 +815,60 @@ fn connection(stream: std::net::TcpStream, ignore: bool, tabs: usize, url_file: 
     }
 }
 
-/// The guid of the fake's one download.
-const DOWNLOAD_GUID: &str = "G1";
-
-/// Reports the download in `state` as Chrome does when download events are enabled: begun (with `inProgress`), or ended
-/// (`canceled`); nothing without them. False when the connection failed.
-fn download_events(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, state: &str) -> bool {
-    if !DOWNLOAD_EVENTS.load(Ordering::SeqCst) {
-        return true;
-    }
-    let mut events = Vec::new();
-    if state == "inProgress" {
-        events.push(json!({"method": "Browser.downloadWillBegin", "params": {
-            "frameId": main_frame(), "guid": DOWNLOAD_GUID, "url": "https://a.test/z.zip", "suggestedFilename": "z.zip"}}));
-    }
-    events.push(json!({"method": "Browser.downloadProgress", "params": {
-        "guid": DOWNLOAD_GUID, "totalBytes": 10, "receivedBytes": 0, "state": state}}));
+/// Sends events; false when the connection failed.
+fn report(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, events: &[Value]) -> bool {
     events
         .iter()
         .all(|ev| sent(ws.send(Message::text(ev.to_string()))))
 }
 
-/// Starts the one download and reports it begun; without [`UserAction::SlowDownloads`] the browser denies it at once (until
-/// [`UserAction::FinishDownloads`] with it). False when the connection failed.
-fn begin_download(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) -> bool {
-    DOWNLOAD_LIVE.store(true, Ordering::SeqCst);
-    record_call("download began");
-    if !download_events(ws, "inProgress") {
-        return false;
-    }
-    DOWNLOADS_SLOW.load(Ordering::SeqCst) || end_download(ws)
+/// Whether the fake reports downloads: the driver asked for the events, and [`UserAction::SilentDownloads`] does not hold.
+fn reports_downloads() -> bool {
+    DOWNLOAD_EVENTS.load(Ordering::SeqCst) && !DOWNLOADS_SILENT.load(Ordering::SeqCst)
 }
 
-/// Ends the download in progress (its denial, or `Browser.cancelDownload`) and reports it; false when the connection failed.
-fn end_download(ws: &mut tungstenite::WebSocket<std::net::TcpStream>) -> bool {
-    if !DOWNLOAD_LIVE.swap(false, Ordering::SeqCst) {
+/// Starts a download of `frame` and reports it begun; the browser denies it at once unless it is `slow`
+/// ([`UserAction::SlowDownloads`]). False when the connection failed.
+fn begin_download(
+    ws: &mut tungstenite::WebSocket<std::net::TcpStream>,
+    frame: &str,
+    slow: bool,
+) -> bool {
+    let guid = format!("G{}", DOWNLOADS_BEGUN.fetch_add(1, Ordering::SeqCst) + 1);
+    live_downloads().push(guid.clone());
+    let told = !reports_downloads()
+        || report(
+            ws,
+            &[
+                json!({"method": "Browser.downloadWillBegin", "params": {
+                    "frameId": frame, "guid": guid, "url": "https://a.test/z.zip", "suggestedFilename": "z.zip"}}),
+                json!({"method": "Browser.downloadProgress", "params": {
+                    "guid": guid, "totalBytes": 10, "receivedBytes": 0, "state": "inProgress"}}),
+            ],
+        );
+    record_call("download began");
+    told && (slow || end_download(ws, &guid))
+}
+
+/// Ends the download `guid` if it is in progress (its denial, or `Browser.cancelDownload`) and reports it; false when the
+/// connection failed.
+fn end_download(ws: &mut tungstenite::WebSocket<std::net::TcpStream>, guid: &str) -> bool {
+    let was_live = {
+        let mut live = live_downloads();
+        let before = live.len();
+        live.retain(|g| g != guid);
+        live.len() < before
+    };
+    if !was_live {
         return true;
     }
     record_call("download ended");
-    download_events(ws, "canceled")
+    !reports_downloads()
+        || report(
+            ws,
+            &[json!({"method": "Browser.downloadProgress", "params": {
+                "guid": guid, "totalBytes": 10, "receivedBytes": 0, "state": "canceled"}})],
+        )
 }
 
 /// Holds the answer to `method` while the user asked for it ([`UserAction::HoldPageList`], [`UserAction::HoldAttach`])

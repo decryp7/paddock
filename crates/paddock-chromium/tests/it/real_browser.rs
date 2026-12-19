@@ -1,6 +1,6 @@
 //! The driver against a real browser: only the pinned Chrome for Testing named by `CHROMIUM_TEST_PATH` (rule 7), headless
 //! (no window on the desktop), closed with `Browser.close` so no code-sign clone or process is left behind. Without the
-//! variable the tests pass without doing anything (the fake browser covers the driver everywhere else), unless
+//! variable the tests record that they measured nothing (`not_measured!`; the fake browser covers the driver), unless
 //! `PADDOCK_REQUIRE_TEST_BROWSER` is set (Paddock's Linux CI job, whose image has the pinned build): then they fail.
 
 use paddock_chromium::discover::find_for_tests;
@@ -120,6 +120,10 @@ fn found() -> Option<paddock_chromium::discover::Browser> {
     exe
 }
 
+/// Why and what next, when a test finds no browser: it did not measure anything, which is not a pass (rule 109).
+const NO_BROWSER: &str = "CHROMIUM_TEST_PATH names no pinned Chrome for Testing";
+const INSTALL_BROWSER: &str = "install it with conformance/ci/install-test-browser.mjs --catalogue crates/paddock-chromium/src/chromium.toml and set CHROMIUM_TEST_PATH to the path it prints";
+
 fn require_browser() -> Option<paddock_chromium::discover::Browser> {
     let exe = found();
     if exe.is_none() {
@@ -136,7 +140,9 @@ fn require_browser() -> Option<paddock_chromium::discover::Browser> {
 /// run; the page waits for it instead of having the load cancelled, Spotter's Windows CI runs 6473 and 6563).
 #[test]
 fn a_new_tab_loads_a_page_at_once() {
-    let Some(exe) = require_browser() else { return };
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -175,7 +181,9 @@ fn a_new_tab_loads_a_page_at_once() {
 /// ended, so the load is always in flight when the service goes.
 #[test]
 fn a_load_the_network_service_lost_names_the_restart() {
-    let Some(exe) = require_browser() else { return };
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (arrived, first_request) = std::sync::mpsc::channel();
@@ -229,7 +237,9 @@ fn a_load_the_network_service_lost_names_the_restart() {
 /// answered: the error never blames the network service.
 #[test]
 fn an_answered_abort_never_blames_the_network_service() {
-    let Some(exe) = require_browser() else { return };
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -282,7 +292,9 @@ fn an_answered_abort_never_blames_the_network_service() {
 /// failed starts itself, so this checks every browser, not only the unlucky loads.
 #[test]
 fn every_helper_process_starts_on_the_first_try() {
-    let Some(exe) = require_browser() else { return };
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -320,14 +332,8 @@ fn every_helper_process_starts_on_the_first_try() {
 
 #[test]
 fn a_real_browser_reads_a_page_and_closes_cleanly() {
-    let Some(exe) = found() else {
-        let required = std::env::var("PADDOCK_REQUIRE_TEST_BROWSER").is_ok_and(|v| !v.is_empty());
-        assert!(
-            !required,
-            "PADDOCK_REQUIRE_TEST_BROWSER is set but CHROMIUM_TEST_PATH names no Chrome for Testing"
-        );
-        eprintln!("CHROMIUM_TEST_PATH is not set: skipped");
-        return;
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
     };
     // The pinned runtime's self-test against the same build: it names its version.
     use paddock_runtime::RuntimeKind;
@@ -384,7 +390,9 @@ fn a_real_browser_reads_a_page_and_closes_cleanly() {
 /// first request is held at a local server until the second navigation starts, so the order is fixed.
 #[test]
 fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
-    let Some(exe) = require_browser() else { return };
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (arrived, first_request) = std::sync::mpsc::channel();
@@ -487,14 +495,9 @@ fn a_cancelled_load_says_whether_it_was_a_download_or_replaced() {
     );
 }
 
-/// A browser closed right after a load turned into a download exits by itself. The driver denies downloads, but Chrome
-/// cancels a denied one a moment after `Page.navigate` has answered; a `Browser.close` in that moment found a download in
-/// progress, and on macOS Chrome then held its quit on a modal "download in progress" alert (`NSAlert runModal`) that nobody
-/// answers, until the tree was ended (CI run 11032: answered, no exit in 300 s). The download's body is held at the server, so
-/// the download cannot end by itself before the close: only its denial ends it.
-#[test]
-fn a_browser_closed_right_after_a_download_exits_by_itself() {
-    let Some(exe) = require_browser() else { return };
+/// A local server that answers every request with the head of a large attachment and its first bytes, and then holds the
+/// connection: a download from it cannot end by itself. Returns its port.
+fn held_download_server() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -521,6 +524,20 @@ fn a_browser_closed_right_after_a_download_exits_by_itself() {
             });
         }
     });
+    port
+}
+
+/// A browser closed right after a load turned into a download exits by itself. The driver denies downloads, but Chrome
+/// cancels a denied one a moment after `Page.navigate` has answered; a `Browser.close` in that moment found a download in
+/// progress, and on macOS Chrome then held its quit on a modal "download in progress" alert (`NSAlert runModal`) that nobody
+/// answers, until the tree was ended (CI run 11032: answered, no exit in 300 s). The download's body is held at the server, so
+/// the download cannot end by itself before the close: only its denial ends it.
+#[test]
+fn a_browser_closed_right_after_a_download_exits_by_itself() {
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
+    let port = held_download_server();
     let base = tempfile::tempdir().unwrap();
     let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");
     let page = b.start_page().unwrap();
@@ -536,6 +553,39 @@ fn a_browser_closed_right_after_a_download_exits_by_itself() {
     assert!(
         exited.0,
         "Browser.close right after a download ends the browser by itself (waited {:?})",
+        exited.1
+    );
+}
+
+/// The same for a download the page starts by itself (a script, no load of the driver's that waits for it): the close ends it
+/// before it sends `Browser.close`.
+#[test]
+fn a_browser_closed_while_a_page_script_downloads_exits_by_itself() {
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
+    };
+    let port = held_download_server();
+    let base = tempfile::tempdir().unwrap();
+    let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");
+    let page = b.start_page().unwrap();
+    page.evaluate(&format!(
+        "for (let n = 0; n < 20; n++) {{ const f = document.createElement('iframe'); f.src = 'http://127.0.0.1:{port}/held.zip?' + n; document.body.append(f); }} 1"
+    ))
+    .unwrap();
+    // Looked at without a pause: Chrome cancels the denied download within milliseconds, and the close is to come before that.
+    let end = std::time::Instant::now() + paddock_testkit::HANG_GUARD;
+    while b.downloads_begun() == 0 {
+        // conformance: hang-guard — a download that is never reported fails the test instead of hanging it
+        assert!(
+            std::time::Instant::now() < end,
+            "the browser reports the script's download"
+        );
+        std::thread::yield_now();
+    }
+    let exited = close_by_itself(&mut b);
+    assert!(
+        exited.0,
+        "Browser.close during a page's own download ends the browser by itself (waited {:?})",
         exited.1
     );
 }
@@ -607,13 +657,8 @@ fn assert_nothing_left(browser: paddock_proc::ProcessId, dir: &std::path::Path) 
 /// Together the two cover both outcomes of a close with no timing in either.
 #[test]
 fn a_browser_ended_by_force_leaves_nothing_behind() {
-    let Some(exe) = found() else {
-        let required = std::env::var("PADDOCK_REQUIRE_TEST_BROWSER").is_ok_and(|v| !v.is_empty());
-        assert!(
-            !required,
-            "PADDOCK_REQUIRE_TEST_BROWSER is set but CHROMIUM_TEST_PATH names no Chrome for Testing"
-        );
-        return;
+    let Some(exe) = require_browser() else {
+        paddock_testkit::not_measured!(NO_BROWSER, INSTALL_BROWSER);
     };
     let base = tempfile::tempdir().unwrap();
     let mut b = Chromium::launch(&exe, &options(base.path())).expect("Chrome for Testing starts");

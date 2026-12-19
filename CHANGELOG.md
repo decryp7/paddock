@@ -6,9 +6,13 @@ Conventional Commits; one semver tag for the whole repo.
 
 ### `paddock-chromium`: a browser closed right after a download quits by itself
 - `Page::navigate` on an address that turns into a download returns its error only once the browser reported the denied download ended (within
-  the load's timeout), and `Chromium::close_gracefully` cancels downloads a page started by itself before it sends `Browser.close`. Chrome on
-  macOS held a quit during a download on a modal alert nobody answers (CI run 11032). New on `Connection`: `downloads_in_progress` and
-  `wait_downloads_ended`.
+  the load's timeout, and at once when the tab or the connection goes). When the browser reported any download,
+  `Chromium::close_gracefully` closes the tabs and then cancels what is still downloading, all together, before it sends `Browser.close`. Chrome on macOS held a quit during a download on a modal alert nobody answers (CI
+  run 11032). New on `Connection`: `downloads_in_progress`, `wait_downloads_ended` and `end_downloads`.
+- The whole close now fits in the one `grace` its caller gives: the downloads get at most half, and the answer to `Browser.close` and the exit
+  share the rest (before, the answer's up to 2 s came on top). Limit: a browser's very first download, begun between the look and
+  `Browser.close`, can still hold the quit on macOS; the tree is then ended when the grace is over.
+- The real-browser tests record "not measured" when no test browser is set, instead of passing (rule 109).
 
 ### `paddock-chromium`: commands are waited for while the browser makes progress (user decision 763)
 - A command after the start (a page's commands, `Target.getTargets`, `Target.getTargetInfo`, a script, a snapshot) is no longer ended by a
