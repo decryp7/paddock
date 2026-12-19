@@ -4771,3 +4771,85 @@ between both halves; the Linux idle share across a day.
   passing test ends when its condition holds: the value costs time only on a real hang.
 - **Not measured:** the slowest single wait over a whole nightly (no per-wait record exists; the bound is set from a whole test, which is
   an upper bound of each wait in it).
+
+## `./dev land`: slim push check and overlap (2026-12-19, perf/land-overlap, decision 788 a and b)
+
+Measured on the Mac mini (shared; `uptime` not recorded per run), tools/paddock-dev at the branch head, `--no-reuse` so no row was reused.
+Recorded flows are the `events.clef` files of the earlier `./dev land` runs under `paddock-pre-push/land/`.
+
+| what | before | after |
+|---|---|---|
+| push check on this tree, wall (`./dev check --pre-push --no-reuse` against `--set land --no-reuse`) | 480 s (`tests tools/paddock-dev` 367 s, `goldens` 104 s) | 180 s (the host tests listed as `skip`, reason "left to the landing CI run") |
+| push-check step in seven earlier land runs | 145 s to 794 s, mean about 450 s | the same rows without the host tests: about 180 to 205 s on this tree |
+
+Two-branch queue, modelled from the recorded steps of one typical branch (run land-20261219041639: merge 5 s, merge check 94 s,
+push check 718 s, push branch 2 s, dispatch 15 s, wait 736 s, rule 54 663 s, the rest 168 s; total 2401 s). Not a live two-branch
+landing: the dry run and the fakes cannot produce wall time.
+
+| queue of 2 | wall |
+|---|---|
+| before: one after the other, full push check | 4802 s |
+| (b) only: slim push check (about 300 s of merge, checks and branch push per branch instead of 819 s) | about 3766 s, 22% less |
+| (a) and (b): the second branch's merge, merge check and slim push check (about 300 s) run during the first branch's CI and rule 54 (1414 s) | about 3475 s, 28% less (MODELLED, unproven) |
+| (a) only: full push check hidden behind CI | about 3993 s, 17% less |
+
+The overlap hides at most the second branch's preparation, so its gain after (b) is the 300 s that is left of it. A release branch
+with rule 54 gates on (about 1250 s) hides the same 300 s. Not measured live: the effect of the preparation's heavy rows on the CI
+run's own speed when both use the same machine; the next real two-branch `./dev land` shows it in `events.clef` (the `overlap` step).
+
+**The 28% is modelled from recorded step times, not measured.** It stays unproven until the first live two-branch `./dev land` records the `overlap` step and both branches' step durations in `events.clef`; replace the figure with that run's.
+
+### 2026-12-19, Dispatch wait before the runner-busy guard was removed (perf/remove-dispatch-guard, build decision 783)
+
+- **Question:** how long did `./dev ci dispatch` wait for another run on a runner class (the guard of user decision 2026-11-15, D-1),
+  and what does removing it save?
+- **Source:** every `dispatch: dispatched <workflow> on <ref> after waiting <t>` line in `<dev-targets>/runs/*` on the Mac (92 lines; the
+  landing logs and agents' own dispatch logs, not only landings). `grep -rhoE 'dispatch: dispatched [^ ]+ on [^ ]+ after waiting [^ ]+'`.
+- **Before:** median 2 s, mean 299 s, p90 776 s, max 5,560 s (1 h 33 min); 31 of 92 waited a minute or more; 459 minutes in all. The
+  wait included the trains-first wait (decision 390), which stays.
+- **After:** the runner-busy wait is zero by construction (`dispatch_does_not_wait_for_another_run_on_its_runner_class`), and the log gains
+  `dispatch: <workflow>: N other run(s) in flight on <class>: ...; not waiting`. Not yet measured from a land log: no landing has run the
+  new tool. Re-read the same `grep` after the first landing and record it here.
+- **Not measured:** what the runners' own queues add (a job that waits for the Mac runner instead of the dispatcher), the point of
+  decision 783; its cost shows in job start times of the first landing runs.
+
+## `./dev land`: the push check's pass record is reused by the hook (2026-12-19, perf/land-push-reuse)
+
+Run land-20261219101537-92530 (fix/hook-launcher), steps 13 to 26 of `paddock-pre-push/land/`: the slim push check took 313 s, then the
+pre-push hook of `push-branch` re-ran the fast rows for the same commit (conformance 55 s, conformance-tests 96 s, goldens 53 s,
+gates-register 14 s: 164 s) and the hook of `push-main` ran `goldens` again (65 s; 87 s in all), because `--set land` left no pass record.
+
+| what | before | after |
+|---|---|---|
+| hook of `push-branch`, same commit as the land check | 164 s | 0.63 s wall (`known commit ... by this tool's own pass record`), measured by feeding the hook's stdin to `./dev check --pre-push --refs-from-stdin` on a commit the land check had passed |
+| hook of `push-main` | 87 s (`goldens` 65 s) | the rows the land record passed are skipped with its id; not measured live (the main guard refuses a commit that is not landing-held), covered by `a_push_to_main_skips_the_rows_a_landing_record_passed` |
+
+The record has scope `land` (`known::Scope`): it stands for a developer push of that commit and gives a push to main the rows it passed;
+a full-set push, `has_record` and the base chain read only full records (ER-33). Not measured: a real landing end to end.
+
+### 2026-12-19, Blobless plan checkout and incremental builds on kept build folders (perf/ci-setup-speed, build decisions 792a and 792b)
+
+- **Question:** what do a blobless checkout of the plan and test-cache jobs, and cargo's incremental builds on the legs that keep their
+  build folder (macOS, Windows), save in `ci.yml`?
+- **Source:** job logs of landing runs 10974 and 10982 (before) and trial runs 10991, 10992, 10993, 10997, 11017 and 11018 of
+  `perf/ci-setup-speed` on the same runners (after); Windows and macOS compile lines are cargo's `Finished` lines of the Clippy and
+  nextest build steps of the `paddock-dev` leg; the incremental folder size is `du` of the kept build folder of macOS slot 1.
+- **Plan job (a):** 164 s and 162 s before; 101 s after with the tool rebuilt (run 10991), 35 to 41 s when the tool hash was already
+  built (runs 10992, 10993). Checkout 91 to 94 s before, about 25 s after; the planner's prefetch of 145 to 163 older file versions took
+  0.3 to 0.4 s. Test-cache shadow job: 182 s and 141 s before, 58 to 61 s after. The tool build (57 to 63 s) is unchanged: the hash is
+  new whenever the tool's inputs change, so the stores miss correctly (`tools/paddock-dev/tests/` is part of the hash; narrowing is
+  decision 803).
+- **Incremental (b):** cargo switches incremental builds off when `CI` is set (`CI=true` gives no `-C incremental`, `CARGO_INCREMENTAL=1`
+  does), so the first two trials (runs 10997 to 11016) with the pin merely removed measured no gain (Windows Clippy 106 s, test build
+  141 s). With `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` and a source change between two runs (run 11018 after 11017):
+
+  | Leg | Clippy before | Clippy after | Test build before | Test build after |
+  |---|---|---|---|---|
+  | Windows `paddock-dev` | 80 s (58 s) | 39 s | 147 s (106 s) | 56 s |
+  | macOS `paddock-dev` | 20 to 22 s | 7 s | 31 s | 12.5 s |
+
+  (Before: run 10974, in brackets run 10982.) Windows compile 227 s before, 96 s after. Whole `paddock-dev` Windows job 506 s and 385 s
+  before, 450 s in run 11018 (a slow test phase, 222 s of nextest against 160 s).
+- **Folder size:** the incremental caches of macOS slot 1 are 2.2 to 2.3 GiB on a 19.7 GiB folder, 22 GiB in all, over the 20 GiB cap of
+  `prune-build-folder`; slots 2 to 4 had not run the leg and hold none. Windows folder size: not measured.
+- **Not measured:** Windows incremental cache size and Defender effect; the `crate` legs (their trials rebuilt nothing); a landing run.

@@ -121,7 +121,7 @@ pub struct PrePushArgs {
     /// The rows this run takes (the train's ER-53 split, [`train_split`]): `fast` is everything but the host tests, run before CI is
     /// dispatched; `slow` is the host tests (`tests <ws>`, member gate), run beside CI; `all` (default) is every row. A `slow` run
     /// records its result for the commit it checked, which `./dev ci landing-held` reads. Neither a fast nor a slow run leaves the
-    /// pass record of a whole run.
+    /// pass record of a whole run. `land` is `./dev land`'s push check: the fast rows run and each slow row is listed as skipped for the landing CI run.
     #[arg(long, value_enum, default_value_t = train_split::RowSet::All)]
     pub set: train_split::RowSet,
     /// With `--set slow`: when a slow row fails, cancel this CI run at once (`./dev ci cancel`; the id `./dev ci dispatch` printed).
@@ -463,7 +463,13 @@ fn command_in(
     // A push to main never takes the shortcut: its rows (the ones CI does not run) are due whatever record the commit has (review).
     if !matches!(shape, push_shape::Shape::Main) && known::applicable(args, &pushed) {
         let measured: Vec<&str> = bases.iter().map(|(b, _)| b.as_str()).collect();
-        let (found, trail) = known::find(&root, &state, args.remote.as_deref(), &pushed, &measured, look);
+        // A developer's push runs the rows the landing check runs, so the landing check's record stands for it (known::Scope).
+        let need = if matches!(shape, push_shape::Shape::Developer) {
+            known::Scope::Land
+        } else {
+            known::Scope::Full
+        };
+        let (found, trail) = known::find_for(&root, &state, args.remote.as_deref(), &pushed, &measured, look, need);
         log_known(&state, &pushed, args.remote.as_deref(), &trail);
         if let Some(ev) = found {
             return Ok(known::report(&pushed, args.remote.as_deref(), &ev));
@@ -652,6 +658,13 @@ fn command_in(
     let mut planned = gates::plan_gates(&plan, &change, &facts);
     planned = select_rows(planned, &args.only)?;
     planned = train_split::select(planned, args.set);
+    if args.set == train_split::RowSet::Land {
+        let (rest, left_out) = push_shape::skip_for_landing(std::mem::take(&mut planned));
+        planned = rest;
+        notes.push(format!(
+            "land push check: {left_out} slow row(s) (the host tests) are left to the landing CI run, which runs them once on the exact commit (ER-8); they are skipped here, never passed, and this run leaves a pass record of scope land: it stands for the same commit's developer push and the rows of a push to main it passed, for nothing wider (ER-33)"
+        ));
+    }
     if let Some(sha) = &args.slow_held_by {
         let (rest, held) = train_split::hold(std::mem::take(&mut planned), &train_split::held_rows(&state, sha), sha);
         planned = rest;
@@ -667,6 +680,17 @@ fn command_in(
     if rule.skip_slow && args.set != train_split::RowSet::Slow {
         if matches!(shape, push_shape::Shape::Main) {
             planned = push_shape::skip_for_main(planned, plan["paddockDev"].as_bool().unwrap_or(false));
+            // The landing check passed these rows on this exact commit (its record, scope land, measured from main's old tip or older): the
+            // push needs main's guard (done above) and the rows no record holds, never the same rows twice (ER-8).
+            if let [only] = pushed.as_slice()
+                && let Some((id, passed)) = known::reusable_rows(&root, &state, only, &base, known::Scope::Land)
+            {
+                let (rest, n) = push_shape::skip_for_landing_record(std::mem::take(&mut planned), &passed, &id);
+                planned = rest;
+                notes.push(format!(
+                    "push to main: {n} row(s) reused from the landing check's pass record {id} (same commit, scope land)"
+                ));
+            }
             notes.push(
                 "push to main: only the rows CI does not run for their reach run here (text-audits, goldens, member-audits when CI plans no paddock-dev, tests tools/throttle), measured from main's old tip (user decision 550); this run leaves no pass record".into(),
             );
@@ -879,7 +903,16 @@ fn command_in(
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        if let Err(e) = known::write_record(&root, &state, &sha, &base, &passed, now, &run_outcome) {
+        if let Err(e) = known::write_record_scoped(
+            &root,
+            &state,
+            &sha,
+            &base,
+            &passed,
+            now,
+            &run_outcome,
+            known::scope_of(args).unwrap_or(known::Scope::Full),
+        ) {
             eprintln!("::warning::pre-push: the pass record of {sha} was not written: {e}. A later push of it is checked again.");
         }
     }

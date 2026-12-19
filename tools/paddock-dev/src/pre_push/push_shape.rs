@@ -19,6 +19,10 @@
 //! The rest ran on the branch and the train, so a second run of them at the push cost 7.5 to 10 minutes for nothing (ER-49). A row that is
 //! due and not measured refuses the push (ER-33); a push that carries main and another ref is refused (`main_guard`).
 //!
+//! A `./dev land` push check (`--set land`) leaves a pass record of scope `land` for its commit (`known::Scope`): the `Developer` push of that
+//! commit reuses it (it runs the same rows), and a push to main skips the rows it lists as passed ([`skip_for_landing_record`]), still judged
+//! by the main guard; it is no full-set pass for any other push.
+//!
 //! A `Developer` push runs the fast rows and no host test: CI runs the host tests (`tests <ws>` with a [`rows::CI_HOMES`] entry) on the
 //! landing commit. The detached run of decision 323 is not started any more (its record is no longer read by a landing); the push
 //! names the workspaces whose tests it did not run, with the command to run them (`mod.rs`).
@@ -222,6 +226,31 @@ pub fn untested_line(planned: &[Planned]) -> Option<String> {
         ids.join(", "),
         only.join(" ")
     ))
+}
+
+/// `./dev land`'s push check (`--set land`): the slow rows turned into skips that say the landing CI run runs them once (ER-8, ER-33).
+pub fn skip_for_landing(planned: Vec<Planned>) -> (Vec<Planned>, usize) {
+    skip_rows(planned, detached_row, NotHere::LandingCi)
+}
+
+/// `planned` for a push to main with the rows a `--set land` pass record (`record`) lists as passed on this exact commit turned into
+/// skips that name it; every other row as it was (ER-8: a check runs once per input; ER-33: a row the record did not pass is not skipped).
+pub fn skip_for_landing_record(planned: Vec<Planned>, passed: &[String], record: &str) -> (Vec<Planned>, usize) {
+    let mut n = 0;
+    let out = planned
+        .into_iter()
+        .map(|p| match p {
+            Planned::Run(g) if passed.contains(&g.id) => {
+                n += 1;
+                Planned::Skip {
+                    id: g.id,
+                    reason: SkipReason::NotHere(NotHere::LandingRecord(record.to_string())),
+                }
+            }
+            other => other,
+        })
+        .collect();
+    (out, n)
 }
 
 fn skip_rows(planned: Vec<Planned>, left_out: fn(&str) -> bool, why: NotHere) -> (Vec<Planned>, usize) {
@@ -489,6 +518,21 @@ mod tests {
             ["goldens", "tests tools/throttle"],
             "CI runs the audits when it plans paddock-dev"
         );
+    }
+
+    /// A push to main does not run again a row the landing check passed on that exact commit; any other row still runs.
+    #[test]
+    fn a_push_to_main_skips_the_rows_a_landing_record_passed() {
+        use crate::pre_push::gates::gate as make;
+        let gate = |id: &str| Planned::Run(make(id.into(), "", "true", &[], 0, String::new()));
+        let plan = vec![gate("goldens"), gate("member-audits"), gate("tests tools/throttle")];
+        let passed = ["goldens".to_string(), "member-audits".to_string()];
+        let (out, n) = skip_for_landing_record(plan, &passed, "abc@1");
+        assert_eq!(n, 2);
+        assert!(
+            matches!(&out[0], Planned::Skip { id, reason: SkipReason::NotHere(NotHere::LandingRecord(r)) } if id == "goldens" && r == "abc@1")
+        );
+        assert!(matches!(&out[2], Planned::Run(g) if g.id == "tests tools/throttle"));
     }
 
     #[test]

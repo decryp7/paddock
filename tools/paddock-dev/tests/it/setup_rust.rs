@@ -306,6 +306,41 @@ fn a_host_slot_gets_its_own_folder_port_and_share_of_the_budget() {
 
 /// The checkout and the build folder change with the slot or the work folder; both implementations hand sccache the same base
 /// directories and keep the manifest paths verbatim, to the server (its start call) and to every later step.
+/// User decision 792b: one rule, "incremental on when the build folder is kept, off when it is fresh". `ci build-folder` marks a kept
+/// folder (a host runner's); the Rust command then exports `CARGO_INCREMENTAL=1` and `SCCACHE_ALLOW_INCREMENTAL=1` (cargo turns incremental
+/// builds off when `CI` is set, so leaving the pin out gives nothing; sccache refuses an incremental compile without the second one). A
+/// release or rule 54 run keeps the pin, and so does the shell twin (release and tag runs), which never sees the marker.
+#[test]
+fn a_kept_build_folder_builds_incrementally_and_a_fresh_one_or_a_release_pins_it_off() {
+    let r = Runner::new(Some(Fail::Never));
+    let (_, fresh) = same(&r, &LOCAL, &[], true);
+    assert!(
+        fresh.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
+        "a fresh folder: {}",
+        fresh.env
+    );
+    let kept = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1")]);
+    assert_eq!(kept.code, 0, "{}", kept.out);
+    assert!(kept.env.lines().any(|l| l == "CARGO_INCREMENTAL=1"), "a kept folder: {}", kept.env);
+    assert!(kept.env.lines().any(|l| l == "SCCACHE_ALLOW_INCREMENTAL=1"), "{}", kept.env);
+    assert!(!kept.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"), "{}", kept.env);
+    let others = |env: &str| -> Vec<String> {
+        env.lines()
+            .filter(|l| !l.starts_with("CARGO_INCREMENTAL") && !l.starts_with("SCCACHE_ALLOW_INCREMENTAL"))
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(others(&kept.env), others(&fresh.env), "nothing else differs");
+    assert!(kept.out.contains("builds incrementally"), "the job log says so: {}", kept.out);
+    let release = r.rust(&LOCAL, &[("PADDOCK_BUILD_FOLDER_KEPT", "1"), ("PADDOCK_CI_RELEASE", "true")]);
+    assert!(
+        release.env.lines().any(|l| l == "CARGO_INCREMENTAL=0"),
+        "a release run is never incremental: {}",
+        release.env
+    );
+    assert!(!release.env.contains("ALLOW_INCREMENTAL"), "{}", release.env);
+}
+
 #[test]
 fn the_checkout_and_build_folder_are_sccache_base_directories_and_the_manifest_paths_stay_verbatim() {
     let r = Runner::new(Some(Fail::Never));

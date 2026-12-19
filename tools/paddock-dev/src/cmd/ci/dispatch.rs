@@ -8,9 +8,9 @@ use std::path::PathBuf;
 #[allow(dead_code)]
 pub const ORDER: u32 = 480;
 
-/// Dispatch a workflow once no other run is on its single-machine runner (macOS, Windows): waits like `wait --ci-run`, at
-/// most --max, then ends with an `::error::` naming the busy run. Linux-only workflows dispatch at once, and so does a train
-/// (`train/*`) whose workflow waits in its own first job (the runner-wait action), so scheduled runs see it queued.
+/// Dispatch a workflow at once: no wait for another run on a runner class (each runner queues its own jobs, decision 783). A
+/// non-landing dispatch first yields to a queued landing run of its workflow, at most --max, and the log names the other runs in
+/// flight on the workflow's macOS or Windows runner.
 #[derive(clap::Args)]
 pub(crate) struct Args {
     /// The workflow file in `.gitea/workflows` (`dyno-release.yml`).

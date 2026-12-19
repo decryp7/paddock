@@ -353,12 +353,9 @@ The family's binding rules, copied from [paddock/docs/rules.md](https://dev.decr
     machine busy but not overloaded: start more agents when load stays low, hold or stop starting them when it stays
     high (log the load, free memory and disk; the operating system shares the machine, and no job or thread number is set by our tools, user decisions 624 and 651),
     use the shared build cache (`sccache`) and copy-on-write target folders, and never let tests crowd out a release.
-    Only one train's CI runs at a time on each shared runner class: `./dev ci dispatch` sends a train run at once and its first
-    job waits (`runner-wait`, on Linux) while an older run holds the Mac or Windows runner it needs; other dispatches wait in
-    the dispatcher. A run holds a class while it has an unfinished job on it; in a busy check, unknown counts as busy (a job
-    whose label is unresolved, empty or of no known class counts its run by its workflow file); only an unreadable API fails
-    open. Train runs wait in their own first job and the CI server queues them: the dispatcher counts and limits none, and
-    the dispatcher and the cache lanes use no typed capacity (ER-24; 2026-11-12, mechanism 2026-11-15; no cap, user 2026-12-17).
+    `./dev ci dispatch` waits for no run on a runner class (build decision 783, replacing the runner-busy guard of 2026-11-15 and the
+    `runner-wait` action): each runner queues its jobs by its own capacity, and the dispatch log names the other runs in flight on the
+    same class. The dispatcher and the cache lanes use no typed capacity (ER-24; no cap, user 2026-12-17).
 
 ### Sharing (user, 2026-10-24)
 42. **Share first.** Before building anything in an app, check Paddock's shared crates and packages (crates/README.md,

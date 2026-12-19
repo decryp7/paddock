@@ -248,6 +248,33 @@ fn phase_landing_apps(reached: Vec<String>, phase: Option<&crate::ci_runs::rule5
     (kept, left.into_iter().map(|a| (a, why.clone())).collect())
 }
 
+/// Whether the clone at `root` is a partial one (`filter: blob:none`: every commit and listing, only HEAD's file contents).
+fn is_partial_clone(root: &Path) -> bool {
+    git_text(root, &["config", "--get", "remote.origin.promisor"]).is_some_and(|v| v.trim() == "true")
+}
+
+/// The plan of a blobless checkout (user decisions 792a): the planner reads the base's version of every file the change touched, which a
+/// partial clone lacks and cannot fetch by itself (the checkout keeps no login in `.git/config`). One request through the same reader
+/// the other jobs use (`ci old-versions`, with the job's own token in that call's environment only) brings them, and a version that is
+/// still missing is one `::error::` line, never a plan over less than it reads (ER-33). A full clone, which has every blob, asks nothing.
+fn prefetch_old_versions(root: &Path, env: &dyn Fn(&str) -> Option<String>, base: &str) -> Result<(), CliError> {
+    if !is_partial_clone(root) {
+        return Ok(());
+    }
+    let mut vars: std::collections::HashMap<String, String> = crate::process_env::vars().collect();
+    if let Some(token) = env("PLAN_TOKEN").filter(|t| !t.is_empty()) {
+        vars.entry("GITEA_TOKEN".to_string()).or_insert(token);
+    }
+    let started = std::time::Instant::now();
+    let mut err = std::io::stderr();
+    crate::ci_old_versions::fetch(&vars, base, &mut err).map_err(|(cause, next)| fail(format!("{cause} {next}")))?;
+    crate::log_text::eline(&format!(
+        "plan: the older file versions of base {base} are local (blobless clone, {:.1} s)",
+        started.elapsed().as_secs_f64()
+    ));
+    Ok(())
+}
+
 /// CI: the plan for this event. Without `app`, the ci.yml job outputs and summary; with `app` (an app's own workflow),
 /// `true` or `false` on stdout for whether the change reaches that app.
 fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> Result<Report, CliError> {
@@ -285,6 +312,11 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
             "the base {:?} is not a revision (it starts with '-')",
             base.unwrap_or_default()
         )));
+    }
+    if plan_app.is_none()
+        && let Some(b) = base.as_deref()
+    {
+        prefetch_old_versions(root, env, b)?;
     }
     let history = GitHistory::new(root, TIMEOUT);
     let req = Request {
@@ -1297,5 +1329,31 @@ mod tests {
             "{}",
             warned.borrow()
         );
+    }
+
+    /// The planner asks the server for older file versions only in a partial clone (`filter: blob:none` sets `remote.origin.promisor`):
+    /// a full clone, a developer's checkout included, never starts a request (user decision 792a).
+    #[test]
+    fn only_a_clone_with_a_promisor_remote_is_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::git().args(args).current_dir(dir.path()).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "-q"]);
+        git(&["remote", "add", "origin", "file:///no/such/server"]);
+        assert!(!is_partial_clone(dir.path()), "a plain clone");
+        git(&["config", "remote.origin.promisor", "true"]);
+        git(&["config", "remote.origin.partialclonefilter", "blob:none"]);
+        assert!(is_partial_clone(dir.path()), "a blobless clone");
+        // A full clone asks nothing, whatever base it is given and with no login in the environment.
+        let full = tempfile::tempdir().unwrap();
+        let init = crate::git_env::git()
+            .args(["init", "-q"])
+            .current_dir(full.path())
+            .output()
+            .unwrap();
+        assert!(init.status.success());
+        assert!(prefetch_old_versions(full.path(), &|_| None, "origin/main").is_ok());
     }
 }
