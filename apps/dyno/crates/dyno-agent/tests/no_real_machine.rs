@@ -143,10 +143,8 @@ fn the_check_catches_what_it_is_meant_to() {
     assert_eq!(offenders(&[f("crates/dyno-agent/src/other/volumes.rs", prod)]).len(), 1);
 }
 
-/// ER-14 at run time, as the needles cannot see a reader chosen in production code: an agent started on a data folder of its own
-/// (every test) reads no memory slots from this machine. The real reader runs `powershell.exe` twice on Windows (about 8 s each at
-/// most, one at a time per process), so a test run that warms the inventory in many agents at once waited minutes on it
-/// (nightly 11079, job 79895).
+/// ER-14 at run time, as the needles cannot see a reader chosen in production code: a test agent is built on the fake platform, so
+/// it starts no `powershell.exe` or `system_profiler` to read this machine's memory slots.
 #[test]
 fn a_test_agent_reads_no_memory_slots_from_this_machine() {
     use dyno_agent::cli::ask_within;
