@@ -504,7 +504,6 @@ fn parse_all(sources: &[(&String, String, &str)]) -> Vec<Parsed> {
         .collect()
 }
 
-/// The texts of `paths` in their order (absent files `None`), from the map [`texts_of`] answered.
 /// The id of a data node: a file or folder read at build or test time from outside every crate.
 pub fn data_id(path: &str) -> String {
     format!("data:{path}")
@@ -636,20 +635,24 @@ impl CodeExtractor {
         // The specifiers of each file; only one whose blob no earlier plan parsed is read.
         let parsed = |paths: &[String]| -> Vec<Option<ts::Parsed>> {
             let ids = read.ids(paths);
-            let at: Vec<Option<At>> = (0..paths.len())
-                .map(|i| Some((paths[i].clone(), ids.as_ref()?.get(i)?.clone()?)))
-                .collect();
-            let new: Vec<String> = paths
+            let at = |i: usize| -> Option<At> { Some((paths[i].clone(), ids.as_ref()?.get(i)?.clone()?)) };
+            let kept: Vec<Option<ts::Parsed>> = (0..paths.len()).map(|i| self.memo.script(&at(i)?)).collect();
+            let new: Vec<String> = kept
                 .iter()
-                .zip(&at)
-                .filter(|(_, a)| !a.as_ref().is_some_and(|a| self.memo.has_script(a)))
-                .map(|(p, _)| p.clone())
+                .zip(paths)
+                .filter(|(k, _)| k.is_none())
+                .map(|(_, p)| p.clone())
                 .collect();
             let mut texts: BTreeMap<&String, Option<String>> = new.iter().zip(bulk(&new)).collect();
-            paths
-                .iter()
-                .zip(at)
-                .map(|(p, a)| self.memo.script(a, || texts.remove(p).flatten().map(|t| ts::specifiers(p, &t))))
+            kept.into_iter()
+                .zip(paths)
+                .enumerate()
+                .map(|(i, (kept, p))| {
+                    kept.or_else(|| {
+                        let text = texts.remove(p).flatten()?;
+                        Some(self.memo.parsed_script(at(i), ts::specifiers(p, &text)))
+                    })
+                })
                 .collect()
         };
 

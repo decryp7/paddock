@@ -100,22 +100,19 @@ impl Memo {
         self.rust.put((at, dir.to_string()), Arc::new(reads));
     }
 
-    /// The specifiers of a script, from memory or worked out by `make` (and kept when its blob is known).
-    pub(super) fn script(&self, at: Option<At>, make: impl FnOnce() -> Option<Result<Specifiers, String>>) -> Option<Parsed> {
-        if let Some(kept) = at.as_ref().and_then(|a| self.scripts.get(a)) {
-            return Some(kept);
-        }
-        let made = Arc::new(make()?);
+    /// The kept specifiers of a script.
+    pub(super) fn script(&self, at: &At) -> Option<Parsed> {
+        self.scripts.get(at)
+    }
+
+    /// Counts a parsed script, and keeps its specifiers when its blob is known.
+    pub(super) fn parsed_script(&self, at: Option<At>, specifiers: Result<Specifiers, String>) -> Parsed {
+        let made = Arc::new(specifiers);
         self.scripts.made.fetch_add(1, Ordering::Relaxed);
         if let Some(at) = at {
             self.scripts.put(at, made.clone());
         }
-        Some(made)
-    }
-
-    /// Whether a script's specifiers are kept.
-    pub(super) fn has_script(&self, at: &At) -> bool {
-        self.scripts.get(at).is_some()
+        made
     }
 
     /// Whether the Rust file may read a path (the `git grep`'s answer), when it was asked.

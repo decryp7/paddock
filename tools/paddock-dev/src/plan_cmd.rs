@@ -319,7 +319,7 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         prefetch_old_versions(root, env, b)?;
     }
     let history = GitHistory::new(root, TIMEOUT);
-    let req = Request {
+    let asked_for = Request {
         files: Vec::new(),
         all: plan_app.is_some() || base.is_none(),
         explain: true,
@@ -327,6 +327,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         base: if plan_app.is_some() { None } else { base.clone() },
         head: "HEAD".into(),
     };
+    // Every step below reads the same two commits (the model, the changed files, the record).
+    let req = crate::repo_model::pinned(root, &asked_for);
     let graph = crate::plan::read_graph(root, &history).map_err(|e| fail(e.to_string()))?;
     // One planner (user decision 178, 2026-11-30): the graph's selection; docs/repo-graph.toml [planner] holds the lint phases.
     let planner = crate::repo_inputs::load_planner(root).map_err(fail)?;
@@ -401,7 +403,8 @@ fn ci(root: &Path, env: &dyn Fn(&str) -> Option<String>, app: Option<&str>) -> R
         .map_err(fail)?;
         for a in crate::active_apps::resume(&mut plan, &base_active, &inactive, &graph.apps) {
             log(&format!(
-                "resumed: {a} is active here and was not at the base {b}; it is planned in full"
+                "resumed: {a} is active here and was not at the base {}; it is planned in full",
+                asked_for.base.as_deref().unwrap_or(b)
             ));
         }
     }
@@ -771,7 +774,6 @@ fn graph_reach(
     req: &Request,
     graph: &crate::plan::RepoGraph,
 ) -> Result<(crate::repo_model::World, paddock_repo_graph::model::Reached), String> {
-    let req = &crate::repo_model::pinned(root, req);
     let changed = crate::repo_model::changed_files(history, req)?;
     crate::repo_model::world_reach(root, history, req, graph, &changed)
 }

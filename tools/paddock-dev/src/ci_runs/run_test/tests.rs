@@ -408,3 +408,31 @@ fn a_run_with_no_job_a_cancelled_job_or_an_unfinished_run_is_not_measured() {
         r.verdict
     );
 }
+
+/// A passing test prints an `::error::` line of its own control (the run prints passing output too): the job's first error is the
+/// failure the stress log holds, and where nothing failed the passing test's line is no error at all (the shape of run 9969).
+#[test]
+fn a_passing_tests_own_error_line_is_never_the_jobs_first_error() {
+    const CONTROL: &str = "\
+2026-12-18T08:00:00.0000000Z         PASS [   0.010s] [3/3] (2/2) stressdemo tests::prints_a_control
+2026-12-18T08:00:00.0000000Z   stderr ───
+2026-12-18T08:00:00.0000000Z     ::error::a negative control: this line is expected
+2026-12-18T08:00:00.0000000Z
+";
+    let exit = "2026-12-18T08:00:01.0000000Z ##[error]Process completed with exit code 100.\n";
+    let error_of = |log: &str| {
+        let mut f = served(log, "failure", true);
+        read(&mut client(&mut f), 7, 3).unwrap().job_error.unwrap()
+    };
+    let red = error_of(&format!("{RED}{CONTROL}{exit}"));
+    assert_eq!(
+        red,
+        "stressdemo tests::flips FAIL in iteration 2/3: panicked at src/lib.rs:5:106: odd hash 1120775708194554735"
+    );
+    let said = "2026-12-18T08:00:01.0000000Z error: the run was ended\n";
+    let cut = error_of(&format!("{CONTROL}{said}{exit}"));
+    assert_eq!(cut, "error: the run was ended (step \"Tests\" exited with code 100)");
+    // Positive control (ER-33): an annotation the step itself printed is the error, after a passing test's output too.
+    let own = "2026-12-18T08:00:01.0000000Z ::error::the folder is gone\n";
+    assert_eq!(error_of(&format!("{CONTROL}{own}{exit}")), "the folder is gone");
+}

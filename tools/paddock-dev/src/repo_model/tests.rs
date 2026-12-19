@@ -724,10 +724,8 @@ fn graph_every_tracked_file_of_the_tree_has_an_owner_and_the_control_names_an_un
     assert_eq!(control.unowned, stray);
 }
 
-/// The repository model's own checks read the graphs without the OS placement (failing first: `every_tracked_file_of_the_tree...`
-/// spent about 90% of its 15 s lexing every Rust source of three workspaces for a placement it never reads, and ran 60 s on a loaded
-/// Windows runner, run 8674; it starts 5 git processes whatever the tree holds, so the cost is work, not process starts). The
-/// control: `read_graph` over the same tree derives it, and the two read the same cargo and npm graphs.
+/// Reading the graphs and planning on them derive no OS placement: it read every Rust source of seven workspaces, 92% of the time of
+/// `read_graph`, and ran 60 s on a loaded Windows runner (run 8674). The first question derives it, once per graph.
 #[test]
 fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     let d = tempfile::tempdir().unwrap();
@@ -743,6 +741,10 @@ fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     );
     write("crates/a/src/lib.rs", "pub fn f() {}\n");
     write("crates/paddock.ci.json", r#"{"hostTests": {"skip": []}}"#);
+    write(
+        crate::repo_inputs::FILE,
+        &std::fs::read_to_string(repo_root().join(crate::repo_inputs::FILE)).unwrap(),
+    );
     let git_in = |args: &[&str]| {
         let mut c = crate::git_env::git();
         c.arg("-C")
@@ -755,6 +757,8 @@ fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     git_in(&["init", "-q"]);
     git_in(&["add", "-A"]);
     git_in(&["commit", "-q", "-m", "one"]);
+    write("crates/a/src/lib.rs", "pub fn two() {}\n");
+    commit_all(d.path(), "two");
     let history = paddock_repo_graph::GitHistory::new(d.path(), std::time::Duration::from_secs(60));
     let graph = crate::plan::read_graph(d.path(), &history).unwrap();
     assert_eq!(
@@ -764,6 +768,8 @@ fn graph_the_os_placement_is_derived_when_it_is_first_asked_for_and_once() {
     );
     assert!(graph.cargo.iter().count() > 0);
     assert_eq!(graph.host.derivations(), 0, "reading the graph derives nothing");
+    crate::plan::planned_on_graph(d.path(), &history, &request("HEAD~1", "HEAD"), &graph).unwrap();
+    assert_eq!(graph.host.derivations(), 0, "a plan asks for no placement");
     let first = graph.derived("crates").unwrap();
     assert_eq!(first.known_packages, ["a".to_string()].into(), "asked for: derived");
     std::fs::remove_file(d.path().join("crates/a/Cargo.toml")).unwrap();
