@@ -81,7 +81,7 @@ fn c199_control_sees_a_landmark_cut() {
 /// "Delete the files": a whole-tree run that reads no source file did not look at anything, which is never a pass.
 #[test]
 fn c199_without_a_source_file_is_not_measured() {
-    let tree = tree_of(&[("docs/other.md", "t.find(\"mod tests\")\n")]);
+    let tree = tree_of(&[("docs/other.md", concat!("t.find(\"mod ", "tests\")\n"))]);
     let r = run_checks(&options(tree.path(), "fixture"), &registry()).unwrap();
     assert!(r.errors() >= 1, "{:?}", r.findings);
     assert!(
