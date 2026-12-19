@@ -21,6 +21,8 @@ struct Fake {
     merge: Result<Merge, String>,
     merge_check: Result<(), String>,
     push_check: Result<(), String>,
+    /// What numbering the NEW- rules answers (`None`: nothing to number, the head stays).
+    numbering: Option<Result<Numbering, String>>,
     ci: VecDeque<CiState>,
     faults: VecDeque<Faults>,
     dispatch: Result<u64, String>,
@@ -55,6 +57,7 @@ impl Default for Fake {
             merge: Ok(Merge::Made(MERGED.into())),
             merge_check: Ok(()),
             push_check: Ok(()),
+            numbering: None,
             ci: VecDeque::from([CiState::Green { run: 7 }]),
             faults: VecDeque::new(),
             dispatch: Ok(9),
@@ -104,6 +107,15 @@ impl Ports for Fake {
     fn merge_check(&mut self, _: &str) -> Result<(), String> {
         self.calls.push("merge-check".into());
         self.merge_check.clone()
+    }
+    fn number_rules(&mut self, _: &str, head: &str) -> Result<Numbering, String> {
+        self.calls.push(format!("number-rules {}", &head[..1]));
+        self.numbering.clone().unwrap_or_else(|| {
+            Ok(Numbering {
+                head: head.to_string(),
+                assigned: Vec::new(),
+            })
+        })
     }
     fn push_check(&mut self, _: &str) -> Result<(), String> {
         self.calls.push("push-check".into());
@@ -857,4 +869,44 @@ fn both_the_full_run_and_the_failed_only_round_dispatch_as_a_landing() {
     assert!(!full.iter().any(|a| a == "--input"), "{full:?}");
     let at = round.iter().position(|a| a == "--input").unwrap();
     assert_eq!(round[at + 1], "since_run=10950");
+}
+
+const NUMBERED: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+#[test]
+fn the_new_rules_of_the_merged_tree_are_numbered_before_the_push_check_and_the_numbering_commit_is_what_lands() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        numbering: Some(Ok(Numbering {
+            head: NUMBERED.into(),
+            assigned: vec![("alpha".into(), 122), ("beta".into(), 123)],
+        })),
+        ci: VecDeque::from([CiState::NoRun("no run".into()), CiState::Green { run: 9 }]),
+        ..Fake::default()
+    };
+    f.holds.push((NUMBERED.into(), MAIN2.into()));
+    let (mut ev, _) = events();
+    let e = land_one(&mut f, &mut ev, "fix/x");
+    assert!(matches!(&e, Ended::Landed { sha, .. } if sha == NUMBERED), "{e:?}");
+    let order: Vec<&str> = f.calls.iter().map(String::as_str).collect();
+    let pos = |c: &str| order.iter().position(|x| *x == c).unwrap_or_else(|| panic!("{c} missing: {order:?}"));
+    assert!(pos("merge-check") < pos("number-rules d") && pos("number-rules d") < pos("push-check"), "{order:?}");
+    assert!(order.contains(&"push-branch fix/x e"), "the new head is pushed: {order:?}");
+    assert!(order.contains(&"landing-held e"), "{order:?}");
+    let log = ev.lines().join("\n");
+    for want in ["\"Number\":122", "\"Slug\":\"alpha\"", "\"Number\":123", "\"Slug\":\"beta\"", "\"Event\":\"rule-number\""] {
+        assert!(log.contains(want), "events.clef lacks {want}: {log}");
+    }
+}
+
+#[test]
+fn a_numbering_that_fails_stops_the_landing_before_anything_is_pushed() {
+    let mut f = Fake {
+        mains: VecDeque::from([MAIN2.to_string()]),
+        numbering: Some(Err("origin cannot be read".into())),
+        ..Fake::default()
+    };
+    let e = land(&mut f);
+    assert_eq!(stopped_at(&e), Some((Step::NumberRules, StopKind::Red)), "{e:?}");
+    assert!(!f.calls.iter().any(|c| c.starts_with("push-")), "{:?}", f.calls);
 }

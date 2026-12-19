@@ -107,6 +107,7 @@ pub struct Ctx<'a> {
     scope: Option<String>,
     today: String,
     ci: bool,
+    role: crate::ci_runs::role::Role,
     stage: paddock_approvals::Stage,
     workflows: OnceCell<Rc<Vec<util::workflows::Workflow>>>,
     renames: OnceCell<Rc<baseline::Renames>>,
@@ -134,6 +135,7 @@ impl<'a> Ctx<'a> {
             scope,
             today,
             ci: false,
+            role: crate::ci_runs::role::Role::Other,
             stage: paddock_approvals::Stage::Landing,
             workflows: OnceCell::new(),
             renames: OnceCell::new(),
@@ -145,6 +147,18 @@ impl<'a> Ctx<'a> {
     pub fn with_ci(mut self, ci: bool) -> Ctx<'a> {
         self.ci = ci;
         self
+    }
+
+    /// The role of the CI run this is ([`crate::ci_runs::role`], the one reader): a check that is stricter on main than on a branch asks
+    /// [`Ctx::role`], never a branch name.
+    pub fn with_role(mut self, role: crate::ci_runs::role::Role) -> Ctx<'a> {
+        self.role = role;
+        self
+    }
+
+    /// The role of this run: [`Role::Other`](crate::ci_runs::role::Role::Other) outside CI.
+    pub fn role(&self) -> crate::ci_runs::role::Role {
+        self.role
     }
 
     /// Where the run is ([`paddock_approvals::Stage`]): what a missing approval counts as. Landing (the strictest) unless the caller says.
@@ -711,6 +725,7 @@ pub fn run_checks_in_at(
         opts.today.clone(),
     )
     .with_ci(opts.ci.unwrap_or_else(|| baseline::is_ci(&|k| std::env::var(k).ok())))
+    .with_role(crate::ci_runs::role::of_env(&|k| std::env::var(k).ok()))
     .with_stage(stage);
     let mut findings: Vec<Finding> = Vec::new();
     let ctx = if tree.is_in_memory() || !baseline::is_work_tree(tree.root()) {

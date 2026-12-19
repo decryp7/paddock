@@ -106,6 +106,8 @@ pub enum Step {
     MergeMain,
     /// The merge check against both parents.
     MergeCheck,
+    /// The numbering of the `NEW-` rules of the merged tree (one commit, when there is any).
+    NumberRules,
     /// The push check with main's tool binary.
     PushCheck,
     /// The push of the merged branch (a fast-forward).
@@ -149,6 +151,7 @@ impl Step {
             Step::Prepare => "prepare",
             Step::MergeMain => "merge-main",
             Step::MergeCheck => "merge-check",
+            Step::NumberRules => "number-rules",
             Step::PushCheck => "push-check",
             Step::PushBranch => "push-branch",
             Step::Verdict => "verdict",
@@ -268,6 +271,15 @@ pub enum Merge {
     Conflict(String),
 }
 
+/// What numbering the `NEW-` rules of the merged tree made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Numbering {
+    /// The head after the numbering commit (the head given, when nothing was numbered).
+    pub head: String,
+    /// Each placeholder that got its number: `(slug, number)`.
+    pub assigned: Vec<(String, u32)>,
+}
+
 /// The world a landing acts on. Every method is one step; an `Err` is a step that could not run, and stops the landing (ER-33).
 pub trait Ports {
     /// Fetches origin (bounded, prompts off) and returns `origin/main`'s commit.
@@ -283,6 +295,9 @@ pub trait Ports {
     fn merge_main(&mut self, branch: &str, main: &str) -> Result<Merge, String>;
     /// The merge check of `head` against both parents. `Err` with the finding.
     fn merge_check(&mut self, head: &str) -> Result<(), String>;
+    /// Numbers the `NEW-<slug>` rules of the merged tree at `head` with [`crate::rules_number::number_tree`] and commits the change on top
+    /// of it (`head` itself when there is none). `Err` when the numbers could not be read or written, with the tree left as it was.
+    fn number_rules(&mut self, branch: &str, head: &str) -> Result<Numbering, String>;
     /// The push check of `head` with main's tool binary. `Err` with the failed row.
     fn push_check(&mut self, head: &str) -> Result<(), String>;
     /// Pushes `head` to `branch` (a fast-forward, never forced).
@@ -781,6 +796,42 @@ fn merge(ports: &mut dyn Ports, ev: &mut Events, branch: &str, main: &str) -> Re
             })
         },
     )?;
+    // The rules the branch wrote as `NEW-<slug>` get their numbers on the merged tree, with main's rules in it and the open branches'
+    // numbers read, so the placeholder never reaches main (C31 refuses it there).
+    let numbering = traced(
+        ports,
+        ev,
+        Step::NumberRules,
+        branch,
+        &format!("number the NEW- rules of {}", short(&head)),
+        |p| {
+            p.number_rules(branch, &head)
+                .map(|n| {
+                    let detail = if n.assigned.is_empty() {
+                        "no NEW- rule".to_string()
+                    } else {
+                        format!(
+                            "{}; commit {}",
+                            n.assigned.iter().map(|(s, n)| format!("NEW-{s} -> {n}")).collect::<Vec<_>>().join(", "),
+                            short(&n.head)
+                        )
+                    };
+                    (n, detail)
+                })
+                .map_err(|e| {
+                    stop(
+                        Step::NumberRules,
+                        StopKind::Red,
+                        e,
+                        "the NEW- rules could not be numbered: fix what it names or run `./dev rules number` on the branch; nothing was pushed",
+                    )
+                })
+        },
+    )?;
+    for (slug, number) in &numbering.assigned {
+        ev.assignment(branch, slug, *number);
+    }
+    let head = numbering.head;
     traced(
         ports,
         ev,
