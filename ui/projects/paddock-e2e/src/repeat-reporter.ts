@@ -1,4 +1,5 @@
 import * as playwright from '@playwright/test';
+import { bounded, oneLine, withoutQueries } from './log-text.ts';
 
 /*
  * The result of a repeat run (`./dev ci run-test --app ...`: one browser test N times), printed in the form nextest gives a stress run, so the
@@ -12,8 +13,6 @@ import * as playwright from '@playwright/test';
 
 /** The variable that holds the asked repeats and switches the reporter on. */
 export const REPEATS_ENV = 'PW_REPEATS';
-/** The most characters of a failure's error. */
-export const ERROR_TEXT = 400;
 
 /** The browser options of a project the reporter reads. */
 export interface BrowserUse {
@@ -79,7 +78,7 @@ export default class RepeatReporter {
     const status = passed ? 'PASS' : result.status === 'timedOut' ? 'TIMEOUT' : 'FAIL';
     const name = `${clean(test.titlePath().slice(2).join(' > '))} (line ${test.location.line})`;
     this.print(`${status.padStart(12)} [${seconds(result.duration)}] [${repeat}/${this.asked}] (${at.ran}/${this.perRepeat()}) ${test.parent.project()?.name || 'default'} ${name}`);
-    if (!passed) this.print(`    repeat error: ${clean(result.error?.message ?? result.error?.value ?? `the attempt ended ${result.status} with no error`).slice(0, ERROR_TEXT)}`);
+    if (!passed) this.print(`    repeat error: ${clean(result.error?.message ?? result.error?.value ?? `the attempt ended ${result.status} with no error`)}`);
   }
 
   async onEnd(result: { readonly status: string; readonly duration: number }): Promise<{ status: 'failed' } | undefined> {
@@ -114,7 +113,7 @@ export default class RepeatReporter {
         this.print(`repeat run: the browser of project ${name} starts (${browserOf(use)})`);
       } catch (e) {
         ok = false;
-        this.print(`::error::repeat run: the browser of project ${name} (${browserOf(use)}) does not start, so no repeat ran: ${clean(e instanceof Error ? e.message : String(e)).slice(0, ERROR_TEXT)}. Next: check that the CI image holds this browser for the Playwright version in package-lock.json (ci-image/)`);
+        this.print(`::error::repeat run: the browser of project ${name} (${browserOf(use)}) does not start, so no repeat ran: ${clean(e instanceof Error ? e.message : String(e))}. Next: check that the CI image holds this browser for the Playwright version in package-lock.json (ci-image/)`);
       }
     }
     return ok ? undefined : { status: 'failed' };
@@ -136,10 +135,9 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(3).padStart(8)}s`;
 }
 
-/** `text` on one line without escape sequences: an error must not write a line of its own into the log. */
+/** Page or browser text as one bounded line of the log, without address queries (log-text.ts). */
 function clean(text: string): string {
-  // eslint-disable-next-line no-control-regex -- control characters are what is removed
-  return text.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '').replace(/[\u0000-\u0020\u007f]+/g, ' ').trim();
+  return bounded(withoutQueries(oneLine(text)).replace(/\s+/g, ' ').trim());
 }
 
 /** `[1, 2, 3, 7]` as `1-3, 7`. */

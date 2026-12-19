@@ -25,13 +25,13 @@ async function run(repeats: number, tests: readonly (readonly [RepeatedTest, Rep
 test('each repeat prints its result and the run the count of the repeats', async () => {
   const { text, status } = await run(3, [
     [at(1), passed],
-    [at(2), { status: 'failed', duration: 7012, error: { message: 'Error: \u001b[2mexpect(\u001b[22mlocator).toBeVisible() failed\n\nLocator: x\n::error::planted' } }],
+    [at(2), { status: 'failed', duration: 7012, error: { message: 'Error: \u001b[2mexpect(\u001b[22mlocator).toBeVisible() failed\n\nLocator: x\n::error::planted /m?token=SECRET' } }],
     [at(3), { status: 'timedOut', duration: 60000 }],
   ]);
   assert.equal(text, [
     '        PASS [   2.341s] [1/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)',
     '        FAIL [   7.012s] [2/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)',
-    '    repeat error: Error: expect(locator).toBeVisible() failed Locator: x ::error::planted',
+    '    repeat error: Error: expect(locator).toBeVisible() failed Locator: x ::error::planted /m?(removed)',
     '     TIMEOUT [  60.000s] [3/3] (1/1) webkit flows.spec.ts > startup filter > hides (line 743)',
     '    repeat error: the attempt ended timedOut with no error',
     '     Summary [   5.000s] 3/3 stress run iterations: 1 passed, 2 failed',
